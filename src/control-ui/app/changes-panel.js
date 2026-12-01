@@ -31,7 +31,10 @@ async function openChangedFile(selected,file){
 async function loadChanges(key,path,force=false){
   const entry=changesEntry(key,path),shown=()=>childAgentSelection?.kind==='changes'&&childAgentSelection.key===key;
   if(entry.loading||!force&&Date.now()-entry.at<15000)return;
-  entry.loading=true;entry.at=Date.now();if(shown())renderChildAgent();
+  entry.loading=true;entry.at=Date.now();
+  // A deliberate refresh drops the cached patches; expanded rows read theirs again once the list arrives.
+  if(force){for(const file of [...entry.diffs.keys()])if(!entry.open.has(file))entry.diffs.delete(file);entry.limit=0;}
+  if(shown())renderChildAgent();
   try{const response=await api(path);entry.data='changes' in response?response.changes:response;entry.error='';void refreshOpenDiffs(key,entry);}
   catch(problem){entry.error=problem.message;}
   finally{entry.loading=false;if(shown())renderChildAgent();if(key===`task:${selectedTaskId}`&&!$('#task-panel').hidden)renderDetail();}
@@ -96,6 +99,7 @@ document.addEventListener('click',event=>{
   const selected=childAgentSelection;if(selected?.kind!=='changes')return;
   if(event.target.closest('[data-changes-refresh]')){void loadChanges(selected.key,selected.path,true);return;}
   if(event.target.closest('[data-changes-merge]')){void mergeChangesToMain(selected);return;}
+  if(event.target.closest('[data-changes-more]')){const entry=changesEntry(selected.key,selected.path);entry.limit=(entry.limit||window.AIWSFiles.CHANGES_PAGE)+window.AIWSFiles.CHANGES_PAGE;renderChangesPanel(selected);return;}
   const opener=event.target.closest('[data-change-open]');
   if(opener){void openChangedFile(selected,opener.dataset.changeOpen);return;}
   const row=event.target.closest('[data-change-path]');if(row)void toggleChangeDiff(selected,row.dataset.changePath);
