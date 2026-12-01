@@ -760,8 +760,6 @@ window.AIWSTranslationsEn = {
   "Aynı sağlayıcı oturumunu Agent Console içinde yeniden açar; görev Çalışıyor durumuna geçer ve ajanla aynı geçmiş üzerinden konuşmaya devam edersin.": "Reopens the same provider session in Agent Console; the task moves to Running and you keep talking to the agent on the same history.",
   "Terminalde yalnız mevcut oturumu açmak için boş bırakabilirsin.": "Leave empty to open the existing terminal session.",
   "Mevcut oturum devam için sıraya alındı": "Session queued to resume",
-  "Yanıtlanan sorular (": "Answered questions (",
-  "Yanıtın:": "Your reply:",
   "↻ Yeniden başlat": "↻ Restart",
   "Önceki çıktı korunur; mevcut çalışma alanında aynı görev için yeni bir koşum başlatılır.": "Previous output is retained; a new run starts for this task in the current workspace.",
   "Otomatik sırada": "Queued automatically",

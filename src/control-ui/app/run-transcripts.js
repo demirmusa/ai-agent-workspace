@@ -14,7 +14,7 @@ async function loadRunTranscript(run,entry){
     let cursor=null,pages=0;
     if(root?.transcriptAvailable)do{const page=await api(`${path}/${encodeURIComponent(root.id)}/transcript?${new URLSearchParams({limit:'200',...(cursor?{cursor}:{})})}`);entry.events.push(...page.events);entry.messages.push(...page.messages);cursor=page.nextCursor;}while(cursor&&++pages<200);
   }catch(problem){entry.error=problem.message;}
-  finally{entry.loading=false;if(selectedTaskId===run.taskId&&detailTab!=='info')renderDetail();else if(childAgentSelection?.kind==='session')renderChildAgent();}
+  finally{entry.loading=false;if(selectedTaskId===run.taskId)renderDetail();else if(childAgentSelection?.kind==='session')renderChildAgent();}
 }
 /** Whether a past run of the console's task is still reading its transcript; the chat waits behind a skeleton until it has. */
 const pastRunTranscriptsLoading=data=>data.runs.some(run=>run.taskId===data.taskId&&run.id!==data.terminalRun?.id&&runTranscriptRecords(run)?.loading);

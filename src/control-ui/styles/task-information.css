@@ -89,3 +89,5 @@
 /* The hint under a task detail field. */
 .issue-field-hint{display:block;margin-top:3px;font-size:11px;color:var(--muted)}
 /* The agent and skill configuration a run was started with. */
+/* The conversation thread inside the information view keeps a fixed viewport so its own scroll and composer stay usable. */
+.info-conversation-host{flex:none;height:min(70vh,640px);border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surface)}
