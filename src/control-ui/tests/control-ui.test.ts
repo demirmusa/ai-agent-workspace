@@ -585,6 +585,72 @@ describe('control center renderer with the real local API', () => {
     expect(body.scrollTop).toBe(120);
     expect(element('#child-changes-host .change-diff').scrollTop).toBe(40);
   });
+  it('lists changes a page at a time and loads each diff on click, cached until a refresh', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+    await writeFile(join(directory, 'base.txt'), 'base\n'); git('add', 'base.txt'); git('commit', '-m', 'Initial');
+    git('switch', '-c', 'task-many'); await mkdir(join(directory, 'many'));
+    for (let index = 0; index < 250; index++) await writeFile(join(directory, 'many', `f${String(index).padStart(3, '0')}.txt`), `line-${index}\n`);
+    git('add', 'many'); git('commit', '-m', 'Many'); git('switch', 'main');
+    await createProject(); await createTask('Many changes');
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-many' }); server.service.emit('change', server.service.snapshot());
+    const transport = window.fetch, reads: string[] = [], lists: string[] = [];
+    vi.spyOn(window, 'fetch').mockImplementation((async (path: string | URL | Request, init?: RequestInit) => {
+      const response = await transport(path as never, init as never), url = String(path);
+      if (url.includes('/changes?file=')) reads.push(decodeURIComponent(url.split('file=')[1]!));
+      else if (url.endsWith('/changes') && (init?.method ?? 'GET') === 'GET') lists.push(await response.clone().text());
+      return response;
+    }) as never);
+    if (element('#task-panel').hidden) click('.task-card');
+    await wait(() => expect(element('#task-panel .detail-tabs [data-open-changes]')).toBeTruthy());
+    click('[data-open-changes]');
+    await wait(() => expect(window.document.querySelectorAll('#child-changes-host [data-change-path]').length).toBe(200));
+    expect(element('[data-changes-more]').textContent).toContain('50');
+    click('[data-changes-more]');
+    await wait(() => expect(window.document.querySelectorAll('#child-changes-host [data-change-path]').length).toBe(250));
+    expect(window.document.querySelector('[data-changes-more]')).toBeNull();
+    const row = '#child-changes-host [data-change-path="many/f000.txt"]';
+    click(row);
+    await wait(() => expect(element('#child-changes-host .change-diff').textContent).toContain('+line-0'));
+    expect(reads).toEqual(['many/f000.txt']);
+    // Closing and opening again reads the cached patch.
+    click(row); click(row);
+    await wait(() => expect(element('#child-changes-host .change-diff').textContent).toContain('+line-0'));
+    expect(reads).toEqual(['many/f000.txt']);
+    // A refresh drops the cache: a closed row reads its patch again on the next click.
+    click(row);
+    await wait(() => expect((element('[data-changes-refresh]') as HTMLButtonElement).disabled).toBe(false));
+    click('[data-changes-refresh]');
+    await wait(() => expect((element('[data-changes-refresh]') as HTMLButtonElement).disabled).toBe(false));
+    expect(window.document.querySelectorAll('#child-changes-host [data-change-path]').length).toBe(200);
+    click(row);
+    await wait(() => expect(reads).toEqual(['many/f000.txt', 'many/f000.txt']));
+    // The list requests carry paths and counts only, never patch content.
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) { expect(list).not.toContain('line-'); expect(list).not.toContain('@@'); }
+  });
+  it('shows a failed diff read inside its own row only', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+    await writeFile(join(directory, 'base.txt'), 'base\n'); git('add', 'base.txt'); git('commit', '-m', 'Initial');
+    git('switch', '-c', 'task-fail'); await writeFile(join(directory, 'a.txt'), 'a\n'); await writeFile(join(directory, 'b.txt'), 'b\n'); git('add', 'a.txt', 'b.txt'); git('commit', '-m', 'Two'); git('switch', 'main');
+    await createProject(); await createTask('Failing diff');
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-fail' }); server.service.emit('change', server.service.snapshot());
+    const transport = window.fetch;
+    vi.spyOn(window, 'fetch').mockImplementation((async (path: string | URL | Request, init?: RequestInit) => {
+      if (String(path).includes('/changes?file=a.txt')) return new Response(JSON.stringify({ error: 'Diff failed' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      return transport(path as never, init as never);
+    }) as never);
+    if (element('#task-panel').hidden) click('.task-card');
+    await wait(() => expect(element('#task-panel .detail-tabs [data-open-changes]')).toBeTruthy());
+    click('[data-open-changes]');
+    await wait(() => expect(element('#child-changes-host [data-change-path="a.txt"]')).toBeTruthy());
+    click('#child-changes-host [data-change-path="a.txt"]');
+    await wait(() => expect(element('#child-changes-host [data-change-path="a.txt"] + .change-diff [role="alert"]')).toBeTruthy());
+    click('#child-changes-host [data-change-path="b.txt"]');
+    await wait(() => expect(element('#child-changes-host [data-change-path="b.txt"] + .change-diff').textContent).toContain('+b'));
+    expect(window.document.querySelectorAll('#child-changes-host [role="alert"]').length).toBe(1);
+  });
   it('opens the context window of a task agent beside the task and maps it next to the free space', async () => {
     await createProject(); await createTask('Context work');
     const sessionId = randomUUID(), at = new Date().toISOString(), folder = join(directory, 'claude-history', 'projects', directory.replace(/[^a-zA-Z0-9]/g, '-'));
