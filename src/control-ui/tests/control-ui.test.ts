@@ -2854,6 +2854,15 @@ describe('control center renderer with the real local API', () => {
     await server.service.stop(run.id);
   });
 
+  it('shows Awaiting reply only while a request is pending, not for a waiting status left after the answer', async () => {
+    await createProject();
+    const header = (questions: unknown[]) => window.eval(`state.runs=[...state.runs,{id:'run_x',taskId:'task_x',status:'waiting'}];state.questions=${JSON.stringify(questions)};stateVersion++;headerRunAction({id:'task_x',status:'waiting'},{id:'run_x',taskId:'task_x',status:'waiting'},true)`) as string;
+    expect(header([{ id: 'question_x', runId: 'run_x', taskId: 'task_x', status: 'pending', kind: 'question' }])).toContain('data-open-question="question_x"');
+    // The answer settled the request while the stale waiting status lingered: the badge must go.
+    const stale = header([{ id: 'question_x', runId: 'run_x', taskId: 'task_x', status: 'answered', kind: 'question' }]);
+    expect(stale).not.toContain('Yanıt bekliyor'); expect(stale).toContain('Çalışıyor');
+  });
+
   it('streams questions, preserves typed commands, answers, pauses, resumes, and stops a real process', async () => {
     await createProject();
     const project = server.service.snapshot().projects[0]!;

@@ -15,12 +15,10 @@ export interface RunOutputDependencies {
   ask(runId: string, input: unknown, prompt?: TerminalPrompt): Question;
   detectUsageLimit(run: Run, output: string): void;
   recordSession(run: Run, sessionId: string, source: TaskSession['source']): void;
-  /** The run has an unanswered question or native prompt. */
-  pendingQuestion(runId: string): boolean;
-  /** The run is waiting for its provider's usage limit to reset. */
-  usageLimitWaiting(runId: string): boolean;
   /** A native dialog left the screen without an Enter. */
   dialogClosed(question: Question): void;
+  /** Returns a waiting run with nothing left to answer to running. */
+  resumeIfAnswered(run: Run): boolean;
 }
 
 /** Reads one provider process: journals its output and reports the first failure of its turn. */
@@ -131,7 +129,7 @@ export class RunOutput {
     // The dialog left the screen (answered in the TUI, or never was one): drop the stale request.
     else if (!request && nativePrompt) {
       this.deps.dialogClosed(nativePrompt);
-      if (run.status === 'waiting' && !this.deps.pendingQuestion(run.id) && !this.deps.usageLimitWaiting(run.id)) { run.status = 'running'; task.status = 'running'; }
+      this.deps.resumeIfAnswered(run);
       this.ctx.changed();
     }
   }

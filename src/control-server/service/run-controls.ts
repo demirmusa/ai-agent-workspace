@@ -22,12 +22,11 @@ export class RunSignals {
 export interface RunControlDependencies {
   signals: RunSignals;
   broadcaster: StateBroadcaster;
-  questions: Pick<Questions, 'pending' | 'cancel' | 'answerInTerminal' | 'chooseInTerminal'>;
+  questions: Pick<Questions, 'pending' | 'cancel' | 'answerInTerminal' | 'chooseInTerminal' | 'resumeIfAnswered'>;
   launch(run: Run): void;
   finish(run: Run, status: Run['status'], code: number, message?: string): void;
   /** Forgets the native prompt seen on the run's screen. */
   clearPrompt(runId: string): void;
-  usageLimitWaiting(runId: string): boolean;
   clearUsageWait(runId: string): void;
 }
 
@@ -94,7 +93,7 @@ export class RunControls {
     }
     run.pendingCommands.push(message); this.ctx.event(runId, run.taskId, 'command', message);
     // The instruction is the user's reply; questions left pending would keep the run in "needs you" after it resumes.
-    if (this.deps.questions.cancel(runId, 'agent') && run.status === 'waiting' && this.ctx.handles.has(runId) && !this.deps.usageLimitWaiting(runId)) { run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; }
+    if (this.deps.questions.cancel(runId, 'agent') && this.ctx.handles.has(runId)) this.deps.questions.resumeIfAnswered(run);
     if (this.deps.signals.idle.delete(runId) || (!this.ctx.handles.has(runId) && run.status === 'waiting')) {
       run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; run.continuation++; this.ctx.changed(); this.deps.launch(run); return structuredClone(run);
     }
@@ -155,7 +154,7 @@ export class RunControls {
       // A reply typed into the terminal supersedes the agent's own questions too: the agent reads it there and moves on.
       const settled = data === '\u001b' ? this.deps.questions.cancel(runId, 'terminal') : this.deps.questions.answerInTerminal(runId);
       let changed = this.deps.questions.cancel(runId, 'agent') || settled;
-      if (run.status === 'waiting' && !this.deps.questions.pending(runId) && !this.deps.usageLimitWaiting(runId)) { run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; changed = true; }
+      if (this.deps.questions.resumeIfAnswered(run)) changed = true;
       this.deps.clearPrompt(runId); if (changed) this.ctx.changed();
     }
   }

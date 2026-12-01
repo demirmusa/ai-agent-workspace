@@ -6,6 +6,8 @@ import type { ControlContext } from './context.js';
 export interface QuestionDependencies {
   launch(run: Run): void;
   postIssueComment(project: Project, task: Task, body: string, runId?: string | null): void;
+  /** The run is waiting for its provider's usage limit to reset. */
+  usageLimitWaiting(runId: string): boolean;
 }
 
 /** A question as an issue comment. A native CLI dialog lists its options, since a reply picks one by number. */
@@ -79,6 +81,14 @@ export class Questions {
     this.terminalChoices.delete(question.id);
     question.status = 'answered'; question.answer = choice; question.answeredAt = now();
     if (choice) this.ctx.event(question.runId, question.taskId, 'answer', choice, { questionId: question.id });
+  }
+  /**
+   * A run waiting with nothing left to answer and no quota reset to wait for goes back to running, so its task
+   * leaves "Awaiting reply". Returns whether the status changed.
+   */
+  resumeIfAnswered(run: Run): boolean {
+    if (run.status !== 'waiting' || this.pending(run.id) || this.deps.usageLimitWaiting(run.id)) return false;
+    run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; return true;
   }
   /** The run has an unanswered question or native prompt. */
   pending(runId: string): boolean { return this.ctx.state.questions.some((question) => question.runId === runId && question.status === 'pending'); }
