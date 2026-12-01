@@ -146,6 +146,11 @@ export class ClaudeAccounts implements ProviderAccounts {
     // cswap asks before removing; the UI already confirmed.
     return this.change(['remove', id], 'remove the account', 'y\n');
   }
+  /** `cswap switch <slot>`: the account becomes Claude Code's default login. */
+  async switch(id: string): Promise<ProviderAccountsStatus> {
+    if (!SLOT.test(id)) throw new ControlError('Choose a claude-swap account number.');
+    return this.change(['switch', id], 'switch to the account');
+  }
   private async change(args: string[], action: string, input?: string): Promise<ProviderAccountsStatus> {
     const cswap = await this.cswap();
     try { await this.exec(cswap, args, 60_000, {}, input); }

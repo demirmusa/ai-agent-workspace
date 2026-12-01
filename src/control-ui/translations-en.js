@@ -2213,4 +2213,11 @@ window.AIWSTranslationsEn = {
   "Kaydetme": "Don't save",
   "Yeni dosya…": "New file…",
   "Dosya adı": "File name",
+  "claude-swap switch: bu hesabı Claude Code’un varsayılan girişi yapar": "claude-swap switch: makes this account Claude Code's default login",
+  "Varsayılan yap": "Make default",
+  "Varsayılan giriş yapıldı": "is now the default login",
+  "Hesap değiştir · Oturum seçtiğin hesapla devam eder": "Switch account · The session continues with the account you choose",
+  "terminalinin hesabını değiştir": "terminal: switch account",
+  "Oturum bu hesapla devam ediyor": "The session continues with this account",
+  "Hesap değiştirilemedi; oturum olduğu gibi kaldı": "Could not switch the account; the session was kept as it was",
 };

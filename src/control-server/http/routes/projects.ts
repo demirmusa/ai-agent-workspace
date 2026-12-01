@@ -13,6 +13,7 @@ async function terminals(c: RouteContext, projectId: string): Promise<boolean> {
   if (!terminalId) return false;
   if (!step && c.method === 'PATCH') return c.send(200, shells.rename(projectId, terminalId, await c.body()));
   if (step === 'task' && c.method === 'POST') { await c.body(); return c.send(201, await service.convertTerminalToTask(projectId, terminalId)); }
+  if (step === 'account' && c.method === 'POST') return c.send(200, await shells.switchAccount(projectId, terminalId, await c.body()));
   if (step === 'restart' && c.method === 'POST') { await c.body(); return c.send(200, await shells.restart(projectId, terminalId)); }
   if (!step && c.method === 'GET') return c.send(200, shells.list(projectId).find((run) => run.id === terminalId) ?? shells.get(projectId, terminalId).run);
   if (step === 'terminal' && c.method === 'GET') return c.send(200, shells.terminal(projectId, terminalId));

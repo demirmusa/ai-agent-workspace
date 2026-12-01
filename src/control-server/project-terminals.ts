@@ -24,7 +24,7 @@ const TERMINAL_RESUMED_SEPARATOR = '\r\n---resumed---\r\n';
 /** A PowerShell prompt at the start of a line, which names the shell's directory. */
 const POWERSHELL_PROMPT = /^PS (.+?)>/;
 interface Command { executable: string; args: string[]; env?: NodeJS.ProcessEnv; unset?: readonly string[]; login?: ProviderAccountLogin; placement?: PtyPlacement }
-interface Entry { projectId: string; project: Project; run: ProjectTerminal; handle?: RuntimeHandle; login?: ProviderAccountLogin; watch?: NodeJS.Timeout }
+interface Entry { projectId: string; project: Project; run: ProjectTerminal; handle?: RuntimeHandle | undefined; login?: ProviderAccountLogin; watch?: NodeJS.Timeout }
 
 /** The first message of a terminal conversation that the user turned into a task; the run's AIWS commands follow it. */
 export const TERMINAL_TASK_MESSAGE = 'The user turned this terminal conversation into an AIWS task. You now run as that task and its status is already running. Do not wait for a new message: continue and finish what the user asked earlier in this conversation, without repeating work you already completed. Verify before claiming success. Only you, not subagents, may run aiws control commands for this run. When the work is finished, follow the AIWS instructions below.';
@@ -187,6 +187,35 @@ export class ProjectTerminals {
     }
     this.append(run, '\r\n---restarted---\r\n');
     this.relaunch(entry, command, line);
+    return this.summary(run);
+  }
+  /**
+   * Continues an agent terminal's provider session as another of the provider's accounts, in the same terminal: the new
+   * command is prepared first, so a failure leaves the running CLI alone; then the CLI stops and resumes the session
+   * with the account. The conversation and working directory stay those of the session.
+   */
+  async switchAccount(projectId: string, id: string, value: unknown): Promise<ProjectTerminal> {
+    const account = (value as { account?: unknown } | null)?.account, entry = this.get(projectId, id), { run } = entry;
+    if (!isAccountId(account)) throw new ControlError('Choose an account to switch to.');
+    if (run.terminalKind !== 'agent') throw new ControlError('Only an agent terminal can switch accounts.', 409);
+    const provider = run.provider as TerminalAgentProvider, accounts = providerAccounts(provider);
+    if (!run.sessionId) throw new ControlError(`This ${agentLabel(provider)} terminal has no session that can be resumed, so it cannot switch accounts.`, 409);
+    if (run.account === account) return this.summary(run);
+    const previous = run.account, ownResume = run.resumeSessionId;
+    const listed = (await accounts.status().catch(() => undefined))?.accounts ?? [], label = (item?: string) => item ? listed.find((row) => row.id === item)?.label ?? item : undefined;
+    run.account = account; run.resumeSessionId = run.sessionId;
+    let command: Command;
+    try { command = await this.command(run, entry.project); }
+    catch (error) { if (previous) run.account = previous; else delete run.account; throw error; }
+    finally { if (ownResume) run.resumeSessionId = ownResume; else delete run.resumeSessionId; }
+    if (this.entries.get(id) !== entry) { if (previous) run.account = previous; else delete run.account; throw new ControlError('Terminal is no longer available.', 409); }
+    // The old CLI's close handler ignores a handle that is no longer the entry's, so the terminal does not show as exited.
+    const old = entry.handle; entry.handle = undefined; clearInterval(entry.watch);
+    await old?.stop().catch(() => {});
+    const defaultTitle = (item?: string) => [agentLabel(provider), label(item)].filter(Boolean).join(' · ');
+    if (run.title === defaultTitle(previous)) run.title = defaultTitle(account).slice(0, 80);
+    this.append(run, `\r\n---AIWS: continuing this session as ${label(account)}---\r\n`);
+    this.relaunch(entry, command, undefined);
     return this.summary(run);
   }
   /** Starts the process of an exited terminal again on the same output stream. */
