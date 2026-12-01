@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import type { ControlGitHub } from '../github.js';
 import { openDirectory, openProjectPath } from '../project-files.js';
-import { changeDiff, conflictedFiles, deleteWorktreeOrBranch, gitCommit, gitFetch, gitOverview, gitPull, gitPush, managedFolders, mergePlainBranch, taskChanges, taskForBranch, validateBranchName, workingChanges, worktreeEntries, type GitChanges, type GitMergeResult, type GitOverview } from '../repository-git.js';
+import { changeDiff, changeList, conflictedFiles, deleteWorktreeOrBranch, gitCommit, gitFetch, gitOverview, gitPull, gitPush, managedFolders, mergePlainBranch, taskChanges, taskForBranch, validateBranchName, workingChanges, worktreeEntries, type GitChanges, type GitMergeResult, type GitOverview } from '../repository-git.js';
 import { ControlError, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { projectBranches } from '../workspace.js';
@@ -22,7 +22,7 @@ export class RepositoryOperations {
   overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.store.directory); }
   changes(projectId: string, worktree?: string): Promise<GitChanges> { return workingChanges(this.ctx.project(projectId), worktree); }
   /** A task's changes against main; `changes` is null once its branch is gone. */
-  async taskChanges(taskId: string): Promise<{ changes: GitChanges | null }> { return { changes: await this.readTaskChanges(this.ctx.task(taskId)) }; }
+  async taskChanges(taskId: string): Promise<{ changes: GitChanges | null }> { const changes = await this.readTaskChanges(this.ctx.task(taskId)); return { changes: changes && changeList(changes) }; }
   /** One file of a changes list: its patch, or (with `open`) opened in the default program / revealed in the file manager. */
   async changeFile(scope: ChangeScope, file: unknown, open?: unknown): Promise<{ path: string; diff: string; truncated: boolean } | { ok: true }> {
     const task = 'taskId' in scope ? this.ctx.task(scope.taskId) : undefined;

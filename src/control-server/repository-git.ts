@@ -381,6 +381,8 @@ export async function deleteWorktreeOrBranch(repository: string, mainBranch: str
 }
 
 const MAX_DIFF = 400_000;
+/** The list a client receives: paths, change types and counts, never patch content (that is read per file). */
+export function changeList({ patches: _patches, ...list }: GitChanges): GitChanges { return list; }
 /** The patch of one listed file, against the same base as the list; the file must be one of `changes.files`. */
 export async function changeDiff(project: Project, changes: GitChanges, file: unknown): Promise<{ path: string; diff: string; truncated: boolean }> {
   const entry = typeof file === 'string' ? changes.files.find(item => item.path === file) : undefined;

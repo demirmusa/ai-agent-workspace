@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
+import { changeList } from '../repository-git.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -256,5 +257,23 @@ describe('footer Git panel', () => {
     expect(git(repo, 'log', '-1', '--format=%s|%b')).toBe('Add new file|With a body.');
     expect(git(repo, 'status', '--porcelain')).toBe('');
     expect((await service.gitOverview(project.id)).changes).toBe(0);
+  });
+
+  it('lists many changed files without patch content and reads one diff on demand', async () => {
+    const { repo, service, project } = setup();
+    for (let index = 0; index < 300; index++) writeFileSync(join(repo, `file-${index}.txt`), `secret-line-${index}\n`);
+    writeFileSync(join(repo, 'base.txt'), 'edited\n');
+    const list = await service.gitChanges(project.id);
+    expect(list.files).toHaveLength(301);
+    expect(list.files.find(file => file.path === 'base.txt')).toMatchObject({ status: 'modified', additions: 1, deletions: 1 });
+    expect(JSON.stringify(list)).not.toContain('secret-line');
+    expect(JSON.stringify(list)).not.toContain('@@');
+    expect(await service.changeFile({ projectId: project.id }, 'base.txt')).toMatchObject({ path: 'base.txt', diff: expect.stringContaining('+edited') });
+  });
+
+  it('drops retained pull request patches from the list it sends', () => {
+    const changes = { root: null, branch: null, base: null, files: [{ path: 'a.txt', status: 'added' as const, additions: 1, deletions: 0 }], additions: 1, deletions: 0, truncated: false, patches: { 'a.txt': '@@ -0,0 +1 @@\n+a' } };
+    expect(changeList(changes)).not.toHaveProperty('patches');
+    expect(changeList(changes).files).toEqual(changes.files);
   });
 });
