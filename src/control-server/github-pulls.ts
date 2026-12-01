@@ -36,6 +36,11 @@ export async function createTaskPullRequest(api: GitHubApi, project: ControlProj
   const query = new URLSearchParams({ state: 'all', head: `${slug.split('/')[0]}:${tree.branch}`, base: tree.mainBranch, per_page: '100' });
   const existing = await api.api<any[]>(`${base}/pulls?${query}`);
   let pull = existing.find(entry => String(entry.body ?? '').includes(taskMarker(task.id)) && (entry.state === 'open' || (entry.merged_at && entry.head?.sha === headSha)));
+  // The agent may already have opened the pull request itself; GitHub allows only one open per branch, so adopt it and mark it.
+  const unmarked = pull ? undefined : existing.find(entry => entry.state === 'open' && entry.head?.ref === tree.branch);
+  if (unmarked) pull = await api.api<any>(`${base}/pulls/${Number(unmarked.number)}`, 'PATCH', { body: `${String(unmarked.body ?? '').trimEnd()}
+
+${taskMarker(task.id)}` });
   if (!pull) pull = await api.api<any>(`${base}/pulls`, 'POST', {
     title: taskTitle(task), head: tree.branch, base: tree.mainBranch,
     body: `${task.description}\n\n${task.github?.issueNumber ? `Closes #${task.github.issueNumber}\n\n` : ''}${taskMarker(task.id)}`,

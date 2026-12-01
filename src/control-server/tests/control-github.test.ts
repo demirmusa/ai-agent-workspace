@@ -130,3 +130,30 @@ describe('Control GitHub synchronization', () => {
     await expect(new ControlGitHub('secret-token', request).sync(project, [task])).rejects.toThrow('Resource not accessible by integration');
   });
 });
+
+describe('Task pull requests', () => {
+  it('adopts and marks a pull request the agent already opened on the task branch instead of creating a second one', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+    const { execFileSync } = await import('node:child_process'); const gitModule = await import('../git.js');
+    const { vi } = await import('vitest');
+    const root = mkdtempSync(join(tmpdir(), 'aiws-pr-')), git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    try {
+      git('init', '-q', '-b', 'task'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work');
+      const original = gitModule.gitAsync;
+      const spy = vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => args[0] === 'remote' ? Promise.resolve('https://github.com/owner/repo.git') : args[0] === 'push' ? Promise.resolve('') : original(cwd, args, ...rest));
+      const calls: Array<{ path: string; method: string; body: any }> = [];
+      const request = (async (url: string | URL | Request, options?: RequestInit) => {
+        const path = String(url).replace('https://api.github.com/', ''), method = options?.method ?? 'GET', body = options?.body ? JSON.parse(String(options.body)) : undefined;
+        calls.push({ path, method, body });
+        if (path.includes('/pulls?')) return new Response(JSON.stringify([{ number: 19, state: 'open', body: 'Root cause', html_url: 'https://github.com/owner/repo/pull/19', head: { ref: 'task' } }]));
+        return new Response(JSON.stringify({ number: 19, html_url: 'https://github.com/owner/repo/pull/19', body: body?.body }));
+      }) as typeof fetch;
+      const current = { ...task, worktree: { path: root, branch: 'task', mainBranch: 'main' } } as any;
+      const result = await new ControlGitHub('test-token', request).createTaskPullRequest(project, current);
+      spy.mockRestore();
+      expect(result.number).toBe(19);
+      expect(calls.some(call => call.method === 'POST')).toBe(false);
+      expect(calls.find(call => call.method === 'PATCH')).toMatchObject({ path: 'repos/owner/repo/pulls/19', body: { body: 'Root cause\n\n<!-- aiws-task:t1 -->' } });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
