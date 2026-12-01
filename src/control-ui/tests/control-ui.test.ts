@@ -1878,6 +1878,9 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${id}"]`)).not.toBeNull());
     click(`[data-open-task="${id}"]`);click('[data-detail-tab="info"]');
     await wait(()=>expect(element<HTMLSelectElement>('#info-usageProvider').value).toBe('codex'));
+    const infoRows=()=>[...window.document.querySelectorAll('.detail-information .issue-panel > .issue-fields > [data-info-row]')].map(node=>node.getAttribute('data-info-row'));
+    expect(infoRows().slice(infoRows().indexOf('priority'),infoRows().indexOf('priority')+2)).toEqual(['priority','usageTrigger']);
+    expect(window.document.querySelectorAll('[data-info-row="usageTrigger"]')).toHaveLength(1);expect(window.document.querySelector('[data-info-more] [data-info-row="usageTrigger"]')).toBeNull();
     const infoToggle=element('.detail-information [data-usage-toggle]'),infoPopup=element<HTMLElement>('#info-usagePopup');
     infoToggle.getBoundingClientRect=()=>({left:860,top:240,right:1010,bottom:272,width:150,height:32,x:860,y:240,toJSON(){}}) as DOMRect;
     Object.defineProperty(infoPopup,'offsetHeight',{configurable:true,value:130});Object.defineProperty(infoPopup,'offsetWidth',{configurable:true,value:280});
@@ -1893,6 +1896,11 @@ describe('control center renderer with the real local API', () => {
     expect(element('.detail-information .usage-trigger-summary').textContent).toContain('Kota yenilenince');
     commit('#info-usageMode','before');await wait(()=>expect(server.service.task(id).usageTrigger?.mode).toBeUndefined());
     commit('#info-usageProvider','');await wait(()=>expect(server.service.task(id).usageTrigger).toBeUndefined());
+    // The open popup defers the re-render; closing it lets the row move back under More settings.
+    click('.detail-information [data-usage-toggle]');window.eval('renderDetail()');
+    await wait(()=>expect(window.document.querySelector('[data-info-more] [data-info-row="usageTrigger"]')).not.toBeNull());
+    expect(window.document.querySelectorAll('[data-info-row="usageTrigger"]')).toHaveLength(1);expect(infoRows()).not.toContain('usageTrigger');
+    expect(element('#info-save-status').textContent).not.toBe('');
   });
   it('hides the agent library, skills and workflows until the library is turned on', async () => {
     expect(element('.library-nav').hidden).toBe(true);
