@@ -10,6 +10,7 @@
   const changeDot = status => `<span class="file-change-dot" data-change="${esc(status)}" title="${esc(t('İçinde değişiklik var'))}" aria-label="${esc(t('İçinde değişiklik var'))}"></span>`;
   const diffStat = (item, title = '') => item.additions || item.deletions ? `<span class="git-diffstat"${title ? ` title="${esc(title)}"` : ''}><span class="add">+${item.additions}</span> <span class="del">−${item.deletions}</span></span>` : '';
   // A folder takes the most pressing state among its changed children.
+  const CHANGES_PAGE = 200;
   const changeRank = ['conflicted', 'deleted', 'modified', 'renamed', 'added', 'untracked'];
   /** Per-path status of changed files and of every folder above them. */
   function changeIndex(files) {
@@ -37,13 +38,16 @@
   /** Changed files as a flat list: name, folder, line counts and the status letter. `view` holds the expanded rows and their loaded patches. */
   function changesHtml(data, view = { open: new Set(), diffs: new Map() }) {
     if (!data.files.length) return `<p class="changes-empty">${esc(t('Değişiklik yok.'))}</p>`;
-    const rows = data.files.map(file => {
+    // Long lists render a page at a time, so only the first rows are in the DOM until more are asked for.
+    const shown = data.files.slice(0, view.limit || CHANGES_PAGE), more = data.files.length - shown.length;
+    const rows = shown.map(file => {
       const slash = file.path.lastIndexOf('/'), name = file.path.slice(slash + 1), folder = slash < 0 ? '' : file.path.slice(0, slash);
       const title = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path, open = view.open.has(file.path);
       const openable = data.root && file.status !== 'deleted';
       return `<li class="change-item"><div class="change-row" role="button" data-change="${esc(file.status)}" data-change-path="${esc(file.path)}" title="${esc(title)}" tabindex="0" aria-expanded="${open}"><span class="file-icon file">${fileIcon}</span><span class="change-name">${esc(name)}</span><span class="change-folder">${esc(folder)}</span>${file.binary ? `<span class="git-meta">${esc(t('ikili dosya'))}</span>` : diffStat(file)}${openable ? `<button type="button" class="icon-button small" data-change-open="${esc(file.path)}" title="${esc(t('Varsayılan programla aç'))}" aria-label="${esc(t('Varsayılan programla aç'))}">↗</button>` : ''}${changeBadge(file.status)}</div>${open ? `<div class="change-diff">${diffHtml(view.diffs.get(file.path))}</div>` : ''}</li>`;
     }).join('');
-    return `<ul class="changes-list">${rows}</ul>${data.truncated ? `<p class="changes-empty">${esc(t('İlk 2000 dosya gösteriliyor'))}</p>` : ''}`;
+    const moreButton = more > 0 ? `<button type="button" class="button small ghost changes-more" data-changes-more>${esc(globalThis.AIWSI18n.template`${Math.min(more, CHANGES_PAGE)} dosya daha göster (${more} kaldı)`)}</button>` : '';
+    return `<ul class="changes-list">${rows}</ul>${moreButton}${data.truncated ? `<p class="changes-empty">${esc(t('İlk 2000 dosya gösteriliyor'))}</p>` : ''}`;
   }
-  Object.assign(window.AIWSFiles, { changesHtml, diffStat, changeIndex, changeBadge, changeDot });
+  Object.assign(window.AIWSFiles, { CHANGES_PAGE, changesHtml, diffStat, changeIndex, changeBadge, changeDot });
 })();

@@ -1809,6 +1809,8 @@ window.AIWSTranslationsEn = {
   "İlk 2000 dosya gösteriliyor": "Showing the first 2000 files",
   "Değişiklikler": "Changes",
   "değişen dosya": "changed files",
+  "dosya daha göster (": "more files (",
+  "kaldı)": "left)",
   "Görevin main'e göre değişen dosyaları": "Files the task changed compared to main",
   "Değişiklikleri göster": "Show changes",
   "Tümünü main'e merge et ve sil": "Merge all into main and delete",
