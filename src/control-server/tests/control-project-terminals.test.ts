@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { findExecutable } from '../../shared/core/command.js';
 import { renderTerminalScreen } from '../terminal-screen.js';
+import { aiProviders } from '../ai-providers/index.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-project-terminals-')); roots.push(root); return root; }
@@ -211,6 +212,42 @@ describe('project agent terminals', () => {
     await second.service.store.flush();
     expect(second.service.store.readPersisted().terminals.map((item) => item.id)).toEqual([agent.id, shell.id, scripted.id]);
   }, 60000);
+
+  it('switches the account of an open Claude terminal and resumes the same session in place', async () => {
+    const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
+    const { proof } = fixture(root, ['claude', 'codex']);
+    const accounts = aiProviders.require('claude').accounts!;
+    const listed = [{ id: '1', label: 'a@example.com', active: true }, { id: '2', label: 'work', active: false }];
+    vi.spyOn(accounts, 'status').mockResolvedValue({ tool: { name: 'claude-swap', command: 'cswap', url: '', installed: true, installer: 'uv' }, accounts: listed, checkedAt: '' } as never);
+    const launch = vi.spyOn(accounts, 'launchEnv').mockImplementation(async (id) => { if (id === '9') throw new Error('claude-swap could not prepare #9'); return id === '1' ? {} : { CLAUDE_CONFIG_DIR: join(root, 'profile-' + id) }; });
+    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const terminals = server.service.projectTerminals, project = server.service.createProject({ name: 'Switch', repositoryPath: workspace });
+    const agent = await terminals.create(project, { kind: 'agent', provider: 'claude' });
+    const output = () => terminals.terminal(project.id, agent.id).output;
+    await waitFor(output, (value) => value.includes('CLAUDE-TUI-READY'));
+    const first = JSON.parse(readFileSync(await waitFor(() => proof('claude'), Boolean), 'utf8'));
+    while (proof('claude')) rmSync(proof('claude'), { force: true });
+    // A failed preparation keeps the running CLI and its session.
+    await expect(terminals.switchAccount(project.id, agent.id, { account: '9' })).rejects.toThrow('could not prepare');
+    expect(alive(first.pid)).toBe(true); expect(terminals.list(project.id)[0]).toMatchObject({ status: 'running', sessionId: agent.sessionId }); expect(terminals.list(project.id)[0]!.account).toBeUndefined();
+    await expect(terminals.switchAccount(project.id, agent.id, { account: 'x y' })).rejects.toThrow('Choose an account');
+    const switched = await terminals.switchAccount(project.id, agent.id, { account: '2' });
+    expect(switched).toMatchObject({ account: '2', status: 'running', sessionId: agent.sessionId, title: 'Claude Code · work', workspacePath: workspace });
+    expect(launch).toHaveBeenLastCalledWith('2');
+    const resumed = JSON.parse(readFileSync(await waitFor(() => proof('claude'), Boolean), 'utf8'));
+    expect(resumed.args.slice(0, 2)).toEqual(['--resume', agent.sessionId]); expect(resumed.args).not.toContain('--session-id');
+    expect(resumed.cwd.toLowerCase()).toBe(workspace.toLowerCase());
+    await waitFor(() => alive(first.pid), (value) => !value);
+    await waitFor(output, (value) => value.split('CLAUDE-TUI-READY').length === 3);
+    expect(output()).toContain('continuing this session as work');
+    // The old CLI's exit did not mark the terminal as finished, and a later restart starts fresh rather than resuming.
+    expect(terminals.list(project.id)[0]).toMatchObject({ status: 'running' }); expect(terminals.list(project.id)[0]!.resumeSessionId).toBeUndefined();
+    const codex = await terminals.create(project, { kind: 'agent', provider: 'codex' });
+    await expect(terminals.switchAccount(project.id, codex.id, { account: '2' })).rejects.toThrow('no accounts');
+    const shell = await terminals.create(project, { kind: 'shell' });
+    await expect(terminals.switchAccount(project.id, shell.id, { account: '2' })).rejects.toThrow('Only an agent terminal');
+    await terminals.remove(project.id, agent.id); await terminals.remove(project.id, codex.id); await terminals.remove(project.id, shell.id);
+  }, 40000);
 
   it('reopens a finished run session in an agent terminal of its workspace', async () => {
     const root = temp(); const workspace = join(root, 'workspace'), worktree = join(root, 'worktree'); mkdirSync(workspace); mkdirSync(worktree);
