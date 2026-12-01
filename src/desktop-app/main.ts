@@ -7,6 +7,7 @@ import { appIcon } from './app-icon.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { DESKTOP_SERVICE_PORT, startOwnedService, type OwnedService } from './service-host.js';
 import { createTray, hasTray } from './tray.js';
+import { desktopProfileDir, markCleanExit, prepareProfile, recoverUncleanExit } from './user-data.js';
 import { isRendererOrigin, primaryWindow, setRendererOrigin, trackWindow, untrackWindow, windows } from './window-registry.js';
 import { changeZoom, loadZoom, zoomFactor, zoomShortcut } from './window-zoom.js';
 
@@ -164,9 +165,17 @@ async function createWindow(projectId?: string): Promise<void> {
   await window.loadURL(target.href);
 }
 
+// The profile must be set before the single-instance lock, which is taken on it, and before Chromium opens its caches.
+const profile = desktopProfileDir();
+prepareProfile(profile, app.getPath('userData'));
+app.setPath('userData', profile);
+
 if (!app.requestSingleInstanceLock()) {
-  app.quit();
+  // Leave at once: quit() would still start the GPU process, which opens the running instance's GPU cache.
+  app.exit(0);
 } else {
+  if (recoverUncleanExit(profile)) errorLog.write({ source: 'desktop', message: 'The previous run did not exit cleanly; its browser caches were cleared.' });
+  app.on('will-quit', () => markCleanExit(profile));
   registerIpcHandlers(openNewWindow);
   // A second launch opens another window on the same service rather than only focusing the first.
   app.on('second-instance', () => { if (windows.size && ![...windows].some(item => !item.isDestroyed() && item.isVisible())) showWindow(); else openNewWindow(); });
