@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
@@ -10,13 +10,16 @@ const mocks = vi.hoisted(() => ({
   events: new Map<string, (...args: any[]) => void>(),
   ipc: new Map<string, (...args: any[]) => Promise<unknown>>(),
   windows: [] as any[],
-  start: vi.fn(), close: vi.fn(), quit: vi.fn(), external: vi.fn(), showError: vi.fn(), pickDirectory: vi.fn(),
-  notifications: [] as any[], trays: [] as any[], login: { openAtLogin: false } as { openAtLogin: boolean },
+  start: vi.fn(), close: vi.fn(), quit: vi.fn(), exit: vi.fn(), locked: { value: false }, external: vi.fn(), showError: vi.fn(), pickDirectory: vi.fn(),
+  notifications: [] as any[], trays: [] as any[], paths: new Map<string, string>(), login: { openAtLogin: false } as { openAtLogin: boolean },
 }));
 vi.mock('../service-host.js', () => ({ DESKTOP_SERVICE_PORT: 47317, startOwnedService: mocks.start }));
 vi.mock('electron', () => ({
   app: {
-    requestSingleInstanceLock: () => true,
+    requestSingleInstanceLock: () => !mocks.locked.value,
+    exit: mocks.exit,
+    getPath: (name: string) => mocks.paths.get(name) ?? '',
+    setPath: (name: string, value: string) => mocks.paths.set(name, value),
     whenReady: () => Promise.resolve(),
     on: (name: string, handler: (...args: any[]) => void) => mocks.events.set(name, handler),
     quit: mocks.quit,
@@ -70,7 +73,7 @@ describe('Electron control center boundary', () => {
   beforeEach(async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), 'aiws-desktop-test-'));
     vi.stubEnv('AIWS_CONTROL_DATA_DIR', dataDirectory);
-    vi.resetModules(); mocks.events.clear(); mocks.ipc.clear(); mocks.windows.length = 0; mocks.notifications.length = 0; mocks.trays.length = 0; mocks.login.openAtLogin = false;
+    vi.resetModules(); mocks.events.clear(); mocks.ipc.clear(); mocks.windows.length = 0; mocks.notifications.length = 0; mocks.trays.length = 0; mocks.paths.clear(); mocks.locked.value = false; mocks.exit.mockReset(); mocks.login.openAtLogin = false;
     mocks.start.mockResolvedValue({ url: 'http://127.0.0.1:4319', close: mocks.close });
     mocks.close.mockResolvedValue(undefined); vi.stubEnv('AIWS_CONTROL_URL', '');
     mocks.pickDirectory.mockReset(); mocks.pickDirectory.mockResolvedValue({ canceled: true, filePaths: [] });
@@ -110,6 +113,24 @@ describe('Electron control center boundary', () => {
     await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledOnce());
     expect(quit.preventDefault).toHaveBeenCalledOnce();
     mocks.events.get('before-quit')!({ preventDefault: vi.fn() }); expect(mocks.close).toHaveBeenCalledOnce();
+  });
+  it('keeps its browser profile, and with it the disk cache, out of the shared Electron folder and clears it after a crash', async () => {
+    const legacy = join(dataDirectory, 'Electron'), profile = join(dataDirectory, 'desktop');
+    await mkdir(join(legacy, 'Local Storage'), { recursive: true }); await writeFile(join(legacy, 'Local Storage', 'settings'), 'theme');
+    mocks.paths.set('userData', legacy);
+    await import('../main.js'); await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+    expect(mocks.paths.get('userData')).toBe(profile);
+    expect(readFileSync(join(profile, 'Local Storage', 'settings'), 'utf8')).toBe('theme');
+    expect(existsSync(join(profile, 'aiws-running'))).toBe(true);
+    mocks.events.get('will-quit')!();
+    expect(existsSync(join(profile, 'aiws-running'))).toBe(false);
+  });
+  it('leaves a second launch at once without opening a window, touching the caches or marking the profile', async () => {
+    mocks.locked.value = true;
+    await import('../main.js');
+    expect(mocks.exit).toHaveBeenCalledWith(0);
+    expect(mocks.events.size).toBe(0); expect(mocks.windows).toHaveLength(0);
+    expect(existsSync(join(dataDirectory, 'desktop', 'aiws-running'))).toBe(false);
   });
   it('keeps the owned service running in the tray when the window closes and offers start at login', async () => {
     await import('../main.js');
