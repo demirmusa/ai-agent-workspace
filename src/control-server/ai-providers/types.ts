@@ -74,6 +74,8 @@ export interface ProviderAccounts {
   /** Adds the account the provider's default login uses. */
   addCurrent(): Promise<ProviderAccountsStatus>;
   remove(id: string): Promise<ProviderAccountsStatus>;
+  /** Makes the account the provider's default login, which plain CLI launches use from then on. */
+  switch(id: string): Promise<ProviderAccountsStatus>;
   login(): Promise<ProviderAccountLogin>;
   /** Environment that makes the provider CLI run as the account; empty for the default login's account. */
   launchEnv(id: string): Promise<Record<string, string>>;

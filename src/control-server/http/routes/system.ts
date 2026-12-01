@@ -8,10 +8,11 @@ import type { RouteContext, RouteHandler } from './context.js';
 /** Control-center wide API: state, settings, providers, attachments, live sessions, GitHub, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
 
-/** /api/providers/:id/accounts: the provider's accounts, installing and uninstalling their account manager, adding the current login and removing one. */
+/** /api/providers/:id/accounts: the provider's accounts, installing and uninstalling their account manager, adding the current login, switching the default login and removing one. */
 async function providerAccounts(c: RouteContext, providerId: string): Promise<boolean> {
   const provider = aiProviders.require(providerId), accounts = provider.accounts, account = c.parts[4];
   if (!accounts) throw new ControlError(`${provider.name} has no accounts to manage.`, 404);
+  if (account && c.parts[5] === 'switch' && !c.parts[6] && c.method === 'POST') { await c.body(); return c.send(200, await accounts.switch(account)); }
   if (c.parts[5]) return false;
   if (!account && c.method === 'GET') return c.send(200, await accounts.status(refresh(c) ? 0 : 60_000));
   if (account === 'install' && c.method === 'POST') { await c.body(); return c.send(200, await accounts.install()); }

@@ -74,6 +74,17 @@ describe('Claude Code accounts through claude-swap', () => {
     await expect(accounts.remove('2; rm -rf /')).rejects.toThrow('account number');
   });
 
+  it('switches the default login with cswap switch and reports a failed switch', async () => {
+    const root = temp(), tool = fakeCswap(root), accounts = new ClaudeAccounts({ home: root, env: {}, run: tool.run, find: tool.find });
+    const status = await accounts.switch('2');
+    expect(tool.calls.find((call) => call.args[0] === 'switch')!.args).toEqual(['switch', '2']);
+    expect(status.accounts).toHaveLength(2);
+    await expect(accounts.switch('2 && x')).rejects.toThrow('account number');
+    const broken = new ClaudeAccounts({ home: root, env: {}, run: async (command, args, options) => { if (args[0] === 'switch') throw new Error('no such account'); return tool.run(command, args, options); }, find: tool.find });
+    await expect(broken.switch('9')).rejects.toThrow('could not switch to the account: no such account');
+    await expect(new ClaudeAccounts({ home: root, env: {}, run: tool.run, find: async () => null }).switch('2')).rejects.toThrow('not installed');
+  });
+
   it('uninstalls claude-swap with the installer that holds it and leaves Claude Code alone', async () => {
     const root = temp(), tools: Record<string, string> = { cswap: 'cswap.exe', uv: 'uv.exe', pipx: 'pipx.exe', claude: 'claude.exe' }, tool = fakeCswap(root, tools);
     // uv did not install it here, so it fails and pipx removes it.
