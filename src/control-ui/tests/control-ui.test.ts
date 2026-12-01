@@ -3162,10 +3162,59 @@ describe('control center renderer with the real local API', () => {
     click('#settings-button');click('#settings-tab-providers');await wait(()=>expect(element('[data-accounts-login="claude"]')).not.toBeNull());
     click('[data-accounts-login="claude"]');expect(openTerminal).toHaveBeenLastCalledWith(project.id,{kind:'login',provider:'claude'});
     click('#settings-button');click('#settings-tab-providers');await wait(()=>expect(element('[data-accounts-remove="claude:2"]')).not.toBeNull());
+    // Make default is claude-swap switch; the default login's own row has no such button.
+    const switched=vi.spyOn(accounts,'switch').mockResolvedValue(listed);
+    click('#settings-button');click('#settings-tab-providers');await wait(()=>expect(element('[data-accounts-switch="claude:2"]')).not.toBeNull());
+    expect(window.document.querySelector('[data-accounts-switch="claude:1"]')).toBeNull();
+    click('[data-accounts-switch="claude:2"]');await wait(()=>expect(switched).toHaveBeenCalledWith('2'));
+    await wait(()=>expect(element<HTMLButtonElement>('[data-accounts-remove="claude:2"]').disabled).toBe(false));
     click('[data-accounts-remove="claude:2"]');await confirmDialog();await wait(()=>expect(remove).toHaveBeenCalledWith('2'));
     await wait(()=>expect(window.document.querySelector('[data-account="2"]')).toBeNull());
     const css=await uiStyleSource();expect(css).toContain('.provider-account-list{');
   },20000);
+
+  it('offers Switch account on an open Claude terminal with two or more accounts and continues its session as the chosen one', async () => {
+    const accounts=aiProviders.require('claude').accounts!,usage=(windowMinutes:number)=>({usedPercent:10,resetsAt:null,windowMinutes});
+    const tool={name:'claude-swap',command:'cswap',url:'https://github.com/realiti4/claude-swap',installed:true,installer:'uv'};
+    const row=(id:string,label:string,active:boolean)=>({id,email:`${id}@example.com`,label,active,disabled:false,status:'ok',short:usage(300),weekly:usage(10080),updatedAt:null});
+    const status=vi.spyOn(accounts,'status').mockResolvedValue({tool,checkedAt:new Date().toISOString(),accounts:[row('1','main',true)]});
+    vi.spyOn(accounts,'launchEnv').mockResolvedValue({});
+    await usePtyHelper();
+    const bin=join(directory,'claude-bin');await mkdir(bin);const script=join(bin,'agent.cjs');
+    await writeFile(script,'process.stdin.setRawMode(true);process.stdout.write("AGENT_READY\\r\\n");process.stdin.on("data",()=>{});');
+    for(const name of ['claude','codex']){
+      if(process.platform==='win32')await writeFile(join(bin,`${name}.cmd`),'@echo off\r\n"'+process.execPath+'" "'+script+'"\r\n');
+      else await writeFile(join(bin,name),'#!/bin/sh\nexec "'+process.execPath+'" "'+script+'"\n',{mode:0o755});
+    }
+    const pathKey=Object.keys(process.env).find(key=>key.toLowerCase()==='path')||'PATH';vi.stubEnv(pathKey,bin+delimiter+(process.env[pathKey]||''));
+    await server.service.projectTerminals.agents(true);
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const claude=await server.service.projectTerminals.create(project,{kind:'agent',provider:'claude'});
+    const codex=await server.service.projectTerminals.create(project,{kind:'agent',provider:'codex'});
+    click('#project-tab-terminal');
+    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${claude.id}"]`)).not.toBeNull());
+    await wait(()=>expect(status).toHaveBeenCalled());
+    // One account: nothing to switch to.
+    expect(window.document.querySelector('[data-terminal-account]')).toBeNull();
+    status.mockResolvedValue({tool,checkedAt:new Date().toISOString(),accounts:[row('1','main',true),row('2','work',false)]});
+    void (window as any).loadProviderAccounts('claude',true);
+    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${claude.id}"] [data-terminal-account]`)).not.toBeNull());
+    expect(window.document.querySelector(`[data-terminal-pane="${codex.id}"] [data-terminal-account]`)).toBeNull();
+    const switchAccount=vi.spyOn(server.service.projectTerminals,'switchAccount').mockImplementation(async(_project,_id,value)=>({...server.service.projectTerminals.list(project.id).find(item=>item.id===claude.id)!,account:(value as {account:string}).account}));
+    click(`[data-terminal-pane="${claude.id}"] [data-terminal-account]`);
+    const menu=element('.file-context-menu.popup-menu'),options=[...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(options.map(option=>option.textContent)).toEqual(['✓ main · Varsayılan giriş','work']);expect(options[0]!.disabled).toBe(true);
+    options[1]!.click();
+    await wait(()=>expect(switchAccount).toHaveBeenCalledWith(project.id,claude.id,{account:'2'}));
+    // A failed switch is reported and leaves the terminal as it was.
+    switchAccount.mockRejectedValueOnce(new Error('claude-swap is not installed.'));
+    click(`[data-terminal-pane="${claude.id}"] [data-terminal-account]`);
+    const again=[...element('.file-context-menu.popup-menu').querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(again.map(option=>option.textContent)).toEqual(['main · Varsayılan giriş','✓ work']);
+    again[0]!.click();
+    await wait(()=>expect(window.document.body.textContent).toContain('claude-swap is not installed.'));
+    await server.service.projectTerminals.remove(project.id,claude.id);await server.service.projectTerminals.remove(project.id,codex.id);
+  },30000);
 
   it('uninstalls claude-swap from work settings after confirming and drops its accounts everywhere', async () => {
     const accounts=aiProviders.require('claude').accounts!,usage=(windowMinutes:number)=>({usedPercent:10,resetsAt:null,windowMinutes});

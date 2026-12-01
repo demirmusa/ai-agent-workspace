@@ -67,6 +67,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/providers/:id/models/refresh` | POST | Refresh and store the provider's model list |
 | `/api/providers/:id/accounts` | GET | Provider accounts (Claude Code: claude-swap) |
 | `/api/providers/:id/accounts/install`, `/api/providers/:id/accounts/uninstall` | POST | Install or uninstall the account manager |
+| `/api/providers/:id/accounts/:account/switch` | POST | Make the account the default login (`cswap switch`) |
 | `/api/token-usage` | GET | Quota usage; `?refresh=1` forces a scan |
 | `/api/attachments`, `/api/attachments/:id` | POST / GET | Upload (base64 JSON) and download files |
 | `/api/directories` | GET | Folder browser under the allowed roots |
@@ -104,7 +105,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/projects/:id/git` | GET | Git panel: current branch, upstream state, branches, worktrees |
 | `/api/projects/:id/git/fetch`, `/pull`, `/push`, `/commit`, `/merge` | POST | Git actions |
 | `/api/projects/:id/files`, `/files/search`, `/files/content`, `/files/open` | GET / GET, PUT / POST | File tree, search, editor read/save, open in the OS |
-| `/api/projects/:id/terminals[/:terminalId]` | GET, POST, PATCH, DELETE | Project terminals, plus `/input`, `/resize`, `/restart` |
+| `/api/projects/:id/terminals[/:terminalId]` | GET, POST, PATCH, DELETE | Project terminals, plus `/input`, `/resize`, `/restart`, `/account` (continue an agent terminal's session as `{ account }`) |
 | `/api/projects/:id/sessions[/:sessionId]` | GET | Provider session history of the project folder. Each item carries the provider's current title (a native `/rename` first, then the provider's own generated title, then the first message) and `subagentCount` when the session spawned subagents |
 | `/api/projects/:id/sessions/:sessionId/agents` | GET | The session's subagent tree (`agentTree.agents` with `parentId`) |
 | `/api/projects/:id/sessions/:sessionId/resume`, `/import` | POST | Continue the original session; convert it to a task |

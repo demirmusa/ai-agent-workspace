@@ -62,10 +62,10 @@ function providerAccountsMarkup(provider){
 }
 const providerAccountStates={relogin_required:'Yeniden giriş gerekli',token_expired:'Token yenilenmeyi bekliyor',api_key:'API anahtarı',no_credentials:'Giriş bilgisi yok',keychain_unavailable:'Anahtar zinciri okunamadı',foreign_credential:'Başka hesabın girişi'};
 function providerAccountRow(provider,account,busy){
-  const t=globalThis.AIWSI18n.text,pill=window.AIWSUI.statusPill,problem=providerAccountStates[account.status];
+  const t=globalThis.AIWSI18n.text,pill=window.AIWSUI.statusPill,problem=providerAccountStates[account.status],spinner=key=>busy===key?'<span class="ui-spinner" aria-hidden="true"></span>':'';
   const windows=[account.short,account.weekly].map(window=>{const used=tokenUsed(window),reset=tokenReset(window);return `<span class="provider-account-window"><small>${esc(tokenWindowLabel(window.windowMinutes))}</small><b${tokenTone(used)?` data-tone="${tokenTone(used)}"`:''}>${tokenPercent(tokenRemaining(window))}</b>${reset?`<small>${esc(reset)}</small>`:''}</span>`;}).join('');
   const detail=[account.alias?account.email:'',account.organization].filter(Boolean).join(' · ');
-  return `<li class="provider-account ui-card" data-account="${esc(account.id)}"><span class="provider-account-number" aria-hidden="true">${esc(account.id)}</span><span class="provider-account-name"><strong title="${esc(account.email)}">${esc(account.label)}</strong>${detail?`<small>${esc(detail)}</small>`:''}<span class="provider-account-chips">${account.active?`<span class="ui-chip is-accent">${esc(t('Varsayılan giriş'))}</span>`:''}${account.disabled?`<span class="ui-chip">${esc(t('Rotasyon dışı'))}</span>`:''}${problem?pill('needs',t(problem)):''}</span></span><span class="provider-account-usage" role="group" aria-label="${esc(t('Kalan kota'))}">${windows}</span><span class="provider-account-actions"><button type="button" class="button small" data-accounts-terminal="${provider}:${esc(account.id)}">${esc(t('Terminal aç'))}</button><button type="button" class="button small ghost danger" data-accounts-remove="${provider}:${esc(account.id)}" ${busy?'disabled':''} aria-label="${esc(`${t('Kaldır')}: ${account.label}`)}">${esc(t('Kaldır'))}</button></span></li>`;
+  return `<li class="provider-account ui-card" data-account="${esc(account.id)}"><span class="provider-account-number" aria-hidden="true">${esc(account.id)}</span><span class="provider-account-name"><strong title="${esc(account.email)}">${esc(account.label)}</strong>${detail?`<small>${esc(detail)}</small>`:''}<span class="provider-account-chips">${account.active?`<span class="ui-chip is-accent">${esc(t('Varsayılan giriş'))}</span>`:''}${account.disabled?`<span class="ui-chip">${esc(t('Rotasyon dışı'))}</span>`:''}${problem?pill('needs',t(problem)):''}</span></span><span class="provider-account-usage" role="group" aria-label="${esc(t('Kalan kota'))}">${windows}</span><span class="provider-account-actions">${account.active?'':`<button type="button" class="button small" data-accounts-switch="${provider}:${esc(account.id)}" ${busy?'disabled':''} title="${esc(t('claude-swap switch: bu hesabı Claude Code’un varsayılan girişi yapar'))}">${spinner(`switch:${account.id}`)}${esc(t('Varsayılan yap'))}</button>`}<button type="button" class="button small" data-accounts-terminal="${provider}:${esc(account.id)}">${esc(t('Terminal aç'))}</button><button type="button" class="button small ghost danger" data-accounts-remove="${provider}:${esc(account.id)}" ${busy?'disabled':''} aria-label="${esc(`${t('Kaldır')}: ${account.label}`)}">${esc(t('Kaldır'))}</button></span></li>`;
 }
 async function changeProviderAccounts(provider,busy,request,done=''){
   const entry=providerAccountState(provider);if(entry.busy)return;entry.busy=busy;renderProviderAccounts();
@@ -80,7 +80,7 @@ function openProviderTerminal(spec){
   void openProjectTerminal(target,spec);
 }
 document.addEventListener('click',async event=>{
-  const target=event.target.closest('[data-accounts-refresh],[data-accounts-install],[data-accounts-uninstall],[data-accounts-current],[data-accounts-login],[data-accounts-terminal],[data-accounts-remove]');if(!target||target.disabled)return;
+  const target=event.target.closest('[data-accounts-refresh],[data-accounts-install],[data-accounts-uninstall],[data-accounts-current],[data-accounts-login],[data-accounts-terminal],[data-accounts-switch],[data-accounts-remove]');if(!target||target.disabled)return;
   const t=globalThis.AIWSI18n.text,data=target.dataset,path=provider=>`/providers/${encodeURIComponent(provider)}/accounts`;
   if(data.accountsRefresh){void loadProviderAccounts(data.accountsRefresh,true);return;}
   if(data.accountsInstall){void changeProviderAccounts(data.accountsInstall,'install',()=>api(`${path(data.accountsInstall)}/install`,'POST',{}),t('claude-swap kuruldu'));return;}
@@ -90,8 +90,32 @@ document.addEventListener('click',async event=>{
   }
   if(data.accountsCurrent){void changeProviderAccounts(data.accountsCurrent,'current',()=>api(`${path(data.accountsCurrent)}/current`,'POST',{}),t('Mevcut giriş eklendi'));return;}
   if(data.accountsLogin){openProviderTerminal({kind:'login',provider:data.accountsLogin});return;}
-  const [provider,account]=(data.accountsTerminal||data.accountsRemove).split(':');
+  const [provider,account]=(data.accountsTerminal||data.accountsSwitch||data.accountsRemove).split(':');
   if(data.accountsTerminal){openProviderTerminal({kind:'agent',provider,account});return;}
+  if(data.accountsSwitch){void changeProviderAccounts(provider,`switch:${account}`,()=>api(`${path(provider)}/${encodeURIComponent(account)}/switch`,'POST',{}),`${providerAccountLabel(provider,account)} · ${t('Varsayılan giriş yapıldı')}`);return;}
   if(!await confirmModal(t('Hesap kaldırılsın mı?'),`${providerAccountLabel(provider,account)} · ${t('Hesap claude-swap’ten kaldırılsın mı? Yeniden kullanmak için tekrar giriş yapman gerekir.')}`,{confirmLabel:t('Hesabı kaldır'),danger:true}))return;
   void changeProviderAccounts(provider,'remove',()=>api(`${path(provider)}/${encodeURIComponent(account)}`,'DELETE'),t('Hesap kaldırıldı'));
 });
+// An open agent terminal of a provider with several accounts continues its session as another account (the server stops the CLI and resumes the session).
+/** The pane header button; shown for a running agent terminal with a resumable session once its provider lists at least two accounts. */
+function terminalAccountShown(item){return item.terminalKind==='agent'&&item.status==='running'&&Boolean(item.sessionId)&&providerAccountList(item.provider).length>1;}
+function terminalAccountButton(item,title){
+  if(!terminalAccountShown(item))return '';
+  const t=globalThis.AIWSI18n.text;
+  return terminalPaneButton('account',`data-terminal-account="${esc(item.id)}" aria-haspopup="menu"`,t('Hesap değiştir · Oturum seçtiğin hesapla devam eder'),`${title} ${t('terminalinin hesabını değiştir')}`);
+}
+/** The account popup-menu below the button; the terminal's account (else the default login's) is marked and cannot be chosen again. */
+function openTerminalAccountMenu(button){
+  const runId=button.dataset.terminalAccount,owner=terminalOwnerId(runId),item=owner&&shellEntry(owner).items.find(run=>run.id===runId);if(!item)return;
+  const t=globalThis.AIWSI18n.text,current=item.account||providerAccountList(item.provider).find(account=>account.active)?.id||'';
+  const items=providerAccountList(item.provider).map(account=>({label:`${account.id===current?'✓ ':''}${account.label}${account.active?` · ${t('Varsayılan giriş')}`:''}`,disabled:account.id===current,run:()=>switchTerminalAccount(owner,runId,account)}));
+  const rect=button.getBoundingClientRect();window.AIWSFiles.showMenu(rect.left,rect.bottom+4,items,button);
+}
+async function switchTerminalAccount(owner,runId,account){
+  const t=globalThis.AIWSI18n.text,entry=shellEntry(owner),item=entry.items.find(run=>run.id===runId);if(!item||entry.busy)return;
+  entry.busy=true;updateShell(owner);
+  try{Object.assign(item,await api(`/projects/${owner}/terminals/${runId}/account`,'POST',{account:account.id}));toast(`${t('Oturum bu hesapla devam ediyor')}: ${account.label}`);}
+  catch(error){toast(`${t('Hesap değiştirilemedi; oturum olduğu gibi kaldı')}: ${error.message}`);}
+  finally{entry.busy=false;updateShell(owner);}
+}
+document.addEventListener('click',event=>{const button=event.target.closest('button[data-terminal-account]');if(!button||button.disabled)return;event.preventDefault();openTerminalAccountMenu(button);});
