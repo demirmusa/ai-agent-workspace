@@ -10,6 +10,7 @@ Symptoms you are likely to meet, and what to check first. If your problem is not
 | `Run failed: npm is not installed or is not on PATH` | Reinstall Node.js with npm included |
 | `npm install failed` while building `node-pty` (Linux) | Install Python 3, `make` and a C++ compiler, then run `npm install` again in `src` |
 | Electron download fails | Run `npm run desktop:install` in `src`; check proxy, access to GitHub release downloads and disk space |
+| `disk_cache ... Critical error found -8` in the desktop app's output | The desktop app keeps its browser profile in `~/.aiws/control/desktop` (or `AIWS_CONTROL_DATA_DIR/desktop`). If a run is killed, the next start clears that profile's caches by itself and writes a line to `errors.log`. Interface settings in browser storage are copied once from the old shared `%APPDATA%\Electron` profile, which is left as it was |
 | `npm link` fails with a permission error | Use a terminal that may write to the global npm folder, or fix the npm prefix |
 | Window opens but terminals stay empty | The terminal host runs on the system Node. Make sure `node` is on `PATH`, or set `AIWS_NODE_BINARY` to its absolute path |
 | "Control data directory is already in use" | Another service or desktop app uses the same data directory. Exit it from the tray menu. Do not delete the lock of a live process |
