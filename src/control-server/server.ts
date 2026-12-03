@@ -49,6 +49,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
     onChange: (listener) => { service.on('change', listener); return () => { service.off('change', listener); }; } });
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
+  service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
   const app: RouteServices = { service, errorLog, plugins, tokenUsage, providerDetector: new ProviderDetector(options.providerDetection),
     // The plugin development skill is installed for Codex and Claude Code at user scope, like `aiws agent-skills install --skill aiws-plugin-development`.

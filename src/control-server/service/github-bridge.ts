@@ -10,7 +10,12 @@ import { jsonObject } from '../validation.js';
 import { newId, now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
 
+/** The built-in plugin that turns the whole GitHub integration on or off (assets/plugins/aiws-github). */
+export const GITHUB_PLUGIN_ID = 'aiws.github';
+
 export interface GitHubBridgeDependencies {
+  /** False while the GitHub plugin is turned off: no sync, no comments read or written. */
+  enabled(): boolean;
   attachments: Attachments;
   learnLabels(projectId: string, tags: string[]): void;
   /** Applies the milestones a sync returned; `before` are the project's milestones when the sync started. */
@@ -44,12 +49,14 @@ export class GitHubBridge {
   private marks = new Map<string, SyncMark>();
   constructor(private readonly ctx: ControlContext, private readonly github: ControlGitHub, private readonly deps: GitHubBridgeDependencies) {}
 
+  enabled(): boolean { return this.deps.enabled(); }
+  private requireEnabled(): void { if (!this.deps.enabled()) throw new ControlError('The GitHub plugin is turned off. Turn it on in Settings → Plugins.', 409); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
   forget(projectId: string): void { this.lastCheck.delete(projectId); this.marks.delete(projectId); }
   /** Checks linked projects every `autoSyncSeconds` and synchronizes those that changed on GitHub or locally. */
   tick(current: number): void {
     const seconds = this.ctx.state.settings.autoSyncSeconds;
-    if (seconds) for (const project of this.ctx.state.projects) {
+    if (seconds && this.deps.enabled()) for (const project of this.ctx.state.projects) {
       if (project.github && !this.syncingProjects.has(project.id) && !this.polling.has(project.id) && current - (this.lastCheck.get(project.id) ?? 0) >= seconds * 1_000) void this.poll(project.id);
     }
   }
@@ -59,7 +66,7 @@ export class GitHubBridge {
     try {
       const project = this.ctx.project(projectId), mark = this.marks.get(projectId);
       const remote = await this.github.changeMark(project).catch(() => null);
-      if (this.ctx.closing || !this.ctx.state.projects.includes(project) || !project.github || this.syncingProjects.has(projectId)) return;
+      if (this.ctx.closing || !this.deps.enabled() || !this.ctx.state.projects.includes(project) || !project.github || this.syncingProjects.has(projectId)) return;
       if (mark && remote !== null && remote === mark.remote && !this.localChanged(project, mark) && Date.now() - mark.at < FULL_SYNC_MS) return;
       await this.sync(projectId, remote);
     } catch { /* sync() records the error event. */ }
@@ -75,6 +82,7 @@ export class GitHubBridge {
     catch (error) { if (error instanceof MissingGitHubRemote) return { repository: null, canCreateRepository: true, suggestedName: basename(path), warning: error.message }; throw error; }
   }
   async connectProject(projectId: string, input: unknown): Promise<Project> {
+    this.requireEnabled();
     const project = this.ctx.project(projectId);
     if (project.general) throw new ControlError('The general workspace cannot connect to GitHub.', 409); const { createRepository, repositoryName, repositoryOwner, repositoryPrivate, importLabels, exportLabels, ...options } = jsonObject(input);
     if (createRepository !== undefined && typeof createRepository !== 'boolean') throw new ControlError('createRepository must be boolean.');
@@ -112,6 +120,7 @@ export class GitHubBridge {
   /** `remoteMark` is the change mark read just before this sync; without one the next poll synchronizes again. */
   async sync(projectId: string, remoteMark: string | null = null): Promise<Project> {
     const { ctx } = this, state = ctx.state;
+    this.requireEnabled();
     const project = ctx.project(projectId); if (!project.github) throw new ControlError('Project is not connected to GitHub.');
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
     this.syncingProjects.add(projectId);
@@ -164,6 +173,7 @@ export class GitHubBridge {
    * the repository comes from the connection or the folder's github.com remote, and nothing is written to GitHub.
    */
   async downloadIssues(projectId: string): Promise<{ imported: number; repository: string }> {
+    this.requireEnabled();
     const { ctx } = this, state = ctx.state, project = ctx.project(projectId);
     if (project.general) throw new ControlError('The general workspace has no GitHub repository.', 409);
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
@@ -200,7 +210,7 @@ export class GitHubBridge {
   /** Mirror the outcome of a run on its GitHub issue: the explicit reply, else the agent's last message. */
   postRunReply(task: Task, run: Run, status: Run['status'], summary?: string): void {
     const project = this.ctx.state.projects.find((item) => item.id === task.projectId);
-    if (!project?.github || !task.github?.issueNumber || task.externalDependency) return;
+    if (!project?.github || !task.github?.issueNumber || task.externalDependency || !this.deps.enabled()) return;
     const messages = this.ctx.state.messages; let last: string | undefined;
     for (let index = messages.length - 1; index >= 0 && last === undefined; index--) if (messages[index]!.runId === run.id && messages[index]!.authorType === 'agent') last = messages[index]!.text;
     const body = run.reply?.trim() || last?.trim() || summary?.trim() || '';
@@ -210,7 +220,7 @@ export class GitHubBridge {
   }
   /** Comments go to a possibly public issue, so they carry no secrets the agent may have printed. */
   postIssueComment(project: Project, task: Task, body: string, runId: string | null = null): void {
-    const issueNumber = task.github?.issueNumber; if (!issueNumber) return;
+    const issueNumber = task.github?.issueNumber; if (!issueNumber || !this.deps.enabled()) return;
     void this.github.comment(project, issueNumber, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, 'github.comment', `Posted a comment on issue #${issueNumber}.`, { url: comment.url }); this.ctx.changed();
     }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, 'github.comment.error', (error as Error).message); this.ctx.changed(); } });

@@ -35,7 +35,7 @@ import { ControlContext } from './service/context.js';
 import { Conversations } from './service/conversations.js';
 import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
-import { GitHubBridge } from './service/github-bridge.js';
+import { GITHUB_PLUGIN_ID, GitHubBridge } from './service/github-bridge.js';
 import { Journal } from './service/journal.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
@@ -85,6 +85,8 @@ export class ControlService extends EventEmitter {
   readonly providerModels: ProviderModels;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
+  /** Whether a plugin is turned on (PluginManager.isEnabled); without a plugin manager (embedded use, tests) every plugin counts as on. */
+  pluginEnabled: ((id: string) => boolean) | undefined;
 
   private readonly ctx: ControlContext;
   private readonly broadcaster: StateBroadcaster;
@@ -167,7 +169,7 @@ export class ControlService extends EventEmitter {
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
-    this.githubBridge = new GitHubBridge(ctx, this.github, { attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result) => this.milestones.applySync(project, before, result), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
+    this.githubBridge = new GitHubBridge(ctx, this.github, { enabled: () => this.pluginEnabled?.(GITHUB_PLUGIN_ID) ?? true, attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result) => this.milestones.applySync(project, before, result), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importGitHubLabels(projectId, input), exportLabels: (projectId) => this.exportGitHubLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.github, this.delivery);

@@ -30,6 +30,23 @@ const later = () => new Date(Date.now() + 120_000).toISOString();
 const remoteComment = (id: number, body: string, association = 'OWNER', issueNumber = 5): IssueComment => ({ id, issueNumber, body, author: 'musa', association, createdAt: later(), url: `https://github.com/owner/repo/issues/${issueNumber}#issuecomment-${id}` });
 const longRunning = { executable: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'] };
 
+describe('GitHub plugin switch', () => {
+  it('stops sync, issue download, connections and issue comments while the GitHub plugin is off', async () => {
+    const { service, project, posted } = setup();
+    service.pluginEnabled = (id) => id !== 'aiws.github';
+    await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.downloadIssues(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.connectProject(project.id, {})).rejects.toMatchObject({ statusCode: 409 });
+    const task = service.createTask({ projectId: project.id, title: 'Linked', description: 'x' });
+    service.store.state.tasks.find((item) => item.id === task.id)!.github = { issueNumber: 5, issueUrl: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
+    (service as any).githubBridge.postIssueComment(service.store.state.projects.find((item) => item.id === project.id), service.store.state.tasks.find((item) => item.id === task.id), 'hello');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(posted).toEqual([]);
+    service.pluginEnabled = () => true;
+    await expect(service.sync(project.id)).resolves.toMatchObject({ id: project.id });
+  });
+});
+
 describe('GitHub issue conversation', () => {
   it('recognizes the trigger only as a word outside quoted replies', () => {
     expect(triggeredRequest('/ai fix the login page', '/ai')).toBe('fix the login page');

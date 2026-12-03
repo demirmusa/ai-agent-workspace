@@ -1,0 +1,16 @@
+{
+  "id": "aiws.github",
+  "name": {
+    "tr": "GitHub",
+    "en": "GitHub"
+  },
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": {
+    "tr": "GitHub entegrasyonu: projeleri GitHub Projects panosuna bağlama, task eşitleme, issue indirme, issue yorumlarındaki isteklere ve sorulara cevap verme, çalışma sonuçlarını issue'lara yazma. Kapatılırsa bunların hepsi durur.",
+    "en": "GitHub integration: connecting projects to a GitHub Projects board, task sync, issue download, answering requests and questions in issue comments, and posting run outcomes to issues. Turning it off stops all of these."
+  },
+  "author": "AIWS",
+  "homepage": "https://github.com/demirmusa/ai-agent-workspace",
+  "enabledByDefault": false
+}

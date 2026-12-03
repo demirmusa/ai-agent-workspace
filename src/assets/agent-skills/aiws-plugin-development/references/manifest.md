@@ -39,6 +39,7 @@ copying. Paths in the manifest are relative, use `/`, and may not contain `..`.
 | `server` | path | no | Node.js ES module (`.js`/`.mjs`) exporting `activate(context)`. Runs inside the control server. |
 | `themes` | object[] | no | Up to 20 themes (see below). A plugin may consist of themes only. |
 | `settings` | object[] | no | Up to 50 setting fields (see below), rendered on the plugin card. |
+| `enabledByDefault` | boolean | no | `false` keeps the plugin off until the user turns it on. Default `true`. |
 
 **Text** fields accept a plain string or an object of language codes: `{ "tr": "Görev süresi", "en": "Task timer" }`.
 The interface language is Turkish (`tr`) or English (`en`); a missing language falls back to `en`, then `tr`, then the
