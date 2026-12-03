@@ -257,6 +257,8 @@ export class ControlService extends EventEmitter {
   // State
   snapshot(): ControlState { return structuredClone(this.view()); }
   /** The state served to a newly connected client; read-only and shared with the live state. */
+  /** A plugin was turned on or off: clients receive the new state (the GitHub switch is part of it). */
+  pluginsChanged(): void { this.broadcaster.changed(); }
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
@@ -444,7 +446,7 @@ export class ControlService extends EventEmitter {
     this.store.close(); this.removeAllListeners();
   }
   private view(includeJournal = true): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork() }, includeJournal);
+    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), githubEnabled: () => this.githubBridge.enabled() }, includeJournal);
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;

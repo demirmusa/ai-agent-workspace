@@ -35,7 +35,7 @@ These plugins ship with AIWS. The technology plugins are on without installation
 | `aiws.react-native` | Expo, EAS, Metro, Gradle, CocoaPods, Xcode, adb, Detox, Maestro |
 | `aiws.electron` | electron-builder, Forge, rebuild: packaging steps and outputs, warnings about weakened security settings |
 | `aiws.angular` | `ng` and `nx`: bundle sizes, budget warnings, build errors, Karma and Jest results |
-| `aiws.github` | Off by default. The GitHub integration: project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues |
+| `aiws.github` | Off by default. GitHub sync: project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
 
 They can be turned on or off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
 

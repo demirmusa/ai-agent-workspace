@@ -334,6 +334,8 @@ export interface ControlState {
   aiProviders?: AIProviderInfo[];
   /** Latest AI task-queue organization per project; in memory only, never persisted. */
   organizations?: Record<string, TaskOrganization>;
+  /** Whether the GitHub plugin is on; computed, never persisted. */
+  githubEnabled?: boolean;
 }
 /** Relative 1–5 tiers of a model family: higher speed answers sooner, higher quality takes on harder work, higher cost spends more. */
 export interface ModelProfile { speed: number; quality: number; cost: number }

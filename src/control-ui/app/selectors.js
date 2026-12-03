@@ -2,6 +2,10 @@
 // Lookups derived from the state: projects, tasks, runs, providers and agents.
 // The general workspace opens like a project, but is listed under Agents instead of among the projects.
 const project = () => state.projects.find(item => item.id === projectId) || (projectId && state.generalWorkspace?.id === projectId ? state.generalWorkspace : undefined);
+/** The GitHub plugin is on: only then does the interface show GitHub sync, issues and project connections. */
+const githubEnabled = () => state.githubEnabled !== false;
+/** A project's GitHub connection as the interface may use it: none while the GitHub plugin is off. */
+const projectGitHub = item => githubEnabled() ? item?.github : undefined;
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;
 const projectName = item => item?.general ? globalThis.AIWSI18n.text(item.name) : item?.name || '';
 const task = () => state.tasks.find(item => item.id === selectedTaskId);

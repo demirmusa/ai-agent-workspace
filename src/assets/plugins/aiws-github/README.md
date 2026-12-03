@@ -1,11 +1,14 @@
 # GitHub
 
-Ships with AIWS and is **off by default**: out of the box AIWS works only locally. It gates the server's GitHub integration (`GitHubBridge`):
+Ships with AIWS and is **off by default**: out of the box AIWS works only locally.
 
-- board sync (manual and automatic, see the **GitHub sync interval** setting, off by default),
-- issue download and project connection,
-- answering agent questions and starting requests from issue comments,
+The plugin covers GitHub *sync*, the traffic in which GitHub reaches into this computer:
+
+- connecting a project to a GitHub Projects board, board and issue sync (manual and automatic),
+- issue download,
+- reading issue comments to answer agent questions or start requests,
 - posting run outcomes and questions to issues.
 
-Turn it on in **Settings → Plugins** to use GitHub. Turning it off stops all GitHub traffic; project connections are
-kept and work again when it is turned back on.
+While it is off these stop and the interface hides their controls; saved project connections are kept and work again
+when it is turned back on. Git work does not depend on it: branches, commits, pushes, and opening and merging pull
+requests keep working with the plugin off.

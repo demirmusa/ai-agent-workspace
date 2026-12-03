@@ -24,7 +24,7 @@ document.addEventListener('click',event=>{if(!event.target.closest('button[data-
 function renderBoardToolbar(current){
   $('#board-toolbar').hidden=!isTaskBoardPage()||(activeScreen==='board'&&!current);
   renderMilestoneFilter(current);
-  $('#sync-button').hidden=!current?.github; $('#sync-status').hidden=!current?.github; if(current){const sync=syncStatus(current);$('#sync-status').textContent=sync.text;$('#sync-status').title=sync.title;}
+  $('#sync-button').hidden=!projectGitHub(current); $('#sync-status').hidden=!projectGitHub(current); if(current){const sync=syncStatus(current);$('#sync-status').textContent=sync.text;$('#sync-status').title=sync.title;}
   // A saved timeline view shows the board when the timeline script is unavailable.
   const shownView=view==='timeline'&&!window.AIWSTimeline?'board':view;$('#timeline-view').hidden=!window.AIWSTimeline;
   for(const name of boardViews){const tab=$(`#${name}-view`);tab.classList.toggle('active',shownView===name);tab.setAttribute('aria-pressed',String(shownView===name));}
