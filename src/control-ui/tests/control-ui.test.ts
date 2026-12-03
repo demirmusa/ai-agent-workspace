@@ -941,7 +941,7 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#plugins-settings [data-plugin-skill-install]').textContent).toContain('Skill’i yükle'));
     expect(element('#plugin-install-path')).toBeTruthy();
     // Only the plugins that ship with AIWS remain: they say so and offer no way to remove them.
-    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(4));
+    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(5));
     expect(element('#plugins-settings').textContent).toContain('Yerleşik');
     expect(window.document.querySelector('#plugins-settings [data-plugin-uninstall]')).toBeNull();
   });
@@ -1296,6 +1296,8 @@ describe('control center renderer with the real local API', () => {
     directory = await mkdtemp(join(tmpdir(), 'aiws-ui-test-'));
     await mkdir(join(directory,'codex-history'),{recursive:true});await mkdir(join(directory,'claude-history'),{recursive:true});
     server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(directory, 'data'),tokenUsage:{home:directory,codexDir:join(directory,'codex-history'),claudeDir:join(directory,'claude-history')},history:{codexHome:join(directory,"codex-history"),claudeHome:join(directory,"claude-history")},skills:{home:join(directory,"skills-home")},liveSessions:{evidence:async()=>nativeEvidence},providerDetection:{home:directory,probe:async(executable:string)=>executable==='codex'?{path:join(directory,'bin','codex.cmd'),version:'codex-cli 9.9.9'}:{path:null,version:null}} });
+    // These scenarios cover the GitHub controls too, which only show while the GitHub plugin is on.
+    await server.plugins.update('aiws.github', { enabled: true });
     await mountRenderer();
   });
   afterEach(async () => {
@@ -2190,6 +2192,18 @@ describe('control center renderer with the real local API', () => {
     const button=element<HTMLButtonElement>('#project-settings-download-issues');expect(button.hidden).toBe(false);expect(element('#project-settings-sync').hidden).toBe(true);click('#project-settings-download-issues');
     await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.github?.issueNumber])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');
     await wait(()=>expect(button.disabled).toBe(false));
+  });
+  it('hides every GitHub control while the GitHub plugin is off and keeps the saved connection when project settings are saved', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    server.service.updateProject(project.id,{github:{repository:'owner/repo',owner:'owner',number:3}});
+    await server.plugins.update('aiws.github',{enabled:false});
+    await wait(()=>expect(element<HTMLButtonElement>('#sync-button').hidden).toBe(true));
+    click('#project-tab-settings');click('#settings-tab-git');
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeNull());
+    expect(window.document.querySelector('#project-settings-download-issues')).toBeNull();
+    await server.plugins.update('aiws.github',{enabled:true});
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeTruthy());
+    expect(server.service.snapshot().projects[0]!.github?.repository).toBe('owner/repo');
   });
   it('shows Blocked by on the card and focuses the blinking blocker card when clicked', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const blocker=server.service.createTask({projectId:project.id,title:'Card blocker'});const child=server.service.createTask({projectId:project.id,title:'Card dependent',dependsOn:[blocker.id]});

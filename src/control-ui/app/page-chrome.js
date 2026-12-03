@@ -5,13 +5,13 @@ const createButtonLabel=label=>`<span aria-hidden="true">+</span> ${label}`;
 function boardTaskSummary(current){
   if(!current)return globalThis.AIWSI18n.text('Hazır olduğunda başlayalım.');
   const displayed=boardTasks().filter(item=>Boolean(item.archivedAt)===archiveView),done=displayed.filter(t=>t.status==='done').length;
-  return globalThis.AIWSI18n.template`${displayed.length} ${archiveView?globalThis.AIWSI18n.text('arşivlenmiş görev'):globalThis.AIWSI18n.text('görev')} · ${done} tamamlandı${current.github?globalThis.AIWSI18n.text(' · GitHub bağlı'):globalThis.AIWSI18n.text(' · Bu cihazda saklanıyor')}`;
+  return globalThis.AIWSI18n.template`${displayed.length} ${archiveView?globalThis.AIWSI18n.text('arşivlenmiş görev'):globalThis.AIWSI18n.text('görev')} · ${done} tamamlandı${projectGitHub(current)?globalThis.AIWSI18n.text(' · GitHub bağlı'):globalThis.AIWSI18n.text(' · Bu cihazda saklanıyor')}`;
 }
 function projectTabSummary(tab,current){
   if(tab==='schedules'){const schedules=(state.schedules||[]).filter(item=>item.projectId===projectId);return globalThis.AIWSI18n.template`${schedules.length} zamanlama · ${schedules.filter(item=>item.enabled).length} etkin`;}
   if(tab==='terminal')return globalThis.AIWSI18n.text('Proje terminali');
   if(tab==='editor')return globalThis.AIWSI18n.text('Dosya editörü');
-  if(tab==='settings')return current?.github?globalThis.AIWSI18n.text('Proje ayarları · GitHub bağlı'):globalThis.AIWSI18n.text('Proje ayarları · Bu cihazda saklanıyor');
+  if(tab==='settings')return projectGitHub(current)?globalThis.AIWSI18n.text('Proje ayarları · GitHub bağlı'):globalThis.AIWSI18n.text('Proje ayarları · Bu cihazda saklanıyor');
   const sessions=projectSessionCache.get(projectId);return globalThis.AIWSI18n.template`${sessions?.total??sessions?.items.length??0} yerel oturum · Codex / Claude Code`;
 }
 function renderPageChrome(current){
@@ -30,7 +30,7 @@ function renderPageChrome(current){
   if(activeScreen==='dashboard'){setPageHeader(t('Dashboard'),t('Tüm projelerden toplanan iş, agent ve kullanım verileri.'));create.hidden=true;count.textContent='';}
   if(activeScreen==='workflows')setPageHeader(t('İş akışları'),t('Agentları sırayla çalıştır; geliştirme, inceleme ve dağıtımı tek akışta birleştir.'));
   if(activeScreen==='workflows'){create.hidden=false;label=t('Yeni iş akışı');}
-  if(activeScreen==='settings'){setPageHeader(t('Ayarlar'),t('Sağlayıcıları, çalıştırma altyapısını ve GitHub eşitlemesini tüm projeler için tek yerden yönet.'));create.hidden=true;count.textContent=t('Ayarlar tüm projeler için geçerlidir.');}
+  if(activeScreen==='settings'){setPageHeader(t('Ayarlar'),githubEnabled()?t('Sağlayıcıları, çalıştırma altyapısını ve GitHub eşitlemesini tüm projeler için tek yerden yönet.'):t('Sağlayıcıları ve çalıştırma altyapısını tüm projeler için tek yerden yönet.'));create.hidden=true;count.textContent=t('Ayarlar tüm projeler için geçerlidir.');}
   if(window.AIWSPlugins?.isPage(activeScreen)){const page=window.AIWSPlugins.pageInfo(activeScreen);setPageHeader(page.title,page.summary);create.hidden=true;count.textContent='';}
   setHtml(create,createButtonLabel(esc(label)));
 }
