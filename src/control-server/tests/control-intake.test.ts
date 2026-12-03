@@ -9,7 +9,7 @@ import { TASK_PRIORITY, type Task } from '../types.js';
 const servers: RunningControlServer[] = []; const roots: string[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-intake-')); roots.push(root); const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'intake-test-token' }); servers.push(server); server.service.updateSettings({ autoSyncSeconds: 0 });
+  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'intake-test-token' }); servers.push(server); server.service.updateSettings({ autoSyncSeconds: 0 }); await server.plugins.update('aiws.github', { enabled: true });
   const project = server.service.createProject({ name: 'Intake', repositoryPath: workspace });
   const request = (path: string, method = 'GET', body?: unknown) => fetch(`${server.url}/api/${path}`, { method, headers: { authorization: 'Bearer intake-test-token', 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return { root, workspace, server, project, request };

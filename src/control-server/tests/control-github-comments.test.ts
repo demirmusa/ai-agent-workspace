@@ -37,6 +37,12 @@ describe('GitHub plugin switch', () => {
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.downloadIssues(project.id)).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.connectProject(project.id, {})).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.importGitHubLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.exportGitHubLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    const lookup = vi.spyOn(ControlGitHub.prototype, 'lookupIssue');
+    expect((await service.searchTasks({ projectId: project.id, q: '#77' })).items).toEqual([]);
+    await expect(service.saveTask({ projectId: project.id, title: 'Blocked', dependencyRefs: ['#77'] })).rejects.toThrow(/not found/);
+    expect(lookup).not.toHaveBeenCalled();
     const task = service.createTask({ projectId: project.id, title: 'Linked', description: 'x' });
     service.store.state.tasks.find((item) => item.id === task.id)!.github = { issueNumber: 5, issueUrl: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
     (service as any).githubBridge.postIssueComment(service.store.state.projects.find((item) => item.id === project.id), service.store.state.tasks.find((item) => item.id === task.id), 'hello');

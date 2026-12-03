@@ -7,10 +7,13 @@ import { discardTaskWorktree } from '../worktrees.js';
 import { ACTIVE_TASK_STATUSES, continuationQueuedAt, has, newId, now, readyQueue, text } from './common.js';
 import type { ControlContext } from './context.js';
 import type { TaskFieldValidator } from './task-fields.js';
+import { requireGitHubSync } from './github-bridge.js';
 
 export interface TaskDependencies {
   fields: TaskFieldValidator;
   github: ControlGitHub;
+  /** The GitHub plugin is on: only then are issues read or deleted. */
+  githubEnabled(): boolean;
   learnLabels(projectId: string, tags: string[]): void;
   /** A GitHub synchronization of the project is running. */
   syncing(projectId: string): boolean;
@@ -116,7 +119,7 @@ export class TaskManager {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.github ? `#${task.github.issueNumber}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
       ...(task.github ? { issueNumber: task.github.issueNumber, ...(task.github.issueUrl ? { issueUrl: task.github.issueUrl } : {}) } : {}) }));
-    if (!matches.length && number !== undefined && project.github && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.github?.issueNumber === number)) {
+    if (!matches.length && number !== undefined && project.github && this.deps.githubEnabled() && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.github?.issueNumber === number)) {
       if (!Number.isSafeInteger(number)) throw new ControlError('Invalid issue number.');
       try { const remote = await this.deps.github.lookupIssue(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, issueNumber: remote.number, issueUrl: remote.url, remote: true }); }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }
@@ -161,6 +164,7 @@ export class TaskManager {
   }
   /** Deletes the task's GitHub issue first, then the task; when GitHub refuses, the task is kept. */
   async deleteWithIssue(taskId: string): Promise<void> {
+    requireGitHubSync(this.deps.githubEnabled());
     const task = this.ctx.task(taskId); this.assertRemovable(task);
     if (!task.github || task.externalDependency) throw new ControlError('Task is not linked to an issue of this project.', 409);
     const project = this.ctx.project(task.projectId);
@@ -215,7 +219,7 @@ export class TaskManager {
       if (candidates.some((task) => task.id === excludeTaskId)) throw new ControlError('A task cannot be blocked by itself.');
       if (candidates.length > 1) throw new ControlError(`Blocked by reference '${reference}' is ambiguous. Select a specific task result.`);
       if (candidates[0]) { ids.push(candidates[0].id); continue; }
-      if (number === undefined || !Number.isSafeInteger(number) || !project.github) throw new ControlError(`Blocked by reference '${reference}' was not found in this project.`);
+      if (number === undefined || !Number.isSafeInteger(number) || !project.github || !this.deps.githubEnabled()) throw new ControlError(`Blocked by reference '${reference}' was not found in this project.`);
       const remote = await this.deps.github.lookupIssue(project, number);
       const timestamp = now(), status = remote.state === 'closed' ? 'done' : 'backlog';
       const imported: Task = { id: newId('task'), projectId, externalDependency: true, title: remote.title, description: remote.body, status, provider: this.ctx.providerSettings(projectId).defaultProvider, priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: timestamp, updatedAt: timestamp,

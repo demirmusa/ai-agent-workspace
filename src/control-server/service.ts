@@ -174,7 +174,7 @@ export class ControlService extends EventEmitter {
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importGitHubLabels(projectId, input), exportLabels: (projectId) => this.exportGitHubLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.github, this.delivery);
     const fields = new TaskFieldValidator(ctx, this.catalog, this.workflows);
-    this.tasks = new TaskManager(ctx, { fields, github: this.github, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.githubBridge.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
+    this.tasks = new TaskManager(ctx, { fields, github: this.github, githubEnabled: () => this.githubBridge.enabled(), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.githubBridge.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task),
       requestMerge: (task) => this.ctx.background(this.delivery.autoMerge(task, true)), mergeLocalTask: (task) => this.delivery.mergeLocalTask(task),
       createTask: (input, extra) => this.createTask(input, extra), updateTask: (taskId, input) => this.updateTask(taskId, input), forget: (taskIds) => { this.delivery.forget(taskIds); this.launcher.forget(taskIds); } });
@@ -186,7 +186,7 @@ export class ControlService extends EventEmitter {
       event: (taskId, type, message, data) => ctx.event(null, taskId, type, message, data),
       changed,
     });
-    this.projects = new ProjectManager(ctx, { github: this.github, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.githubBridge.syncing(projectId),
+    this.projects = new ProjectManager(ctx, { github: this.github, githubEnabled: () => this.githubBridge.enabled(), openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.githubBridge.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
       forget: (projectId) => { this.schedules.deleteProject(projectId); this.githubBridge.forget(projectId); this.assistant.forget(projectId); } });
     this.usageTriggers = new UsageTriggers(ctx);
