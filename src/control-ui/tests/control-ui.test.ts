@@ -2187,7 +2187,7 @@ describe('control center renderer with the real local API', () => {
   it('downloads all GitHub issues from project settings without a GitHub Project connection', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     vi.spyOn(ControlGitHub.prototype,'repositorySlug').mockResolvedValue('owner/repo');
-    const issues=vi.spyOn(ControlGitHub.prototype,'issues').mockResolvedValue([{number:5,node_id:'I_5',title:'Remote bug',body:'From GitHub',html_url:'https://github.com/owner/repo/issues/5',state:'open',labels:[]}]);
+    const issues=vi.spyOn(ControlGitHub.prototype,'issues').mockResolvedValue([{number:5,node_id:'I_5',author_association:'OWNER',title:'Remote bug',body:'From GitHub',html_url:'https://github.com/owner/repo/issues/5',state:'open',labels:[]}]);
     click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-github');
     const button=element<HTMLButtonElement>('#project-settings-download-issues');expect(button.hidden).toBe(false);expect(element('#project-settings-sync').hidden).toBe(true);click('#project-settings-download-issues');
     await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.github?.issueNumber])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');

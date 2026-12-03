@@ -12,6 +12,10 @@ import type { ControlContext } from './context.js';
 
 /** The built-in plugin that turns the whole GitHub integration on or off (assets/plugins/aiws-github). */
 export const GITHUB_PLUGIN_ID = 'aiws.github';
+/** Refuses GitHub sync work (issues, boards, labels, comments) while the GitHub plugin is off. Git and pull requests do not ask. */
+export function requireGitHubSync(enabled: boolean): void {
+  if (!enabled) throw new ControlError('The GitHub plugin is turned off. Turn it on in Settings → Plugins.', 409);
+}
 
 export interface GitHubBridgeDependencies {
   /** False while the GitHub plugin is turned off: no sync, no comments read or written. */
@@ -50,7 +54,7 @@ export class GitHubBridge {
   constructor(private readonly ctx: ControlContext, private readonly github: ControlGitHub, private readonly deps: GitHubBridgeDependencies) {}
 
   enabled(): boolean { return this.deps.enabled(); }
-  private requireEnabled(): void { if (!this.deps.enabled()) throw new ControlError('The GitHub plugin is turned off. Turn it on in Settings → Plugins.', 409); }
+  private requireEnabled(): void { requireGitHubSync(this.deps.enabled()); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
   forget(projectId: string): void { this.lastCheck.delete(projectId); this.marks.delete(projectId); }
   /** Checks linked projects every `autoSyncSeconds` and synchronizes those that changed on GitHub or locally. */
@@ -169,7 +173,7 @@ export class GitHubBridge {
     finally { this.syncingProjects.delete(projectId); }
   }
   /**
-   * Imports every repository issue (open and closed) that no task of the project holds yet. It needs no GitHub Project:
+   * Imports every repository issue (open and closed) opened by an owner, member or collaborator that no task of the project holds yet. It needs no GitHub Project:
    * the repository comes from the connection or the folder's github.com remote, and nothing is written to GitHub.
    */
   async downloadIssues(projectId: string): Promise<{ imported: number; repository: string }> {
@@ -184,9 +188,11 @@ export class GitHubBridge {
       const tasks = state.tasks.filter((task) => task.projectId === projectId);
       const known = new Set(tasks.flatMap((task) => task.github?.issueNumber ? [task.github.issueNumber] : []));
       const markers = tasks.map((task) => taskMarker(task.id));
-      const defaultProvider = ctx.providerSettings(projectId).defaultProvider, seen: ProjectLabel[] = [], imported: Task[] = [];
+      const defaultProvider = ctx.providerSettings(projectId).defaultProvider, seen: ProjectLabel[] = [], imported: Task[] = []; let untrusted = 0;
       for (const issue of issues) {
         if (!Number.isSafeInteger(issue.number) || known.has(issue.number) || markers.some((marker) => String(issue.body ?? '').includes(marker))) continue;
+        // A public repository takes issues from anyone; only owners, members and collaborators may put work in front of an agent.
+        if (!trustedAuthor(issue.author_association)) { untrusted++; continue; }
         const timestamp = now(), title = String(issue.title ?? ''), description = await this.github.issueDescription(repository, String(issue.body ?? ''), this.deps.attachments);
         const status = issue.state === 'closed' ? (issue.state_reason === 'not_planned' ? 'cancelled' : 'done') : 'backlog';
         const labels = remoteLabels(issue.labels), tags = labels.map((label) => label.name); seen.push(...labels);
@@ -203,7 +209,7 @@ export class GitHubBridge {
       if (ignored) state.ignoredGitHubIssues![projectId] = ignored.filter((number) => !imported.some((task) => task.github?.issueNumber === number));
       const learned = mergeLabels(project.labels ?? [], seen);
       if (learned.added.length) { project.labels = learned.labels; project.updatedAt = now(); }
-      ctx.event(null, null, 'github.issues', `Downloaded ${imported.length} issue(s) from ${repository}.`, { projectId, repository, imported: imported.length });
+      ctx.event(null, null, 'github.issues', `Downloaded ${imported.length} issue(s) from ${repository}.${untrusted ? ` Skipped ${untrusted} opened by people without write access.` : ''}`, { projectId, repository, imported: imported.length, untrusted });
       ctx.changed(); return { imported: imported.length, repository };
     } finally { this.syncingProjects.delete(projectId); }
   }

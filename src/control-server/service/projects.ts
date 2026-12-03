@@ -13,10 +13,13 @@ import { repositoryBranches, validateMainBranch } from '../worktrees.js';
 import { isRepository } from '../workspace.js';
 import { GENERAL_WORKSPACE_ID, newId, now, text } from './common.js';
 import type { ControlContext } from './context.js';
+import { requireGitHubSync } from './github-bridge.js';
 import { isTaskMergeMode } from './settings.js';
 
 export interface ProjectDependencies {
   github: ControlGitHub;
+  /** The GitHub plugin is on: only then are labels read from or written to GitHub. */
+  githubEnabled(): boolean;
   /** Project terminals still open; a project with any cannot be deleted. */
   openTerminals(projectId: string): number;
   /** A GitHub synchronization of the project is running. */
@@ -112,6 +115,7 @@ export class ProjectManager {
   }
   /** Adds the repository's labels to the project; with `overwrite`, existing labels take GitHub's color and description. */
   async importGitHubLabels(projectId: string, input: unknown = {}): Promise<{ project: Project; added: string[]; updated: string[] }> {
+    requireGitHubSync(this.deps.githubEnabled());
     const project = this.ctx.project(projectId), overwrite = jsonObject(input).overwrite ?? true;
     if (typeof overwrite !== 'boolean') throw new ControlError('overwrite must be boolean.');
     if (!project.github) throw new ControlError('Project is not connected to GitHub.');
@@ -123,6 +127,7 @@ export class ProjectManager {
   }
   /** Creates or updates the project's labels in the linked repository. */
   async exportGitHubLabels(projectId: string): Promise<{ created: string[]; updated: string[] }> {
+    requireGitHubSync(this.deps.githubEnabled());
     const project = this.ctx.project(projectId);
     if (!project.github) throw new ControlError('Project is not connected to GitHub.');
     const result = await this.deps.github.exportLabels(project, project.labels ?? []);
