@@ -21,6 +21,8 @@ export interface PluginTheme { id: string; name: PluginText; description?: Plugi
 export interface PluginManifest {
   id: string; name: PluginText; version: string; description?: PluginText; author?: string; homepage?: string; apiVersion: number;
   icon?: string; main?: string; styles: string[]; server?: string; themes: PluginTheme[]; settings: PluginSettingField[];
+  /** False: the plugin stays off until the user turns it on. Plugins are on by default. */
+  enabledByDefault?: boolean;
 }
 
 /** Throws the ControlError every plugin check reports. */
@@ -100,6 +102,7 @@ export function validatePluginManifest(input: unknown): PluginManifest {
   if (value.icon !== undefined) manifest.icon = pluginRelativePath(value.icon, 'icon', ['.svg', '.png', '.webp', '.jpg', '.jpeg']);
   if (value.main !== undefined) manifest.main = pluginRelativePath(value.main, 'main', ['.js', '.mjs']);
   if (value.server !== undefined) manifest.server = pluginRelativePath(value.server, 'server', ['.js', '.mjs']);
+  if (value.enabledByDefault !== undefined) manifest.enabledByDefault = typeof value.enabledByDefault === 'boolean' ? value.enabledByDefault : fail('plugin.json enabledByDefault must be true or false.');
   return manifest;
 }
 /** A setting value checked against its manifest field. */

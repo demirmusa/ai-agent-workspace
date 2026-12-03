@@ -30,13 +30,13 @@ export interface PluginInfo {
 /** copy: installed into the data folder; link: read from a development folder; bundled: ships with AIWS under assets/plugins. */
 export type PluginMode = 'copy' | 'link' | 'bundled';
 
-/** Plugins that ship with AIWS by id. They are on by default, can be turned off, and an installed copy of the same id takes over. */
-function bundledPlugins(): Map<string, string> {
-  const root = packageAssetsDirectory('plugins'), found = new Map<string, string>();
+/** Plugins that ship with AIWS by id, with whether each starts on. They can be turned on or off, and an installed copy of the same id takes over. */
+function bundledPlugins(): Map<string, { directory: string; enabledByDefault: boolean }> {
+  const root = packageAssetsDirectory('plugins'), found = new Map<string, { directory: string; enabledByDefault: boolean }>();
   if (!root) return found;
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    try { const directory = join(root, entry.name); found.set(readManifest(directory).id, directory); } catch { /* A broken bundled folder is a packaging fault, not a reason to stop the server. */ }
+    try { const directory = join(root, entry.name), manifest = readManifest(directory); found.set(manifest.id, { directory, enabledByDefault: manifest.enabledByDefault ?? true }); } catch { /* A broken bundled folder is a packaging fault, not a reason to stop the server. */ }
   }
   return found;
 }
@@ -66,7 +66,7 @@ export class PluginManager extends EventEmitter {
   async close(): Promise<void> { await this.server.close(); await this.writing; }
 
   private folder(id: string): { directory: string; mode: PluginMode } {
-    const linked = this.records[id]?.linkedPath, copied = join(this.directory, id), bundled = this.bundled.get(id);
+    const linked = this.records[id]?.linkedPath, copied = join(this.directory, id), bundled = this.bundled.get(id)?.directory;
     return linked ? { directory: linked, mode: 'link' } : bundled && !existsSync(copied) ? { directory: bundled, mode: 'bundled' } : { directory: copied, mode: 'copy' };
   }
   private async ids(): Promise<string[]> {
@@ -87,8 +87,13 @@ export class PluginManager extends EventEmitter {
     catch (cause) { error = (cause as Error).message; manifest = undefined; }
     // A bundled plugin changes with AIWS's own updates, so its address follows its version.
     const stamp = mode === 'bundled' && manifest ? manifest.version : record?.updatedAt ? Date.parse(record.updatedAt).toString(36) : '0';
-    return { id, directory, mode, enabled: Boolean(manifest) && (record?.enabled ?? true), ...(record ? { installedAt: record.installedAt, updatedAt: record.updatedAt } : {}), ...(error ? { error } : {}),
+    return { id, directory, mode, enabled: Boolean(manifest) && (record?.enabled ?? manifest?.enabledByDefault ?? true), ...(record ? { installedAt: record.installedAt, updatedAt: record.updatedAt } : {}), ...(error ? { error } : {}),
       ...(manifest ? { manifest } : {}), settings: manifest ? this.settingsOf(id, manifest) : {}, assetBase: `/plugins/${id}/${stamp}/`, server: this.server.status(id, Boolean(manifest?.server)) };
+  }
+  /** Whether a plugin is installed and turned on, read without touching the disk so hot paths can ask on every call. */
+  isEnabled(id: string): boolean {
+    const record = this.records[id];
+    return record ? record.enabled : this.bundled.get(id)?.enabledByDefault ?? false;
   }
   private async manifestOf(id: string): Promise<PluginManifest> { const info = await this.info(id); return info.manifest ?? fail(info.error ?? 'Plugin is not valid.'); }
   private settingsOf(id: string, manifest: PluginManifest): Record<string, unknown> {
@@ -97,7 +102,7 @@ export class PluginManager extends EventEmitter {
   }
   private record(id: string): PluginRecord {
     const timestamp = new Date().toISOString();
-    return this.records[id] ??= { enabled: true, settings: {}, storage: {}, installedAt: timestamp, updatedAt: timestamp };
+    return this.records[id] ??= { enabled: this.bundled.get(id)?.enabledByDefault ?? true, settings: {}, storage: {}, installedAt: timestamp, updatedAt: timestamp };
   }
   private save(): Promise<void> {
     const value = { version: 1, plugins: this.records };

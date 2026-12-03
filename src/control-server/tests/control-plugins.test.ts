@@ -75,11 +75,16 @@ describe('plugin manifests', () => {
 });
 
 describe('plugin manager through the control API', () => {
-  it('ships the technology plugins on by default: they can be turned off, not removed, and an installed copy takes over', async () => {
-    const { call } = await server();
+  it('ships the technology plugins on and the GitHub plugin off by default: they can be toggled, not removed, and an installed copy takes over', async () => {
+    const { running, call } = await server();
     const bundled = (await call('/api/plugins')).body.plugins.filter((plugin: { mode: string }) => plugin.mode === 'bundled');
-    expect(bundled.map((plugin: { id: string }) => plugin.id)).toEqual(['aiws.angular', 'aiws.dotnet', 'aiws.electron', 'aiws.react-native']);
-    for (const plugin of bundled) {
+    expect(bundled.map((plugin: { id: string }) => plugin.id)).toEqual(['aiws.angular', 'aiws.dotnet', 'aiws.electron', 'aiws.github', 'aiws.react-native']);
+    const github = bundled.find((plugin: { id: string }) => plugin.id === 'aiws.github');
+    expect(github).toMatchObject({ enabled: false, manifest: { enabledByDefault: false } });
+    expect(running.service.pluginEnabled?.('aiws.github')).toBe(false);
+    expect((await call('/api/plugins/aiws.github', 'PATCH', { enabled: true })).body.enabled).toBe(true);
+    expect(running.service.pluginEnabled?.('aiws.github')).toBe(true);
+    for (const plugin of bundled.filter((entry: { id: string }) => entry.id !== 'aiws.github')) {
       expect(plugin).toMatchObject({ enabled: true, assetBase: `/plugins/${plugin.id}/1.0.1/`, manifest: { main: 'plugin.js', styles: ['style.css'] } });
       expect(plugin.error).toBeUndefined();
       const script = await call(`${plugin.assetBase}plugin.js`); expect(script.status).toBe(200); expect(script.body).toContain('export function activate');

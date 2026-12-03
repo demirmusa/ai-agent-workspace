@@ -27,7 +27,7 @@ Everything a plugin registers belongs to it. Disable, reload or remove the plugi
 
 ## Built-in plugins
 
-Four plugins ship with AIWS and are on without installation. They make the task chat understand the commands of a technology.
+These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub plugin is off until you turn it on, so AIWS works only locally by default.
 
 | Plugin | In the chat |
 |---|---|
@@ -35,8 +35,9 @@ Four plugins ship with AIWS and are on without installation. They make the task 
 | `aiws.react-native` | Expo, EAS, Metro, Gradle, CocoaPods, Xcode, adb, Detox, Maestro |
 | `aiws.electron` | electron-builder, Forge, rebuild: packaging steps and outputs, warnings about weakened security settings |
 | `aiws.angular` | `ng` and `nx`: bundle sizes, budget warnings, build errors, Karma and Jest results |
+| `aiws.github` | Off by default. The GitHub integration: project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues |
 
-They can be turned off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
+They can be turned on or off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
 
 ## Install a plugin
 
@@ -129,7 +130,7 @@ acme.task-timer/
 }
 ```
 
-`id`, `name` and `version` are required. The `id` (3 to 64 characters: lowercase letters, digits, `.`, `-`, `_`) is permanent; task data, storage, settings and URLs depend on it. Text fields accept a plain string or `{ "tr": "...", "en": "..." }`. Setting types are `text`, `textarea`, `password`, `number`, `boolean`, `select` and `color`.
+`id`, `name` and `version` are required. The `id` (3 to 64 characters: lowercase letters, digits, `.`, `-`, `_`) is permanent; task data, storage, settings and URLs depend on it. Text fields accept a plain string or `{ "tr": "...", "en": "..." }`. Setting types are `text`, `textarea`, `password`, `number`, `boolean`, `select` and `color`. `"enabledByDefault": false` keeps a plugin off until the user turns it on.
 
 ### Browser module
 
