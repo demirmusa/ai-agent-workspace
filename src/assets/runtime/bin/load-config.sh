@@ -136,12 +136,17 @@ aiws_config_export_runtime() {
   export AIWS_LABEL_FAILED AIWS_LABEL_CONTINUE
 }
 
-# The workflow actor must be listed in the tracked config (case-insensitive); "*" allows anyone.
+# The workflow actor must be listed in the tracked config (case-insensitive). "*" allows everyone
+# who can reach the repository, so it counts only while the repository is private: on a public
+# one it would let any GitHub account start agents on this runner.
 aiws_actor_allowed() {
-  local actor="${1,,}"
+  local actor="${1,,}" verdict
   [[ -n "$actor" && "$actor" != *$'\n'* ]] || return 1
-  [[ "$(jq -r --arg actor "$actor" \
-    '[.security.allowedActors[] | ascii_downcase] | index("*") != null or index($actor) != null' "$AIWS_CONFIG")" == true ]]
+  verdict="$(jq -r --arg actor "$actor" '[.security.allowedActors[] | ascii_downcase]
+    | if index($actor) != null then "listed" elif index("*") != null then "anyone" else "no" end' "$AIWS_CONFIG")"
+  [[ "$verdict" != listed ]] || return 0
+  [[ "$verdict" == anyone ]] || return 1
+  [[ "$(aiws_repo_gh api "repos/$AIWS_REPOSITORY" --jq .private)" == true ]]
 }
 
 # Remove one concrete repository-relative path without ever following an attacker-created

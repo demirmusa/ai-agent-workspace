@@ -23,6 +23,16 @@ describe('repository configuration', () => {
     expect(first.security.allowedActors).toEqual(['Example']);
   });
 
+  it('refuses to let everyone start agents on a public repository', () => {
+    const config = buildDefaultRepoConfig({ repository: 'owner/repo' });
+    config.security.allowedActors = ['owner', '*'];
+    expect(RepoConfigSchema.safeParse(config).success).toBe(true);
+    config.security.allowPublicRepository = true;
+    const result = RepoConfigSchema.safeParse(config);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['security', 'allowedActors']);
+  });
+
   it('adds usable Projects defaults when a project queue is selected', () => {
     const config = buildDefaultRepoConfig({ repository: 'owner/repo', queueMode: 'both' });
 

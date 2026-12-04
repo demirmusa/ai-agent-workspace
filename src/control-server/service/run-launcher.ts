@@ -40,6 +40,8 @@ export interface RunLauncherDependencies {
   hasMergeTarget(task: Task): boolean;
   mergeIfDue(task: Task): void;
   recheckGitHubRemote(task: Task): void;
+  /** False while the GitHub plugin is off: requests that arrived from GitHub stay on the task and are not given to a run. */
+  githubEnabled(): boolean;
   finish(run: Run, status: Run['status'], code: number, message?: string): void;
   recordSession(run: Run, sessionId: string, source: TaskSession['source']): void;
   pendingQuestion(runId: string): boolean;
@@ -117,7 +119,7 @@ export class RunLauncher {
     if (executionSnapshot.model === undefined) delete task.model; else task.model = executionSnapshot.model;
     delete task.queueReason; delete task.handoffRequest; delete task.freshStart;
     const run: Run = { id: newId('run'), taskId, status: 'running', provider: executionSnapshot.provider, startedAt: now(), finishedAt: null,
-      exitCode: null, executionMode: state.settings.executionMode, pendingCommands: [...(task.githubInstructions ?? [])], continuation: 0, executionSnapshot, terminalMode: executionSnapshot.terminalMode ?? 'pty', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
+      exitCode: null, executionMode: state.settings.executionMode, pendingCommands: deps.githubEnabled() ? [...(task.githubInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: executionSnapshot.terminalMode ?? 'pty', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
       ...(task.workflowProgress?.status === 'running' ? { workflowId: task.workflowProgress.definition.id, stageIndex: task.workflowProgress.stepIndex } : {}) };
     if (task.historyResume && !mergeRecovery) {
       run.historyResume = structuredClone(task.historyResume); run.sessionId = task.historyResume.sessionId;
@@ -135,7 +137,7 @@ export class RunLauncher {
     const skillsDirectory = materializeRunSkills(ctx.store.directory, run.id, executionSnapshot);
     if (skillsDirectory) run.skillsDirectory = skillsDirectory;
     run.inputDirectory = join(ctx.store.directory, 'runs', run.id, 'input'); mkdirSync(run.inputDirectory, { recursive: true, mode: 0o755 });
-    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; delete task.githubInstructions; task.updatedAt = now(); state.runs.push(run);
+    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.githubEnabled()) delete task.githubInstructions; task.updatedAt = now(); state.runs.push(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
     ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}`); ctx.changed(); this.launch(run); return structuredClone(run);
   }

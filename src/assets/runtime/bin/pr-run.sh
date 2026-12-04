@@ -91,8 +91,7 @@ max_comments="$(jq -r '.brief.maxPullRequestComments // 20' "$AIWS_CONFIG")"
 if (( max_comments == 0 )); then
   PR_THREAD=''
 else
-  PR_THREAD="$(aiws_repo_gh pr view "$pr" --repo "$AIWS_REPOSITORY" --json comments \
-    --jq "[.comments[] | select((.body | startswith(\"🤖\") or startswith(\"✅\") or startswith(\"❌\")) | not) | \"- @\\(.author.login): \\(.body)\"] | .[-${max_comments}:] | join(\"\\n\")")"
+  PR_THREAD="$(aiws_repo_gh pr view "$pr" --repo "$AIWS_REPOSITORY" --json comments | aiws_trusted_discussion "$max_comments")"
 fi
 git -C "$workspace" diff "refs/remotes/origin/$base_branch...HEAD" > "$tmp/pr.diff" || true
 REVIEW_FILE=''; REVIEW_LINE=''; REVIEW_DIFF=''

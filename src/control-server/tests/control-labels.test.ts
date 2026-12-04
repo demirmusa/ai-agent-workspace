@@ -13,7 +13,7 @@ const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-labels-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true;
   service.updateSettings({ autoSyncSeconds: 0 });
   return { root, service, project: service.createProject({ name: 'Labels', repositoryPath: workspace }) };
 }
@@ -108,7 +108,7 @@ describe('GitHub label synchronization', () => {
     }) as typeof fetch;
     return { calls, request };
   }
-  const issue = (labels: any[], overrides: any = {}) => ({ id: 'PVTI_1', fieldValueByName: { name: 'Todo' }, content: { id: 'I_1', number: 4, title: 'Task', body: 'Body\n\n<!-- aiws-task:t1 -->', url: 'u', state: 'OPEN', repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: labels }, ...overrides } });
+  const issue = (labels: any[], overrides: any = {}) => ({ id: 'PVTI_1', fieldValueByName: { name: 'Todo' }, content: { id: 'I_1', number: 4, authorAssociation: 'OWNER', title: 'Task', body: 'Body\n\n<!-- aiws-task:t1 -->', url: 'u', state: 'OPEN', repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: labels }, ...overrides } });
 
   it('imports remote labels with their definitions and creates issues with local labels', async () => {
     const remote = fake([issue([{ name: 'bug', color: 'd73a4a', description: 'Broken' }], { number: 9, body: 'Remote' })]);

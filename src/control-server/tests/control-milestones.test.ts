@@ -11,7 +11,7 @@ const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-milestones-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true;
   service.updateSettings({ autoSyncSeconds: 0 });
   return { service, project: service.createProject({ name: 'Milestones', repositoryPath: workspace }) };
 }
@@ -125,7 +125,7 @@ describe('GitHub milestone synchronization', () => {
     }) as typeof fetch;
     return { calls, request };
   }
-  const issue = (milestone: number | null, overrides: any = {}) => ({ id: 'PVTI_1', fieldValueByName: { name: 'Todo' }, content: { id: 'I_1', number: 4, title: 'Task', body: 'Body\n\n<!-- aiws-task:t1 -->', url: 'u', state: 'OPEN', repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: [] }, milestone: milestone === null ? null : { number: milestone }, ...overrides } });
+  const issue = (milestone: number | null, overrides: any = {}) => ({ id: 'PVTI_1', fieldValueByName: { name: 'Todo' }, content: { id: 'I_1', number: 4, authorAssociation: 'OWNER', title: 'Task', body: 'Body\n\n<!-- aiws-task:t1 -->', url: 'u', state: 'OPEN', repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: [] }, milestone: milestone === null ? null : { number: milestone }, ...overrides } });
   const local = (overrides: Partial<ProjectMilestone> = {}): ProjectMilestone => ({ id: 'm_local', title: 'v1', description: '', dueOn: null, state: 'open', createdAt: '', updatedAt: '', ...overrides });
 
   it('creates local milestones on GitHub, imports remote ones and creates issues in their milestone', async () => {

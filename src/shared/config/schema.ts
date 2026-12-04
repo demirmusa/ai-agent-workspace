@@ -54,7 +54,12 @@ export const SecuritySchema = z
         });
       }),
   })
-  .strict();
+  .strict()
+  // On a public repository "*" would let any GitHub account start agents on the self-hosted runner.
+  .refine((security) => !security.allowPublicRepository || !security.allowedActors.includes('*'), {
+    path: ['allowedActors'],
+    message: 'must name the trusted GitHub logins when allowPublicRepository is true; * would let anyone start agents',
+  });
 
 export const RunnerSchema = z
   .object({

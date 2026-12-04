@@ -51,12 +51,16 @@ export class GitHubBridge {
   private polling = new Set<string>();
   private lastCheck = new Map<string, number>();
   private marks = new Map<string, SyncMark>();
+  /** Board issues of each project that the last sync left out, so the event is recorded once and not on every sync. */
+  private leftOut = new Map<string, string>();
   constructor(private readonly ctx: ControlContext, private readonly github: ControlGitHub, private readonly deps: GitHubBridgeDependencies) {}
 
   enabled(): boolean { return this.deps.enabled(); }
   private requireEnabled(): void { requireGitHubSync(this.deps.enabled()); }
+  /** True once the service closes or the GitHub plugin is turned off. Checked after every network wait, so nothing that was in flight is applied afterwards. */
+  private stopped(): boolean { return this.ctx.closing || !this.deps.enabled(); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
-  forget(projectId: string): void { this.lastCheck.delete(projectId); this.marks.delete(projectId); }
+  forget(projectId: string): void { this.lastCheck.delete(projectId); this.marks.delete(projectId); this.leftOut.delete(projectId); }
   /** Checks linked projects every `autoSyncSeconds` and synchronizes those that changed on GitHub or locally. */
   tick(current: number): void {
     const seconds = this.ctx.state.settings.autoSyncSeconds;
@@ -135,7 +139,7 @@ export class GitHubBridge {
     const watch = state.githubWatch[projectId] ??= { connectedAt: now(), issuesSince: now(), commentsSince: now(), seenComments: [] };
     try {
       const result = await this.github.sync(structuredClone(project), before, ctx.providerSettings(projectId).defaultProvider, { intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, trigger: state.settings.githubTrigger, ignored: state.ignoredGitHubIssues?.[projectId] ?? [], images: this.deps.attachments });
-      if (ctx.closing) return structuredClone(project);
+      if (this.stopped()) return structuredClone(project);
       // Preserve edits that arrived while network requests were in flight, but retain remote IDs.
       const previous = new Map(before.map((task) => [task.id, task]));
       for (const remote of result.tasks) {
@@ -152,6 +156,11 @@ export class GitHubBridge {
           }
         } else state.tasks.push({ ...remote, projectId });
       }
+      const leftOut = (result.untrusted ?? []).map((number) => `#${number}`).join(', ');
+      if (leftOut !== (this.leftOut.get(projectId) ?? '')) {
+        this.leftOut.set(projectId, leftOut);
+        if (leftOut) ctx.event(null, null, 'github.issues.ignored', `Left out board issue(s) ${leftOut}: opened by people without write access. Only issues by owners, members and collaborators become tasks.`, { projectId, issues: result.untrusted });
+      }
       if (result.milestones) this.deps.applyMilestones(project, milestonesBefore, result.milestones);
       const learned = mergeLabels(project.labels ?? [], result.labels ?? []);
       if (learned.added.length) project.labels = learned.labels;
@@ -164,7 +173,7 @@ export class GitHubBridge {
       if (started > watch.issuesSince) watch.issuesSince = started;
       try {
         const comments = await this.github.comments(project, watch.commentsSince);
-        if (ctx.closing) return structuredClone(project);
+        if (this.stopped()) return structuredClone(project);
         await this.processComments(project, comments, watch);
         if (started > watch.commentsSince) watch.commentsSince = started;
       } catch (error) { if (!ctx.closing) ctx.event(null, null, 'github.comments.error', (error as Error).message, { projectId }); }
@@ -184,7 +193,7 @@ export class GitHubBridge {
     this.syncingProjects.add(projectId);
     try {
       const repository = await this.github.issueRepository(project), issues = await this.github.issues(repository);
-      if (ctx.closing) return { imported: 0, repository };
+      if (this.stopped()) return { imported: 0, repository };
       const tasks = state.tasks.filter((task) => task.projectId === projectId);
       const known = new Set(tasks.flatMap((task) => task.github?.issueNumber ? [task.github.issueNumber] : []));
       const markers = tasks.map((task) => taskMarker(task.id));
@@ -202,7 +211,7 @@ export class GitHubBridge {
           github: { issueNumber: issue.number, issueUrl: String(issue.html_url ?? ''), ...(issue.node_id ? { issueId: String(issue.node_id) } : {}), updatedAt: timestamp, lastSyncedAt: timestamp, baseline: { title, description, status, labels: tags, milestone: milestoneNumber } } });
         known.add(issue.number);
       }
-      if (ctx.closing) return { imported: 0, repository };
+      if (this.stopped()) return { imported: 0, repository };
       state.tasks.push(...imported);
       // Downloading an issue again also brings back one whose task was deleted earlier.
       const ignored = state.ignoredGitHubIssues?.[projectId];
@@ -235,7 +244,7 @@ export class GitHubBridge {
   private async processComments(project: Project, comments: IssueComment[], watch: GitHubWatch): Promise<void> {
     const { ctx } = this, trigger = ctx.state.settings.githubTrigger;
     for (const comment of comments) {
-      if (ctx.closing) return;
+      if (this.stopped()) return;
       if (watch.seenComments.includes(comment.id)) continue;
       watch.seenComments = [...watch.seenComments, comment.id].slice(-1000);
       if (comment.body.includes(COMMENT_MARKER) || comment.createdAt < watch.connectedAt) continue;

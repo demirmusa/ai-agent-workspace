@@ -719,7 +719,7 @@ describe('task pull request integration', () => {
     const github = new ControlGitHub('test-token', (async (url: any, options: any) => {
       const path = String(url);
       if (path.includes('/files?')) return new Response(JSON.stringify([{ filename: 'result.txt', status: 'added', additions: 1, deletions: 0, patch: '@@ -0,0 +1 @@\n+saved' }]));
-      if (path.includes('/pulls?')) return new Response(JSON.stringify(existing ? [{ number: 18, html_url: 'https://github.com/owner/repo/pull/18', state: 'open', body: `<!-- aiws-task:${stored.id} -->` }] : []));
+      if (path.includes('/pulls?')) return new Response(JSON.stringify(existing ? [{ number: 18, html_url: 'https://github.com/owner/repo/pull/18', state: 'open', body: `<!-- aiws-task:${stored.id} -->`, head: { repo: { full_name: 'owner/repo' } } }] : []));
       expect(options.method).toBe('POST');
       const body = JSON.parse(options.body); expect(body.base).toBe('main'); expect(body.head).toBe(stored.worktree!.branch); expect(body.body).toContain(`<!-- aiws-task:${stored.id} -->`);
       created++; existing = true;

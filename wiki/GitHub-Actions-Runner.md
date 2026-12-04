@@ -84,7 +84,7 @@ On a pull request, continue the conversation with:
 
 If the message is a question, the agent answers without changing files. If it produces changes, the trusted runtime commits and pushes to the same PR branch. `/test` runs the configured test hook.
 
-Only actors on the allowlist (`security.allowedActors`) can schedule work.
+Only actors on the allowlist (`security.allowedActors`) can schedule work. `*` admits everyone who can reach the repository, so it counts only while the repository is private; it is refused together with `allowPublicRepository`. The agent's brief contains the issue or pull request text and the comments of owners, members and collaborators; comments by anyone else are left out.
 
 ## Commands
 
