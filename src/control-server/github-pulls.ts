@@ -11,6 +11,8 @@ import { ControlError, type ControlProject, type ControlTask } from './types.js'
 export class PullRequestConflict extends ControlError {}
 export interface PullRequestMerge { number: number; url: string; merged: boolean; message: string; headSha: string; headRef?: string; mergeSha?: string }
 const slugOf = async (api: GitHubApi, project: ControlProject): Promise<string> => project.github?.repository ?? await api.repositorySlug(project.repositoryPath);
+/** True when the pull request's branch lives in the repository itself (`owner/name`), not in a fork. */
+const fromRepository = (pull: any, slug: string): boolean => pull.head?.repo?.full_name?.toLowerCase() === slug.toLowerCase();
 
 /** Delete a merged branch on GitHub; never the default branch. Returns false when it no longer exists. */
 export async function deleteRemoteBranch(api: GitHubApi, project: ControlProject, branch: string): Promise<boolean> {
@@ -34,7 +36,9 @@ export async function createTaskPullRequest(api: GitHubApi, project: ControlProj
   const headSha = await gitAsync(tree.path, ['rev-parse', 'HEAD']);
   await gitAsync(tree.path, ['push', 'origin', `refs/heads/${tree.branch}:refs/heads/${tree.branch}`], 120_000);
   const query = new URLSearchParams({ state: 'all', head: `${slug.split('/')[0]}:${tree.branch}`, base: tree.mainBranch, per_page: '100' });
-  const existing = await api.api<any[]>(`${base}/pulls?${query}`);
+  const listed = await api.api<any[]>(`${base}/pulls?${query}`);
+  // Only a pull request whose branch lives in this repository is the task's; one from a fork is never adopted, however it is named or marked.
+  const existing = listed.filter(entry => fromRepository(entry, slug));
   let pull = existing.find(entry => String(entry.body ?? '').includes(taskMarker(task.id)) && (entry.state === 'open' || (entry.merged_at && entry.head?.sha === headSha)));
   // The agent may already have opened the pull request itself; GitHub allows only one open per branch, so adopt it and mark it.
   const unmarked = pull ? undefined : existing.find(entry => entry.state === 'open' && entry.head?.ref === tree.branch);
@@ -77,9 +81,10 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   if (!number && task.github?.issueNumber) {
     const candidates: number[] = []; let after: string | null = null;
     do {
-      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.github.issueNumber, after });
+      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number isCrossRepository repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.github.issueNumber, after });
       const connection = data?.repository?.issue?.closedByPullRequestsReferences;
-      for (const entry of connection?.nodes ?? []) if (entry.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase()) candidates.push(entry.number);
+      // Anyone can open a pull request from a fork that says it closes the issue; it is not a candidate and cannot block the task's own.
+      for (const entry of connection?.nodes ?? []) if (!entry.isCrossRepository && entry.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase()) candidates.push(entry.number);
       after = connection?.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
     } while (after);
     if (candidates.length !== 1) throw new ControlError('Exactly one task-linked pull request is required for automatic merge.', 409);
@@ -87,7 +92,7 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   }
   if (!number || !Number.isSafeInteger(number) || number < 1) throw new ControlError('No verified task pull request is available. Local workspace changes cannot be auto-merged.', 409);
   const pull = await api.api<any>(`${base}/pulls/${number}`);
-  if (pull.base?.repo?.full_name?.toLowerCase() !== slug.toLowerCase() || pull.head?.repo?.full_name?.toLowerCase() !== slug.toLowerCase()) throw new ControlError('Automatic merge requires a pull request from the same repository.', 409);
+  if (pull.base?.repo?.full_name?.toLowerCase() !== slug.toLowerCase() || !fromRepository(pull, slug)) throw new ControlError('Automatic merge requires a pull request from the same repository.', 409);
   if (pull.base.ref !== (task.worktree?.mainBranch ?? project.mainBranch ?? metadata.default_branch)) throw new ControlError('Automatic merge only targets the configured main branch.', 409);
   const headSha = String(pull.head.sha);
   if (task.pullRequest?.headSha && task.pullRequest.headSha !== headSha) throw new ControlError('Pull request HEAD changed. Review the new commit before merging.', 409);

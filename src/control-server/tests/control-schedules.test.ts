@@ -243,6 +243,7 @@ describe('general workspace', () => {
     expect(() => service.deleteProject(GENERAL_WORKSPACE_ID)).toThrow(/cannot be deleted/);
     expect(() => service.updateProject(GENERAL_WORKSPACE_ID, { repositoryPath: root })).toThrow(/fixed folder/);
     expect(() => service.updateProject(GENERAL_WORKSPACE_ID, { useWorktree: true })).toThrow(/fixed folder/);
+    service.pluginEnabled = () => true;
     await expect(service.connectProject(GENERAL_WORKSPACE_ID, {})).rejects.toThrow(/cannot connect/);
     expect(service.updateProject(GENERAL_WORKSPACE_ID, { name: 'Automations', systemPrompt: 'Be brief.' })).toMatchObject({ name: 'Automations', systemPrompt: 'Be brief.', general: true });
     const writer = { executable: process.execPath, args: ['-e', 'require("fs").writeFileSync("note.txt","from schedule")'] };

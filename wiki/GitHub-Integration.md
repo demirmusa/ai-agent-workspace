@@ -4,6 +4,8 @@ GitHub is optional. Without it, projects and tasks live only on your machine. Co
 
 This integration targets github.com. GitHub Enterprise Server is not supported.
 
+The integration is the built-in **GitHub** plugin, which is off by default: turn it on in **Settings → Plugins** first. While it is off, AIWS reads and writes no issues, boards or comments, and nothing on GitHub can create a task or start an agent. See [Security](Security#work-triggered-from-github).
+
 ## Connect a project
 
 You do not type an owner or a project number. AIWS reads the Git remote of the project folder (`origin` first) and uses your existing `gh auth` session.
@@ -57,7 +59,7 @@ Organization SSO and policies still apply. The Docker image has no `gh`; pass th
 ## What syncs
 
 1. A local task without an issue gets one: the issue is created in the repository, added to the board and its status is set.
-2. Issue cards on the board that belong to the connected repository become local tasks. Pull requests, draft issues and cards from other repositories are skipped.
+2. Issue cards on the board that belong to the connected repository become local tasks. Pull requests, draft issues, cards from other repositories and issues opened by someone without write access are skipped; the activity log names the issues that were left out.
 3. Title, body and status are updated in both directions. Closing the issue makes the task done; marking the task done or cancelled closes the issue.
 4. Per field, a local change made since the last sync wins. Fields you did not change locally are taken from GitHub.
 5. Each issue body carries a hidden `<!-- aiws-task:... -->` marker, so a partly failed sync finds the same issue again instead of creating a duplicate.
@@ -132,7 +134,7 @@ What comes back:
 - Questions asked with `aiws control ask` are posted on the issue too. Images attached with `--image` are committed to the `aiws-attachments` branch and shown in the comment. Your reply comment goes to the agent word for word, so you can answer with new instructions as well as yes or no. Native CLI dialogs of terminal runs (for example a permission menu) are posted with their numbered options: reply with a number to pick one, or with any other text to dismiss the dialog and type that text into the agent's terminal.
 - Accepted comments get a 👀 reaction. Requests that cannot start get 😕 and an explanatory comment.
 
-**Who is allowed.** Only the repository owner, organization members and collaborators can open work, answer questions or trigger the AI. Other comments are ignored and logged. AIWS's own comments carry a hidden marker and are never read as requests. Issues and comments from before the connection are not processed.
+**Who is allowed.** Only the repository owner, organization members and collaborators can open work, answer questions or trigger the AI. Other comments are ignored and logged. An issue opened by anyone else never becomes a task, even when it is on the board, and if a task is linked to such an issue its title and body are not read: the task keeps its local text. To have an agent work on an outsider's report, create a task or an issue of your own for it. AIWS's own comments carry a hidden marker and are never read as requests. Issues and comments from before the connection are not processed.
 
 **Running in the background.** Closing the desktop window sends the app to the system tray; polling and agents continue. The tray menu can start the app hidden at login. Quit from the tray to stop everything, including running agents.
 
@@ -156,7 +158,7 @@ Details: [Git, Worktrees and Merging](Git-Worktrees-and-Merging).
 - Assignees, custom Project fields and card order are not synced.
 - Deleting a linked task does not delete or close the issue. The issue goes on an ignore list so it is not imported again; changing or re-creating the connection resets that list.
 - Removing the connection keeps local tasks and deletes nothing on GitHub.
-- **Download all issues** in the project settings imports every issue of the repository as tasks without needing a board, and writes nothing to GitHub.
+- **Download all issues** in the project settings imports every issue of the repository that an owner, member or collaborator opened as tasks without needing a board, and writes nothing to GitHub.
 - Do not run two control centers as active executors of the same GitHub project.
 - If the repository also uses the [GitHub Actions Runner](GitHub-Actions-Runner), update it (`aiws sync`, then `aiws up`) before connecting, so the runner skips issues owned by the control center.
 

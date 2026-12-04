@@ -39,9 +39,11 @@ export async function resolveProjectPath(repositoryPath: string, value: unknown)
   const requested = isAbsolute(raw) ? raw : raw.replace(/^\/+|\/+$/g, '');
   if (requested.split('/').includes('..')) throw new ControlError('Select a path inside the project folder.', 403);
   const absolute = isAbsolute(requested) ? resolve(requested) : resolve(root, requested);
+  // The path itself decides first: one outside the project (another folder, drive or network share) is never touched, so a request cannot probe it or make the computer contact a remote host.
+  if (!isPathInside(root, absolute)) throw new ControlError('Select a path inside the project folder.', 403);
   let real: string;
   try { real = await realpath(absolute); } catch { throw new ControlError('Selected project path is unavailable.', 404); }
-  if (!isPathInside(root, absolute) || !isPathInside(root, real)) throw new ControlError('Select a path inside the project folder.', 403);
+  if (!isPathInside(root, real)) throw new ControlError('Select a path inside the project folder.', 403);
   return { root, absolute, path: toPosixPath(relative(root, absolute)) };
 }
 
@@ -157,19 +159,43 @@ export async function openProjectPath(repositoryPath: string, input: unknown): P
   return openAbsolutePath(absolute, value.action);
 }
 
-/** The caller vouches for the path: nothing here limits it to a project folder. */
+/**
+ * File types the operating system runs when it "opens" them: programs, installers, shortcuts and host scripts.
+ * A type whose default program is an interpreter the user installed (Python, Git Bash) is not listed.
+ */
+const LAUNCHED_TYPES = new Set(['.exe', '.com', '.scr', '.pif', '.cpl', '.msi', '.msp', '.msc', '.bat', '.cmd', '.hta', '.lnk', '.url', '.scf', '.reg', '.jar', '.application', '.appref-ms', '.gadget',
+  '.vbs', '.vbe', '.jse', '.wsf', '.wsh', '.command', '.tool', '.terminal', '.app', '.workflow', '.action', '.desktop', '.appimage', '.run']);
+/** Windows Script Host runs a .js file on open unless the user chose another default program for the type. */
+function scriptHostOpensJs(): Promise<boolean> {
+  return new Promise((done) => execFile('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.js\\UserChoice', '/v', 'ProgId'], { windowsHide: true, timeout: 5_000 }, (error, stdout) => {
+    const chosen = /ProgId\s+REG_SZ\s+(\S+)/.exec(String(stdout ?? ''))?.[1];
+    done(!!error || !chosen || /^JSE?File$/i.test(chosen));
+  }));
+}
+/** Whether opening the file would run it instead of showing it. `mode` is its permission bits. */
+export async function runsWhenOpened(absolute: string, mode: number, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  const type = extname(absolute).toLowerCase();
+  if (LAUNCHED_TYPES.has(type)) return true;
+  if (platform === 'win32') return type === '.js' && await scriptHostOpensJs();
+  // The macOS and Linux file managers run an executable file that has no type.
+  return !type && (mode & 0o111) !== 0;
+}
+
+/** The caller vouches for the path: nothing here limits it to a project folder. A file that would run is revealed instead of opened. */
 export async function openAbsolutePath(absolute: string, action: unknown): Promise<{ ok: true }> {
   if (action !== 'open' && action !== 'reveal') throw new ControlError('Choose open or reveal.');
-  let directory: boolean;
-  try { directory = (await stat(absolute)).isDirectory(); } catch { throw new ControlError('Selected project path is unavailable.', 404); }
-  if (action === 'open' && directory) throw new ControlError('Folders can only be revealed in the file manager.');
+  let info: Awaited<ReturnType<typeof stat>>;
+  try { info = await stat(absolute); } catch { throw new ControlError('Selected project path is unavailable.', 404); }
+  if (action === 'open' && info.isDirectory()) throw new ControlError('Folders can only be revealed in the file manager.');
+  // An agent can write any file into a project; a click in the app must never start one.
+  const reveal = action === 'reveal' || await runsWhenOpened(absolute, Number(info.mode));
   if (process.platform === 'win32') {
     // explorer.exe parses its own command line; a Windows path cannot contain a quote.
-    if (action === 'reveal') await detached('explorer.exe', [`/select,"${absolute}"`], { verbatim: true });
+    if (reveal) await detached('explorer.exe', [`/select,"${absolute}"`], { verbatim: true });
     // The shell opens it as a double click would: the default program, or its "Open with" dialog when none is associated.
     else await detached('explorer.exe', [`"${absolute}"`], { verbatim: true });
-  } else if (process.platform === 'darwin') await detached('open', action === 'reveal' ? ['-R', absolute] : [absolute]);
-  else await detached('xdg-open', [action === 'reveal' ? dirname(absolute) : absolute]);
+  } else if (process.platform === 'darwin') await detached('open', reveal ? ['-R', absolute] : [absolute]);
+  else await detached('xdg-open', [reveal ? dirname(absolute) : absolute]);
   return { ok: true };
 }
 

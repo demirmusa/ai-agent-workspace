@@ -218,10 +218,7 @@ max_comments="$(jq -r '.brief.maxIssueComments // 30' "$AIWS_CONFIG")"
 if (( max_comments == 0 )); then
   ISSUE_COMMENTS=''
 else
-  ISSUE_COMMENTS="$(jq -r --argjson max "$max_comments" '
-    [.comments[] | select((.body | startswith("🤖") or startswith("✅") or startswith("❌")) | not)
-     | "- @\(.author.login): \(.body)"] | .[-$max:] | join("\n")
-  ' <<<"$issue_json")"
+  ISSUE_COMMENTS="$(aiws_trusted_discussion "$max_comments" <<<"$issue_json")"
 fi
 max_chars="$(jq -r '.brief.maxCharacters // 120000' "$AIWS_CONFIG")"
 ISSUE_BODY="${ISSUE_BODY:0:max_chars}"

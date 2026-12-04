@@ -9,7 +9,7 @@ const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-issue-download-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true;
   service.updateSettings({ autoSyncSeconds: 0 });
   return { service, project: service.createProject({ name: 'Issues', repositoryPath: workspace }) };
 }

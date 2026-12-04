@@ -160,6 +160,18 @@ aiws_event_value() {
   jq -er "$filter // empty" "$GITHUB_EVENT_PATH" 2>/dev/null || true
 }
 
+# The discussion an agent may read: the newest $1 comments of the JSON on stdin (an object with a
+# .comments array, as `gh issue view` and `gh pr view` print it) that owners, members and
+# collaborators wrote. A public repository takes comments from anyone; theirs never reach an agent.
+aiws_trusted_discussion() {
+  local max="$1"
+  jq -r --argjson max "$max" '
+    [.comments[]
+     | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR")
+     | select((.body | startswith("🤖") or startswith("✅") or startswith("❌")) | not)
+     | "- @\(.author.login): \(.body)"] | .[-$max:] | join("\n")'
+}
+
 aiws_safe_markdown() {
   # Avoid accidentally creating a gigantic GitHub comment.
   local value="$1" max="${2:-60000}"

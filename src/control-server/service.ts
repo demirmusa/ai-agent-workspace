@@ -85,7 +85,7 @@ export class ControlService extends EventEmitter {
   readonly providerModels: ProviderModels;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
-  /** Whether a plugin is turned on (PluginManager.isEnabled); without a plugin manager (embedded use, tests) every plugin counts as on. */
+  /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
   pluginEnabled: ((id: string) => boolean) | undefined;
 
   private readonly ctx: ControlContext;
@@ -156,7 +156,7 @@ export class ControlService extends EventEmitter {
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt);
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
       planningAgents: this.assistant.planningAgents, connection, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task), githubEnabled: () => this.githubBridge.enabled(),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
@@ -169,7 +169,7 @@ export class ControlService extends EventEmitter {
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
-    this.githubBridge = new GitHubBridge(ctx, this.github, { enabled: () => this.pluginEnabled?.(GITHUB_PLUGIN_ID) ?? true, attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result) => this.milestones.applySync(project, before, result), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
+    this.githubBridge = new GitHubBridge(ctx, this.github, { enabled: () => this.pluginEnabled?.(GITHUB_PLUGIN_ID) ?? false, attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result) => this.milestones.applySync(project, before, result), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importGitHubLabels(projectId, input), exportLabels: (projectId) => this.exportGitHubLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.github, this.delivery);
@@ -375,7 +375,8 @@ export class ControlService extends EventEmitter {
     }
     if (absolute) {
       const { snapshot } = await this.runContext(runId, typeof value.agent === 'string' && value.agent ? value.agent : undefined);
-      if (snapshot?.blocks.some((block) => block.path === path)) return openAbsolutePath(path, action);
+      // A transcript can name any path. A network or device path (\\host\share, \\?\…) is never contacted or opened on its word.
+      if (!/^[\\/]{2}/.test(path) && snapshot?.blocks.some((block) => block.path === path)) return openAbsolutePath(path, action);
     }
     throw lastError instanceof Error ? lastError : new ControlError('Selected project path is unavailable.', 404);
   }

@@ -16,7 +16,7 @@ async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeo
 }
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-github-comments-')); roots.push(root); const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+  const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
   const project = service.createProject({ useWorktree: false, name: 'Phone', repositoryPath: workspace, github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
   vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
   const posted: Array<{ issue: number; body: string }> = [];
@@ -51,6 +51,53 @@ describe('GitHub plugin switch', () => {
     service.pluginEnabled = () => true;
     await expect(service.sync(project.id)).resolves.toMatchObject({ id: project.id });
   });
+  it('counts the GitHub plugin as off until its state is known', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-github-unknown-')); roots.push(root); mkdirSync(join(root, 'workspace'));
+    // No pluginEnabled hook yet: the state of a service whose plugin manager has not started.
+    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 30 });
+    const project = service.createProject({ useWorktree: false, name: 'Early', repositoryPath: join(root, 'workspace'), github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
+    const sync = vi.spyOn(ControlGitHub.prototype, 'sync'), changeMark = vi.spyOn(ControlGitHub.prototype, 'changeMark'), comments = vi.spyOn(ControlGitHub.prototype, 'comments');
+    (service as any).githubBridge.tick(Date.now() + 3_600_000);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    expect(service.snapshot().githubEnabled).toBe(false);
+    expect(sync).not.toHaveBeenCalled(); expect(changeMark).not.toHaveBeenCalled(); expect(comments).not.toHaveBeenCalled();
+  });
+  it('applies nothing a sync fetched once the plugin is turned off while it was in flight', async () => {
+    const { service, project, comments } = setup();
+    vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => {
+      service.pluginEnabled = () => false;
+      return { project: value, tasks: [...tasks, { id: 'task_remote', projectId: value.id, title: 'From GitHub', description: 'x', status: 'ready', provider: 'codex', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '', github: { issueNumber: 9 } } as Task] };
+    });
+    await service.sync(project.id);
+    expect(service.snapshot().tasks).toEqual([]);
+    expect(comments).not.toHaveBeenCalled();
+  });
+  it('records the board issues a sync left out once, not on every sync', async () => {
+    const { service, project } = setup();
+    vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks, labels: [], untrusted: [12, 15] }));
+    await service.sync(project.id); await service.sync(project.id);
+    const events = service.store.state.events.filter((event) => event.type === 'github.issues.ignored');
+    expect(events).toHaveLength(1); expect(events[0]!.message).toContain('#12, #15');
+  });
+  it('keeps requests that came from GitHub away from a run while the plugin is off', async () => {
+    const { service, project, comments } = setup();
+    service.updateSettings({ systemEnabled: false });
+    const task = service.createTask({ projectId: project.id, title: 'Unstarted', provider: 'command', command: longRunning });
+    service.task(task.id).github = { issueNumber: 6 };
+    comments.mockResolvedValueOnce([remoteComment(11, '/ai add a dark mode toggle', 'OWNER', 6)]);
+    await service.sync(project.id);
+    expect(service.task(task.id).githubInstructions).toHaveLength(1);
+    service.pluginEnabled = () => false;
+    service.updateSettings({ systemEnabled: true });
+    const started = await waitFor(() => service.task(task.id), (value: Task) => Boolean(value.currentRunId));
+    const run = service.run(started.currentRunId!);
+    expect(run.pendingCommands).toEqual([]);
+    expect(readFileSync(join(run.inputDirectory!, 'prompt.md'), 'utf8')).not.toContain('add a dark mode toggle');
+    // The request waits on the task for a run that starts with the plugin on.
+    expect(service.task(task.id).githubInstructions).toHaveLength(1);
+    await service.stop(run.id);
+  });
 });
 
 describe('GitHub issue conversation', () => {
@@ -67,7 +114,7 @@ describe('GitHub issue conversation', () => {
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
     vi.spyOn(ControlGitHub.prototype, 'changeMark').mockResolvedValue('mark');
-    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 30 });
+    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 30 });
     service.createProject({ name: 'Local', repositoryPath: join(root, 'local') });
     (service as any).tick();
     expect(sync).not.toHaveBeenCalled();
@@ -83,7 +130,7 @@ describe('GitHub issue conversation', () => {
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
     let mark = 'board-1';
     const probe = vi.spyOn(ControlGitHub.prototype, 'changeMark').mockImplementation(async () => mark);
-    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
     const project = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
     const bridge = (service as any).githubBridge;
     const poll = async () => { const probes = probe.mock.calls.length; await bridge.poll(project.id); expect(probe.mock.calls.length).toBe(probes + 1); };
