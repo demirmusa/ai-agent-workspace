@@ -47,6 +47,17 @@ describe('automatic agent orchestration', () => {
     await waitFor(() => reopened.task(queued.id).status, status => status === 'review');
   }, 15000);
 
+  it('stops instead of draining forever when an archived task was left completing', async () => {
+    const root = temp(); const value = await service(root);
+    const project = value.createProject({ name: 'Archived drain', repositoryPath: directory(root, 'archived-drain') });
+    const task = value.createTask({ projectId: project.id, title: 'Archived mid-merge' });
+    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { status: 'completing', archivedAt: new Date().toISOString() });
+    value.updateSettings({ systemEnabled: false });
+    expect(value.snapshot().systemStatus).toBe('stopped');
+    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { archivedAt: undefined });
+    expect(value.snapshot().systemStatus).toBe('draining');
+  });
+
   it('finishes the active workflow while leaving other ready tasks queued during shutdown', async () => {
     const root = temp(); const value = await service(root);
     const project = value.createProject({ name: 'Workflow drain', repositoryPath: directory(root, 'workflow-drain') });
