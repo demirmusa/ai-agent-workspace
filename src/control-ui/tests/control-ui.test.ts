@@ -999,6 +999,14 @@ describe('control center renderer with the real local API', () => {
     click('[data-detail-tab="console"]');click('[data-detail-tab="info"]');
     expect(window.document.querySelectorAll('.task-activity-history li')).toHaveLength(4);
   });
+  it('shows answered questions in the information view and keeps the chat thread out of it', async () => {
+    await createProject();await createTask('Answered info');click('[data-detail-tab="info"]');
+    const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
+    state.questions.push({id:'question_info',runId:'run_info',taskId:task.id,kind:'question',status:'answered',text:'Which branch?',answer:'main',createdAt,answeredAt:createdAt});
+    server.service.updateTask(task.id,{priority:1});
+    await wait(()=>expect(element('.issue-main').textContent).toContain('Which branch?'));
+    expect(window.document.querySelector('#info-conversation-host')).toBeNull();
+  });
   it('closes a finished task with its reply or completion summary, not the agent\'s last chat line', async () => {
     await createProject();await createTask('Final status');click('[data-detail-tab="info"]');
     const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
