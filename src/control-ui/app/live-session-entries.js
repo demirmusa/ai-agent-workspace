@@ -1,8 +1,8 @@
 'use strict';
 // Live session entries: grouping, filtering and the card markup.
 function sessionStatus(run){return activeRun(run)?{className:run.status==='running'?'running':'waiting',label:statuses[run.status]}:{className:run.status==='failed'?'failed':'exited',label:statuses[run.status]||run.status};}
-// Sessions group by what they need from the user: an answer, nothing (working), or nothing known.
-const sessionGroups=[{state:'needs',label:'Seni bekliyor',dot:'needs'},{state:'running',label:'Çalışıyor',dot:'running'},{state:'other',label:'Duraklatılan ve durumu bilinmeyen',dot:''}];
+// Sessions group by what they need from the user: an answer, nothing (working or idle at its prompt), or nothing known.
+const sessionGroups=[{state:'needs',label:'Seni bekliyor',dot:'needs'},{state:'running',label:'Çalışıyor',dot:'running'},{state:'idle',label:'Boşta',dot:''},{state:'other',label:'Duraklatılan ve durumu bilinmeyen',dot:''}];
 function sessionEntries(){
   const t=globalThis.AIWSI18n.text,questions=activeInputRequests();
   const runs=sessionRuns().map(run=>{
@@ -12,9 +12,10 @@ function sessionEntries(){
       tone:group==='other'?'idle':group,label:question?t(question.kind==='approval'?'Onay bekliyor':'Soru soruyor'):statuses[run.status]};
   });
   const external=externalSessions().map(item=>{
-    const group=item.activity==='working'?'running':item.activity==='idle'?'needs':'other';
+    // An external session idle at its prompt is not blocked; only a provider-reported wait (a dialog) needs the user.
+    const group=item.activity==='working'?'running':item.activity==='waiting'?'needs':item.activity==='idle'?'idle':'other';
     return {key:`external:${item.id}`,external:item,group,provider:item.provider,title:item.title||t('Adsız oturum'),place:item.projectName||item.cwd.split(/[\\/]/).filter(Boolean).at(-1)||item.cwd,agent:providers[item.provider],
-      tone:group==='other'?'idle':group,label:group==='running'?t('Çalışıyor'):group==='needs'?t('Girdi bekliyor'):t('Durum bilinmiyor')};
+      tone:group==='other'?'idle':group,label:group==='running'?t('Çalışıyor'):group==='needs'?t('Girdi bekliyor'):group==='idle'?t('Boşta'):t('Durum bilinmiyor')};
   });
   return [...runs,...external];
 }
