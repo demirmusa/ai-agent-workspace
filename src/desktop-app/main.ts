@@ -6,6 +6,7 @@ import { defaultControlDataDir } from '../shared/core/paths.js';
 import { appIcon } from './app-icon.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { DESKTOP_SERVICE_PORT, startOwnedService, type OwnedService } from './service-host.js';
+import { APP_USER_MODEL_ID, installShortcuts, writeIcon } from './shortcuts.js';
 import { createTray, hasTray } from './tray.js';
 import { desktopProfileDir, markCleanExit, prepareProfile, recoverUncleanExit } from './user-data.js';
 import { isRendererOrigin, primaryWindow, setRendererOrigin, trackWindow, untrackWindow, windows } from './window-registry.js';
@@ -84,7 +85,7 @@ function ensureOwnedService(): Promise<void> {
 }
 
 async function createWindow(projectId?: string): Promise<void> {
-  if (process.platform === 'win32') app.setAppUserModelId('com.aiws.control-center');
+  if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
   await ensureOwnedService();
   const url = controlUrl(process.env.AIWS_CONTROL_URL || server!.url);
   setRendererOrigin(url.origin);
@@ -165,32 +166,46 @@ async function createWindow(projectId?: string): Promise<void> {
   await window.loadURL(target.href);
 }
 
-// The profile must be set before the single-instance lock, which is taken on it, and before Chromium opens its caches.
-const profile = desktopProfileDir();
-prepareProfile(profile, app.getPath('userData'));
-app.setPath('userData', profile);
+/** `--install-shortcuts` (run.ps1 -Install): add Start Menu and desktop shortcuts for this checkout, then leave. */
+function installWindowsShortcuts(): void {
+  const mainScript = fileURLToPath(import.meta.url);
+  const iconPath = writeIcon(defaultControlDataDir(), appIcon(256));
+  const folders = [join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'), app.getPath('desktop')];
+  const written = installShortcuts({ executable: process.execPath, mainScript, workingDirectory: join(dirname(mainScript), '..', '..'), iconPath }, folders, (path, options) => shell.writeShortcutLink(path, 'create', options));
+  for (const path of written) console.log(`Shortcut: ${path}`);
+}
 
-if (!app.requestSingleInstanceLock()) {
-  // Leave at once: quit() would still start the GPU process, which opens the running instance's GPU cache.
-  app.exit(0);
+if (process.argv.includes('--install-shortcuts')) {
+  try { if (process.platform !== 'win32') throw new Error('Shortcuts are installed on Windows only.'); installWindowsShortcuts(); app.exit(0); }
+  catch (error) { console.error(error instanceof Error ? error.message : String(error)); app.exit(1); }
 } else {
-  if (recoverUncleanExit(profile)) errorLog.write({ source: 'desktop', message: 'The previous run did not exit cleanly; its browser caches were cleared.' });
-  app.on('will-quit', () => markCleanExit(profile));
-  registerIpcHandlers(openNewWindow);
-  // A second launch opens another window on the same service rather than only focusing the first.
-  app.on('second-instance', () => { if (windows.size && ![...windows].some(item => !item.isDestroyed() && item.isVisible())) showWindow(); else openNewWindow(); });
-  app.whenReady().then(() => { createTray({ showWindow, openNewWindow: () => openNewWindow() }); return createWindow(); }).catch((error: unknown) => {
-    showError('AIWS başlatılamadı')(error);
-    app.quit();
-  });
-  app.on('activate', () => { if (!windows.size) openNewWindow(); });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !hasTray()) app.quit(); });
-  app.on('before-quit', event => {
-    if ((server || serviceStartup) && !closing) {
-      event.preventDefault();
-      closing = true;
-      const started = serviceStartup ? serviceStartup.catch(() => {}) : Promise.resolve();
-      void started.then(() => server?.close()).catch(showError('AIWS servisi kapatılamadı')).finally(() => app.quit());
-    }
-  });
+  // The profile must be set before the single-instance lock, which is taken on it, and before Chromium opens its caches.
+  const profile = desktopProfileDir();
+  prepareProfile(profile, app.getPath('userData'));
+  app.setPath('userData', profile);
+
+  if (!app.requestSingleInstanceLock()) {
+    // Leave at once: quit() would still start the GPU process, which opens the running instance's GPU cache.
+    app.exit(0);
+  } else {
+    if (recoverUncleanExit(profile)) errorLog.write({ source: 'desktop', message: 'The previous run did not exit cleanly; its browser caches were cleared.' });
+    app.on('will-quit', () => markCleanExit(profile));
+    registerIpcHandlers(openNewWindow);
+    // A second launch opens another window on the same service rather than only focusing the first.
+    app.on('second-instance', () => { if (windows.size && ![...windows].some(item => !item.isDestroyed() && item.isVisible())) showWindow(); else openNewWindow(); });
+    app.whenReady().then(() => { createTray({ showWindow, openNewWindow: () => openNewWindow() }); return createWindow(); }).catch((error: unknown) => {
+      showError('AIWS başlatılamadı')(error);
+      app.quit();
+    });
+    app.on('activate', () => { if (!windows.size) openNewWindow(); });
+    app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !hasTray()) app.quit(); });
+    app.on('before-quit', event => {
+      if ((server || serviceStartup) && !closing) {
+        event.preventDefault();
+        closing = true;
+        const started = serviceStartup ? serviceStartup.catch(() => {}) : Promise.resolve();
+        void started.then(() => server?.close()).catch(showError('AIWS servisi kapatılamadı')).finally(() => app.quit());
+      }
+    });
+  }
 }
