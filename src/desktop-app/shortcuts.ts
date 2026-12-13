@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The Windows identity of the app: the taskbar groups a pinned shortcut and the running window by it. */
@@ -29,6 +29,17 @@ export function installShortcuts(target: ShortcutTarget, folders: string[], writ
     if (!write(path, options)) throw new Error(`Windows could not write the shortcut ${path}.`);
     return path;
   });
+}
+
+/**
+ * Electron adds a bare "Electron" Start Menu shortcut with the app's identity when it first shows a notification.
+ * Windows lists one entry per identity, so that shortcut hid "AI Agent Workspace" and opened Electron without the app.
+ * Only a shortcut carrying this app's identity is removed.
+ */
+export function removeStaleElectronShortcut(folder: string, identity: (path: string) => string | undefined): string | null {
+  const path = join(folder, 'Electron.lnk');
+  if (!existsSync(path) || identity(path) !== APP_USER_MODEL_ID) return null;
+  rmSync(path); return path;
 }
 
 /** Writes the app icon as an ICO into a folder that a rebuild does not clear. */

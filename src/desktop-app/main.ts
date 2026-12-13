@@ -6,7 +6,7 @@ import { defaultControlDataDir } from '../shared/core/paths.js';
 import { appIcon } from './app-icon.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { DESKTOP_SERVICE_PORT, startOwnedService, type OwnedService } from './service-host.js';
-import { APP_USER_MODEL_ID, installShortcuts, writeIcon } from './shortcuts.js';
+import { APP_USER_MODEL_ID, installShortcuts, removeStaleElectronShortcut, writeIcon } from './shortcuts.js';
 import { createTray, hasTray } from './tray.js';
 import { desktopProfileDir, markCleanExit, prepareProfile, recoverUncleanExit } from './user-data.js';
 import { isRendererOrigin, primaryWindow, setRendererOrigin, trackWindow, untrackWindow, windows } from './window-registry.js';
@@ -173,6 +173,8 @@ function installWindowsShortcuts(): void {
   const folders = [join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'), app.getPath('desktop')];
   const written = installShortcuts({ executable: process.execPath, mainScript, workingDirectory: join(dirname(mainScript), '..', '..'), iconPath }, folders, (path, options) => shell.writeShortcutLink(path, 'create', options));
   for (const path of written) console.log(`Shortcut: ${path}`);
+  const stale = removeStaleElectronShortcut(folders[0]!, (path) => { try { return shell.readShortcutLink(path).appUserModelId; } catch { return undefined; } });
+  if (stale) console.log(`Removed the old shortcut that hid the app in Windows search: ${stale}`);
 }
 
 if (process.argv.includes('--install-shortcuts')) {
