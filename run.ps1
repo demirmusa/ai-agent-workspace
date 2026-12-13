@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [switch]$NoDesktop
+    [switch]$NoDesktop,
+    # Build once, then add Start Menu and desktop shortcuts that open the app without this script.
+    [switch]$Install
 )
 
 Set-StrictMode -Version Latest
@@ -56,7 +58,15 @@ try {
     Invoke-RunNpm -Executable $npmCommand.Source -Arguments @('run', 'build')
     Write-Host 'Build complete: dependencies installed, CLI linked, and project built.'
 
-    if (-not $NoDesktop) {
+    if ($Install) {
+        Invoke-RunNpm -Executable $npmCommand.Source -Arguments @('run', 'desktop:install')
+        $electron = Join-Path (Get-Location) 'node_modules\electron\dist\electron.exe'
+        if (-not (Test-Path -LiteralPath $electron)) { throw "Electron was not found at $electron." }
+        & $electron (Join-Path (Get-Location) 'dist\desktop-app\main.js') --install-shortcuts | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Creating the shortcuts failed with exit code $LASTEXITCODE." }
+        Write-Host 'Installed. Open "AI Agent Workspace" from the Start Menu, then right-click its taskbar icon and choose "Pin to taskbar".'
+        Write-Host 'After pulling new code, run this script again with -Install (or -NoDesktop) to rebuild.'
+    } elseif (-not $NoDesktop) {
         Invoke-RunNpm -Executable $npmCommand.Source -Arguments @('run', 'desktop:start')
     } else {
         Write-Host 'Skipped the desktop app (-NoDesktop).'

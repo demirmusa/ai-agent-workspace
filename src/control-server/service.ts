@@ -451,7 +451,8 @@ export class ControlService extends EventEmitter {
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;
-    return state.tasks.some((task) => task.status === 'completing') || this.assistant.busy() || this.ctx.handles.size > 0 || state.runs.some((run) => !runEnded(run)) || this.settings.workflowDraining();
+    // Delivery never advances an archived task, so one left 'completing' must not hold the drain open forever.
+    return state.tasks.some((task) => task.status === 'completing' && !task.archivedAt) || this.assistant.busy() || this.ctx.handles.size > 0 || state.runs.some((run) => !runEnded(run)) || this.settings.workflowDraining();
   }
   private tick(): void {
     if (this.ctx.closing) return;

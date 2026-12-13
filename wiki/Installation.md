@@ -34,6 +34,7 @@ Run the same script again after `git pull` to update. It can be called from any 
 | --- | --- |
 | `.\run.ps1` | Install, link, build and open the desktop app |
 | `.\run.ps1 -NoDesktop` | Install, link and build only |
+| `.\run.ps1 -Install` | Install, link and build, then add an **AI Agent Workspace** shortcut to the Start Menu and the desktop. Open the app from there and pin it to the taskbar (right-click its taskbar icon, **Pin to taskbar**). Run it again after pulling new code to rebuild. |
 | `powershell -ExecutionPolicy Bypass -File .\run.ps1` | Use this if PowerShell refuses to run scripts |
 
 ## macOS and Linux

@@ -84,6 +84,9 @@ describe('external live provider sessions', () => {
     const registry = join(claudeHome, 'sessions', '23456.json'); evidence.processes.push({ pid: 23456, name: 'claude.exe', command: 'claude', startedAt });
     writeFileSync(registry, JSON.stringify({ pid: 23456, sessionId: id, cwd: workspace, startedAt: Date.parse(startedAt), status: 'idle' }));
     expect((await request('live-sessions').then((r) => r.json())).items[0]).toMatchObject({ provider: 'claude', activity: 'idle' });
+    // Only a session blocked on a dialog needs the user; one idle at its prompt does not.
+    writeFileSync(registry, JSON.stringify({ pid: 23456, sessionId: id, cwd: workspace, startedAt: Date.parse(startedAt), status: 'waiting', waitingFor: 'dialog open' })); server.service.liveSessions.invalidate();
+    expect((await request('live-sessions').then((r) => r.json())).items[0]).toMatchObject({ provider: 'claude', activity: 'waiting' });
     writeFileSync(registry, JSON.stringify({ pid: 23456, sessionId: id, cwd: workspace, startedAt: 0, status: 'working' })); server.service.liveSessions.invalidate(); expect((await request('live-sessions').then((r) => r.json())).items).toEqual([]);
   });
 

@@ -111,7 +111,7 @@ export class LiveSessions {
       const started = proc.startedAt ? Date.parse(proc.startedAt) : NaN;
       const recorded = typeof meta.procStart === 'string' && /^\d+$/.test(meta.procStart) ? Number((BigInt(meta.procStart) - 116444736000000000n) / 10000n) : meta.startedAt;
       if (Number.isFinite(started) && (!Number.isFinite(recorded) || Math.abs(started - recorded) > 2000)) continue;
-      candidates.push({ provider: 'claude', sessionId: meta.sessionId, process: proc, cwd: meta.cwd, activity: ['working', 'running', 'busy'].includes(meta.status) ? 'working' : ['idle', 'waiting'].includes(meta.status) ? 'idle' : 'unknown' });
+      candidates.push({ provider: 'claude', sessionId: meta.sessionId, process: proc, cwd: meta.cwd, activity: ['working', 'running', 'busy'].includes(meta.status) ? 'working' : meta.status === 'waiting' ? 'waiting' : meta.status === 'idle' ? 'idle' : 'unknown' });
     }
     const sources = await this.history.discover(candidates);
     const projectPaths = new Map<string, Project>(); for (const project of projects) { try { projectPaths.set(pathKey(await realpath(project.repositoryPath)), project); } catch {} }

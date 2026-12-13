@@ -999,6 +999,14 @@ describe('control center renderer with the real local API', () => {
     click('[data-detail-tab="console"]');click('[data-detail-tab="info"]');
     expect(window.document.querySelectorAll('.task-activity-history li')).toHaveLength(4);
   });
+  it('shows answered questions in the information view and keeps the chat thread out of it', async () => {
+    await createProject();await createTask('Answered info');click('[data-detail-tab="info"]');
+    const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
+    state.questions.push({id:'question_info',runId:'run_info',taskId:task.id,kind:'question',status:'answered',text:'Which branch?',answer:'main',createdAt,answeredAt:createdAt});
+    server.service.updateTask(task.id,{priority:1});
+    await wait(()=>expect(element('.issue-main').textContent).toContain('Which branch?'));
+    expect(window.document.querySelector('#info-conversation-host')).toBeNull();
+  });
   it('closes a finished task with its reply or completion summary, not the agent\'s last chat line', async () => {
     await createProject();await createTask('Final status');click('[data-detail-tab="info"]');
     const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
@@ -2329,28 +2337,6 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('#task-message-form [type=submit]').textContent).toBe('Devam ettir'));
     expect(element<HTMLTextAreaElement>('#task-message-input').required).toBe(false);
     expect(window.document.querySelector('[data-action="transfer-session"],[data-action="resume-session"]')).toBeNull();
-  });
-
-  it('shows the shared task conversation with its composer under the activity history of the information tab', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;
-    const item=server.service.createTask({projectId:project.id,title:'Chat from details'});
-    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());click(`[data-open-task="${item.id}"]`);click('#detail-tab-info');
-    await wait(()=>expect(element('#info-conversation-host [data-aiws-conversation]')).not.toBeNull());
-    expect(element('#issue-conversation-title').textContent).toBe('Sohbet');
-    const root=element('[data-aiws-conversation]');
-    element<HTMLTextAreaElement>('#info-conversation-host #task-message-input').value='Follow up from details';submit('#info-conversation-host #task-message-form');
-    await wait(()=>expect(server.service.snapshot().messages.some(message=>message.taskId===item.id&&message.text==='Follow up from details')).toBe(true));
-    await wait(()=>expect(element('#info-conversation-host .cv-timeline').textContent).toContain('Follow up from details'));
-    // The chat tab shows the very same console instead of a second renderer.
-    click('#detail-tab-console');await wait(()=>expect(element('#agent-console-host [data-aiws-conversation]')).toBe(root));
-  });
-
-  it('continues a finished session from the conversation in the information tab', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;
-    const source=server.service.createTask({projectId:project.id,title:'Done chat',provider:'codex'});
-    const at=new Date().toISOString();server.service.store.state.runs.push({id:'info-old',taskId:source.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',continuation:0,pendingCommands:[]});server.service.task(source.id).currentRunId='info-old';server.service.task(source.id).status='done';
-    await wait(()=>expect(window.document.querySelector(`[data-open-task="${source.id}"]`)).not.toBeNull());click(`[data-open-task="${source.id}"]`);click('#detail-tab-info');
-    await wait(()=>expect(element('#info-conversation-host #task-message-form [type=submit]').textContent).toBe('Devam ettir'));
   });
 
   it('ignores a stale server search after a newer query and keeps local task ID selection explicit', async () => {

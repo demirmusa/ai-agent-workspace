@@ -13,7 +13,7 @@ export interface HistoryTaskImportResult {
   imported: number; skipped: number; taskIds: string[];
   errors: Array<{ sourceId: string; message: string }>; warnings: string[];
 }
-export type SessionActivity = (project: Project, provider: HistoryProvider, sessionId: string) => Promise<'working' | 'idle' | 'unknown' | null>;
+export type SessionActivity = (project: Project, provider: HistoryProvider, sessionId: string) => Promise<'working' | 'idle' | 'waiting' | 'unknown' | null>;
 
 export function historyTaskStatus(status: AgentExecutionStatus): TaskStatus {
   return ({ running: 'running', waiting: 'waiting', completed: 'done', failed: 'failed', interrupted: 'cancelled', stopped: 'cancelled', pending: 'backlog', unknown: 'backlog' } as const)[status];
@@ -55,11 +55,11 @@ export class HistoryTaskImporter {
     if (validStatus(source)) {
       // An unfinished turn in an old file can belong to a crashed process.
       // A live-process adapter must confirm it before an active card is made.
-      if (this.activity && (source === 'running' || source === 'waiting')) return activity === 'idle' ? 'waiting' : 'unknown';
-      if ((source === 'unknown' || source === 'pending') && activity === 'idle') return 'waiting';
+      if (this.activity && (source === 'running' || source === 'waiting')) return activity === 'idle' || activity === 'waiting' ? 'waiting' : 'unknown';
+      if ((source === 'unknown' || source === 'pending') && (activity === 'idle' || activity === 'waiting')) return 'waiting';
       return source;
     }
-    return activity === 'idle' ? 'waiting' : 'unknown';
+    return activity === 'idle' || activity === 'waiting' ? 'waiting' : 'unknown';
   }
   private async firstUser(project: Project, session: HistoricalSession): Promise<{ text: string; truncated: boolean }> {
     const message = (session as HistoricalSession & { firstUserMessage?: string }).firstUserMessage;
