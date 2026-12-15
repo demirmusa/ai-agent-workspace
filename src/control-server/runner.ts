@@ -36,6 +36,10 @@ export function superviseProcess(pid: number, containerName = ''): ChildProcess 
   watchdog.on('error', () => { /* The normal runtime lifecycle still supervises graceful shutdown. */ });
   watchdog.unref(); watchdog.channel?.unref(); return watchdog;
 }
+/** Tells a watchdog that its process ended or that the service stopped it, so the watchdog exits without killing anything. */
+export function releaseWatchdog(watchdog: ChildProcess | undefined): void {
+  if (watchdog?.connected) watchdog.send('done', () => { try { watchdog.disconnect(); } catch { /* Already disconnected. */ } });
+}
 
 export interface RuntimeCallbacks {
   output(stream: 'stdout' | 'stderr' | 'terminal', text: string): void;
@@ -183,7 +187,7 @@ export function launchRuntime(project: Project, task: Task, run: Run, prompt: st
   child.stdin?.end(input);
   const finish = (code: number, error?: string): void => {
     if (closed) return; closed = true; if (killTimer) clearTimeout(killTimer);
-    if (watchdog?.connected) watchdog.send('done', () => { try { watchdog.disconnect(); } catch { /* Already disconnected. */ } });
+    releaseWatchdog(watchdog);
     callbacks.close(code, error);
   };
   child.once('error', (error) => finish(127, error.message));
@@ -227,7 +231,7 @@ export function launchPty(project: Project, run: Run, executable: string, args: 
   let resolveExit: (() => void) | undefined;
   const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
   let closed = false; let pauseResolve: ((mode: 'suspended' | 'checkpoint') => void) | undefined;
-  const finish = (code: number, message?: string): void => { if (closed) return; closed = true; if (watchdog?.connected) watchdog.send('done', () => { try { watchdog.disconnect(); } catch { /* Already disconnected. */ } }); callbacks.close(code, message); };
+  const finish = (code: number, message?: string): void => { if (closed) return; closed = true; releaseWatchdog(watchdog); callbacks.close(code, message); };
   child.on('error', (error) => { resolveExit?.(); finish(127, error.message); }); child.once('exit', (code) => { resolveExit?.(); finish(code ?? 1); });
   child.stderr?.on('data', (data: Buffer) => callbacks.output('stderr', data.toString()));
   child.on('message', (raw: unknown) => {
