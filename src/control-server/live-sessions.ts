@@ -1,24 +1,38 @@
 import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath, readFile, readlink } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { packageResource } from '../shared/core/assets.js';
+import { basename, join } from 'node:path';
 import { parseJsonOrNull } from '../shared/core/json.js';
 import { aiProviders } from './ai-providers/index.js';
 import { pathKey } from '../shared/core/paths.js';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { DiscoveryHelper } from './discovery-helper.js';
 import { SessionHistory, type HistoryPointer } from './history.js';
 import type { ServiceMetrics } from './metrics.js';
 import { UUID } from './source-files.js';
-import { ControlError, type HistoryProvider, type LiveSession, type LiveSessionPage, type Project, type Run, type SessionActivity, type Task } from './types.js';
+import { ControlError, type HistoryProvider, type LiveSession, type LiveSessionPage, type Project, type ProjectTerminal, type Run, type SessionActivity, type Task } from './types.js';
 
 const providerOf = (process: NativeProcess): HistoryProvider | null => (aiProviders.list().find((provider) => provider.history && provider.nativeProcess
   && (provider.nativeProcess.name.test(process.name) || provider.nativeProcess.command.test(process.command)))?.id as HistoryProvider | undefined) ?? null;
 export interface NativeProcess { pid: number; name: string; command: string; startedAt?: string }
 export interface ProcessEvidence { processes: NativeProcess[]; owners: Record<string, number[]> }
 export interface LiveSessionOptions { evidence?: (paths: string[]) => Promise<ProcessEvidence> }
+/** What the service knows about its own work: the state's projects, tasks, task runs and project terminals. */
+export interface LiveContext { projects: Project[]; runs: Run[]; tasks: Task[]; terminals: ProjectTerminal[] }
 interface ScopedLive { project: Project; pointer: HistoryPointer; item: LiveSession }
-interface LiveCache { expires: number; page: LiveSessionPage; scoped: Map<string, ScopedLive>; activities: Map<string, SessionActivity> }
+/** `external` is false for a result that only covers the service's own runs (`state(false)`). */
+interface LiveCache { expires: number; external: boolean; page: LiveSessionPage; scoped: Map<string, ScopedLive>; activities: Map<string, SessionActivity> }
+interface Candidate { provider: HistoryProvider; sessionId: string; processId: number; activity?: SessionActivity; cwd?: string }
+
+/**
+ * How long a scan is reused. A run or terminal of this service that starts, exits or changes its session changes the
+ * cache key, so the next request scans again at once; only sessions started outside the app wait for the TTL.
+ */
+export const LIVE_SESSION_TTL_MS = 10_000;
+/** A scan whose native discovery failed is retried sooner. */
+const FAILED_SCAN_TTL_MS = 3000;
+const LIVE_STATUSES: ReadonlyArray<Run['status']> = ['running', 'waiting', 'paused'];
+const live = (run: Run): boolean => LIVE_STATUSES.includes(run.status);
 
 async function names(directory: string, maximum = 256): Promise<string[]> {
   const result: string[] = [];
@@ -30,21 +44,12 @@ async function boundedJson(path: string, maximum = 64 * 1024): Promise<any> {
   try { if ((await lstat(path)).isSymbolicLink() || pathKey(await realpath(path)) !== pathKey(path)) return null; file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); if ((await file.stat()).size > maximum) return null; return parseJsonOrNull(await file.readFile('utf8')); } catch { return null; } finally { await file?.close(); }
 }
 
-/** OS ownership only: no lock acquisition/removal, provider control, or process mutation. */
+/**
+ * OS ownership on Linux and macOS: no lock acquisition/removal, provider control, or process mutation. Windows asks the
+ * service's long-lived DiscoveryHelper for the same evidence.
+ */
 export async function inspectNativeProcesses(paths: string[]): Promise<ProcessEvidence> {
   const owners: Record<string, number[]> = {};
-  if (process.platform === 'win32') {
-    const script = await packageResource('assets', 'discover-sessions-windows.ps1');
-    return new Promise((resolvePromise, reject) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-      let output = '', error = ''; const timeout = setTimeout(() => { child.kill(); reject(new Error('Native process discovery timed out.')); }, 8000); timeout.unref();
-      child.stdout.setEncoding('utf8'); child.stdout.on('data', (chunk) => { output += chunk; if (output.length > 2 * 1024 * 1024) child.kill(); });
-      child.stderr.setEncoding('utf8'); child.stderr.on('data', (chunk) => { error = (error + chunk).slice(-2000); });
-      child.on('error', (error) => { clearTimeout(timeout); reject(error); });
-      child.on('close', (code) => { clearTimeout(timeout); const value = parseJsonOrNull(output.replace(/^\uFEFF/, '').trim()); if (code !== 0 || !Array.isArray(value?.processes) || !value.owners) reject(new Error(error || 'Native process discovery is unavailable.')); else resolvePromise(value); });
-      child.stdin.end(JSON.stringify({ paths }));
-    });
-  }
   const processes: NativeProcess[] = [];
   if (process.platform === 'linux') {
     const handle = await opendir('/proc');
@@ -70,55 +75,69 @@ export async function inspectNativeProcesses(paths: string[]): Promise<ProcessEv
   return { processes, owners };
 }
 
+/**
+ * Provider sessions whose process this service started and still runs: task runs and agent terminals with a PID and a
+ * known session, by `provider:session` (lower case). AIWS already knows they are alive and who owns them, so they need
+ * no native ownership evidence.
+ */
+function ownSessions({ runs, terminals }: LiveContext): Map<string, number> {
+  const own = new Map<string, number>();
+  for (const run of [...runs, ...terminals.filter((terminal) => terminal.terminalKind === 'agent')]) {
+    const sessionId = run.sessionId ?? run.historyResume?.sessionId;
+    if (run.pid && sessionId && live(run) && run.executionMode === 'native' && aiProviders.isHistoryProvider(run.provider)) own.set(`${run.provider}:${sessionId.toLowerCase()}`, run.pid);
+  }
+  return own;
+}
+
 /** Live external sessions remain ephemeral read-only views of original provider records. */
 export class LiveSessions {
   private cache: LiveCache | undefined;
   private pending: Promise<LiveCache> | undefined;
   private cacheKey = '';
   private pendingKey = '';
+  private pendingExternal = false;
   private bindings = new Map<string, HistoryPointer>();
-  constructor(private history: SessionHistory, private options: LiveSessionOptions = {}, private context?: () => { projects: Project[]; runs: Run[]; tasks: Task[] }, private metrics?: ServiceMetrics) {}
+  private helper: DiscoveryHelper | undefined;
+  private closed = false;
+  constructor(private history: SessionHistory, private options: LiveSessionOptions = {}, private context: () => LiveContext, private metrics?: ServiceMetrics) {}
   invalidate(): void { this.cache = undefined; }
-  async state(projects: Project[], runs: Run[], tasks: Task[]): Promise<LiveSessionPage> { return structuredClone((await this.load(projects, runs, tasks)).page); }
-  private async load(projects: Project[], runs: Run[], tasks: Task[]): Promise<LiveCache> {
-    const key = JSON.stringify([projects.map((entry) => [entry.id, entry.repositoryPath]), runs.map((entry) => [entry.id, entry.sessionId, entry.status]), tasks.map((entry) => [entry.id, entry.projectId, entry.currentRunId])]);
-    if (this.cache && this.cacheKey === key && this.cache.expires > Date.now()) return this.cache;
-    if (this.pending) { if (this.pendingKey === key) return this.pending; await this.pending; return this.load(projects, runs, tasks); }
-    this.pendingKey = key;
-    const started = performance.now();
-    this.pending = this.scan(projects, runs, tasks).then((value) => { this.metrics?.liveSessionScans.record(performance.now() - started); this.cacheKey = key; this.cache = value; return value; }).finally(() => { this.pending = undefined; }); return this.pending;
+  /** Stops the Windows discovery helper with the service. */
+  close(): void { this.closed = true; this.helper?.close(); this.helper = undefined; }
+  /** `external` false: only the service's own runs (their provider session names and execution details), without the machine-wide scan. */
+  async state(external = true): Promise<LiveSessionPage> { return structuredClone((await this.load(external)).page); }
+  /** Everything a scan reads from the service's state, so a change to any of it scans again. */
+  private key({ projects, runs, tasks, terminals }: LiveContext): string {
+    return JSON.stringify([projects.map((entry) => [entry.id, entry.repositoryPath]),
+      runs.filter(live).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.historyResume?.sessionId, entry.status, entry.pid, entry.executionMode, tasks.find((task) => task.id === entry.taskId)?.projectId]),
+      terminals.filter((entry) => entry.terminalKind === 'agent' && live(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.status, entry.pid])]);
   }
-  async scope(id: string, projects: Project[], runs: Run[], tasks: Task[]): Promise<ScopedLive> {
+  private async load(external = true): Promise<LiveCache> {
+    const context = this.context(), key = this.key(context), covers = (scope: boolean): boolean => scope || !external;
+    if (this.cache && this.cacheKey === key && this.cache.expires > Date.now() && covers(this.cache.external)) return this.cache;
+    if (this.pending) { if (this.pendingKey === key && covers(this.pendingExternal)) return this.pending; await this.pending; return this.load(external); }
+    this.pendingKey = key; this.pendingExternal = external;
+    const started = performance.now();
+    this.pending = this.scan(context, external).then((value) => { if (external) this.metrics?.liveSessionScans.record(performance.now() - started); this.cacheKey = key; this.cache = value; return value; }).finally(() => { this.pending = undefined; }); return this.pending;
+  }
+  async scope(id: string): Promise<ScopedLive> {
     if (!/^hist_[a-f0-9]{40}$/.test(id)) throw new ControlError('Invalid live session ID.');
-    const found = (await this.load(projects, runs, tasks)).scoped.get(id);
+    const found = (await this.load()).scoped.get(id);
     if (!found) throw new ControlError('This external session is no longer active. Its saved transcript remains in project Sessions.', 409); return found;
   }
   async activity(project: Project, provider: HistoryProvider, sessionId: string): Promise<SessionActivity | null> {
-    const context = this.context?.(); const state = await this.load(context?.projects ?? [project], context?.runs ?? [], context?.tasks ?? []); let cwd: string; try { cwd = await realpath(project.repositoryPath); } catch { return null; } return state.activities.get(`${provider}:${sessionId}:${pathKey(cwd)}`) ?? null;
+    const state = await this.load(); let cwd: string; try { cwd = await realpath(project.repositoryPath); } catch { return null; } return state.activities.get(`${provider}:${sessionId}:${pathKey(cwd)}`) ?? null;
   }
-  private async scan(projects: Project[], runs: Run[], tasks: Task[]): Promise<LiveCache> {
+  private evidence(paths: string[]): Promise<ProcessEvidence> {
+    if (this.options.evidence) return this.options.evidence(paths);
+    if (process.platform !== 'win32') return inspectNativeProcesses(paths);
+    if (this.closed) return Promise.reject(new Error('Native process discovery stopped with the service.'));
+    return (this.helper ??= new DiscoveryHelper(this.metrics)).inspect(paths);
+  }
+  private async scan(context: LiveContext, external: boolean): Promise<LiveCache> {
+    const { projects, runs, tasks } = context;
     const warnings: string[] = [], items: LiveSession[] = [], scoped = new Map<string, ScopedLive>(), managedTitles: Record<string, string> = {}, activities = new Map<string, SessionActivity>();
-    const codexRoot = this.history.home('codex'); const lockDirectory = join(codexRoot, 'thread-writer-locks');
-    const paths = (await names(lockDirectory)).filter((name) => UUID.test(name.replace(/\.lock$/, '')) && name.endsWith('.lock')).map((name) => join(lockDirectory, name));
-    let evidence: ProcessEvidence;
-    try { evidence = await (this.options.evidence ?? inspectNativeProcesses)(paths); } catch { return { expires: Date.now() + 3000, page: { items, managedTitles, warnings: ['Native process ownership could not be inspected on this host. External sessions are not inferred from file timestamps.'] }, scoped, activities }; }
-    const processes = new Map(evidence.processes.filter((entry) => Number.isSafeInteger(entry.pid) && entry.pid > 0 && providerOf(entry)).map((entry) => [entry.pid, entry]));
-    const candidates: Array<{ provider: HistoryProvider; sessionId: string; process: NativeProcess; activity?: SessionActivity; cwd?: string }> = [];
-    for (const path of paths) for (const pid of evidence.owners[path] ?? []) { const proc = processes.get(pid); if (proc && providerOf(proc) === 'codex') candidates.push({ provider: 'codex', sessionId: basename(path, '.lock'), process: proc }); }
-    const claudeDirectory = join(this.history.home('claude'), 'sessions');
-    for (const name of await names(claudeDirectory)) {
-      if (!/^\d+\.json$/.test(name)) continue; const meta = await boundedJson(join(claudeDirectory, name)); const proc = processes.get(meta?.pid);
-      if (!proc || providerOf(proc) !== 'claude' || meta.pid !== Number(name.slice(0, -5)) || !UUID.test(meta.sessionId ?? '') || typeof meta.cwd !== 'string') continue;
-      // Provider process identity prevents a stale PID registry from matching a reused PID.
-      const started = proc.startedAt ? Date.parse(proc.startedAt) : NaN;
-      const recorded = typeof meta.procStart === 'string' && /^\d+$/.test(meta.procStart) ? Number((BigInt(meta.procStart) - 116444736000000000n) / 10000n) : meta.startedAt;
-      if (Number.isFinite(started) && (!Number.isFinite(recorded) || Math.abs(started - recorded) > 2000)) continue;
-      candidates.push({ provider: 'claude', sessionId: meta.sessionId, process: proc, cwd: meta.cwd, activity: ['working', 'running', 'busy'].includes(meta.status) ? 'working' : meta.status === 'waiting' ? 'waiting' : meta.status === 'idle' ? 'idle' : 'unknown' });
-    }
-    const sources = await this.history.discover(candidates);
-    const projectPaths = new Map<string, Project>(); for (const project of projects) { try { projectPaths.set(pathKey(await realpath(project.repositoryPath)), project); } catch {} }
     const managed = new Map<string, Run>();
-    for (const run of runs.filter((entry) => ['running', 'waiting', 'paused'].includes(entry.status) && aiProviders.isHistoryProvider(entry.provider))) {
+    for (const run of runs.filter((entry) => live(entry) && aiProviders.isHistoryProvider(entry.provider))) {
       const task = tasks.find((entry) => entry.id === run.taskId); const project = projects.find((entry) => entry.id === task?.projectId); if (!project) continue;
       try {
         let pointer = this.bindings.get(run.id);
@@ -137,7 +156,47 @@ export class LiveSessions {
         else if (uuid) managed.set(`${run.provider}:${uuid}:${pathKey(await realpath(project.repositoryPath))}`, run);
       } catch { /* Never guess a managed terminal's provider identity. */ }
     }
-    if (this.bindings.size > 256) for (const id of this.bindings.keys()) if (!runs.some((run) => run.id === id && ['running', 'waiting', 'paused'].includes(run.status))) this.bindings.delete(id);
+    if (this.bindings.size > 256) for (const id of this.bindings.keys()) if (!runs.some((run) => run.id === id && live(run))) this.bindings.delete(id);
+    if (!external) return { expires: Date.now() + LIVE_SESSION_TTL_MS, external, page: { items, managedTitles, warnings }, scoped, activities };
+
+    // Ownership evidence: Codex holds a lock file per open thread, Claude Code registers its PID per session.
+    const own = ownSessions(context), ownPid = (provider: HistoryProvider, sessionId: string): number | undefined => own.get(`${provider}:${sessionId.toLowerCase()}`);
+    const lockDirectory = join(this.history.home('codex'), 'thread-writer-locks');
+    const paths = (await names(lockDirectory)).filter((name) => UUID.test(name.replace(/\.lock$/, '')) && name.endsWith('.lock')).map((name) => join(lockDirectory, name));
+    const claudeDirectory = join(this.history.home('claude'), 'sessions'), registries: any[] = [];
+    for (const name of await names(claudeDirectory)) {
+      if (!/^\d+\.json$/.test(name)) continue; const meta = await boundedJson(join(claudeDirectory, name));
+      if (meta?.pid === Number(name.slice(0, -5)) && typeof meta.sessionId === 'string' && UUID.test(meta.sessionId) && typeof meta.cwd === 'string') registries.push(meta);
+    }
+    // A registry explains its session only when it is the session's only one: a stale file of an earlier process could name it too.
+    const registered = new Map<string, number>(); for (const meta of registries) registered.set(meta.sessionId.toLowerCase(), (registered.get(meta.sessionId.toLowerCase()) ?? 0) + 1);
+    const ownRegistry = (meta: any): boolean => ownPid('claude', meta.sessionId) !== undefined && registered.get(meta.sessionId.toLowerCase()) === 1;
+    const unexplained = paths.filter((path) => ownPid('codex', basename(path, '.lock')) === undefined);
+    let evidence: ProcessEvidence = { processes: [], owners: {} };
+    if (unexplained.length || registries.some((meta) => !ownRegistry(meta))) {
+      const started = performance.now();
+      try { evidence = await this.evidence(unexplained); } catch { return { expires: Date.now() + FAILED_SCAN_TTL_MS, external, page: { items, managedTitles, warnings: ['Native process ownership could not be inspected on this host. External sessions are not inferred from file timestamps.'] }, scoped, activities }; }
+      finally { this.metrics?.liveSessionDiscovery.record(performance.now() - started); }
+    }
+    const processes = new Map(evidence.processes.filter((entry) => Number.isSafeInteger(entry.pid) && entry.pid > 0 && providerOf(entry)).map((entry) => [entry.pid, entry]));
+    const candidates: Candidate[] = [];
+    for (const path of paths) {
+      const sessionId = basename(path, '.lock'), pid = ownPid('codex', sessionId);
+      if (pid !== undefined) { candidates.push({ provider: 'codex', sessionId, processId: pid }); continue; }
+      for (const owner of evidence.owners[path] ?? []) { const proc = processes.get(owner); if (proc && providerOf(proc) === 'codex') candidates.push({ provider: 'codex', sessionId, processId: proc.pid }); }
+    }
+    for (const meta of registries) {
+      const activity: SessionActivity = ['working', 'running', 'busy'].includes(meta.status) ? 'working' : meta.status === 'waiting' ? 'waiting' : meta.status === 'idle' ? 'idle' : 'unknown';
+      if (ownRegistry(meta)) { candidates.push({ provider: 'claude', sessionId: meta.sessionId, processId: meta.pid, cwd: meta.cwd, activity }); continue; }
+      const proc = processes.get(meta.pid); if (!proc || providerOf(proc) !== 'claude') continue;
+      // Provider process identity prevents a stale PID registry from matching a reused PID.
+      const started = proc.startedAt ? Date.parse(proc.startedAt) : NaN;
+      const recorded = typeof meta.procStart === 'string' && /^\d+$/.test(meta.procStart) ? Number((BigInt(meta.procStart) - 116444736000000000n) / 10000n) : meta.startedAt;
+      if (Number.isFinite(started) && (!Number.isFinite(recorded) || Math.abs(started - recorded) > 2000)) continue;
+      candidates.push({ provider: 'claude', sessionId: meta.sessionId, processId: proc.pid, cwd: meta.cwd, activity });
+    }
+    const sources = await this.history.discover(candidates);
+    const projectPaths = new Map<string, Project>(); for (const project of projects) { try { projectPaths.set(pathKey(await realpath(project.repositoryPath)), project); } catch {} }
     for (const pointer of sources) {
       const source = pointer.session; const candidate = candidates.find((entry) => entry.provider === source.provider && entry.sessionId === source.sessionId); if (!candidate) continue;
       if (candidate.cwd) { try { if (pathKey(await realpath(candidate.cwd)) !== pathKey(source.cwd)) continue; } catch { continue; } }
@@ -145,11 +204,10 @@ export class LiveSessions {
       if (managed.has(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`) || scoped.has(source.id)) continue;
       const registered = projectPaths.get(pathKey(source.cwd));
       const project: Project = registered ?? { id: `external_${source.id.slice(5)}`, name: basename(source.cwd), description: '', repositoryPath: source.cwd, github: null, createdAt: source.createdAt, updatedAt: source.updatedAt };
-      const item: LiveSession = { ...source, title: await this.history.canonicalTitle(pointer), canResume: false, projectId: registered?.id ?? null, projectName: project.name, processId: candidate.process.pid, active: true, activity, external: true, readOnly: true };
+      const item: LiveSession = { ...source, title: await this.history.canonicalTitle(pointer), canResume: false, projectId: registered?.id ?? null, projectName: project.name, processId: candidate.processId, active: true, activity, external: true, readOnly: true };
       items.push(item); scoped.set(item.id, { project, pointer, item });
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    // Discovery starts a process scan; a few seconds of staleness is invisible, the CPU cost is not.
-    return { expires: Date.now() + 5000, page: { items, managedTitles, warnings }, scoped, activities };
+    return { expires: Date.now() + LIVE_SESSION_TTL_MS, external, page: { items, managedTitles, warnings }, scoped, activities };
   }
 }

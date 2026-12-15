@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../server.js';
@@ -99,14 +100,21 @@ describe('service metrics endpoint', () => {
     } finally { broadcaster.close(); store.close(); }
   });
 
-  it('counts live-session scans, not the requests their cache answers', async () => {
-    const root = temp();
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return { processes: [], owners: {} }; } } }); servers.push(server);
+  it('counts live-session scans and their native discovery, not the requests their cache answers', async () => {
+    const root = temp(), locks = join(root, 'codex', 'thread-writer-locks'); let discoveries = 0;
+    // A Codex lock file nothing of AIWS explains: the scan has to ask the operating system who holds it.
+    mkdirSync(locks, { recursive: true }); writeFileSync(join(locks, `${randomUUID()}.lock`), '');
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => { discoveries++; await new Promise((resolve) => setTimeout(resolve, 20)); return { processes: [], owners: {} }; } } }); servers.push(server);
     for (let index = 0; index < 3; index++) expect((await fetch(`${server.url}/api/live-sessions`)).status).toBe(200);
-    const scans = (await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport).liveSessionScans;
+    const report = await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport, scans = report.liveSessionScans;
     expect(scans.count).toBe(1);
     expect(scans.perMinute).toBeGreaterThan(0);
     expect(scans.avgMs).toBeGreaterThanOrEqual(15);
+    expect(discoveries).toBe(1);
+    expect(report.liveSessionDiscovery).toMatchObject({ count: 1 });
+    expect(report.liveSessionDiscovery.avgMs).toBeGreaterThanOrEqual(15);
+    // The injected evidence replaces the Windows helper, so no helper process starts.
+    expect(report.liveSessionHelperStarts).toBe(0);
   });
 });
 

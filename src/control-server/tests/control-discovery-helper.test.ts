@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { startControlServer } from '../server.js';
+import type { MetricsReport } from '../metrics.js';
 import { DiscoveryHelper, windowsDiscoveryCommand, type HelperCommand } from '../discovery-helper.js';
 import { ServiceMetrics } from '../metrics.js';
 
@@ -142,4 +145,22 @@ describe('native discovery helper protocol', () => {
     expect(await exited(pid)).toBe(true);
   }, 30_000);
 
+  it.skipIf(process.platform !== 'win32')('belongs to the service: scans share one helper, and closing the service ends it', async () => {
+    const root = temp(), locks = join(root, 'codex', 'thread-writer-locks'); mkdirSync(locks, { recursive: true });
+    // A lock file nothing of AIWS explains, so the scan asks the helper who holds it.
+    writeFileSync(join(locks, `${randomUUID()}.lock`), '');
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') } });
+    try {
+      const page = await (await fetch(`${server.url}/api/live-sessions`)).json() as { items: unknown[]; warnings: string[] };
+      expect(page).toEqual({ items: [], managedTitles: {}, warnings: [] });
+      const pid = (server.service.liveSessions as unknown as { helper?: DiscoveryHelper }).helper?.pid;
+      expect(pid).toEqual(expect.any(Number));
+      server.service.liveSessions.invalidate(); await fetch(`${server.url}/api/live-sessions`);
+      const report = await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport;
+      expect(report.liveSessionHelperStarts).toBe(1);
+      expect(report.liveSessionDiscovery.count).toBe(2);
+      await server.close();
+      expect(await exited(pid!)).toBe(true);
+    } finally { await server.close().catch(() => undefined); }
+  }, 30_000);
 });

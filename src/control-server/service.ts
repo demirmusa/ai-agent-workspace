@@ -447,7 +447,7 @@ export class ControlService extends EventEmitter {
     ctx.closing = true; clearInterval(this.timer); this.broadcaster.close();
     this.fileWatches.close();
     await this.projectTerminals.close();
-    this.assistant.close(); this.completion.close();
+    this.assistant.close(); this.completion.close(); this.liveSessions.close();
     for (const run of this.store.state.runs.filter((item) => !runEnded(item))) this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
     await Promise.allSettled([...ctx.handles.values()].map((handle) => handle.stop()));
     // Let background Git work finish so no child process keeps the repositories busy.

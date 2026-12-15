@@ -72,7 +72,7 @@ export const systemRoutes: Record<string, RouteHandler> = {
     if (c.method !== 'GET') return false;
     const { service } = c;
     if (!c.id) return c.send(200, await service.liveSessionsPage());
-    const state = service.store.state, source = await service.liveSessions.scope(c.id, state.projects, state.runs, state.tasks);
+    const source = await service.liveSessions.scope(c.id);
     if (!c.action) return c.send(200, { ...await service.history.readPointer(source.pointer, c.params()), session: source.item });
     if (c.action === 'agents' && !c.parts[4]) return c.send(200, await service.agentGraph.tree(source.project, { sourceId: c.id }));
     if (c.action === 'agents' && c.parts[5] === 'transcript') return c.send(200, await service.agentGraph.transcript(source.project, { sourceId: c.id }, c.parts[4]!, c.params()));

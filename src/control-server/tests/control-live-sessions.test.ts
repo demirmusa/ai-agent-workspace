@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import type { ProcessEvidence } from '../live-sessions.js';
-import type { Run } from '../types.js';
+import type { ProjectTerminal, Run } from '../types.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 const jsonl = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
@@ -14,8 +14,8 @@ async function setup() {
   const workspace = join(root, 'workspace'), other = join(root, 'unregistered'), codexHome = join(root, 'codex'), claudeHome = join(root, 'claude');
   for (const path of [workspace, other, join(codexHome, 'sessions'), join(codexHome, 'thread-writer-locks'), join(claudeHome, 'sessions'), join(claudeHome, 'projects', 'encoded')]) mkdirSync(path, { recursive: true });
   const evidence: ProcessEvidence = { processes: [{ pid: 12345, name: 'codex.exe', command: 'codex --no-daemon' }], owners: {} };
-  let scans = 0;
-  const server = await startControlServer({ port: 0, token: 'live-test', dataDir: join(root, 'data'), history: { codexHome, claudeHome }, liveSessions: { evidence: async () => { scans++; return evidence; } } }); servers.push(server);
+  let scans = 0; const requested: string[][] = [];
+  const server = await startControlServer({ port: 0, token: 'live-test', dataDir: join(root, 'data'), history: { codexHome, claudeHome }, liveSessions: { evidence: async (paths) => { scans++; requested.push([...paths].sort()); return evidence; } } }); servers.push(server);
   server.service.updateSettings({ autoSyncSeconds: 0 });
   const project = server.service.createProject({ name: 'Registered', repositoryPath: workspace });
   const request = (path: string, method = 'GET', data?: unknown, authorized = true) => fetch(`${server.url}/api/${path}`, { method, headers: { ...(authorized ? { authorization: 'Bearer live-test' } : {}), 'content-type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
@@ -26,9 +26,23 @@ async function setup() {
     appendFileSync(join(codexHome, 'session_index.jsonl'), jsonl([{ id, thread_name: 'Native console name', updated_at: '2026-10-16T10:00:00Z' }]));
     return { path, lock, id };
   }
-  return { root, workspace, other, codexHome, claudeHome, evidence, server, project, request, codex, scans: () => scans };
+  return { root, workspace, other, codexHome, claudeHome, evidence, server, project, request, codex, scans: () => scans, requested };
 }
-afterEach(async () => { await Promise.all(servers.splice(0).map((server) => server.close())); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterEach(async () => { await Promise.all(servers.splice(0).map((server) => server.close())); vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+const waitFor = async (predicate: () => boolean, timeout = 15_000): Promise<void> => {
+  for (const deadline = Date.now() + timeout; !predicate(); await new Promise((resolve) => setTimeout(resolve, 25))) if (Date.now() > deadline) throw new Error('Timed out waiting for the run.');
+};
+/** A codex CLI on PATH that reports the given thread, then works until the release file appears. */
+function codexShim(root: string, sessionId: string, release: string): void {
+  const bin = join(root, 'bin'), child = join(bin, 'codex-shim.cjs'); mkdirSync(bin);
+  writeFileSync(child, `const fs=require('node:fs');process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(sessionId)}}));const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);console.log(JSON.stringify({type:'turn.completed'}));process.exit(0)}},20)});`);
+  const launcher = join(bin, process.platform === 'win32' ? 'codex.ps1' : 'codex');
+  writeFileSync(launcher, process.platform === 'win32' ? `& '${process.execPath.replace(/'/g, "''")}' '${child.replace(/'/g, "''")}' @args\nexit $LASTEXITCODE\n` : `#!/usr/bin/env node\nimport(${JSON.stringify(child)});\n`);
+  if (process.platform !== 'win32') chmodSync(launcher, 0o755);
+  const key = Object.keys(process.env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+  vi.stubEnv(key, `${bin}${delimiter}${process.env[key] ?? ''}`);
+}
+const ownTerminal = (projectId: string, sessionId: string, pid: number): ProjectTerminal => ({ id: `shell_${randomUUID()}`, projectId, taskId: '', provider: 'claude', terminalKind: 'agent', title: 'Claude Code', sessionId, pid, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 });
 
 describe('external live provider sessions', () => {
   it('requires a live provider file owner, groups exact cwd, reuses canonical names and never creates state while watching', async () => {
@@ -108,6 +122,64 @@ describe('external live provider sessions', () => {
     expect((await request(`live-sessions/${initial.items[0].id}`)).status).toBe(200);
     server.service.store.state.runs[0]!.status = 'completed'; server.service.liveSessions.invalidate();
     const finished = await request('live-sessions').then((r) => r.json()); expect(finished.items).toHaveLength(2); expect(finished.items.find((entry: any) => entry.sessionId === b.id).projectId).toBe(otherProject.id);
+  });
+
+  it('takes the session of a run AIWS started as known and asks the system only about the locks nothing of AIWS explains', async () => {
+    const { server, project, request, codex, requested } = await setup(); const own = codex();
+    const task = server.service.createTask({ projectId: project.id, title: 'Managed business task', status: 'backlog', provider: 'codex' });
+    const run: Run = { id: 'run-own-process', taskId: task.id, provider: 'codex', sessionId: own.id, pid: 4242, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 };
+    server.service.store.state.runs.push(run); server.service.task(task.id).currentRunId = run.id;
+    // The run's own lock is the only one: nothing is left to scan, so the native discovery is not called at all.
+    const alone = await request('live-sessions').then((r) => r.json());
+    expect(requested).toEqual([]); expect(alone).toEqual({ items: [], managedTitles: { [run.id]: 'Native console name' }, warnings: [] });
+    expect(await server.service.liveSessions.activity(project, 'codex', own.id)).toBe('working');
+    const outside = codex(); server.service.liveSessions.invalidate();
+    const page = await request('live-sessions').then((r) => r.json());
+    expect(requested).toEqual([[outside.lock]]); expect(page.items.map((item: any) => item.sessionId)).toEqual([outside.id]);
+    // Without the PID the same machine state goes through native evidence for both locks, with the same result.
+    delete run.pid; const native = await request('live-sessions').then((r) => r.json());
+    expect(requested.at(-1)).toEqual([own.lock, outside.lock].sort()); expect(native).toEqual(page);
+    expect(await server.service.liveSessions.activity(project, 'codex', own.id)).toBe('working');
+    // A Docker run's provider runs in its container, so its host PID explains nothing.
+    run.pid = 4242; run.executionMode = 'docker'; await request('live-sessions'); expect(requested.at(-1)).toEqual([own.lock, outside.lock].sort());
+  });
+
+  it('lists the Claude Code session of an AIWS agent terminal from its registry, as native evidence does, and rescans when the terminal starts or exits', async () => {
+    const { server, project, request, claudeHome, workspace, evidence, requested } = await setup(); const id = randomUUID(), startedAt = '2026-10-16T10:00:00Z';
+    writeFileSync(join(claudeHome, 'projects', 'encoded', `${id}.jsonl`), jsonl([{ type: 'user', sessionId: id, cwd: workspace, message: { content: 'Terminal request' } }]));
+    writeFileSync(join(claudeHome, 'sessions', '34567.json'), JSON.stringify({ pid: 34567, sessionId: id, cwd: workspace, startedAt: Date.parse(startedAt), status: 'idle' }));
+    evidence.processes.push({ pid: 34567, name: 'claude.exe', command: 'claude', startedAt });
+    const native = await request('live-sessions').then((r) => r.json());
+    expect(requested).toEqual([[]]); expect(native.items).toMatchObject([{ provider: 'claude', sessionId: id, processId: 34567, activity: 'idle', projectId: project.id }]);
+    // The terminal starting changes what the service knows: the next request scans again, without native discovery.
+    const terminal = ownTerminal(project.id, id, 5151); server.service.store.state.terminals.push(terminal);
+    expect(await request('live-sessions').then((r) => r.json())).toEqual(native); expect(requested).toHaveLength(1);
+    expect(await server.service.liveSessions.activity(project, 'claude', id)).toBe('idle');
+    // A second registry naming the session (a stale file of an earlier process) leaves the decision to the system again.
+    writeFileSync(join(claudeHome, 'sessions', '45678.json'), JSON.stringify({ pid: 45678, sessionId: id, cwd: workspace, startedAt: 0, status: 'working' })); server.service.liveSessions.invalidate();
+    expect(await request('live-sessions').then((r) => r.json())).toEqual(native); expect(requested).toEqual([[], []]);
+    rmSync(join(claudeHome, 'sessions', '45678.json')); server.service.liveSessions.invalidate();
+    expect(await request('live-sessions').then((r) => r.json())).toEqual(native); expect(requested).toHaveLength(2);
+    // The terminal exits: the next request asks the system, whose answer no longer lists the process.
+    terminal.status = 'completed'; delete terminal.pid; evidence.processes.pop();
+    expect((await request('live-sessions').then((r) => r.json())).items).toEqual([]); expect(requested).toHaveLength(3);
+  });
+
+  it('scans again at once when a run starts, reports its session or exits, and answers from the cache in between', async () => {
+    const { root, server, project, request, codex, requested } = await setup(); const source = codex(), release = join(root, 'release');
+    const first = await request('live-sessions').then((r) => r.json());
+    expect(first.items.map((item: any) => item.sessionId)).toEqual([source.id]); expect(requested).toHaveLength(1);
+    await request('live-sessions'); expect(requested).toHaveLength(1);
+    // Continuing the same Codex thread in an AIWS run: the run's own process now explains the lock.
+    codexShim(root, source.id, release);
+    const task = server.service.createTask({ projectId: project.id, title: 'Managed continuation', description: 'Continue', provider: 'codex', terminalMode: 'stream' });
+    const { id } = server.service.startTask(task.id); await waitFor(() => server.service.run(id).sessionId === source.id && Boolean(server.service.run(id).pid));
+    const running = await request('live-sessions').then((r) => r.json());
+    expect(running).toEqual({ items: [], managedTitles: { [id]: 'Native console name' }, warnings: [] }); expect(requested).toHaveLength(1);
+    writeFileSync(release, ''); await waitFor(() => server.service.run(id).status === 'completed');
+    const finished = await request('live-sessions').then((r) => r.json());
+    expect(finished.items.map((item: any) => item.sessionId)).toEqual([source.id]); expect(requested).toEqual([[source.lock], [source.lock]]);
+    expect(existsSync(release)).toBe(true);
   });
 
   it('finds first public messages after a large setup prefix without exposing hidden context or tool results', async () => {

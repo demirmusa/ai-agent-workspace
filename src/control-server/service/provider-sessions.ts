@@ -38,7 +38,7 @@ export class ProviderSessions {
   async liveSessionsPage(): Promise<Awaited<ReturnType<LiveSessions['state']>>> {
     const state = this.ctx.state, { history, historyImporter } = this.deps;
     const before = JSON.stringify(state.runs.map((run) => run.executionInfo));
-    const page = await this.deps.liveSessions.state(state.projects, state.runs, state.tasks);
+    const page = await this.deps.liveSessions.state();
     if (before !== JSON.stringify(state.runs.map((run) => run.executionInfo))) this.ctx.changed();
     const imported = (task: Task, project: Project): boolean => task.projectId === project.id && Boolean(task.externalHistory) && !task.currentRunId;
     for (const project of state.projects.filter((entry) => state.tasks.some((task) => imported(task, entry)))) {
