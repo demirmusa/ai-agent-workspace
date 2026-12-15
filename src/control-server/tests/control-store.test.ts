@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ControlStore, emptyControlState } from '../store.js';
-import type { Run, Task } from '../types.js';
+import { DatabaseSync } from 'node:sqlite';
+import { ControlStore, databaseStatistics, emptyControlState } from '../store.js';
+import type { ProjectTerminal, Run, Task } from '../types.js';
 
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
@@ -85,5 +86,30 @@ describe('SQLite control store', () => {
     expect(store.state.settings.maxConcurrent).toBe(7);
     expect(store.state.events).toHaveLength(20_000); expect(store.state.events.at(-1)!.id).toBe('event_20049');
     expect(store.persistedSnapshot()).toContain('"event_0"');
+  });
+
+  it('reads database statistics without the lock and without writing, while the store has the database open', () => {
+    const root = directory(); let store = open(root);
+    store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'), run('run_b', 'task_a'));
+    store.state.terminals.push({ ...run('terminal_a', ''), projectId: 'project_1' } as unknown as ProjectTerminal);
+    store.appendTerminal(store.state.runs[0]!, 'héllo '); store.save(); store.appendTerminal(store.state.runs[0]!, 'world'); store.save();
+    store.appendTerminal(store.state.runs[1]!, 'b'); store.appendTerminal(store.state.terminals[0]!, 'shell'); store.save();
+    store.close(); stores.splice(stores.indexOf(store), 1);
+    // A replay whose run is gone, as an older version could leave behind.
+    const raw = new DatabaseSync(join(root, 'control.db')); raw.prepare("INSERT INTO terminal_chunks (run_id, offset, data) VALUES ('run_gone', 0, 'orphan')").run(); raw.close();
+    store = open(root);
+    const before = store.persistedSnapshot(), statistics = databaseStatistics(store.path);
+    expect(store.persistedSnapshot()).toBe(before);
+    expect(statistics).toMatchObject({ path: store.path, pageSize: expect.any(Number), freelistCount: expect.any(Number) });
+    expect(statistics.fileBytes).toBeGreaterThan(0);
+    expect(statistics.freeBytes).toBe(statistics.freelistCount * statistics.pageSize);
+    expect(statistics.pageCount).toBeGreaterThan(0);
+    expect(statistics.tables.map((table) => table.name)).toEqual(['events', 'messages', 'meta', 'records', 'terminal_chunks']);
+    expect(statistics.tables.find((table) => table.name === 'terminal_chunks')).toMatchObject({ rows: 5, bytes: expect.any(Number) });
+    expect(statistics.tables.find((table) => table.name === 'events')!.indexBytes).toBeGreaterThan(0);
+    expect(Object.fromEntries(statistics.collections.map((collection) => [collection.name, collection.rows]))).toEqual({ runs: 2, tasks: 1, terminals: 1 });
+    expect(statistics.collections.every((collection) => collection.bytes > 0)).toBe(true);
+    // Bytes count UTF-8: 'héllo world' is 12 bytes in 11 characters.
+    expect(statistics.replays).toEqual({ count: 4, runs: 2, terminals: 1, orphaned: 1, chunks: 5, bytes: 12 + 1 + 5 + 6, largest: { id: 'run_a', owner: 'runs', chunks: 2, bytes: 12 } });
   });
 });
