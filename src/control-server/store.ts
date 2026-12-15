@@ -13,7 +13,7 @@ import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], githubTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] } } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], githubTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;

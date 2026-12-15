@@ -302,6 +302,8 @@ export interface ControlSettings {
   voiceProvider: DefaultProvider;
   /** Footer usage pills: quota rows pinned per provider (row keys) and providers hidden from the footer. */
   usageFooter?: UsageFooterSettings;
+  /** Terminals draw with xterm's WebGL renderer (GPU) while shown; false keeps every terminal on the DOM renderer. */
+  terminalGpu: boolean;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }

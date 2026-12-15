@@ -52,6 +52,8 @@ aiws control runs resize run_ID 120 40
 
 node-pty creates the operating system pseudo-terminal and xterm.js renders it. In the desktop app node-pty runs in a separate system Node process, so `node` must be on `PATH` (or set `AIWS_NODE_BINARY`). On Linux a source install needs Python 3, make and a C++ compiler to build node-pty.
 
+Terminals on screen are drawn with xterm.js's WebGL renderer, which costs far less than its DOM renderer while agent CLIs repaint spinners, status lines and diffs. A browser page can hold only about 16 WebGL contexts, so at most 12 visible terminals use the GPU at a time; the others, and every hidden terminal, are drawn with the DOM renderer, and a context freed by a hidden or closed terminal goes to the next visible one. A terminal whose WebGL renderer cannot start (no WebGL2) or loses its context switches to the DOM renderer for good and keeps working. **Settings → General → Appearance → Render terminals with the GPU** turns this off for every window, for example when terminal text looks wrong on a particular graphics driver.
+
 ## Files panel
 
 The files button on the right of the header toggles the **Files** panel. It shows the project folder as a tree, folders first. `.git` is hidden, files ignored by Git are dimmed, and changed files carry Git status badges. Drag the panel's left edge to resize it. The tree follows the file system: files and folders that are created, deleted or renamed, by you or an agent, appear in the open folders without pressing **Refresh**.

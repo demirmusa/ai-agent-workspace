@@ -9,6 +9,7 @@ function applyState(data,delta,{deferRender=false}={}) {
   if(data.aiProviders)applyAIProviders(data.aiProviders);
   Object.assign(state,data);
   if(data.aiProviders||data.settings)window.AIWSVoice?.refresh();
+  if(data.settings)applyTerminalGpu();
   applyOptimisticMoves();applyPendingTaskEdits();if(delta)mergeJournal(delta);
   notifyInputRequests();notifyOrganizations();aiNoticeTasks();
   if(selectedHistory&&!selectedHistory.external&&!state.projects.some(project=>project.id===selectedHistory.projectId))selectedHistory=null;

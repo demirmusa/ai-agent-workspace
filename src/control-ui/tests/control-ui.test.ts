@@ -3123,6 +3123,23 @@ describe('control center renderer with the real local API', () => {
     expect(element<HTMLSelectElement>('#settings-page #language-select').value).toBe('tr');expect(element('#settings-back').textContent).toContain('Geri');
     click('#settings-back');expect(window.document.querySelector('#settings-page')).toBeNull();expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(element('#settings-button').classList.contains('active')).toBe(false);
   });
+  it('switches GPU terminal rendering from the appearance settings at once and follows the saved server setting', async () => {
+    const terminals = (window as unknown as { AIWSTerminal: { setGpu: (enabled: boolean) => void; gpuLimit: number } }).AIWSTerminal, setGpu = vi.spyOn(terminals, 'setGpu');
+    click('#settings-button');click('#settings-tab-general');click('[data-settings-subtab="appearance"]');
+    const toggle = element<HTMLInputElement>('#settings-terminal-gpu');
+    expect(toggle.checked).toBe(true);expect(toggle.closest('[data-settings-subpanel]')?.hasAttribute('hidden')).toBe(false);
+    expect(element('label[for="settings-terminal-gpu"]').textContent).toBe('Terminalleri GPU ile çiz');
+    expect(element('#settings-terminal-gpu-hint').textContent).toContain(`Görünen en fazla ${terminals.gpuLimit} terminal GPU kullanır`);
+    toggle.checked = false; toggle.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
+    expect(setGpu).toHaveBeenLastCalledWith(false);
+    await wait(() => expect(server.service.snapshot().settings.terminalGpu).toBe(false));
+    // The switch does not wait for the save bar.
+    expect(element('.settings-savebar').dataset.state).toBe('clean');
+    // A change made in another window reaches this one through the server.
+    server.service.updateSettings({ terminalGpu: true });
+    await wait(() => expect(toggle.checked).toBe(true));
+    expect(setGpu).toHaveBeenLastCalledWith(true);
+  });
   it('opens work settings as a page with keyboard tabs, detects providers, and persists provider toggles, the default and custom providers', async () => {
     await createProject();click('#settings-button');
     expect(element('#modal').hasAttribute('open')).toBe(false);expect(element('#settings-button').classList.contains('active')).toBe(true);expect(element('#settings-button').getAttribute('aria-current')).toBe('page');expect(element('#breadcrumb-project').textContent).toBe('Ayarlar');expect(element('#board-toolbar').hidden).toBe(true);expect(element('#create-task').hidden).toBe(true);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -71,6 +71,15 @@ describe('control HTTP server', () => {
     expect(page.headers.get('cross-origin-resource-policy')).toBe('same-origin');
     expect((await fetch(`${server.url}/..%2f..%2fdata%2fcontrol.json`)).status).toBe(403);
     expect((await fetch(`${server.url}/%E0%A4%A`)).status).toBe(400);
+  });
+
+  it('serves every vendor script and stylesheet the interface page loads from its package', async () => {
+    const { server } = await boot();
+    const page = readFileSync(new URL('../../control-ui/index.html', import.meta.url), 'utf8');
+    const assets = [...page.matchAll(/(?:src|href)="(\/vendor\/[^"]+)"/g)].map((match) => match[1]!);
+    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js']));
+    for (const asset of assets) { const response = await fetch(server.url + asset); expect(response.status, asset).toBe(200); await response.arrayBuffer(); }
+    expect(await (await fetch(`${server.url}/vendor/addon-webgl.js`)).text()).toContain('WebglAddon');
   });
 
   it('serves the Monaco editor from its package, with a policy that lets its workers and icon font load', async () => {
