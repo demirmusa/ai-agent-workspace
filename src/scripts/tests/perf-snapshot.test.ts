@@ -10,6 +10,7 @@ import { SERVICE_LOCK_FILE } from '../../shared/core/control-endpoint.js';
 import { classifyProcesses, type ProcessAnchors, type ProcessInfo, type ProcessReport } from '../perf/processes.js';
 import { compareSnapshots, renderComparison, renderSnapshot, snapshotMetrics, takeSnapshot, type PerfSnapshot } from '../perf/snapshot.js';
 import { formatChange, formatValue, renderTable } from '../perf/format.js';
+import { ServiceMetrics, type MetricsReport } from '../../control-server/metrics.js';
 
 const MB = 1024 * 1024;
 const roots: string[] = [], servers: RunningControlServer[] = [], plain: Server[] = [];
@@ -144,6 +145,20 @@ describe('perf snapshot comparison', () => {
     expect(text).toContain('-160.0 MB (-50.0%)');
     expect(text).not.toContain('pty-host count');
     expect(text).toMatch(/\d+ of \d+ metrics are unchanged\./);
+  });
+
+  it('reports the live-session discovery and helper starts, and shows them as missing for a service that predates them', () => {
+    const recorder = new ServiceMetrics(); recorder.liveSessionScans.record(80); recorder.liveSessionDiscovery.record(60); recorder.liveSessionHelperStarts = 1;
+    const current = recorder.report({ terminals: 0, runs: 0 }); recorder.close();
+    const { liveSessionDiscovery: _timing, liveSessionHelperStarts: _starts, ...older } = current;
+    const before = { ...snapshot(MB, 1), service: { url: 'http://127.0.0.1:1', metrics: older as MetricsReport } }, after = { ...snapshot(MB, 1), service: { url: 'http://127.0.0.1:1', metrics: current } };
+    const rows = compareSnapshots(before, after);
+    expect(rows.find((row) => row.label === 'live-session discovery rate')).toMatchObject({ unit: 'per min', before: null, after: expect.any(Number) });
+    expect(rows.find((row) => row.label === 'live-session discovery avg')).toMatchObject({ before: null, after: 60 });
+    expect(rows.find((row) => row.label === 'live-session helper starts')).toMatchObject({ unit: 'count', before: null, after: 1 });
+    expect(renderSnapshot(after)).toMatch(/live-session discovery\s+\S+ \/min\s+60\.0 ms/);
+    expect(renderSnapshot(after)).toContain('live-session helper started 1 times');
+    expect(renderSnapshot(before)).toMatch(/live-session discovery\s+-\s+-/);
   });
 });
 

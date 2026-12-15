@@ -55,9 +55,13 @@ export async function takeSnapshot(dataDirectory = serviceDataDir(), processes: 
   return snapshot;
 }
 
-/** The service's timed operations, in report order. Live-session scans are rare, so they are counted per minute. */
-const OPERATIONS = [['broadcasts', 'broadcasts'], ['statePatches', 'state patches'], ['saves', 'saves'], ['terminalSaves', 'terminal saves'], ['liveSessionScans', 'live-session scans']] as const satisfies ReadonlyArray<readonly [keyof MetricsReport, string]>;
-const rate = (key: string, timing: TimingSummary): [number, Unit] => key === 'liveSessionScans' ? [timing.perMinute, 'per min'] : [timing.perSecond, 'per s'];
+/**
+ * The service's timed operations, in report order. Live-session scans and their native discovery are rare, so they are
+ * counted per minute. A snapshot of an older service may lack an operation; it shows as missing.
+ */
+const OPERATIONS = [['broadcasts', 'broadcasts'], ['statePatches', 'state patches'], ['saves', 'saves'], ['terminalSaves', 'terminal saves'], ['liveSessionScans', 'live-session scans'], ['liveSessionDiscovery', 'live-session discovery']] as const satisfies ReadonlyArray<readonly [keyof MetricsReport, string]>;
+const PER_MINUTE: ReadonlySet<string> = new Set(['liveSessionScans', 'liveSessionDiscovery']);
+const rate = (key: string, timing: TimingSummary | undefined): [number | null, Unit] => PER_MINUTE.has(key) ? [timing?.perMinute ?? null, 'per min'] : [timing?.perSecond ?? null, 'per s'];
 
 export interface SnapshotMetric { section: 'processes' | 'database' | 'service'; label: string; unit: Unit; value: number | null }
 
@@ -85,9 +89,10 @@ export function snapshotMetrics(snapshot: PerfSnapshot): SnapshotMetric[] {
     const loop = service.eventLoopDelay;
     add('service', 'event-loop delay p50', 'ms', loop?.p50Ms); add('service', 'event-loop delay p99', 'ms', loop?.p99Ms); add('service', 'event-loop delay max', 'ms', loop?.maxMs);
     for (const [key, label] of OPERATIONS) {
-      const timing = service[key], [value, unit] = rate(key, timing);
-      add('service', `${label} rate`, unit, value); add('service', `${label} avg`, 'ms', timing.avgMs); add('service', `${label} p99`, 'ms', timing.p99Ms); add('service', `${label} max`, 'ms', timing.maxMs);
+      const timing = service[key] as TimingSummary | undefined, [value, unit] = rate(key, timing);
+      add('service', `${label} rate`, unit, value); add('service', `${label} avg`, 'ms', timing?.avgMs); add('service', `${label} p99`, 'ms', timing?.p99Ms); add('service', `${label} max`, 'ms', timing?.maxMs);
     }
+    add('service', 'live-session helper starts', 'count', service.liveSessionHelperStarts);
     add('service', 'terminal bytes relayed', 'bytes/s', service.terminalBytes.perSecond);
     add('service', 'running PTYs', 'count', service.ptys.total);
     add('service', 'service heap used', 'bytes', service.memory.heapUsedBytes); add('service', 'service RSS', 'bytes', service.memory.rssBytes);
@@ -141,10 +146,10 @@ export function renderSnapshot(snapshot: PerfSnapshot): string {
     sections.push(`Service ${service.url} (pid ${metrics.pid}, up ${formatValue(metrics.uptimeMs / 60_000, 'count')} min)${metrics.enabled ? '' : '\nMetrics are turned off (AIWS_CONTROL_METRICS=off).'}`
       + (loop ? `\nevent-loop delay over ${formatValue(loop.windowMs / 1000, 'count')} s: p50 ${ms(loop.p50Ms)}, p99 ${ms(loop.p99Ms)}, max ${ms(loop.maxMs)} (sampled every ${loop.resolutionMs} ms)` : ''));
     sections.push(renderTable(['operation (last minute)', 'rate', 'avg', 'p99', 'max'], OPERATIONS.map(([key, label]) => {
-      const timing = metrics[key], [value, unit] = rate(key, timing);
-      return [label, formatValue(value, unit), ms(timing.avgMs), ms(timing.p99Ms), ms(timing.maxMs)];
+      const timing = metrics[key] as TimingSummary | undefined, [value, unit] = rate(key, timing);
+      return [label, formatValue(value, unit), ms(timing?.avgMs), ms(timing?.p99Ms), ms(timing?.maxMs)];
     })));
-    sections.push(`terminal output relayed ${formatValue(metrics.terminalBytes.perSecond, 'bytes/s')}; running PTYs ${metrics.ptys.total} (${metrics.ptys.terminals} terminals, ${metrics.ptys.runs} task runs); service heap ${bytes(metrics.memory.heapUsedBytes)}, RSS ${bytes(metrics.memory.rssBytes)}`);
+    sections.push(`terminal output relayed ${formatValue(metrics.terminalBytes.perSecond, 'bytes/s')}; running PTYs ${metrics.ptys.total} (${metrics.ptys.terminals} terminals, ${metrics.ptys.runs} task runs); live-session helper started ${formatValue(metrics.liveSessionHelperStarts, 'count')} times; service heap ${bytes(metrics.memory.heapUsedBytes)}, RSS ${bytes(metrics.memory.rssBytes)}`);
   }
   return sections.join('\n\n');
 }
