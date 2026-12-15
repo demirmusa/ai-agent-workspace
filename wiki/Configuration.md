@@ -71,6 +71,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
 | GitHub AI trigger | `/ai` | `--github-trigger` | Word that addresses the agent in issues and comments |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
+| Render terminals with the GPU | on | | Settings → General → Appearance; applies at once in every window. See [Terminals, Files and Voice](Terminals-Files-and-Voice#how-it-is-built) |
 
 ```bash
 aiws control settings set --max-concurrent 5 --default-provider claude
