@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CONTROL_URL, localServiceUrl, resolveControlUrl, SERVICE_LOCK_FILE } from '../core/control-endpoint.js';
+import { DEFAULT_CONTROL_URL, localServiceUrl, readServiceLock, resolveControlUrl, SERVICE_LOCK_FILE, serviceDataDir } from '../core/control-endpoint.js';
 
 describe('control endpoint', () => {
   let directory: string;
@@ -32,5 +32,18 @@ describe('control endpoint', () => {
     expect(localServiceUrl()).toBeUndefined();
     writeFileSync(join(directory, SERVICE_LOCK_FILE), '{');
     expect(localServiceUrl()).toBeUndefined();
+  });
+
+  it('names the live lock holder, with its address once it listens', () => {
+    expect(serviceDataDir()).toBe(directory);
+    expect(readServiceLock()).toBeUndefined();
+    lock({ pid: process.pid, id: 'x' });
+    expect(readServiceLock()).toEqual({ pid: process.pid });
+    lock({ pid: process.pid, id: 'x', url: 'http://127.0.0.1:47317' });
+    expect(readServiceLock(directory)).toEqual({ pid: process.pid, url: 'http://127.0.0.1:47317' });
+    // AIWS_CONTROL_DATA, the service's own variable, wins over the default directory.
+    const other = mkdtempSync(join(tmpdir(), 'aiws-endpoint-other-'));
+    try { vi.stubEnv('AIWS_CONTROL_DATA', other); expect(serviceDataDir()).toBe(other); expect(readServiceLock()).toBeUndefined(); }
+    finally { rmSync(other, { recursive: true, force: true }); }
   });
 });
