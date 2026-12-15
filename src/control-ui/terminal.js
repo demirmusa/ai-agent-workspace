@@ -16,6 +16,75 @@
   function receive(runId, offset, data) {
     for (const view of views) if (view.runId === runId) view.receive(offset, data);
   }
+  // GPU rendering. xterm's WebGL renderer draws a busy TUI (spinners, status lines, diffs) far cheaper than its DOM
+  // renderer, but a page gets only about 16 live WebGL contexts. This is their one owner: only shown terminals hold a
+  // context, at most GPU_LIMIT at a time, a hidden or destroyed terminal gives its context back at once, and every other
+  // terminal draws with the DOM renderer. A terminal whose WebGL renderer could not start or lost its context stays on
+  // the DOM renderer for good, so a failing GPU is never retried in a loop.
+  const GPU_LIMIT = 12;
+  const gpu = (() => {
+    const members = new Map(), holding = new Set();
+    let enabled = true;
+    const wanted = member => enabled && !member.failed && member.shown();
+    const release = member => {
+      const { addon, canvases } = member;
+      if (!addon) return;
+      member.addon = null; member.canvases = []; holding.delete(member);
+      try { addon.dispose(); } catch { /* The terminal goes on with the DOM renderer. */ }
+      // A disposed renderer leaves its context to the garbage collector, and until then the context still counts
+      // against the page's limit; losing it now frees the slot. The addon's 2D layer canvases answer null here.
+      for (const canvas of canvases) canvas.getContext?.('webgl2')?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    };
+    const attach = member => {
+      const Addon = window.WebglAddon?.WebglAddon;
+      if (!Addon) return;
+      const before = new Set(member.element.querySelectorAll('canvas'));
+      let addon = null;
+      try { addon = new Addon(); member.terminal.loadAddon(addon); }
+      catch {
+        // No WebGL2 (or the renderer failed to start): the DOM renderer keeps drawing, silently.
+        member.failed = true;
+        try { addon?.dispose(); } catch { /* Nothing was attached. */ }
+        return;
+      }
+      member.addon = addon; holding.add(member);
+      member.canvases = [...member.element.querySelectorAll('canvas')].filter(canvas => !before.has(canvas));
+      addon.onContextLoss?.(() => { member.failed = true; release(member); fill(); });
+    };
+    // Shown terminals waiting for a context get the free ones, oldest terminal first.
+    const fill = () => {
+      for (const member of members.values()) {
+        if (holding.size >= GPU_LIMIT) return;
+        if (!member.addon && wanted(member)) attach(member);
+      }
+    };
+    const sync = member => {
+      if (!wanted(member)) { if (member.addon) { release(member); fill(); } return; }
+      if (!member.addon && holding.size < GPU_LIMIT) attach(member);
+    };
+    const refresh = member => { try { member?.addon?.clearTextureAtlas?.(); } catch { /* The next frame redraws anyway. */ } };
+    return {
+      /** Registers a terminal view; `shown()` tells whether it is on screen now. */
+      add(view, terminal, element, shown) { const member = { terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
+      remove(view) { const member = members.get(view); if (!member) return; members.delete(view); if (member.addon) { release(member); fill(); } },
+      /** Re-evaluates a view after it was shown or hidden. */
+      sync(view) { const member = members.get(view); if (member) sync(member); },
+      /** Redraws the glyph atlas of one view (theme change) or of every view (zoom, fonts). */
+      refresh(view) { if (view) refresh(members.get(view)); else for (const member of holding) refresh(member); },
+      /** The terminal GPU setting: off releases every context, on gives them to shown terminals again. */
+      setEnabled(value) {
+        enabled = value !== false;
+        if (!enabled) for (const member of [...holding]) release(member);
+        else fill();
+      },
+      /** How many terminals draw with WebGL now. */
+      active: () => holding.size,
+    };
+  })();
+  // A zoom changes the device pixel ratio and a font that finishes loading changes the glyphs: redraw the GPU atlases.
+  const watchPixelRatio = () => window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)?.addEventListener?.('change', () => { gpu.refresh(); watchPixelRatio(); }, { once: true });
+  watchPixelRatio();
+  window.document?.fonts?.addEventListener?.('loadingdone', () => gpu.refresh());
   const ANSI_COLORS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
   // The xterm options that follow the terminal tokens of the application theme (styles.css).
   function themeOptions(host) {
@@ -36,7 +105,8 @@
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
     let inputQueue = Promise.resolve(), typed = '', typedQueued = false, lastSent = '';
     // A terminal is shown while no ancestor is [hidden] (no layout read) and the resize observer last saw it with a size.
-    let sized = true, held = [], heldSize = 0, heldReload = false;
+    // The GPU also waits for the first size report (measured): a console created in a hidden place must not take a context.
+    let sized = true, measured = !window.ResizeObserver, held = [], heldSize = 0, heldReload = false;
     const shown = () => sized && !host.closest('[hidden]');
     const listeners = new Set(), subscriptions = [];
     const terminal = window.Terminal ? new window.Terminal({
@@ -44,8 +114,9 @@
       fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
       ...themeOptions(host),
     }) : null;
-    // Theme switches and plugin themes repaint the terminal without touching its contents.
-    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(() => Object.assign(terminal.options, themeOptions(host))) : null;
+    // Theme switches and plugin themes repaint the terminal without touching its contents; the GPU renderer also redraws
+    // the glyphs it cached in the old colors.
+    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(() => { Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); }) : null;
     themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
     const fit = terminal && window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
     const interactive = () => current.terminalMode === 'pty' && ['running', 'waiting'].includes(current.status);
@@ -189,7 +260,8 @@
     };
     const observer = window.ResizeObserver ? new window.ResizeObserver(entries => {
       const box = entries.at(-1)?.contentRect;
-      sized = Boolean(box && box.width > 0 && box.height > 0);
+      sized = Boolean(box && box.width > 0 && box.height > 0); measured = true;
+      gpu.sync(api);
       if (shown()) flushHeld();
       scheduleResize();
     }) : null;
@@ -283,7 +355,7 @@
       onViewportChange(listener) { listeners.add(listener); listener(viewport()); return () => listeners.delete(listener); },
       destroy() {
         if (destroyed) return;
-        destroyed = true; views.delete(api); removePreview?.();
+        destroyed = true; views.delete(api); gpu.remove(api); removePreview?.();
         if (sizeOwners.get(current.id) === api) sizeOwners.delete(current.id);
         if (frame !== null) cancelAnimationFrame(frame);
         clearTimeout(fitTimer); clearTimeout(resizeTimer);
@@ -295,6 +367,7 @@
       },
     };
     views.add(api);
+    if (terminal) gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
     if (load) { loading = null; reload(); } else reset(output, end);
     update(run);
     // The newest console takes over the PTY size unless the user is typing elsewhere.
@@ -303,5 +376,5 @@
   }
   /** The live terminal view that a focused element belongs to and accepts input, if any. */
   const inputOf = element => [...views].find(view => view.element.contains(element) && view.interactive()) || null;
-  window.AIWSTerminal = { create, receive, inputOf };
+  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT };
 })();
