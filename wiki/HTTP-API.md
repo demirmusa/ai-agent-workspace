@@ -61,6 +61,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
 | `/api/state` | GET | Full state; `?journal=0` leaves out the event log |
+| `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans and running PTYs. See [Development](Development#service-metrics) |
 | `/api/events` | GET | SSE stream |
 | `/api/settings` | GET, PATCH | Global settings |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
