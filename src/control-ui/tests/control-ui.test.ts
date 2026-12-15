@@ -1872,6 +1872,15 @@ describe('control center renderer with the real local API', () => {
     nativeEvidence={processes:[],owners:{}};server.service.liveSessions.invalidate();click('[data-refresh-live]');await wait(()=>expect(window.document.querySelectorAll('[data-session-card^="external:"]')).toHaveLength(0));await wait(()=>expect(element('#task-panel').textContent).toContain('Harici oturum kapandı'));expect(element('.cv-timeline').textContent).toContain('External root live update');expect(server.service.snapshot().tasks).toHaveLength(0);
   },20000);
 
+  it('keeps polling live sessions when a render cancels a frame whose ID equals the poll timer', async () => {
+    click('#overview-nav');click('#overview-tab-sessions');await wait(()=>expect(window.eval('liveSessions.loaded')).toBe(true));
+    const transport=window.fetch,reads:string[]=[];
+    vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
+    // Browsers number frames and timers separately; a pending frame can carry the poll timer's number.
+    window.eval('renderFrame=liveSessionsTimer;cancelScheduledRender()');
+    await wait(()=>expect(reads).toContain('/api/live-sessions'));
+  });
+
   it('refreshes the provider name of a running task console without scanning the machine for outside sessions', async () => {
     const home=join(directory,'codex-history'),folder=join(home,'sessions'),sessionId='88888888-8888-4888-8888-000000000001',at=new Date().toISOString();await mkdir(folder,{recursive:true});
     await writeFile(join(folder,'rollout-managed.jsonl'),[{type:'session_meta',timestamp:at,payload:{id:sessionId,cwd:directory}},{type:'event_msg',timestamp:at,payload:{type:'user_message',message:'Managed request'}}].map(row=>JSON.stringify(row)).join('\n')+'\n');
