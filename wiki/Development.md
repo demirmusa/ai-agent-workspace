@@ -146,7 +146,9 @@ The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so buil
 | `statePatches` | The patch part of each broadcast, built only while a client listens |
 | `saves`, `terminalSaves` | `ControlStore.save` and the save that writes only terminal output |
 | `terminalBytes` | Terminal output relayed to clients, in UTF-8 bytes per second |
-| `liveSessionScans` | Scans for agent sessions started outside the app, per minute, and their duration |
+| `liveSessionScans` | Scans for agent sessions started outside the app, per minute, and their duration. A scan is reused for 10 seconds, or until a run or agent terminal of the service starts, exits or changes its session |
+| `liveSessionDiscovery` | The part of those scans that asks the operating system which processes hold the session files, per minute, and its duration. Sessions of processes AIWS started need no such question, so a scan that finds nothing else skips it |
+| `liveSessionHelperStarts` | Since the service started: how many times the Windows discovery helper (one PowerShell per service) started. It starts on the first scan and again only after it exited, failed, timed out or sat idle for 2 minutes |
 | `ptys` | PTYs running now: project terminals and task runs in a native terminal |
 | `memory` | `process.memoryUsage()` of the service |
 
