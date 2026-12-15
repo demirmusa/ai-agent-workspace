@@ -56,6 +56,8 @@ export function execCli(path: string, args: readonly string[], options: { env: N
   });
 }
 
+/** Carries a launched CLI's arguments as JSON; the launcher's PowerShell command line names it. */
+export const LAUNCHER_ARGS_VARIABLE = 'AIWS_EXEC_ARGS';
 const BATCH_GUARD = String.raw`$aiwsCommand = Get-Command -Name $env:AIWS_EXECUTABLE -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1; if ($aiwsCommand -and $aiwsCommand.Path -match '\.(cmd|bat)$' -and @($aiwsArgs | Where-Object { $_ -match '["%\r\n]' }).Count) { [Console]::Error.WriteLine("$($aiwsCommand.Path) is a batch launcher; cmd.exe cannot pass an argument containing a quote, % or a line break safely. Install the native or PowerShell launcher of this CLI."); exit 1 }; `;
 /**
  * No user argument becomes PowerShell source; PS 7.3+ preserves native argv quotes. A command that resolves to a
@@ -67,6 +69,6 @@ export function windowsLauncher(executable: string, args: string[], env: NodeJS.
   const shell = host ?? powerShellHost();
   if (!shell.standardArguments && args.some((arg) => arg.includes('"') || arg === '' || /\s/.test(arg) && /\\$/.test(arg))) throw new Error('This Windows launcher requires PowerShell 7.3 or newer to preserve quoted or empty CLI arguments. Install PowerShell 7.3+ or use a native .exe launcher. Plain flags such as --yolo remain supported by Windows PowerShell.');
   return { executable: shell.executable, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    `${shell.standardArguments ? "$PSNativeCommandArgumentPassing = 'Standard'; " : ''}[string[]]$aiwsArgs = ConvertFrom-Json $env:AIWS_EXEC_ARGS; ${BATCH_GUARD}& $env:AIWS_EXECUTABLE @aiwsArgs; if ($null -eq $LASTEXITCODE) { exit 0 }; exit $LASTEXITCODE`],
-    env: { ...env, AIWS_EXECUTABLE: executable, AIWS_EXEC_ARGS: JSON.stringify(args) } };
+    `${shell.standardArguments ? "$PSNativeCommandArgumentPassing = 'Standard'; " : ''}[string[]]$aiwsArgs = ConvertFrom-Json $env:${LAUNCHER_ARGS_VARIABLE}; ${BATCH_GUARD}& $env:AIWS_EXECUTABLE @aiwsArgs; if ($null -eq $LASTEXITCODE) { exit 0 }; exit $LASTEXITCODE`],
+    env: { ...env, AIWS_EXECUTABLE: executable, [LAUNCHER_ARGS_VARIABLE]: JSON.stringify(args) } };
 }
