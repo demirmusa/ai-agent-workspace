@@ -1872,6 +1872,23 @@ describe('control center renderer with the real local API', () => {
     nativeEvidence={processes:[],owners:{}};server.service.liveSessions.invalidate();click('[data-refresh-live]');await wait(()=>expect(window.document.querySelectorAll('[data-session-card^="external:"]')).toHaveLength(0));await wait(()=>expect(element('#task-panel').textContent).toContain('Harici oturum kapandı'));expect(element('.cv-timeline').textContent).toContain('External root live update');expect(server.service.snapshot().tasks).toHaveLength(0);
   },20000);
 
+  it('refreshes the provider name of a running task console without scanning the machine for outside sessions', async () => {
+    const home=join(directory,'codex-history'),folder=join(home,'sessions'),sessionId='88888888-8888-4888-8888-000000000001',at=new Date().toISOString();await mkdir(folder,{recursive:true});
+    await writeFile(join(folder,'rollout-managed.jsonl'),[{type:'session_meta',timestamp:at,payload:{id:sessionId,cwd:directory}},{type:'event_msg',timestamp:at,payload:{type:'user_message',message:'Managed request'}}].map(row=>JSON.stringify(row)).join('\n')+'\n');
+    // An outside Codex session the native evidence would find: a task console must not ask for it.
+    const outside=seedCodexAgentFamily(home,directory),lock=join(home,'thread-writer-locks',outside.rootId+'.lock');await mkdir(join(home,'thread-writer-locks'),{recursive:true});await writeFile(lock,'');nativeEvidence={processes:[{pid:50002,name:'codex.exe',command:'codex'}],owners:{[lock]:[50002]}};
+    await createProject();const project=server.service.snapshot().projects[0]!,task=server.service.createTask({projectId:project.id,title:'Managed console',provider:'codex'});
+    server.service.store.state.runs.push({id:'run_managed_title',taskId:task.id,provider:'codex',sessionId,status:'running',startedAt:at,finishedAt:null,exitCode:null,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',workspacePath:directory} as never);
+    Object.assign(server.service.task(task.id),{currentRunId:'run_managed_title',status:'running'});server.service.emit('change',server.service.snapshot());
+    const transport=window.fetch,reads:string[]=[];
+    vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);click('[data-detail-tab="console"]');
+    await appendFile(join(home,'session_index.jsonl'),JSON.stringify({id:sessionId,thread_name:'Renamed managed thread'})+'\n');server.service.liveSessions.invalidate();
+    await wait(()=>expect(element('#task-detail-title').textContent).toBe('Renamed managed thread'));
+    expect(reads.length).toBeGreaterThan(0);expect(new Set(reads)).toEqual(new Set(['/api/live-sessions?scope=managed']));
+    expect((await (await fetch(new URL('/api/system/metrics',server.url))).json()).liveSessionScans.count).toBe(0);
+  },20000);
+
   it('opens subagents in one adjacent read-only offcanvas, clamps without saving the parent width, and closes the innermost pane first', async () => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);await createProject();click('#project-tab-sessions');await wait(()=>expect(window.document.querySelector('.history-session-card')).not.toBeNull());click('.history-session-card');await wait(()=>expect(element('#task-panel .cv-agent-count').textContent).toContain('5 alt agent'));
     Object.defineProperty(window,'innerWidth',{value:1600,writable:true,configurable:true});window.dispatchEvent(new window.Event('resize'));const parent=element('#task-panel'),root=element('#task-panel [data-agent-console]'),handle=element('#task-panel-resizer');handle.dispatchEvent(new window.KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}) as unknown as Event);expect(parent.style.getPropertyValue('--task-panel-width')).toBe('1584px');const preference=window.localStorage.getItem('aiws.detail-width');

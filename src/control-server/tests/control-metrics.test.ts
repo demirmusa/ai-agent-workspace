@@ -106,6 +106,8 @@ describe('service metrics endpoint', () => {
     mkdirSync(locks, { recursive: true }); writeFileSync(join(locks, `${randomUUID()}.lock`), '');
     const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => { discoveries++; await new Promise((resolve) => setTimeout(resolve, 20)); return { processes: [], owners: {} }; } } }); servers.push(server);
     for (let index = 0; index < 3; index++) expect((await fetch(`${server.url}/api/live-sessions`)).status).toBe(200);
+    // A task console's own-runs refresh is no scan for outside sessions.
+    expect((await fetch(`${server.url}/api/live-sessions?scope=managed`)).status).toBe(200);
     const report = await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport, scans = report.liveSessionScans;
     expect(scans.count).toBe(1);
     expect(scans.perMinute).toBeGreaterThan(0);

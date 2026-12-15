@@ -399,7 +399,7 @@ export class ControlService extends EventEmitter {
   importSessions(projectId: string): ReturnType<HistoryTaskImporter['import']> { return this.historyImporter.import(this.project(projectId)); }
   importSession(projectId: string, sourceId: string): ReturnType<HistoryTaskImporter['importSession']> { return this.historyImporter.importSession(this.project(projectId), sourceId); }
   taskHistoryContext(taskId: string): { project: Project; sourceId: string } { return this.sessions.taskHistoryContext(taskId); }
-  liveSessionsPage(): ReturnType<ProviderSessions['liveSessionsPage']> { return this.sessions.liveSessionsPage(); }
+  liveSessionsPage(external = true): ReturnType<ProviderSessions['liveSessionsPage']> { return this.sessions.liveSessionsPage(external); }
   resumeSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> { return this.sessions.resumeSession(projectId, sourceId, input); }
   compactSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> { return this.sessions.compactSession(projectId, sourceId, input); }
   /** Continues an agent terminal's conversation as a running task: the terminal closes and AIWS resumes the same provider session. */

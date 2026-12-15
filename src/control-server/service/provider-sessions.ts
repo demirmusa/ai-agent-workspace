@@ -35,11 +35,13 @@ export class ProviderSessions {
     // belongs to the workspace where its provider session was verified.
     return { project: task.externalHistory ? this.ctx.project(task.projectId) : this.ctx.taskWorkspace(task), sourceId: source.sourceId };
   }
-  async liveSessionsPage(): Promise<Awaited<ReturnType<LiveSessions['state']>>> {
+  /** `external` false: only the service's own runs, for a task console, without the machine-wide scan or the imported-task reconciliation that needs it. */
+  async liveSessionsPage(external = true): Promise<Awaited<ReturnType<LiveSessions['state']>>> {
     const state = this.ctx.state, { history, historyImporter } = this.deps;
     const before = JSON.stringify(state.runs.map((run) => run.executionInfo));
-    const page = await this.deps.liveSessions.state();
+    const page = await this.deps.liveSessions.state(external);
     if (before !== JSON.stringify(state.runs.map((run) => run.executionInfo))) this.ctx.changed();
+    if (!external) return page;
     const imported = (task: Task, project: Project): boolean => task.projectId === project.id && Boolean(task.externalHistory) && !task.currentRunId;
     for (const project of state.projects.filter((entry) => state.tasks.some((task) => imported(task, entry)))) {
       const sessions: HistoricalSession[] = [];
