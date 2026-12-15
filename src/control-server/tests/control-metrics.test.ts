@@ -44,8 +44,8 @@ describe('service metrics endpoint', () => {
       memory: { rssBytes: expect.any(Number), heapUsedBytes: expect.any(Number), heapTotalBytes: expect.any(Number), externalBytes: expect.any(Number), arrayBuffersBytes: expect.any(Number) },
       ptys: { terminals: 0, runs: 0, total: 0 },
       eventLoopDelay: { windowMs: expect.any(Number), resolutionMs: expect.any(Number), samples: expect.any(Number), p50Ms: expect.any(Number), p99Ms: expect.any(Number), maxMs: expect.any(Number), meanMs: expect.any(Number) },
-      broadcasts: timing, statePatches: timing, saves: timing, terminalSaves: timing, liveSessionScans: timing,
-      terminalBytes: { count: 0, total: 0, perSecond: 0 },
+      broadcasts: timing, statePatches: timing, saves: timing, terminalSaves: timing, liveSessionScans: timing, liveSessionDiscovery: timing,
+      liveSessionHelperStarts: 0, terminalBytes: { count: 0, total: 0, perSecond: 0 },
     });
     // Only reads: the endpoint has no other methods or sub-paths.
     expect((await fetch(`${server.url}/api/system/metrics`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(404);

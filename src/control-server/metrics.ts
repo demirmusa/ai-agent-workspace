@@ -25,7 +25,9 @@ export interface MetricsReport {
   ptys: PtyCounts;
   /** Null while the metrics are off. */
   eventLoopDelay: LoopDelaySummary | null;
-  broadcasts: TimingSummary; statePatches: TimingSummary; saves: TimingSummary; terminalSaves: TimingSummary; liveSessionScans: TimingSummary;
+  broadcasts: TimingSummary; statePatches: TimingSummary; saves: TimingSummary; terminalSaves: TimingSummary; liveSessionScans: TimingSummary; liveSessionDiscovery: TimingSummary;
+  /** Windows discovery helper processes started since the service started. */
+  liveSessionHelperStarts: number;
   terminalBytes: CounterSummary;
 }
 
@@ -93,7 +95,12 @@ export class ServiceMetrics {
   readonly statePatches: RollingTimings;
   readonly saves: RollingTimings;
   readonly terminalSaves: RollingTimings;
+  /** Full live-session scans, which look for sessions started outside the app. */
   readonly liveSessionScans: RollingTimings;
+  /** The native process discovery inside a scan: the Windows helper's answer, or ps, lsof and /proc elsewhere. A scan that AIWS's own processes explain skips it. */
+  readonly liveSessionDiscovery: RollingTimings;
+  /** Windows discovery helper processes started since the service started: one, unless a helper timed out or exited. */
+  liveSessionHelperStarts = 0;
   readonly terminalBytes: RollingCounter;
   private readonly startedAt = Date.now();
   private readonly loop: IntervalHistogram | undefined;
@@ -106,7 +113,7 @@ export class ServiceMetrics {
     // Rates divide by the time measured so far (at least a second) until a whole window has passed.
     const span = (now: number): number => Math.max(1000, Math.min(METRICS_WINDOW_MS, now - this.startedAt)) / 1000;
     this.broadcasts = new RollingTimings(span); this.statePatches = new RollingTimings(span); this.saves = new RollingTimings(span);
-    this.terminalSaves = new RollingTimings(span); this.liveSessionScans = new RollingTimings(span); this.terminalBytes = new RollingCounter(span);
+    this.terminalSaves = new RollingTimings(span); this.liveSessionScans = new RollingTimings(span); this.liveSessionDiscovery = new RollingTimings(span); this.terminalBytes = new RollingCounter(span);
     if (!enabled) return;
     this.loop = monitorEventLoopDelay({ resolution: LOOP_RESOLUTION_MS }); this.loop.enable();
     this.rotation = setInterval(() => { this.lastMinute = this.loopSummary(); this.loop?.reset(); this.loopSince = Date.now(); }, METRICS_WINDOW_MS);
@@ -124,7 +131,8 @@ export class ServiceMetrics {
       // The last whole minute; until one has passed, the time since the service started.
       eventLoopDelay: this.loop ? this.lastMinute ?? this.loopSummary() : null,
       broadcasts: this.broadcasts.summary(now), statePatches: this.statePatches.summary(now), saves: this.saves.summary(now),
-      terminalSaves: this.terminalSaves.summary(now), liveSessionScans: this.liveSessionScans.summary(now), terminalBytes: this.terminalBytes.summary(now),
+      terminalSaves: this.terminalSaves.summary(now), liveSessionScans: this.liveSessionScans.summary(now), liveSessionDiscovery: this.liveSessionDiscovery.summary(now),
+      liveSessionHelperStarts: this.liveSessionHelperStarts, terminalBytes: this.terminalBytes.summary(now),
     };
   }
   close(): void { if (this.rotation) clearInterval(this.rotation); this.loop?.disable(); }
