@@ -14,14 +14,20 @@ export function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
-/** The address of the service running on this data directory, if there is one. */
-export function localServiceUrl(directory = process.env.AIWS_CONTROL_DATA || defaultControlDataDir()): string | undefined {
+/** The data directory of the local service: AIWS_CONTROL_DATA, else the default one. */
+export const serviceDataDir = (): string => process.env.AIWS_CONTROL_DATA || defaultControlDataDir();
+
+/** The service holding this data directory's lock: its process ID and, once it listens, its address. Undefined when none runs. */
+export function readServiceLock(directory = serviceDataDir()): { pid: number; url?: string } | undefined {
   try {
     const path = join(directory, SERVICE_LOCK_FILE), lock = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; url?: unknown };
-    if (typeof lock.url !== 'string' || typeof lock.pid !== 'number' || !processAlive(lock.pid)) return undefined;
-    return Date.now() - statSync(path).mtimeMs > SERVICE_LOCK_STALE_MS ? undefined : lock.url;
+    if (typeof lock.pid !== 'number' || !processAlive(lock.pid) || Date.now() - statSync(path).mtimeMs > SERVICE_LOCK_STALE_MS) return undefined;
+    return typeof lock.url === 'string' ? { pid: lock.pid, url: lock.url } : { pid: lock.pid };
   } catch { return undefined; }
 }
+
+/** The address of the service running on this data directory, if there is one. */
+export function localServiceUrl(directory?: string): string | undefined { return readServiceLock(directory)?.url; }
 
 /** Which service `aiws control` talks to: the given URL, AIWS_CONTROL_URL, the running local service, then the default. */
 export function resolveControlUrl(explicit?: string): string {

@@ -9,6 +9,7 @@
     "test": "cd src && npm test",
     "control": "cd src && npm run control",
     "desktop": "cd src && npm run desktop",
-    "desktop:start": "cd src && npm run desktop:start"
+    "desktop:start": "cd src && npm run desktop:start",
+    "perf:snapshot": "node src/dist/scripts/perf-snapshot.js"
   }
 }

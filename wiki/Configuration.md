@@ -43,6 +43,7 @@ Stop the service (exit the desktop app from its tray menu), then copy the whole 
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
 | `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service |
+| `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the server-side folder browser (`;` on Windows, `:` elsewhere) |
 | `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME` | Docker execution, see [Docker Deployment](Docker-Deployment) |
 | `AIWS_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | GitHub access, tried in this order; without them the current `gh auth token` is used |

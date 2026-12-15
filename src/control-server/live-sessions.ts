@@ -8,6 +8,7 @@ import { pathKey } from '../shared/core/paths.js';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SessionHistory, type HistoryPointer } from './history.js';
+import type { ServiceMetrics } from './metrics.js';
 import { UUID } from './source-files.js';
 import { ControlError, type HistoryProvider, type LiveSession, type LiveSessionPage, type Project, type Run, type SessionActivity, type Task } from './types.js';
 
@@ -76,7 +77,7 @@ export class LiveSessions {
   private cacheKey = '';
   private pendingKey = '';
   private bindings = new Map<string, HistoryPointer>();
-  constructor(private history: SessionHistory, private options: LiveSessionOptions = {}, private context?: () => { projects: Project[]; runs: Run[]; tasks: Task[] }) {}
+  constructor(private history: SessionHistory, private options: LiveSessionOptions = {}, private context?: () => { projects: Project[]; runs: Run[]; tasks: Task[] }, private metrics?: ServiceMetrics) {}
   invalidate(): void { this.cache = undefined; }
   async state(projects: Project[], runs: Run[], tasks: Task[]): Promise<LiveSessionPage> { return structuredClone((await this.load(projects, runs, tasks)).page); }
   private async load(projects: Project[], runs: Run[], tasks: Task[]): Promise<LiveCache> {
@@ -84,7 +85,8 @@ export class LiveSessions {
     if (this.cache && this.cacheKey === key && this.cache.expires > Date.now()) return this.cache;
     if (this.pending) { if (this.pendingKey === key) return this.pending; await this.pending; return this.load(projects, runs, tasks); }
     this.pendingKey = key;
-    this.pending = this.scan(projects, runs, tasks).then((value) => { this.cacheKey = key; this.cache = value; return value; }).finally(() => { this.pending = undefined; }); return this.pending;
+    const started = performance.now();
+    this.pending = this.scan(projects, runs, tasks).then((value) => { this.metrics?.liveSessionScans.record(performance.now() - started); this.cacheKey = key; this.cache = value; return value; }).finally(() => { this.pending = undefined; }); return this.pending;
   }
   async scope(id: string, projects: Project[], runs: Run[], tasks: Task[]): Promise<ScopedLive> {
     if (!/^hist_[a-f0-9]{40}$/.test(id)) throw new ControlError('Invalid live session ID.');

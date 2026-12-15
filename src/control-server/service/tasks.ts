@@ -113,13 +113,16 @@ export class TaskManager {
     // Short task keys as shown in the UI (AIWS-EEC092 or EEC092) match the start of the id after its type prefix.
     const key = /^(?:aiws-)?([0-9a-f-]{2,})$/.exec(lower)?.[1];
     const keyMatches = (task: Task) => key !== undefined && task.id.toLocaleLowerCase().replace(/^[a-z]+[_-]/, '').startsWith(key);
-    const matches = this.ctx.state.tasks.filter((task) => task.projectId === project.id && task.id !== input.excludeTaskId && (number !== undefined ? task.github?.issueNumber === number : task.id.toLocaleLowerCase().startsWith(lower) || keyMatches(task) || task.title.toLocaleLowerCase().includes(lower)));
+    // `#42` names an issue; a bare 42 names an issue or the start of a short key, which can be all digits (AIWS-300324).
+    const queryMatches = (task: Task) => number === undefined ? task.id.toLocaleLowerCase().startsWith(lower) || keyMatches(task) || task.title.toLocaleLowerCase().includes(lower)
+      : task.github?.issueNumber === number || (!q.startsWith('#') && keyMatches(task));
+    const matches = this.ctx.state.tasks.filter((task) => task.projectId === project.id && task.id !== input.excludeTaskId && queryMatches(task));
     // Only active tasks can block others; completed, cancelled or archived ones are hidden from the picker.
     const local = matches.filter((task) => !task.archivedAt && task.status !== 'done' && task.status !== 'cancelled')
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.github ? `#${task.github.issueNumber}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
       ...(task.github ? { issueNumber: task.github.issueNumber, ...(task.github.issueUrl ? { issueUrl: task.github.issueUrl } : {}) } : {}) }));
-    if (!matches.length && number !== undefined && project.github && this.deps.githubEnabled() && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.github?.issueNumber === number)) {
+    if (number !== undefined && !matches.some((task) => task.github?.issueNumber === number) && project.github && this.deps.githubEnabled() && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.github?.issueNumber === number)) {
       if (!Number.isSafeInteger(number)) throw new ControlError('Invalid issue number.');
       try { const remote = await this.deps.github.lookupIssue(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, issueNumber: remote.number, issueUrl: remote.url, remote: true }); }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }

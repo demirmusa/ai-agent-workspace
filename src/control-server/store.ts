@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ControlEvent, ControlSettings, ControlState, ProjectLabel, Run, TaskMessage } from './types.js';
+import type { ServiceMetrics } from './metrics.js';
 import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
@@ -63,8 +64,11 @@ CREATE INDEX IF NOT EXISTS messages_task ON messages (task_id, seq);
 CREATE TABLE IF NOT EXISTS terminal_chunks (run_id TEXT NOT NULL, offset INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, offset)) WITHOUT ROWID;
 `;
 
+/** The SQLite database of a control data directory. */
+export const CONTROL_DATABASE_FILE = 'control.db';
+
 /** node:sqlite ships inside Node 22.13+ and Electron, so there is nothing to install or compile. */
-function openDatabase(path: string): DatabaseSync {
+function openDatabase(path: string, readOnly = false): DatabaseSync {
   // Node 22 still labels the module experimental; that warning is noise for every CLI call.
   const emit = process.emitWarning;
   process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
@@ -73,8 +77,43 @@ function openDatabase(path: string): DatabaseSync {
   }) as typeof process.emitWarning;
   try {
     const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-    return new Database(path);
+    return new Database(path, { readOnly });
   } finally { process.emitWarning = emit; }
+}
+
+export interface DatabaseStatistics {
+  path: string; fileBytes: number; walBytes: number;
+  pageSize: number; pageCount: number; freelistCount: number; freeBytes: number;
+  /** Rows and on-disk bytes of each table's own pages and of its indexes; bytes are null when SQLite has no dbstat table. */
+  tables: Array<{ name: string; rows: number; bytes: number | null; indexBytes: number | null }>;
+  /** State records per collection and the bytes of their JSON. */
+  collections: Array<{ name: string; rows: number; bytes: number }>;
+  /** Stored terminal replays: how many there are, whose they are (a run, a terminal, or neither any more) and the largest one. */
+  replays: { count: number; runs: number; terminals: number; orphaned: number; chunks: number; bytes: number; largest: { id: string; owner: 'runs' | 'terminals' | null; chunks: number; bytes: number } | null };
+}
+
+/** Statistics of a control database, read in one read-only transaction: safe while the service runs, and it takes no lock. */
+export function databaseStatistics(path: string): DatabaseStatistics {
+  const db = openDatabase(path, true), size = (file: string): number => existsSync(file) ? statSync(file).size : 0;
+  try {
+    db.exec('BEGIN');
+    const number = (sql: string): number => Number(Object.values(db.prepare(sql).get() ?? {})[0] ?? 0);
+    const pageSize = number('PRAGMA page_size'), pageCount = number('PRAGMA page_count'), freelistCount = number('PRAGMA freelist_count');
+    let pages: Array<{ table: string; own: number; bytes: number }> | undefined;
+    try { pages = db.prepare("SELECT s.tbl_name AS \"table\", s.type = 'table' AS own, SUM(d.pgsize) AS bytes FROM dbstat d JOIN sqlite_schema s ON s.name = d.name GROUP BY 1, 2").all() as typeof pages; } catch { /* SQLite built without dbstat. */ }
+    const bytes = (table: string, own: boolean): number | null => pages ? pages.filter((row) => row.table === table && Boolean(row.own) === own).reduce((total, row) => total + row.bytes, 0) : null;
+    const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>)
+      .map(({ name }) => ({ name, rows: number(`SELECT COUNT(*) FROM "${name.replaceAll('"', '""')}"`), bytes: bytes(name, true), indexBytes: bytes(name, false) }));
+    const collections = db.prepare('SELECT collection AS name, COUNT(*) AS rows, SUM(length(CAST(data AS BLOB))) AS bytes FROM records GROUP BY collection ORDER BY bytes DESC').all() as DatabaseStatistics['collections'];
+    const owners = new Map((db.prepare("SELECT id, collection FROM records WHERE collection IN ('runs', 'terminals')").all() as Array<{ id: string; collection: 'runs' | 'terminals' }>).map((row) => [row.id, row.collection]));
+    const replays: DatabaseStatistics['replays'] = { count: 0, runs: 0, terminals: 0, orphaned: 0, chunks: 0, bytes: 0, largest: null };
+    for (const replay of db.prepare('SELECT run_id AS id, COUNT(*) AS chunks, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id').all() as Array<{ id: string; chunks: number; bytes: number }>) {
+      const owner = owners.get(replay.id) ?? null;
+      replays.count++; replays[owner ?? 'orphaned']++; replays.chunks += replay.chunks; replays.bytes += replay.bytes;
+      if (!replays.largest || replay.bytes > replays.largest.bytes) replays.largest = { ...replay, owner };
+    }
+    return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, tables, collections, replays };
+  } finally { db.close(); }
 }
 function writeAtomically(path: string, data: string): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -129,9 +168,9 @@ export class ControlStore {
   private importedTerminalLogs: string[] = [];
   private insertsSincePrune = 0;
   private statements: Record<string, StatementSync> = {};
-  constructor(directory = defaultControlDataDir()) {
+  constructor(directory = defaultControlDataDir(), private readonly metrics?: ServiceMetrics) {
     this.directory = resolve(directory);
-    this.path = join(this.directory, 'control.db'); this.settingsPath = join(this.directory, 'settings.json'); this.legacyPath = join(this.directory, 'state.json');
+    this.path = join(this.directory, CONTROL_DATABASE_FILE); this.settingsPath = join(this.directory, 'settings.json'); this.legacyPath = join(this.directory, 'state.json');
     this.lockPath = join(this.directory, SERVICE_LOCK_FILE);
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     this.acquire();
@@ -289,6 +328,7 @@ export class ControlStore {
   save(): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.closed || !this.db) return;
+    const started = performance.now();
     this.dirty = false;
     const db = this.db, statements = this.statements, state = this.state as unknown as Record<string, unknown>;
     const removedTasks: string[] = [], removedRuns: string[] = [];
@@ -341,6 +381,7 @@ export class ControlStore {
     const settings = JSON.stringify(this.state.settings, null, 2);
     if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
     if (this.insertsSincePrune > 5000) this.prune();
+    this.metrics?.saves.record(performance.now() - started);
   }
   /** The on-disk event history is bounded, though far beyond the in-memory journal. */
   private prune(): void {
@@ -362,7 +403,7 @@ export class ControlStore {
   /** Writes pending terminal chunks and their run offsets without re-serializing unrelated collections. */
   private saveTerminal(): void {
     if (this.closed || !this.db || !this.terminalPending.size) return;
-    const db = this.db, statements = this.statements;
+    const started = performance.now(), db = this.db, statements = this.statements;
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const [runId, chunk] of this.terminalPending) {
@@ -389,6 +430,7 @@ export class ControlStore {
       this.persisted.clear(); this.persistedMeta.clear(); this.lastEventId = undefined; this.lastMessageId = undefined; this.dirty = true;
       throw error;
     }
+    this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /** Writes pending changes now. */
   flush(): Promise<void> {

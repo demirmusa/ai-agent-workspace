@@ -1,4 +1,5 @@
 import type { ControlStore } from '../store.js';
+import type { ServiceMetrics } from '../metrics.js';
 import type { ControlEvent, ControlState, TaskMessage } from '../types.js';
 import { activeMs, runEnded } from './common.js';
 
@@ -21,7 +22,7 @@ export class StateBroadcaster {
   /** Grows with every change and across restarts, so clients can tell which of two state copies is newer. */
   private changes = Date.now();
 
-  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState) { this.markPublished(); }
+  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) { this.markPublished(); }
 
   /**
    * Persist in the background and publish at most once per frame interval. Clients
@@ -55,6 +56,7 @@ export class StateBroadcaster {
   updateRun(run: Record<string, unknown> & { id: string }): void { this.emit('update', { events: [], messages: [], runs: [run] }); }
   /** PTY chunks are batched per run and carry their offset, so clients can join a live stream exactly. */
   terminal(runId: string, offset: number, data: string): void {
+    this.metrics?.terminalBytes.add(Buffer.byteLength(data));
     const pending = this.terminalPending.get(runId);
     if (pending && pending.offset + pending.data.length === offset && pending.data.length < 256_000) pending.data += data;
     else { if (pending) this.emit('terminal', { runId, offset: pending.offset, data: pending.data }); this.terminalPending.set(runId, { offset, data }); }
@@ -68,11 +70,14 @@ export class StateBroadcaster {
     this.closed = true;
     for (const timer of [this.outputTimer, this.broadcastTimer, this.terminalTimer]) if (timer) clearTimeout(timer);
   }
+  /** Its duration covers building the state view and what the listeners do with it (the server's patch and send). */
   private broadcast(): void {
+    const started = performance.now();
     this.lastBroadcast = Date.now();
     const delta = this.fullBroadcast ? null : this.journalDelta();
     this.fullBroadcast = false; this.markPublished();
     if (delta) this.emit('change', this.view(false), delta); else this.emit('change', this.view(true));
+    this.metrics?.broadcasts.record(performance.now() - started);
   }
   /** Entries journaled so far count as delivered; clients load them with the full state. */
   markPublished(): void { this.publishedEventId = this.store.state.events.at(-1)?.id; this.publishedMessageId = this.store.state.messages.at(-1)?.id; }

@@ -52,6 +52,12 @@ export class ProjectTerminals {
   list(projectId: string): ProjectTerminal[] {
     return [...this.entries.values()].filter(entry => entry.projectId === projectId).map(({ run: { terminalOutput: _output, ...run } }) => ({ ...run }));
   }
+  /** Terminals whose process is running now, across all projects. */
+  running(): number {
+    let count = 0;
+    for (const entry of this.entries.values()) if (entry.handle && entry.run.status === 'running') count++;
+    return count;
+  }
   get(projectId: string, id: string): Entry {
     const entry = this.entries.get(id);
     if (!entry || entry.projectId !== projectId) throw new ControlError('Terminal not found.', 404);

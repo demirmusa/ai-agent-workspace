@@ -115,6 +115,57 @@ The provider's credentials are read only on the server and never reach the brows
 - **A built-in plugin:** a folder under `src/assets/plugins`.
 - **An extension point:** `control-ui/plugin-host/*`, plus the documentation and skill updates mentioned above.
 
+## Performance
+
+Performance work is measured before and after with the same tool and the same scenario, so the results of different changes can be compared.
+
+### Snapshot
+
+```bash
+npm run perf:snapshot                                     # from the repository root or src/
+npm run perf:snapshot -- --out before.json                # also save the JSON
+npm run perf:snapshot -- --compare before.json after.json # what changed between two snapshots
+```
+
+The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so build first; the desktop app runs from the same build. It prints the snapshot as JSON, then a short table:
+
+- **Processes** of this installation by role, with count, private memory and working set: the Electron main, renderer, GPU and utility processes, the control service, the PTY hosts and their ConPTY console hosts, the watchdogs, and helper PowerShell processes (the launcher of an agent CLI and the service's own scripts). The snapshot starts at the service that holds the data directory's lock (while it is down, at the desktop app's browser profile) and follows the process tree, so other Electron apps and other data directories are left out. Programs running inside terminals and runs (agent CLIs, shells, Git) are listed separately and are not part of the AIWS total. Windows reads `Win32_Process`, macOS and Linux read `ps`; private memory is reported on Windows and Linux.
+- **Database**: `control.db` opened read-only, which takes no lock and is safe while the app runs. File and WAL size, page and free-page counts, rows and bytes per table and per `records` collection, and the stored terminal replays: how many belong to task runs, to terminals or to nothing any more, and the largest one.
+- **Service metrics** from `GET /api/system/metrics`. When the service is not running, or runs a build without the endpoint, the snapshot says so and still reports processes and the database. A service started with `AIWS_CONTROL_TOKEN` needs the same variable for the snapshot.
+
+`--compare` prints only the metrics that differ between the two snapshots, with the change and its percentage.
+
+### Service metrics
+
+`GET /api/system/metrics` uses the same authentication as the rest of the API and returns rolling numbers over the last minute:
+
+| Field | Meaning |
+|---|---|
+| `eventLoopDelay` | p50, p99, max and mean of `monitorEventLoopDelay` over the last whole minute (since the start during the first minute). Each sample is the full 10 ms timer interval, so an idle loop shows about 10 ms, and about 15.6 ms on Windows, whose timers tick at that granularity; the rest is delay |
+| `broadcasts` | State broadcasts per second and their duration: building the state view, the patch and sending it to clients |
+| `statePatches` | The patch part of each broadcast, built only while a client listens |
+| `saves`, `terminalSaves` | `ControlStore.save` and the save that writes only terminal output |
+| `terminalBytes` | Terminal output relayed to clients, in UTF-8 bytes per second |
+| `liveSessionScans` | Scans for agent sessions started outside the app, per minute, and their duration |
+| `ptys` | PTYs running now: project terminals and task runs in a native terminal |
+| `memory` | `process.memoryUsage()` of the service |
+
+Recording only adds numbers to preallocated per-second buckets, and the only timer is the one that closes each minute of the event-loop histogram. `AIWS_CONTROL_METRICS=off` turns the metrics off, and the endpoint then reports `"enabled": false`; this is how their own cost is measured. On Windows a terminal chunk costs about 80 ns to count, a timed operation about 140 ns, and the event-loop monitor about 0.05 ms per second.
+
+### Reference scenario
+
+Every performance change measures this scenario before and after, on the same machine:
+
+1. In the desktop app, open 8 project terminals:
+   - 1 shell printing a steady log like a dev server, for example `while ($true) { "$(Get-Date -Format o) GET /api/items 200 12ms"; Start-Sleep -Milliseconds 100 }` in PowerShell
+   - 3 Claude Code terminals actively working on a task
+   - 4 idle shells
+2. Open **All projects → Terminal** once.
+3. Wait 5 minutes, then run `npm run perf:snapshot -- --out <name>.json`.
+4. Open DevTools in the window (Ctrl+Shift+I), record 10 seconds in the **Performance** panel, and note the scripting and rendering time per second: the Scripting and Rendering totals of the summary divided by 10.
+
+Compare the new snapshot with the one taken before the change with `--compare`.
+
 ## Packaging
 
 The publishable package is prepared from `src`:

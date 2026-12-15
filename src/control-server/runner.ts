@@ -8,11 +8,16 @@ import { effectiveProviderArgs } from './provider-args.js';
 import { aiProviders, DIRECT_PROMPT_LIMIT, type LaunchContext, type ProviderInvocation } from './ai-providers/index.js';
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
 
+/** The helper process that hosts one PTY (pty-host.ts), next to this module. */
+export const PTY_HOST_SCRIPT = 'pty-host.js';
+/** Names the process a watchdog supervises; its inline source, and so its command line, carries this name. */
+export const WATCHDOG_TARGET_VARIABLE = 'AIWS_WATCH_PID';
+
 // This independent process stays outside the provider's process group. A crashed
 // control service therefore cannot leave even a SIGSTOP-ed provider orphaned.
 const watchdogSource = String.raw`
 const {spawn}=require('node:child_process');
-const target=Number(process.env.AIWS_WATCH_PID);
+const target=Number(process.env.${WATCHDOG_TARGET_VARIABLE});
 const container=process.env.AIWS_WATCH_CONTAINER;
 process.on('message', message=>{if(message==='done')process.exit(0)});
 process.on('disconnect',()=>{
@@ -26,7 +31,7 @@ process.on('disconnect',()=>{
 export function superviseProcess(pid: number, containerName = ''): ChildProcess {
   const watchdog = spawn(process.execPath, ['-e', watchdogSource], {
     windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AIWS_WATCH_PID: String(pid), AIWS_WATCH_CONTAINER: containerName },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', [WATCHDOG_TARGET_VARIABLE]: String(pid), AIWS_WATCH_CONTAINER: containerName },
   });
   watchdog.on('error', () => { /* The normal runtime lifecycle still supervises graceful shutdown. */ });
   watchdog.unref(); watchdog.channel?.unref(); return watchdog;
@@ -216,7 +221,7 @@ export function launchRuntime(project: Project, task: Task, run: Run, prompt: st
 export interface PtyPlacement { cwd?: string; cursor?: { row: number; col: number } }
 
 export function launchPty(project: Project, run: Run, executable: string, args: string[], env: NodeJS.ProcessEnv, callbacks: RuntimeCallbacks, placement: PtyPlacement = {}): RuntimeHandle {
-  const helper = process.env.AIWS_CONTROL_PTY_HELPER ?? join(dirname(fileURLToPath(import.meta.url)), 'pty-host.js');
+  const helper = process.env.AIWS_CONTROL_PTY_HELPER ?? join(dirname(fileURLToPath(import.meta.url)), PTY_HOST_SCRIPT);
   const child = spawn(process.env.AIWS_NODE_BINARY ?? 'node', [helper], { cwd: project.repositoryPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   const watchdog = child.pid ? superviseProcess(child.pid, run.executionMode === 'docker' ? `aiws-control-${run.id}` : '') : undefined;
   let resolveExit: (() => void) | undefined;

@@ -60,7 +60,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       return { skill: 'aiws-plugin-development', targets: result, installed: result.every((target) => target.files.every((file) => file.state === 'current')), modified: result.some((target) => target.files.some((file) => file.state === 'modified')) };
     } };
   const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path));
-  const streams = new EventStreams(), patches = new StatePatches(), guard = requestGuard(host);
+  const streams = new EventStreams(), patches = new StatePatches(service.metrics.recorder), guard = requestGuard(host);
   const authorize = (credential: string | undefined): void => { if (token && !tokenMatches(credential, token)) throw new ControlError('Control token is required.', 401); };
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

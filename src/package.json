@@ -50,6 +50,7 @@
     "test:ui": "vitest run control-ui/tests",
     "test:server": "vitest run control-server/tests",
     "test:cli": "vitest run cli/tests",
+    "perf:snapshot": "node dist/scripts/perf-snapshot.js",
     "postpack": "node scripts/prepare-package.mjs --clean"
   },
   "keywords": [
