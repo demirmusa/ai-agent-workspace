@@ -35,6 +35,9 @@ const POWERSHELL = /^(pwsh|powershell)(\.exe)?$/i, CONPTY = /^(openconsole|conho
 const chromiumType = (command: string): string | undefined => /--type=([\w-]+)/.exec(command)?.[1];
 const profileOf = (command: string): string | undefined => { const match = /--user-data-dir=(?:"([^"]+)"|(\S+))/.exec(command); return match?.[1] ?? match?.[2]; };
 
+/** A report without processes, saying why. */
+export const emptyProcessReport = (servicePid: number | null, note: string): ProcessReport => ({ servicePid, rootPid: null, roles: [], total: { name: 'total', count: 0, privateBytes: 0, workingSetBytes: 0 }, workload: [], processes: [], note });
+
 /** Every process of this machine with its memory: Win32_Process on Windows, `ps` elsewhere. */
 export async function listProcesses(): Promise<ProcessInfo[]> {
   if (process.platform === 'win32') {
@@ -77,8 +80,7 @@ export function classifyProcesses(all: ProcessInfo[], anchors: ProcessAnchors): 
   const inProfile = (item: ProcessInfo): boolean => { const directory = profileOf(item.command); return directory !== undefined && pathKey(resolve(directory)) === profile; };
   const chromium = service ? (chromiumType(service.command) ? service : undefined) : profile === null ? undefined : all.find((item) => chromiumType(item.command) && inProfile(item));
   const root = (chromium && byPid.get(chromium.ppid)) ?? service;
-  const empty = (name: string): ProcessGroup => ({ name, count: 0, privateBytes: 0, workingSetBytes: 0 });
-  if (!root) return { servicePid: null, rootPid: null, roles: [], total: empty('total'), workload: [], processes: [], note: 'No AIWS process of this data directory is running.' };
+  if (!root) return emptyProcessReport(null, 'No AIWS process of this data directory is running.');
   // The snapshot itself, and the npm and shell processes that started it, are not part of what it measures.
   const excluded = new Set<number>([anchors.selfPid]);
   for (let parent = byPid.get(byPid.get(anchors.selfPid)?.ppid ?? -1); parent && /perf[:-]snapshot/.test(parent.command); parent = byPid.get(parent.ppid)) excluded.add(parent.pid);

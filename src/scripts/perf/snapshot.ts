@@ -7,7 +7,7 @@ import { defaultControlDataDir, pathKey } from '../../shared/core/paths.js';
 import { CONTROL_DATABASE_FILE, databaseStatistics, type DatabaseStatistics } from '../../control-server/store.js';
 import type { MetricsReport, TimingSummary } from '../../control-server/metrics.js';
 import { desktopProfileDir } from '../../desktop-app/user-data.js';
-import { processReport, type ProcessAnchors, type ProcessGroup, type ProcessReport } from './processes.js';
+import { emptyProcessReport, processReport, type ProcessAnchors, type ProcessGroup, type ProcessReport } from './processes.js';
 import { formatChange, formatValue, renderTable, type Unit } from './format.js';
 
 /** One measurement of an AIWS installation: its processes, its database and its service's rolling metrics. */
@@ -40,7 +40,7 @@ export async function takeSnapshot(dataDirectory = serviceDataDir(), processes: 
   // The desktop app keeps its browser profile in the default data directory only.
   const profileDirectory = pathKey(resolve(dataDirectory)) === pathKey(resolve(defaultControlDataDir())) ? desktopProfileDir() : null;
   const listed = processes({ servicePid: lock?.pid ?? null, profileDirectory, selfPid: process.pid })
-    .catch((error: Error): ProcessReport => ({ servicePid: lock?.pid ?? null, rootPid: null, roles: [], total: { name: 'total', count: 0, privateBytes: null, workingSetBytes: 0 }, workload: [], processes: [], note: `Processes could not be listed: ${error.message}` }));
+    .catch((error: Error) => emptyProcessReport(lock?.pid ?? null, `Processes could not be listed: ${error.message}`));
   // Read while PowerShell or ps lists the processes.
   const path = join(dataDirectory, CONTROL_DATABASE_FILE);
   let database: DatabaseStatistics | null = null, databaseNote: string | undefined;
