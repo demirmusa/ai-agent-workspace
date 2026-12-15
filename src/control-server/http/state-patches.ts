@@ -7,6 +7,8 @@
  * that no client keeps a record that appeared and disappeared between two broadcasts.
  */
 
+import type { ServiceMetrics } from '../metrics.js';
+
 /** State keys holding records with an `id`; they are patched record by record, every other key as a whole. */
 const COLLECTIONS = new Set(['projects', 'tasks', 'runs', 'questions', 'agents', 'skills', 'workflows', 'plannerMessages', 'schedules']);
 /** The journal arrives as deltas or with a full state; it is never part of a patch. */
@@ -19,6 +21,7 @@ interface Baseline { values: Map<string, string>; records: Map<string, Map<strin
 
 export class StatePatches {
   private baseline: Baseline | null = null;
+  constructor(private readonly metrics?: ServiceMetrics) {}
 
   /** Forgets the baseline: the next broadcast goes out in full. */
   reset(): void { this.baseline = null; }
@@ -28,6 +31,11 @@ export class StatePatches {
    * journal), otherwise `{ patch }` with what changed since the previous broadcast.
    */
   next(state: Record<string, unknown>): { state: Record<string, unknown> } | { patch: StatePatch } {
+    const started = performance.now();
+    try { return this.diff(state); } finally { this.metrics?.statePatches.record(performance.now() - started); }
+  }
+
+  private diff(state: Record<string, unknown>): { state: Record<string, unknown> } | { patch: StatePatch } {
     const previous = this.baseline, current: Baseline = { values: new Map(), records: new Map(), orders: new Map() };
     const values: Record<string, unknown> = {}, collections: Record<string, CollectionPatch> = {};
     for (const [key, value] of Object.entries(state)) {

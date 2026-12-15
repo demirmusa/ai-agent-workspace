@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ControlEvent, ControlSettings, ControlState, ProjectLabel, Run, TaskMessage } from './types.js';
+import type { ServiceMetrics } from './metrics.js';
 import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
@@ -129,7 +130,7 @@ export class ControlStore {
   private importedTerminalLogs: string[] = [];
   private insertsSincePrune = 0;
   private statements: Record<string, StatementSync> = {};
-  constructor(directory = defaultControlDataDir()) {
+  constructor(directory = defaultControlDataDir(), private readonly metrics?: ServiceMetrics) {
     this.directory = resolve(directory);
     this.path = join(this.directory, 'control.db'); this.settingsPath = join(this.directory, 'settings.json'); this.legacyPath = join(this.directory, 'state.json');
     this.lockPath = join(this.directory, SERVICE_LOCK_FILE);
@@ -289,6 +290,7 @@ export class ControlStore {
   save(): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.closed || !this.db) return;
+    const started = performance.now();
     this.dirty = false;
     const db = this.db, statements = this.statements, state = this.state as unknown as Record<string, unknown>;
     const removedTasks: string[] = [], removedRuns: string[] = [];
@@ -341,6 +343,7 @@ export class ControlStore {
     const settings = JSON.stringify(this.state.settings, null, 2);
     if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
     if (this.insertsSincePrune > 5000) this.prune();
+    this.metrics?.saves.record(performance.now() - started);
   }
   /** The on-disk event history is bounded, though far beyond the in-memory journal. */
   private prune(): void {
@@ -362,7 +365,7 @@ export class ControlStore {
   /** Writes pending terminal chunks and their run offsets without re-serializing unrelated collections. */
   private saveTerminal(): void {
     if (this.closed || !this.db || !this.terminalPending.size) return;
-    const db = this.db, statements = this.statements;
+    const started = performance.now(), db = this.db, statements = this.statements;
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const [runId, chunk] of this.terminalPending) {
@@ -389,6 +392,7 @@ export class ControlStore {
       this.persisted.clear(); this.persistedMeta.clear(); this.lastEventId = undefined; this.lastMessageId = undefined; this.dirty = true;
       throw error;
     }
+    this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /** Writes pending changes now. */
   flush(): Promise<void> {

@@ -11,6 +11,7 @@ import { ControlGitHub, type GitHubAuthStatus } from './github.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
 import { LiveSessions, type LiveSessionOptions } from './live-sessions.js';
+import { ServiceMetrics, type MetricsReport } from './metrics.js';
 import { openAbsolutePath, openProjectPath } from './project-files.js';
 import { ProjectFileWatches } from './project-file-watch.js';
 import { ProjectTerminals, type ProjectTerminal } from './project-terminals.js';
@@ -83,6 +84,8 @@ export class ControlService extends EventEmitter {
   readonly historyImporter: HistoryTaskImporter;
   readonly skillDiscovery: SkillDiscovery;
   readonly providerModels: ProviderModels;
+  /** Rolling measurements of this service (`GET /api/system/metrics`). */
+  readonly metrics = new ServiceMetrics();
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
   /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
@@ -122,7 +125,7 @@ export class ControlService extends EventEmitter {
   private connected = false;
   constructor(options: ControlServiceOptions = {}) {
     super();
-    this.store = new ControlStore(options.dataDir); this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
+    this.store = new ControlStore(options.dataDir, this.metrics.recorder); this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
     const store = this.store;
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: () => store.scheduleSave() }, () => this.connected ? { url: process.env.AIWS_CONTROL_AGENT_URL ?? this.url, ...(this.token ? { token: this.token } : {}) } : undefined);
@@ -130,11 +133,11 @@ export class ControlService extends EventEmitter {
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token), (change) => this.broadcaster.changed(change));
     const changed = (): void => ctx.changed();
     const connection = (): { url: string; token: string | undefined } => ({ url: this.url, token: this.token });
-    this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal));
+    this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
     this.attachments = new Attachments(this.store.directory, options.githubToken ?? process.env.AIWS_GITHUB_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
     this.agentGraph = new AgentGraph(this.history);
-    this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.store.state);
+    this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.store.state, this.metrics.recorder);
     this.historyImporter = new HistoryTaskImporter(this.history, this.store, changed, (project, provider, sessionId) => this.liveSessions.activity(project, provider, sessionId));
     this.catalog = new ControlCatalog(this.store, changed);
     this.skillDiscovery = new SkillDiscovery({ ...(options.history?.claudeHome ? { claudeHome: options.history.claudeHome } : {}), ...(options.history?.codexHome ? { codexHome: options.history.codexHome } : {}), ...options.skills });
@@ -262,6 +265,11 @@ export class ControlService extends EventEmitter {
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
+  /** The service's rolling measurements with the PTYs running now: project terminals and task runs in a native terminal. */
+  metricsReport(): MetricsReport {
+    const runs = this.store.state.runs.filter((run) => run.terminalMode === 'pty' && this.ctx.handles.has(run.id)).length;
+    return this.metrics.report({ terminals: this.projectTerminals.running(), runs });
+  }
   project(projectId: string): Project { return this.ctx.project(projectId); }
   task(taskId: string): Task { return this.ctx.task(taskId); }
   run(runId: string): Run { return this.ctx.run(runId); }
@@ -444,7 +452,7 @@ export class ControlService extends EventEmitter {
     await Promise.allSettled([...ctx.handles.values()].map((handle) => handle.stop()));
     // Let background Git work finish so no child process keeps the repositories busy.
     await ctx.settle(15_000);
-    this.store.close(); this.removeAllListeners();
+    this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
   private view(includeJournal = true): ControlState {
     return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), githubEnabled: () => this.githubBridge.enabled() }, includeJournal);
