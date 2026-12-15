@@ -17,6 +17,17 @@ async function setup() {
 afterEach(async () => { await Promise.all(servers.splice(0).map((server) => server.close())); vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }); });
 
 describe('task intake, dependency search and deletion', () => {
+  it('finds a task by a short key made only of digits, while #number still names only issues', async () => {
+    const { server, project, request } = await setup(); const service = server.service;
+    const created = service.createTask({ projectId: project.id, title: 'Digits only' });
+    // A short key is the start of a random id, so it is all digits now and then: AIWS-300324.
+    const digits = { ...service.task(created.id), id: 'task_30032402-343a-44a3-bf98-52ab32ce0000' }; service.store.state.tasks.push(digits);
+    const numbered = service.createTask({ projectId: project.id, title: 'Issue 300324' }); service.task(numbered.id).github = { issueNumber: 300324 };
+    const ids = async (q: string): Promise<string[]> => (await request(`tasks/search?projectId=${project.id}&q=${encodeURIComponent(q)}`).then((response) => response.json())).items.map((item: { id: string }) => item.id);
+    for (const q of ['300324', 'AIWS-300324', '30032402']) expect(await ids(q)).toContain(digits.id);
+    expect(await ids('300324')).toContain(numbered.id);
+    expect(await ids('#300324')).toEqual([numbered.id]);
+  });
   it('searches by issue number, local ID prefix and title with project scope, exclusion and bounded pages', async () => {
     const { server, project, request, root } = await setup(); const service = server.service;
     const first = service.createTask({ projectId: project.id, title: 'Alpha first', priority: -22 });
