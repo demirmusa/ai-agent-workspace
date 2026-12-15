@@ -5,7 +5,7 @@ import { browseDirectories } from '../../directories.js';
 import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import type { RouteContext, RouteHandler } from './context.js';
 
-/** Control-center wide API: state, settings, providers, attachments, live sessions, GitHub, repository and questions. */
+/** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, GitHub, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
 
 /** /api/providers/:id/accounts: the provider's accounts, installing and uninstalling their account manager, adding the current login, switching the default login and removing one. */
@@ -51,6 +51,8 @@ export const systemRoutes: Record<string, RouteHandler> = {
     if (c.method === 'DELETE') { c.service.taskDraft.clear(); return c.ok(); }
     return false;
   },
+  /** Read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. */
+  async system(c) { return c.id === 'metrics' && !c.action && c.method === 'GET' && c.send(200, c.service.metricsReport()); },
   async state(c) { return !c.id && c.method === 'GET' && c.send(200, { ...c.service.publicState(c.query.get('journal') !== '0'), revision: c.service.stateRevision() }); },
   async settings(c) {
     if (c.id) return false;
