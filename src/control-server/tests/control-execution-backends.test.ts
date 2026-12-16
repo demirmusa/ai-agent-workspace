@@ -62,23 +62,23 @@ async function fixture() {
 }
 
 describe('execution backends', () => {
-  it('lists native and Docker as the built-in execution modes', () => {
-    expect(executionBackends.ids()).toEqual(['native', 'docker']);
+  it('lists native, Docker and Kubernetes as the built-in execution modes', () => {
+    expect(executionBackends.ids()).toEqual(['native', 'docker', 'kubernetes']);
     expect(executionBackends.capabilities('native')).toEqual({ host: true, pause: true, pty: true });
     expect(executionBackends.capabilities('docker')).toEqual({ host: false, pause: true, pty: true });
     // A run of a backend that is no longer registered can do nothing that needs one.
     expect(executionBackends.capabilities('removed')).toEqual({ host: false, pause: false, pty: false });
-    expect(() => executionBackends.require('removed')).toThrow('Unknown execution mode: removed. Choose native or docker.');
+    expect(() => executionBackends.require('removed')).toThrow('Unknown execution mode: removed. Choose native, docker or kubernetes.');
   });
 
   it('accepts a registered backend as the execution mode and lists it in the state', async () => {
     const { service } = await fixture();
     expect(service.snapshot().settings.executionMode).toBe('test-remote');
-    expect(service.snapshot().executionBackends?.map((item) => item.id)).toEqual(['native', 'docker', 'test-remote']);
+    expect(service.snapshot().executionBackends?.map((item) => item.id)).toEqual(['native', 'docker', 'kubernetes', 'test-remote']);
     expect(service.snapshot().executionBackends?.at(-1)).toEqual({ id: 'test-remote', name: 'Remote test workers', label: 'Uzak test worker\'ları', capabilities: { host: false, pause: false, pty: false } });
-    expect(() => service.updateSettings({ executionMode: 'bogus' })).toThrow('Invalid executionMode. Choose native, docker or test-remote.');
+    expect(() => service.updateSettings({ executionMode: 'bogus' })).toThrow('Invalid executionMode. Choose native, docker, kubernetes or test-remote.');
     executionBackends.unregister('test-remote');
-    expect(() => service.updateSettings({ executionMode: 'test-remote' })).toThrow('Invalid executionMode. Choose native or docker.');
+    expect(() => service.updateSettings({ executionMode: 'test-remote' })).toThrow('Invalid executionMode. Choose native, docker or kubernetes.');
   });
 
   it('runs a task through the backend with its paths and capabilities, without touching the core', async () => {
