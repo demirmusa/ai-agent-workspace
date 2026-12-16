@@ -43,7 +43,7 @@ export class TaskManager {
     const fields = this.deps.fields.validate(jsonObject(input));
     if (ACTIVE_TASK_STATUSES.includes(fields.status)) throw new ControlError('Start a run to enter an active status.');
     const task: Task = { id: newId('task'), ...fields, ...extra, currentRunId: null, createdAt: now(), updatedAt: now() };
-    this.ctx.state.tasks.push(task); this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed(); return structuredClone(task);
+    this.ctx.state.tasks.push(task); this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
   }
   createScheduled(schedule: TaskSchedule, occurrence: string | null): Task {
     return this.deps.createTask(this.deps.fields.templateInput(schedule.projectId, schedule.task), { scheduleId: schedule.id, scheduledFor: occurrence ?? now() });
@@ -72,7 +72,7 @@ export class TaskManager {
       this.deps.recheckRemote(task);
       if (!task.worktree || this.deps.usesPullRequests(task)) {
         Object.assign(task, fields, { status: 'completing', updatedAt: now() });
-        if (task.worktree) task.worktree.mergeRequested = true; this.ctx.changed(); this.deps.requestMerge(task);
+        if (task.worktree) task.worktree.mergeRequested = true; this.ctx.changed({ tasks: [task] }); this.deps.requestMerge(task);
         return structuredClone(task);
       }
       this.deps.mergeLocalTask(task);
@@ -85,7 +85,7 @@ export class TaskManager {
     if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.state.tasks) };
     else if (fields.status !== 'ready') delete task.queuedContinuation;
     if (task.historyResume) task.historyResume.initialMessage = task.description;
-    this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed(); return structuredClone(task);
+    this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
   }
   async save(input: unknown, taskId?: string): Promise<Task> {
     const value = jsonObject(input);
@@ -141,7 +141,7 @@ export class TaskManager {
       else delete task.archivedAt;
       task.updatedAt = timestamp;
     }
-    this.ctx.changed(); return structuredClone(tasks);
+    this.ctx.changed({ tasks }); return structuredClone(tasks);
   }
   /** Reorders a project's ready queue; the given tasks take the queue slots they already occupy, in the given order. */
   reorderReady(input: unknown): Task[] {
@@ -155,7 +155,7 @@ export class TaskManager {
     const slots = [...positions].sort((a, b) => a - b), ordered = [...queue];
     slots.forEach((slot, position) => { ordered[slot] = queue[positions[position]!]!; });
     ordered.forEach((task, position) => { task.queueOrder = position; });
-    this.ctx.changed(); return structuredClone(ordered);
+    this.ctx.changed({ tasks: ordered }); return structuredClone(ordered);
   }
   delete(taskId: string): void {
     const task = this.ctx.task(taskId); this.assertRemovable(task);

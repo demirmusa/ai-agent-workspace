@@ -161,12 +161,12 @@ export class TaskDelivery {
     this.recheckRemote(task);
     const events = (() => { try { return this.eventPrefix(ctx.project(task.projectId)); } catch { return 'delivery'; } })();
     try {
-      if (requested || deps.autoMerge(task) || task.worktree?.mergeRequested || task.pullRequest?.mergeRequested) { task.status = 'completing'; ctx.changed(); }
+      if (requested || deps.autoMerge(task) || task.worktree?.mergeRequested || task.pullRequest?.mergeRequested) { task.status = 'completing'; ctx.changed({ tasks: [task] }); }
       if (task.worktree && !this.usesPullRequests(task)) {
         if (task.currentRunId && ctx.handles.has(task.currentRunId)) return;
         this.mergeLocalTask(task);
         // cleanupMergedTask publishes the final outcome after all cleanup finishes.
-        task.updatedAt = now(); ctx.changed(); return;
+        task.updatedAt = now(); ctx.changed({ tasks: [task] }); return;
       }
       if (task.currentRunId && ctx.handles.has(task.currentRunId)) return;
       if (task.worktree?.mergedSha) { await this.cleanupMergedTask(task); return; }
@@ -178,7 +178,7 @@ export class TaskDelivery {
           ctx.event(task.currentRunId, task.id, `${events}.merge`, `${task.taskBranch} was already merged into the main branch; no pull request is needed.`);
           return;
         }
-        try { this.setPullRequest(task, await this.pullRequests(ctx.project(task.projectId)).pullRequests.create(ctx.project(task.projectId), task)); ctx.changed(); }
+        try { this.setPullRequest(task, await this.pullRequests(ctx.project(task.projectId)).pullRequests.create(ctx.project(task.projectId), task)); ctx.changed({ tasks: [task] }); }
         catch (error) {
           if (!(error instanceof NoPullRequestChanges)) throw error;
           const project = ctx.project(task.projectId), branch = task.worktree?.branch ?? task.taskBranch!;
@@ -194,7 +194,7 @@ export class TaskDelivery {
       const result = await this.pullRequests(ctx.project(task.projectId)).pullRequests.merge(ctx.project(task.projectId), { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
       if (ctx.closing || !ctx.state.tasks.includes(task)) return;
       this.setPullRequest(task, { number: result.number, url: result.url, merged: result.merged, ...(mergeRequested && !result.merged ? { mergeRequested: true } : {}), mergeStatus: result.message, ...(result.headSha ? { headSha: result.headSha } : {}) });
-      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review'; ctx.event(task.currentRunId, task.id, `${events}.merge`, result.message); ctx.changed();
+      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review'; ctx.event(task.currentRunId, task.id, `${events}.merge`, result.message); ctx.changed({ tasks: [task] });
       this.mergeFailures.delete(task.id);
       if (result.merged) await this.finishMergedTask(task, result.headSha, result.headRef ?? task.taskBranch, result.mergeSha);
     } catch (error) {
@@ -208,7 +208,7 @@ export class TaskDelivery {
           task.queuedContinuation = { instruction: pullRequestConflictInstruction(this.deliveryHost(project)?.name ?? 'the code host', branch, mainBranch, task.pullRequest?.url), confirmationRequired: false, mergeRecovery: true };
           task.status = 'ready'; task.updatedAt = now();
           ctx.addMessage(task.id, 'system', 'The pull request has merge conflicts. The agent that did the work is asked to resolve them in the task branch; the pull request is merged afterwards.');
-          ctx.event(task.currentRunId, task.id, `${events}.merge.recovery`, message); ctx.changed(); return;
+          ctx.event(task.currentRunId, task.id, `${events}.merge.recovery`, message); ctx.changed({ tasks: [task] }); return;
         }
       }
       const retry = requested || !!task.pullRequest?.merged;
@@ -220,12 +220,12 @@ export class TaskDelivery {
           if (retry) this.requestDeliveryRetry(task);
           task.updatedAt = now();
           if (this.recordMergeFailure(task.id, message) && !ctx.closing) ctx.event(task.currentRunId, task.id, `${events}.merge.retry`, message);
-          ctx.changed(); return;
+          ctx.changed({ tasks: [task] }); return;
         }
         if (this.recoverFailure(task, message, `${events}.merge.recovery`, retry)) return;
       }
       task.status = 'failed'; task.updatedAt = now();
-      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed(); }
+      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed({ tasks: [task] }); }
     }
     finally { this.merging.delete(task.id); }
   }
@@ -258,10 +258,10 @@ export class TaskDelivery {
         task.status = 'ready'; task.updatedAt = now();
         ctx.addMessage(task.id, 'system', 'Merge conflicts are queued for agent resolution in the task branch. The merge will be retried after verification.');
         ctx.event(task.currentRunId, task.id, 'worktree.merge.recovery', instruction);
-        ctx.changed(); return;
+        ctx.changed({ tasks: [task] }); return;
       }
       if (this.recoverFailure(task, (error as Error).message, 'worktree.merge.recovery', true)) return;
-      task.status = 'failed'; ctx.changed(); throw error;
+      task.status = 'failed'; ctx.changed({ tasks: [task] }); throw error;
     }
   }
   /** The session that did the work gets the failure as a new instruction; false when no agent can take it or its attempts are used up. */
@@ -273,7 +273,7 @@ export class TaskDelivery {
     task.queuedContinuation = { instruction, confirmationRequired: false, mergeRecovery: true };
     task.status = 'ready'; task.updatedAt = now();
     ctx.addMessage(task.id, 'system', notice);
-    ctx.event(task.currentRunId, task.id, eventType, diagnostics); ctx.changed();
+    ctx.event(task.currentRunId, task.id, eventType, diagnostics); ctx.changed({ tasks: [task] });
     return true;
   }
   private recoverFailure(task: Task, diagnostics: string, eventType: string, retry: boolean): boolean {
@@ -303,17 +303,17 @@ export class TaskDelivery {
       task.status = 'ready'; task.updatedAt = now();
       ctx.addMessage(task.id, 'system', `Merging ${branch} into ${mainBranch} conflicts. An agent resolves them in ${tree.branch}; once verified, the result is merged into ${mainBranch} and ${branch} is deleted.`);
       ctx.event(null, task.id, 'worktree.merge.recovery', `Queued conflict resolution for ${branch}.`, { projectId: project.id });
-      ctx.changed(); return task.id;
+      ctx.changed({ tasks: [task] }); return task.id;
     } catch (error) {
       if (task.worktree) { try { git(project.repositoryPath, 'worktree', 'remove', '--force', task.worktree.path); git(project.repositoryPath, 'branch', '-D', task.worktree.branch); } catch { /* Best effort. */ } }
-      ctx.state.tasks.splice(ctx.state.tasks.indexOf(task), 1); ctx.changed(); throw error;
+      ctx.state.tasks.splice(ctx.state.tasks.indexOf(task), 1); ctx.changed({ tasks: [task] }); throw error;
     }
   }
   private async cleanupMergedTask(task: Task): Promise<void> {
     const { ctx } = this, tree = task.worktree;
     if (!tree?.mergedSha || this.merging.has(`cleanup:${task.id}`) || ctx.state.runs.some((run) => ctx.busy(run) && (run.taskId === task.id || run.workspacePath === tree.path))) return;
     this.merging.add(`cleanup:${task.id}`);
-    task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed();
+    task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed({ tasks: [task] });
     try {
       cleanupTaskWorktree(task, ctx.store.directory);
       const warnings = await deleteMergedRemoteBranches(tree, this.deps.codeHosts.gitAuth);
@@ -333,14 +333,14 @@ export class TaskDelivery {
       tree.cleanupError = message; task.updatedAt = now();
       // Still 'completing', the delivery loop retries the cleanup itself.
       if (!retries && !this.recoverFailure(task, message, 'worktree.cleanup.recovery', true)) task.status = 'failed';
-    } finally { this.merging.delete(`cleanup:${task.id}`); ctx.changed(); }
+    } finally { this.merging.delete(`cleanup:${task.id}`); ctx.changed({ tasks: [task] }); }
   }
   /** Both pull request merges on the code host and manual branch merges require verified main and completed cleanup. */
   private async finishMergedTask(task: Task, headSha: string, branch?: string, mergeSha?: string): Promise<void> {
     if (await this.verifyPullRequestMain(task, mergeSha ?? headSha) === 'waiting') {
       this.requestDeliveryRetry(task); task.status = 'completing'; task.updatedAt = now();
       if (!this.waitingForLocalMain.has(task.id)) { this.waitingForLocalMain.add(task.id); this.ctx.event(task.currentRunId, task.id, `${this.eventPrefix(this.ctx.project(task.projectId))}.merge.waiting`, 'An agent is working in the main workspace; the local main branch is pulled when it finishes.'); }
-      this.ctx.changed(); return;
+      this.ctx.changed({ tasks: [task] }); return;
     }
     this.waitingForLocalMain.delete(task.id);
     if (task.worktree) {
@@ -349,7 +349,7 @@ export class TaskDelivery {
     } else {
       if (branch) await this.cleanupPullRequestBranch(task, branch);
       this.deliveryRecoveries.delete(task.id);
-      task.status = 'done'; task.deliveryVerifiedAt = now(); task.updatedAt = now(); this.ctx.changed();
+      task.status = 'done'; task.deliveryVerifiedAt = now(); task.updatedAt = now(); this.ctx.changed({ tasks: [task] });
     }
   }
   /** The delivery pass runs again on the next tick (or after the recovery run), whatever the task's automatic merge setting. */
@@ -394,7 +394,7 @@ export class TaskDelivery {
     if (await pullRequests.deleteBranch(project, branch)) this.ctx.event(task.currentRunId, task.id, `${host.id}.branch.deleted`, `Deleted merged branch ${branch} on ${host.name}.`);
     await deleteMergedLocalBranch(project.repositoryPath, branch);
     if (git(project.repositoryPath, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`).split('\n').includes(`refs/heads/${branch}`)) throw new ControlError(`Merged local branch ${branch} could not be removed.`, 409);
-    this.ctx.changed();
+    this.ctx.changed({ tasks: [task] });
   }
   /** Repeated merge or cleanup failures back off from 30 seconds to 10 minutes. */
   private retryDelay(taskId: string): number { return Math.min(600_000, 30_000 * 2 ** Math.min(5, (this.mergeFailures.get(taskId)?.count ?? 1) - 1)); }

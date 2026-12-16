@@ -46,7 +46,7 @@ export class RunControls {
       if (mode === 'checkpoint') signals.checkpoint.add(runId);
       accumulateTime(run);
       run.status = 'paused'; this.ctx.task(run.taskId).status = 'paused';
-      this.ctx.event(runId, run.taskId, 'paused', mode === 'checkpoint' ? 'Windows native checkpoint: process stopped. Resume starts a new turn with the saved transcript.' : 'Process execution suspended.'); this.ctx.changed();
+      this.ctx.event(runId, run.taskId, 'paused', mode === 'checkpoint' ? 'Windows native checkpoint: process stopped. Resume starts a new turn with the saved transcript.' : 'Process execution suspended.'); this.ctx.changed({ tasks: [run.taskId] });
     } finally { signals.pausing.delete(runId); }
     return structuredClone(run);
   }
@@ -66,7 +66,7 @@ export class RunControls {
     }
     if (this.deps.questions.pending(runId)) { run.status = 'waiting'; this.ctx.task(run.taskId).status = 'waiting'; }
     run.lastResumedAt = now();
-    this.ctx.event(runId, run.taskId, 'resumed', 'Execution resumed.'); this.ctx.changed(); return structuredClone(run);
+    this.ctx.event(runId, run.taskId, 'resumed', 'Execution resumed.'); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run);
   }
   async stop(runId: string): Promise<Run> {
     const run = this.ctx.run(runId); if (runEnded(run)) throw new ControlError('Execution has already ended.', 409);
@@ -83,36 +83,36 @@ export class RunControls {
       if (run.status === 'paused') { run.pendingCommands.push(message); this.ctx.event(runId, run.taskId, 'command.queued', 'Instruction queued for terminal resume.'); }
       else if (!this.ctx.handles.has(runId) && run.status === 'waiting') {
         run.pendingCommands.push(message); run.continuation++; run.status = 'running'; this.ctx.task(run.taskId).status = 'running';
-        this.ctx.event(runId, run.taskId, 'command', message); this.ctx.changed(); this.deps.launch(run); return structuredClone(run);
+        this.ctx.event(runId, run.taskId, 'command', message); this.ctx.changed({ tasks: [run.taskId] }); this.deps.launch(run); return structuredClone(run);
       } else {
         // A TUI queues text typed while it works; Escape cuts the running turn first so the instruction is read now.
         try { this.input(runId, { data: '\u001b' }); } catch { /* No interactive terminal to interrupt. */ }
         setTimeout(() => { try { this.typeIntoTerminal(runId, message); } catch { /* The terminal closed meanwhile. */ } }, serviceTiming.terminalSubmitDelayMs).unref();
       }
-      this.ctx.event(runId, run.taskId, 'command', message); this.ctx.changed(); return structuredClone(run);
+      this.ctx.event(runId, run.taskId, 'command', message); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run);
     }
     run.pendingCommands.push(message); this.ctx.event(runId, run.taskId, 'command', message);
     // The instruction is the user's reply; questions left pending would keep the run in "needs you" after it resumes.
     if (this.deps.questions.cancel(runId, 'agent') && this.ctx.handles.has(runId)) this.deps.questions.resumeIfAnswered(run);
     if (this.deps.signals.idle.delete(runId) || (!this.ctx.handles.has(runId) && run.status === 'waiting')) {
-      run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; run.continuation++; this.ctx.changed(); this.deps.launch(run); return structuredClone(run);
+      run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; run.continuation++; this.ctx.changed({ tasks: [run.taskId] }); this.deps.launch(run); return structuredClone(run);
     }
     // The instruction waits for the current provider turn; deliverNow cuts the turn short on request.
     this.ctx.event(runId, run.taskId, 'command.queued', 'Instruction queued. It will automatically run as a continuation after the current provider turn.');
-    this.ctx.changed(); return structuredClone(run);
+    this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run);
   }
   /** Cuts the running provider turn so queued instructions continue the session right away. */
   deliverNow(runId: string): Run {
     const run = this.ctx.run(runId); if (runEnded(run)) throw new ControlError('Execution has already ended.', 409);
     if (run.terminalMode !== 'pty' && run.pendingCommands.length && run.status === 'running' && this.ctx.handles.has(runId)) { this.ctx.event(runId, run.taskId, 'command.deliver', 'Queued instruction delivered now.'); this.cutTurn(runId); }
-    this.ctx.changed(); return structuredClone(run);
+    this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run);
   }
   /** Esc in the console: stops what the AI is doing without closing the run, which then waits for a message. */
   interrupt(runId: string): Run {
     const run = this.ctx.run(runId); if (runEnded(run)) throw new ControlError('Execution has already ended.', 409);
-    if (run.terminalMode === 'pty') { this.input(runId, { data: '\u001b' }); this.ctx.event(runId, run.taskId, 'interrupt', 'Escape sent to the terminal.'); this.ctx.changed(); return structuredClone(run); }
+    if (run.terminalMode === 'pty') { this.input(runId, { data: '\u001b' }); this.ctx.event(runId, run.taskId, 'interrupt', 'Escape sent to the terminal.'); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run); }
     if (run.status === 'paused' || !this.ctx.handles.has(runId)) throw new ControlError('The agent is not working right now.', 409);
-    this.ctx.event(runId, run.taskId, 'interrupt', 'Current turn stopped by user.'); this.cutTurn(runId); this.ctx.changed(); return structuredClone(run);
+    this.ctx.event(runId, run.taskId, 'interrupt', 'Current turn stopped by user.'); this.cutTurn(runId); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(run);
   }
   /**
    * A native TUI reads text and Enter arriving in one chunk as a paste and keeps the
@@ -146,6 +146,8 @@ export class RunControls {
     const handle = this.ctx.handles.get(runId);
     if (run.terminalMode !== 'pty' || runEnded(run) || run.status === 'paused' || !handle?.input) throw new ControlError('Run does not have an active interactive terminal.', 409);
     handle.input(data); run.lastActivityAt = now();
+    // Typing changes the run, a dialog's selected option and a usage wait without publishing them; the next save and broadcast take them along.
+    this.ctx.store.changes.mark({ tasks: [run.taskId] });
     // Native prompts are answered in their own TUI, preserving provider-specific choices.
     if (/^[1-9]$/.test(data)) this.deps.questions.chooseInTerminal(runId, Number(data));
     if (/[\r\n]/.test(data) || data === '\u001b') {
@@ -155,7 +157,7 @@ export class RunControls {
       const settled = data === '\u001b' ? this.deps.questions.cancel(runId, 'terminal') : this.deps.questions.answerInTerminal(runId);
       let changed = this.deps.questions.cancel(runId, 'agent') || settled;
       if (this.deps.questions.resumeIfAnswered(run)) changed = true;
-      this.deps.clearPrompt(runId); if (changed) this.ctx.changed();
+      this.deps.clearPrompt(runId); if (changed) this.ctx.changed({ tasks: [run.taskId] });
     }
   }
   /** The user cleared the console: the PTY clears its screen too, so the program keeps drawing from the top. */
@@ -170,7 +172,7 @@ export class RunControls {
     // Resizes at the same offset collapse; keep the history bounded for long sessions.
     if (resizes.at(-1)!.offset === offset) resizes.pop();
     resizes.push({ offset, cols, rows }); if (resizes.length > 200) resizes.splice(1, resizes.length - 200);
-    run.cols = cols; run.rows = rows;
+    run.cols = cols; run.rows = rows; this.ctx.store.changes.mark({ runs: [run] });
     this.deps.broadcaster.updateRun({ id: run.id, cols, rows });
     this.deps.broadcaster.scheduleOutput();
   }

@@ -9,6 +9,7 @@ import { effectiveProviderArgs, emptyProviderArgs, withAutoMode } from './provid
 import { aiProviders, isAccountId, type ProviderAccountLogin } from './ai-providers/index.js';
 import { ControlError, terminalSize, type ControlSettings, type Project, type ProjectTerminal, type ProviderArgs, type Run } from './types.js';
 import { appendReplay } from './store.js';
+import type { StateChange } from './state-changes.js';
 export type { ProjectTerminal } from './types.js';
 import { resolveScriptPath, scriptLine } from './run-scripts.js';
 
@@ -17,7 +18,7 @@ type ShellChange = (projectId: string) => void;
 export type TerminalAgentProvider = keyof ProviderArgs;
 export interface TerminalAgent { provider: TerminalAgentProvider; label: string; available: boolean; path?: string; reason?: string }
 /** Where terminals and their replays are kept: the control store, or memory alone when there is none. */
-export interface TerminalStore { terminals: ProjectTerminal[]; appendTerminal(run: Run, data: string): number; terminalOutput(run: Run): string; scheduleSave(): void }
+export interface TerminalStore { terminals: ProjectTerminal[]; appendTerminal(run: Run, data: string): number; terminalOutput(run: Run): string; scheduleSave(change?: StateChange): void }
 const memoryStore = (): TerminalStore => ({ terminals: [], appendTerminal: (run, data) => appendReplay(run, run.terminalOutput ?? '', data), terminalOutput: (run) => run.terminalOutput ?? '', scheduleSave: () => {} });
 /** Separates the output of a terminal opened again by a restarted service from what the previous process wrote. */
 const TERMINAL_RESUMED_SEPARATOR = '\r\n---resumed---\r\n';
@@ -82,7 +83,7 @@ export class ProjectTerminals {
     this.publish(run.id, this.store.appendTerminal(run, data), data);
   }
   /** Terminal metadata changed (status, title, size, session): the store writes it with the next save. */
-  private update(projectId: string): void { this.store.scheduleSave(); this.changed(projectId); }
+  private update(projectId: string): void { this.store.scheduleSave({ terminals: this.store.terminals.filter((run) => run.projectId === projectId) }); this.changed(projectId); }
   private summary(run: ProjectTerminal): ProjectTerminal {
     const { terminalOutput: _output, ...summary } = run;
     return { ...summary };
@@ -301,7 +302,7 @@ export class ProjectTerminals {
   private forget(id: string): void {
     const index = this.store.terminals.findIndex((item) => item.id === id);
     if (index >= 0) this.store.terminals.splice(index, 1);
-    this.store.scheduleSave();
+    this.store.scheduleSave({});
   }
   rename(projectId: string, id: string, value: unknown): ProjectTerminal {
     const title = (value as { title?: unknown } | null)?.title;
@@ -338,7 +339,7 @@ export class ProjectTerminals {
     const entry = this.get(projectId, id);
     if (entry.run.cols === cols && entry.run.rows === rows) return;
     if (entry.run.status === 'running') entry.handle?.resize?.(cols!, rows!);
-    entry.run.cols = cols!; entry.run.rows = rows!; this.store.scheduleSave();
+    entry.run.cols = cols!; entry.run.rows = rows!; this.store.scheduleSave({ terminals: [entry.run] });
   }
   /** Closing a terminal ends its whole process tree (the shell or agent CLI and anything it started). */
   async remove(projectId: string, id: string): Promise<void> {

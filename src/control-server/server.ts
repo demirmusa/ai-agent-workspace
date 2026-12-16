@@ -13,6 +13,7 @@ import { LOOPBACK_HOSTS, SECURITY_HEADERS, loggedUrl, requestGuard, requestPath,
 import { StaticAssets } from './http/static-assets.js';
 import { EventStreams } from './http/event-stream.js';
 import { StatePatches } from './http/state-patches.js';
+import type { DirtyRecords } from './state-changes.js';
 import { RouteContext, type RouteHandler, type RouteServices } from './http/routes/context.js';
 import { RunTokens, tokenAllows } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
@@ -110,7 +111,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   attachVoiceRelay(server, voiceRelay);
 
   // Broadcasts are patches against the previous one; a client applies them to the full state it received on connect.
-  service.on('change', (state: Record<string, unknown>, delta?: unknown) => { if (streams.size) streams.send('state', { ...patches.next(state), revision: service.stateRevision(), ...(delta ? { delta } : {}) }); else patches.reset(); });
+  service.on('change', (state: Record<string, unknown>, delta?: unknown, dirty?: DirtyRecords) => { if (streams.size) streams.send('state', { ...patches.next(state, dirty), revision: service.stateRevision(), ...(delta ? { delta } : {}) }); else patches.reset(); });
   for (const type of ['terminal', 'shells', 'files', 'update', 'draft', 'organize'] as const) service.on(type, (value: object) => streams.send(type, value));
   plugins.on('plugins', (value: { id: string }) => { streams.send('plugins', value); service.pluginsChanged(); });
   try {

@@ -70,7 +70,7 @@ export class ConnectionWatch {
             state.offline = true; run.status = 'waiting'; task.status = 'waiting';
             ctx.event(run.id, task.id, 'connection.waiting', `Connection lost (${reason}). Waiting for the internet connection to continue.`);
             ctx.addMessage(task.id, 'system', `Connection lost (${reason}). The run continues automatically once the internet connection is back.`, run);
-            ctx.changed();
+            ctx.changed({ tasks: [task] });
           }
           return;
         }
@@ -79,7 +79,7 @@ export class ConnectionWatch {
         if (run.status === 'waiting') { run.status = 'running'; task.status = 'running'; }
         ctx.event(run.id, task.id, 'connection.resume', `Connection error (${reason}). Continuing the interrupted turn (attempt ${state.attempts}/${timing.connectionRecoveryAttempts}).`);
         try { deps.typeIntoTerminal(run.id, CONNECTION_CONTINUE_MESSAGE); } catch { /* The terminal closed meanwhile. */ }
-        ctx.changed();
+        ctx.changed({ tasks: [task] });
       });
     }
     for (const id of this.recoveries.keys()) if (!ctx.handles.has(id)) this.recoveries.delete(id);

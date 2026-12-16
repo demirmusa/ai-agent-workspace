@@ -120,7 +120,7 @@ describe('external live provider sessions', () => {
     expect(await server.service.liveSessions.activity(project, 'codex', a.id)).toBe('working');
     const after = await request('live-sessions').then((r) => r.json()); expect(after).toEqual(initial);
     expect((await request(`live-sessions/${initial.items[0].id}`)).status).toBe(200);
-    server.service.store.state.runs[0]!.status = 'completed'; server.service.liveSessions.invalidate();
+    server.service.store.state.runs[0]!.status = 'completed'; server.service.store.scheduleSave({ runs: [server.service.store.state.runs[0]!] }); server.service.liveSessions.invalidate();
     const finished = await request('live-sessions').then((r) => r.json()); expect(finished.items).toHaveLength(2); expect(finished.items.find((entry: any) => entry.sessionId === b.id).projectId).toBe(otherProject.id);
   });
 

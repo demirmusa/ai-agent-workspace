@@ -83,7 +83,7 @@ export class RunOutput {
     return {
       write: (stream, value) => {
         run.lastActivityAt = now();
-        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave(1000); }
+        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave({ tasks: [task] }, 1000); }
         if (stream === 'stderr' && run.provider !== 'command') this.deps.detectUsageLimit(run, value);
         if (stream === 'terminal') this.terminal(run, task, value);
         if (stream === 'stdout') {
@@ -125,13 +125,13 @@ export class RunOutput {
     // A dialog may arrive across several chunks; keep the pending request in step with the screen.
     else if (request && nativePrompt && request.kind === nativePrompt.kind && (request.text !== nativePrompt.text || JSON.stringify(request.prompt) !== JSON.stringify(nativePrompt.prompt))) {
       nativePrompt.text = request.text; if (request.prompt) nativePrompt.prompt = request.prompt; else delete nativePrompt.prompt;
-      this.ctx.changed();
+      this.ctx.changed({ questions: [nativePrompt] });
     }
     // The dialog left the screen (answered in the TUI, or never was one): drop the stale request.
     else if (!request && nativePrompt) {
       this.deps.dialogClosed(nativePrompt);
       this.deps.resumeIfAnswered(run);
-      this.ctx.changed();
+      this.ctx.changed({ tasks: [task] });
     }
   }
 }

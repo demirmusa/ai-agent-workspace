@@ -3,6 +3,7 @@ import { StateBroadcaster } from '../service/broadcaster.js';
 import type { ControlContext } from '../service/context.js';
 import { ReadyQueueDispatcher } from '../service/ready-queue.js';
 import type { ControlStore } from '../store.js';
+import { StateChanges } from '../state-changes.js';
 import type { Run, Task } from '../types.js';
 
 describe('ready task publication', () => {
@@ -20,7 +21,7 @@ describe('ready task publication', () => {
 
   it('flushes a scheduled state broadcast immediately', () => {
     const emitted: string[] = [];
-    const store = { state: { events: [], messages: [] }, scheduleSave: () => {} } as unknown as ControlStore;
+    const store = { state: { events: [], messages: [], runs: [] }, changes: new StateChanges(), scheduleSave: () => {} } as unknown as ControlStore;
     const broadcaster = new StateBroadcaster(store, (event) => { emitted.push(event); }, () => ({}) as never);
     broadcaster.flush();
     expect(emitted).toEqual([]);

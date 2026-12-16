@@ -84,7 +84,7 @@ export class RunCompletion {
     if (status === 'completed' && autoMerge && task.status === 'done' && !this.deps.hasMergeTarget(task)) {
       this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked work item is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
     }
-    this.ctx.changed();
+    this.ctx.changed({ tasks: [task] });
     this.deps.recheckRemote(task);
     this.deps.mergeIfDue(task);
     if ((status === 'completed' || status === 'failed') && !this.ctx.closing && (run.reply || task.status !== 'ready')) this.deps.postRunReply(task, run, status, message);
@@ -111,7 +111,7 @@ export class RunCompletion {
       this.deps.signals.ending(run.id);
       this.finish(run, 'cancelled', 130, target === 'done' ? 'Task marked done by user. The agent terminal was closed.' : 'Task cancelled by user. The agent terminal was closed.');
       // The work is accepted as finished, so a worktree is merged as it would be from review.
-      if (target === 'done') { task.status = 'review'; task.updatedAt = now(); this.ctx.changed(); }
+      if (target === 'done') { task.status = 'review'; task.updatedAt = now(); this.ctx.changed({ tasks: [task] }); }
     }
     await this.release(run);
     if (this.ctx.handles.has(run.id)) throw new ControlError('The agent process is still stopping. Retry shortly.', 409);
@@ -154,7 +154,7 @@ export class RunCompletion {
       await readSessionPages(this.deps.history, pointer, (page) => { for (const event of page.events) if (Date.parse(event.createdAt) >= started) answer = providerAnswer(event.message) || answer; });
       answer = answer.trim();
       if (!answer || !this.ctx.state.tasks.includes(task) || this.ctx.state.messages.some((message) => message.runId === run.id && message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
-      this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed();
+      this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed({});
     } catch { /* The provider history is optional evidence; the terminal replay remains. */ }
   }
   /** Keeps the run's tokens and only the cost its client reported; a run without stream output is read from the provider's session transcript and the session cost the client recorded. */
@@ -175,7 +175,7 @@ export class RunCompletion {
       const usage = found?.pointer ? await readTranscriptUsage(found.pointer.path, (message) => provider.readTranscriptUsage(message)) : undefined;
       if (!usage || run.usage) return;
       const costUsd = await provider.readSessionCost(sessionId).catch(() => undefined);
-      run.usage = costUsd === undefined ? usage : { ...usage, costUsd }; this.ctx.changed();
+      run.usage = costUsd === undefined ? usage : { ...usage, costUsd }; this.ctx.changed({ runs: [run] });
     })());
   }
 }

@@ -31,7 +31,7 @@ export class UsageTriggers {
   private failChanged(current: number): void {
     for (const task of this.ctx.state.tasks) {
       if (!task.usageTrigger || task.status !== 'ready' || task.archivedAt || usageTriggerState(task.usageTrigger, this.snapshot?.providers ?? [], current) !== 'changed') continue;
-      task.status = 'failed'; task.queueReason = usageTriggerChangedMessage(task.usageTrigger.provider); task.updatedAt = now(); this.ctx.changed();
+      task.status = 'failed'; task.queueReason = usageTriggerChangedMessage(task.usageTrigger.provider); task.updatedAt = now(); this.ctx.changed({ tasks: [task] });
     }
   }
 }

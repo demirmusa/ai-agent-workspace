@@ -1,7 +1,9 @@
 import type { ControlStore } from '../store.js';
 import type { ServiceMetrics } from '../metrics.js';
 import type { ControlEvent, ControlState, TaskMessage } from '../types.js';
+import type { ChangeConsumer, StateChange } from '../state-changes.js';
 import { activeMs, runEnded } from './common.js';
+import { timedRecords } from './state-view.js';
 
 export type ChangeEmitter = (event: 'change' | 'update' | 'terminal', ...args: unknown[]) => void;
 
@@ -21,17 +23,22 @@ export class StateBroadcaster {
   private closed = false;
   /** Grows with every change and across restarts, so clients can tell which of two state copies is newer. */
   private changes = Date.now();
+  /** The records changed since the previous broadcast; the patch serializes only those. */
+  private readonly marks: ChangeConsumer;
 
-  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) { this.markPublished(); }
+  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) {
+    this.marks = store.changes.consumer(); this.markPublished();
+  }
 
   /**
    * Persist in the background and publish at most once per frame interval. Clients
    * receive the compact state plus only the journal entries they have not seen yet.
+   * `change` names the records that changed (see `StateChange`); without it, anything may have.
    */
-  changed(options: { full?: boolean } = {}): void {
+  changed(change?: StateChange): void {
     this.changes++;
-    this.store.scheduleSave();
-    if (options.full) this.fullBroadcast = true;
+    this.store.scheduleSave(change);
+    if (change?.full) this.fullBroadcast = true;
     if (this.broadcastTimer || this.closed) return;
     // Leading edge: an isolated change goes out on the next turn (batching this turn's
     // mutations); bursts are throttled to one broadcast per 40 ms.
@@ -70,13 +77,17 @@ export class StateBroadcaster {
     this.closed = true;
     for (const timer of [this.outputTimer, this.broadcastTimer, this.terminalTimer]) if (timer) clearTimeout(timer);
   }
-  /** Its duration covers building the state view and what the listeners do with it (the server's patch and send). */
+  /**
+   * Its duration covers building the state view and what the listeners do with it (the server's patch and send). Listeners
+   * receive the view, the journal delta (absent when the view carries the journal) and the records changed since the previous broadcast.
+   */
   private broadcast(): void {
     const started = performance.now();
     this.lastBroadcast = Date.now();
-    const delta = this.fullBroadcast ? null : this.journalDelta();
+    const delta = this.fullBroadcast ? null : this.journalDelta(), dirty = this.marks.take();
+    dirty.add(timedRecords(this.store.state));
     this.fullBroadcast = false; this.markPublished();
-    if (delta) this.emit('change', this.view(false), delta); else this.emit('change', this.view(true));
+    if (delta) this.emit('change', this.view(false), delta, dirty); else this.emit('change', this.view(true), undefined, dirty);
     this.metrics?.broadcasts.record(performance.now() - started);
   }
   /** Entries journaled so far count as delivered; clients load them with the full state. */
