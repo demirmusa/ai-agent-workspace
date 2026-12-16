@@ -108,6 +108,14 @@ export class GitHubApi {
   }
   /** The GitHub App's installations changed (a webhook said so): they are read again on next use. */
   installationsChanged(installation?: number): void { this.app?.installationsChanged(installation); }
+  /**
+   * The scope for a call that reads public data and acts on no account (such as looking a user up): an account the GitHub
+   * App acts for, so an installation without a personal token can make it; undefined without the app (the token chain).
+   */
+  async publicScope(): Promise<string | undefined> {
+    if (this.appError) throw new ControlError(`GitHub App: ${this.appError}`, 503);
+    return this.app?.anyAccount();
+  }
   /** Tokens held in memory (GitHub App installation tokens), for redaction. */
   secrets(): string[] { return this.app?.secrets() ?? []; }
 
