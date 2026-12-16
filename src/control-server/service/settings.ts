@@ -1,4 +1,5 @@
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import { validateAutoModeProviders, validateCustomProviders, validateDisabledProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
 import { validateModelAutoMerge } from '../provider-settings.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project } from '../types.js';
@@ -21,7 +22,7 @@ export class SettingsManager {
     if (typeof settings.systemEnabled !== 'boolean') throw new ControlError('systemEnabled must be a boolean.');
     if (!aiProviders.has(settings.defaultProvider)) throw new ControlError(`Invalid defaultProvider. Choose ${aiProviders.names('or', 'id')}.`);
     if (!Number.isInteger(settings.maxConcurrent) || settings.maxConcurrent < 1 || settings.maxConcurrent > 50) throw new ControlError('maxConcurrent must be between 1 and 50.');
-    if (!['native', 'docker'].includes(settings.executionMode)) throw new ControlError('Invalid executionMode.');
+    if (!executionBackends.has(settings.executionMode)) throw new ControlError(`Invalid executionMode. Choose ${executionBackends.names()}.`);
     if (typeof settings.dockerImage !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/.test(settings.dockerImage)) throw new ControlError('Invalid Docker image.');
     if (!Number.isInteger(settings.autoSyncSeconds) || settings.autoSyncSeconds < 0 || settings.autoSyncSeconds > 3600) throw new ControlError('autoSyncSeconds must be 0 to 3600.');
     if (settings.autoSyncSeconds > 0 && settings.autoSyncSeconds < 10) throw new ControlError('Automatic sync must be at least 10 seconds apart.');

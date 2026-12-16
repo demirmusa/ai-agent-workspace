@@ -235,8 +235,7 @@ export class AntigravityProvider extends AIProvider {
   }
   /** Trusts the run's workspace for this session so Antigravity does not block on its folder-trust prompt in fresh task worktrees. */
   private trustedWorkspaceArgs(context: LaunchContext): string[] {
-    const workspace = context.run.executionMode === 'docker' ? '/workspace' : context.project.repositoryPath;
-    return ['--settings', JSON.stringify({ trustedWorkspaces: [workspace] })];
+    return ['--settings', JSON.stringify({ trustedWorkspaces: [context.paths.workspace] })];
   }
   override mergeArgs(args: string[], extraArgs: string[], context: LaunchContext): string[] {
     const replaced = [

@@ -130,7 +130,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Default provider | `codex` | `--default-provider` | Used by new tasks, GitHub imports, new agents, planning and AI drafts. An explicit provider on a task or agent wins |
 | Concurrent agents | `3` | `--max-concurrent` | Global limit; a project can set its own with `projects update --max-concurrent` |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
-| Execution mode | `native` | `--execution-mode` | `native` or `docker` |
+| Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine) or `docker` (each in a worker container). See [Development](Development#execution-backends) |
 | Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
 | GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments. A project can start new issues without it: `projects update --auto-start-work-items true`, see [GitHub Integration](GitHub-Integration#manage-from-github) |

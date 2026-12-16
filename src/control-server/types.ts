@@ -2,12 +2,15 @@ import type { HistoryTaskSource } from './history-import.js';
 import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
 import type { CodeHostInfo } from './code-hosts.js';
+import type { ExecutionBackendInfo } from './execution-backends/types.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
 export type DefaultProvider = Exclude<Provider, 'command'>;
 export type ProviderArgs = Record<Exclude<Provider, 'command'>, string[]>;
 export type RunStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type TerminalMode = 'stream' | 'pty';
+/** The ID of a registered execution backend (`execution-backends/`): where and how agent processes run. */
+export type ExecutionMode = string;
 export const TASK_PRIORITY = { high: 3, medium: 2, low: 1 } as const;
 export interface TaskSearchItem { id: string | null; reference: string; code: string; title: string; status: TaskStatus; projectId: string; workItemNumber?: number; workItemUrl?: string; remote: boolean }
 export interface TaskSearchResult { items: TaskSearchItem[]; nextCursor: string | null }
@@ -249,7 +252,7 @@ export interface Run {
   id: string; taskId: string; status: RunStatus; provider: Provider;
   startedAt: string; finishedAt: string | null; exitCode: number | null;
   workspacePath?: string;
-  executionMode: 'native' | 'docker'; sessionId?: string; pid?: number;
+  executionMode: ExecutionMode; sessionId?: string; pid?: number;
   pendingCommands: string[]; continuation: number;
   historyResume?: HistoryResume;
   executionSnapshot?: ExecutionSnapshot; skillsDirectory?: string;
@@ -292,7 +295,7 @@ export interface ControlSettings {
   modelAutoMerge?: Partial<Record<DefaultProvider, Record<string, boolean>>> | undefined;
   systemEnabled: boolean;
   defaultProvider: DefaultProvider;
-  maxConcurrent: number; executionMode: 'native' | 'docker'; dockerImage: string; autoSyncSeconds: number;
+  maxConcurrent: number; executionMode: ExecutionMode; dockerImage: string; autoSyncSeconds: number;
   providerArgs: ProviderArgs;
   /** Built-in providers turned off in work settings: never the default, never chosen for new tasks or automatic agent selection. */
   disabledProviders: DefaultProvider[];
@@ -353,6 +356,8 @@ export interface ControlState {
   organizations?: Record<string, TaskOrganization>;
   /** Registered code hosts and whether their plugin is on; computed, never persisted. */
   codeHosts?: CodeHostInfo[];
+  /** Registered execution backends, the valid execution modes; computed, never persisted. */
+  executionBackends?: ExecutionBackendInfo[];
 }
 /** Relative 1–5 tiers of a model family: higher speed answers sooner, higher quality takes on harder work, higher cost spends more. */
 export interface ModelProfile { speed: number; quality: number; cost: number }

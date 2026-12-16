@@ -1,4 +1,5 @@
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import type { SessionHistory } from '../history.js';
 import { readTranscriptUsage } from '../run-usage.js';
 import type { RunTokens } from '../run-tokens.js';
@@ -49,16 +50,24 @@ export class RunCompletion {
     run.status = 'interrupted'; run.finishedAt = now(); delete run.pid;
     const task = state.tasks.find((item) => item.id === run.taskId);
     const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
-    const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && state.settings.executionMode === 'native' && !waitingLimit);
+    // The session resumes in a new run of the current execution mode, which has to reach this machine's provider history.
+    const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && executionBackends.capabilities(state.settings.executionMode).host && !waitingLimit);
     if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); }
     this.deps.cancelQuestions(run.id);
+    this.cleanup(run);
     this.ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `${cause} Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? `${cause} Previous execution is interrupted; the agent resumes its session and continues.` : `${cause} Previous execution is interrupted; inspect the workspace before retrying.`);
     return resumable;
+  }
+  /** Lets the run's execution backend remove what it kept for the run, which has ended for good. */
+  private cleanup(run: Run): void {
+    const backend = executionBackends.get(run.executionMode);
+    if (backend?.cleanup) this.ctx.background(backend.cleanup(run));
   }
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
     this.deps.runTokens.revoke(run.id);
+    this.cleanup(run);
     this.recordUsage(run);
     const task = this.ctx.task(run.taskId);
     const autoMerge = this.deps.autoMerge(task);
@@ -145,7 +154,7 @@ export class RunCompletion {
   }
   /** A native TUI answer lives only in the provider session; copy the last one into the conversation. */
   async captureNativeAnswer(run: Run): Promise<void> {
-    if (run.terminalMode !== 'pty' || run.executionMode !== 'native' || !aiProviders.isHistoryProvider(run.provider) || this.ctx.closing) return;
+    if (run.terminalMode !== 'pty' || !executionBackends.capabilities(run.executionMode).host || !aiProviders.isHistoryProvider(run.provider) || this.ctx.closing) return;
     try {
       const task = this.ctx.task(run.taskId);
       const pointer = await runSessionPointer(this.deps.history, this.ctx.runProject(run), run, run.provider);

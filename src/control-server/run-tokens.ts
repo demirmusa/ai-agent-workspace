@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { randomSecret } from '../shared/core/hash.js';
-import type { Run } from './types.js';
+import { executionBackends } from './execution-backends/index.js';
+import type { ExecutionMode, Run } from './types.js';
 
 /**
  * Tokens for workers: a worker that runs outside the service's own account (every backend except native) receives a
@@ -92,14 +93,14 @@ export class RunTokens {
     }
     return found?.grant;
   }
-  /** The credential a run's process receives. Native runs act as the operator, as on the desktop, and keep the control token; every other backend gets a token for its run only. */
+  /** The credential a run's process receives. Runs of a host backend (native) act as the operator, as on the desktop, and keep the control token; every other backend gets a token for its run only. */
   forRun(run: Run, controlToken: string | undefined, active: () => boolean): string | undefined {
-    if (run.executionMode === 'native') return controlToken;
+    if (executionBackends.capabilities(run.executionMode).host) return controlToken;
     return this.issue({ subject: run.id, runId: run.id, taskIds: new Set([run.taskId]), routes: RUN_TOKEN_ROUTES, active });
   }
-  /** The credential of the task queue organizer: the control token natively, otherwise a token for the given backlog tasks only. */
-  forOrganizer(executionMode: Run['executionMode'], subject: string, taskIds: Iterable<string>, controlToken: string | undefined, active: () => boolean): string | undefined {
-    if (executionMode === 'native') return controlToken;
+  /** The credential of the task queue organizer: the control token on a host backend (native), otherwise a token for the given backlog tasks only. */
+  forOrganizer(executionMode: ExecutionMode, subject: string, taskIds: Iterable<string>, controlToken: string | undefined, active: () => boolean): string | undefined {
+    if (executionBackends.capabilities(executionMode).host) return controlToken;
     return this.issue({ subject, taskIds: new Set(taskIds), routes: ORGANIZER_TOKEN_ROUTES, active });
   }
 }

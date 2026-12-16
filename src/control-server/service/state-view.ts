@@ -1,7 +1,7 @@
 import type { CodeHostInfo } from '../code-hosts.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
-import type { RuntimeHandle } from '../runner.js';
+import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
 import type { StateChange } from '../state-changes.js';
 import type { ControlState, Run, TaskOrganization } from '../types.js';
 import { activeMs, activeTimeRunning, runEnded } from './common.js';
@@ -41,6 +41,6 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   const { events: _events, messages: _messages, terminals: _terminals, ...rest } = state;
   return { ...rest, ...(includeJournal ? { events: state.events, messages: state.messages } : {}), runs, agentAvailability: agentAvailability(state, sources),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
-    organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, codeHosts: sources.codeHosts(),
+    organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),
     systemStatus: state.settings.systemEnabled ? 'running' : sources.draining() ? 'draining' : 'stopped' } as ControlState;
 }

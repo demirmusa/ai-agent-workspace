@@ -1,3 +1,4 @@
+import { executionBackends } from '../execution-backends/index.js';
 import { ControlError, terminalSize, type Question, type Run } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { accumulateTime, now, runEnded, text } from './common.js';
@@ -36,6 +37,7 @@ export class RunControls {
 
   async pause(runId: string): Promise<Run> {
     const run = this.ctx.run(runId); if (!['running', 'waiting'].includes(run.status)) throw new ControlError('Only running or waiting executions can pause.', 409);
+    if (!executionBackends.capabilities(run.executionMode).pause) throw new ControlError(`Runs in ${run.executionMode} execution mode cannot pause.`, 409);
     const handle = this.ctx.handles.get(runId); if (!handle) throw new ControlError('No active process to pause.', 409);
     const { signals } = this.deps;
     signals.pausing.add(runId);
