@@ -7,7 +7,7 @@ function syncStatus(current){const host=current.connection?.host,types=[`${host}
 function claimStatus(current){
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,claim=state.projectClaims?.[current.id],controller=state.controllerId||'';
   if(!claim)return {text:t('Henüz kaydedilmedi'),title:t('Depo ilk eşitlemede bu kontrol merkezine kaydedilir.'),error:false,foreign:false};
-  if(claim.error&&!claim.owner)return {text:t('Kaydedilemedi'),title:claim.error,error:true,foreign:false};
+  if(claim.error&&!claim.owner)return {text:t('Sahiplik kaydedilemedi'),title:claim.error,error:true,foreign:false};
   if(claim.own)return {text:f('Bu kontrol merkezi ({id})',{id:controller}),title:claim.error||'',error:Boolean(claim.error),foreign:false};
   return {text:f('Başka bir kontrol merkezi ({id})',{id:claim.owner}),title:f('Bu kontrol merkezi ({id}) bu depo için iş yapmaz: eşitlemez, görev başlatmaz, yorum yazmaz.',{id:controller}),error:true,foreign:true};
 }
@@ -15,7 +15,7 @@ function claimStatus(current){
 async function takeOverRepository(button){
   const current=project(),claim=state.projectClaims?.[current?.id];if(!current||!claim?.owner)return;
   const f=globalThis.AIWSI18n.format,names={repository:current.connection.repository,owner:claim.owner};
-  if(!await confirmModal(globalThis.AIWSI18n.text('Depo devralınsın mı?'),f('{repository} deposu {owner} kontrol merkezinden alınır. O kontrol merkezi bir sonraki eşitlemesinde bu depoyu bırakır; orada çalışmakta olan işler kendiliğinden durmaz.',names),{confirmLabel:globalThis.AIWSI18n.text('Devral'),danger:true}))return;
+  if(!await confirmModal(globalThis.AIWSI18n.text('Depo devralınsın mı?'),f('{repository} deposu {owner} kontrol merkezinden alınır. O kontrol merkezi bir sonraki eşitlemesinde bu depoyu bırakır; orada çalışmakta olan işler kendiliğinden durmaz.',names),{confirmLabel:globalThis.AIWSI18n.text('Depoyu devral'),danger:true}))return;
   button.disabled=true;await mutate(`/projects/${encodeURIComponent(current.id)}/claim`,'POST',{takeOver:true},f('{repository} devralındı',names));button.disabled=false;
 }
 async function syncProject(button){const label=button.textContent,host=codeHostName(project());button.disabled=true;button.textContent=globalThis.AIWSI18n.text('Eşitleniyor…');await mutate(`/projects/${projectId}/sync`,'POST',{},globalThis.AIWSI18n.format('{host} eşitlemesi tamamlandı',{host}));button.disabled=false;button.textContent=label;}
