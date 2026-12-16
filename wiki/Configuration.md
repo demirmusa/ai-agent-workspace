@@ -78,6 +78,7 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the server-side folder browser (`;` on Windows, `:` elsewhere) |
 | `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME` | Docker execution, see [Docker Deployment](Docker-Deployment) |
 | `AIWS_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | GitHub access, tried in this order; without them the current `gh auth token` is used. `AIWS_GITHUB_TOKEN` also authenticates the service's own Git over HTTPS where Git has no credential helper ([Git credentials](GitHub-Integration#git-credentials)) |
+| `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE` (or `AIWS_GITHUB_APP_PRIVATE_KEY`), `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication: AIWS acts as the app's bot with short-lived installation tokens for the accounts the app is installed on. An inline key is removed from the environment once read, so agents never inherit it. See [GitHub App](GitHub-Integration#github-app) |
 | `AIWS_NODE_BINARY` | Absolute path of the Node binary that hosts terminals, if `node` is not on `PATH` |
 | `CODEX_HOME`, `CLAUDE_CONFIG_DIR` | Where provider session history and usage data are read from (defaults `~/.codex`, `~/.claude`) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `COPILOT_GITHUB_TOKEN` | Provider credentials, read from the service environment only |

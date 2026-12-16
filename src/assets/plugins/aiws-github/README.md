@@ -20,3 +20,7 @@ the connection form (repository detection, GitHub Projects boards, a new reposit
 manual fields), the GitHub Project row of the connection status card and the GitHub texts of the sync settings.
 When the service starts it moves the `github` fields older AIWS versions stored on projects, tasks and milestones to
 the provider-neutral `connection`, `workItem` and `remote` fields.
+
+GitHub access comes from a personal token or `gh auth`, or from a GitHub App (`AIWS_GITHUB_APP_*`, `app.ts`): then AIWS
+acts as the app's bot with short-lived installation tokens for the accounts the app is installed on. Setup and
+permissions: the GitHub Integration wiki page, "GitHub App".
