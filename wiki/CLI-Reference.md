@@ -227,6 +227,11 @@ aiws control teams map-group Platform github acme/platform --role admin
 aiws control teams unmap-group Platform github acme/platform
 aiws control teams assign-project Platform <projectId>       # "default" moves it back
 aiws control teams delete Platform            # only a team without projects
+aiws control teams credentials Platform       # which provider variables are set (never the values)
+aiws control teams set-credential Platform ANTHROPIC_API_KEY --from-env MY_KEY   # or type it at the hidden prompt, or pipe it on stdin
+aiws control teams remove-credential Platform ANTHROPIC_API_KEY
+aiws control teams installation-credentials Platform deny   # allow or deny the installation's keys (system administrators)
+aiws control teams usage Platform --days 30   # runs, tokens and cost by provider and credential source
 ```
 
 ## API tokens
