@@ -150,8 +150,8 @@ export interface CodeHostComments {
   list(project: Project, since: string): Promise<CodeHostComment[]>;
   /** Posts a comment; local AIWS images in `body` are published to the host first when it can show them. */
   post(project: Project, workItem: number, body: string, images?: ImageStore): Promise<{ id: number; url: string }>;
-  /** Marks a comment as picked up (`seen`) or refused (`failed`). */
-  react?(project: Project, commentId: number, reaction: 'seen' | 'failed'): Promise<void>;
+  /** Marks a comment as picked up (`seen`) or refused (`failed`); `workItem` is the work item the comment is on (CodeHostComment.workItem). */
+  react?(project: Project, commentId: number, reaction: 'seen' | 'failed', workItem: number): Promise<void>;
 }
 
 // ── pullRequests: delivering a task branch through the host.
