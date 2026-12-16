@@ -1659,7 +1659,7 @@ describe('control center renderer with the real local API', () => {
     const member={ id:'u-bob', name:'Bob Builder', email:'bob@example.com', admin:false, identities:[{ method:'oidc', groups:['engineering'] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { teamId:'team_eng', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] };
     const admin={ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, identities:[{ method:'oidc', groups:[] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }] };
     const teams=[{ id:'default', name:'Default', everyone:'member', groups:[], isDefault:true, projectIds:[project.id], members:[{ userId:'u-ada', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { userId:'u-bob', role:'member', sources:[{ kind:'everyone', role:'member' }] }] },
-      { id:'team_eng', name:'Engineering', description:'Builds the product', groups:[{ method:'oidc', group:'engineering', role:'member' }], isDefault:false, projectIds:[], members:[{ userId:'u-bob', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] }];
+      { id:'team_eng', name:'Engineering', description:'Builds the product', groups:[{ method:'oidc', group:'engineering', role:'member' }], maxConcurrent:3, isDefault:false, projectIds:[], members:[{ userId:'u-bob', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] }];
     const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }, { id:'github', name:'GitHub', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, teams:[{ id:'default', name:'Default', role:'member' }] }, csrfToken:'csrf-of-the-session' };
     const base=window.fetch,sent:{ path:string; method:string; body:unknown }[]=[];
     window.fetch=(async (path: string, init?: RequestInit) => {
@@ -1684,7 +1684,7 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
       assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
       expect([...window.document.querySelectorAll('#modal [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Ekipler','Kullanıcılar','Projeler']);
-      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('Üye: 1 · Proje: 0');
+      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('Üye: 1 · Proje: 0 · Agent sınırı: 3');
       // People: their teams and roles, and the system administrator switch.
       click('#modal [data-settings-subtab="users"]');
       const bobRow=element('#modal [data-user-admin="u-bob"]').closest('li')!;
@@ -1702,6 +1702,8 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(element('#modal-title').textContent).toBe('Ekip: Engineering'));
       assertModalShell();
       expect(element<HTMLInputElement>('#field-name').value).toBe('Engineering');expect(element<HTMLSelectElement>('#field-everyone').value).toBe('');
+      // The team's agent limit: a system administrator sets it, up to the bound of the execution mode.
+      const limit=element<HTMLInputElement>('#field-teamMaxConcurrent');expect(limit.value).toBe('3');expect(limit.disabled).toBe(false);expect(limit.getAttribute('max')).toBe('50');input('#field-teamMaxConcurrent','5');
       expect(element('#modal [data-member-row="u-bob"]').textContent).toContain('Okta grubu engineering: Üye');expect(window.document.querySelector('#modal [data-member-row="u-bob"] [data-member-role]')).toBeNull();
       click('#modal [data-team-group-add]');
       const rows=window.document.querySelectorAll('#modal [data-group-row]');expect(rows).toHaveLength(2);
@@ -1712,13 +1714,21 @@ describe('control center renderer with the real local API', () => {
       expect(element('#modal [data-team-member-pick]').textContent).not.toContain('Ada Lovelace');
       input('#field-everyone','viewer');input('#field-name','Engineering team');
       submit('#modal form');
-      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng'&&request.method==='PATCH')?.body).toEqual({ name:'Engineering team', description:'Builds the product', everyone:'viewer', groups:[{ method:'oidc', group:'engineering', role:'member' }, { method:'github', group:'acme/devs', role:'admin' }], members:[{ userId:'u-ada', role:'admin' }] }));
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng'&&request.method==='PATCH')?.body).toEqual({ name:'Engineering team', description:'Builds the product', everyone:'viewer', groups:[{ method:'oidc', group:'engineering', role:'member' }, { method:'github', group:'acme/devs', role:'admin' }], members:[{ userId:'u-ada', role:'admin' }], maxConcurrent:5 }));
       await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
       // A new team.
       click('#modal [data-team-new]');await wait(()=>expect(element('#modal-title').textContent).toBe('Yeni ekip'));
       expect(window.document.querySelector('#modal [data-team-delete]')).toBeNull();
       input('#field-name','Platform');submit('#modal form');
-      await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[] }));
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[], maxConcurrent:null }));
+      // A team admin sees the limit but cannot change it, and the save leaves it out.
+      session.user.admin=false;session.user.teams=[{ id:'team_eng', name:'Engineering', role:'admin' }];
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-new]')).not.toBeNull());window.eval('showTeamAdmin()');
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-new]')).toBeNull());
+      click('#modal [data-team-edit="team_eng"]');await wait(()=>expect(element('#modal-title').textContent).toBe('Ekip: Engineering'));
+      expect(element<HTMLInputElement>('#field-teamMaxConcurrent').disabled).toBe(true);expect(element('#field-teamMaxConcurrent').closest('.form-field')!.textContent).toContain('Ekip sınırını yalnız sistem yöneticisi değiştirebilir.');
+      sent.length=0;submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng')?.body).not.toHaveProperty('maxConcurrent'));
     } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
   });
   it('manages a team\'s provider credentials write-only, with its key policy and usage, from the team list', async () => {
@@ -2898,6 +2908,15 @@ describe('control center renderer with the real local API', () => {
     // Choosing the global setting again removes the project's own choice.
     element<HTMLInputElement>('#settings-field-name').value='Saved from settings page';input('#settings-field-reviewSlot','');submit('#project-settings-form');
     await wait(()=>expect(server.service.snapshot().projects[0]!.reviewSlot).toBeUndefined());
+    // With sign-in, the limit of the project's team shows next to the project's own limit. A focused field keeps the page as it is, so focus leaves it first.
+    expect(element('#settings-field-projectMaxConcurrent').getAttribute('max')).toBe('50');expect(window.document.querySelector('[data-project-team-limit]')).toBeNull();
+    const blur=()=>(window.document.activeElement as HTMLElement|null)?.blur();
+    try {
+      blur();server.service.projectTeam=()=>({ id:'team_eng', name:'Engineering', maxConcurrent:3 });server.service.teamsChanged();
+      await wait(()=>expect(element('[data-project-team-limit]').textContent).toBe('Engineering ekibinin sınırı da geçerli: ekibin projeleri aynı anda en fazla 3 agent çalıştırır.'));
+      blur();server.service.projectTeam=()=>({ id:'team_eng', name:'Engineering' });server.service.teamsChanged();
+      await wait(()=>expect(element('[data-project-team-limit]').textContent).toBe('Engineering ekibinin agent sınırı yok.'));
+    } finally { server.service.projectTeam=()=>undefined; }
   });
   it('keeps card titles and descriptions selectable without opening the task, and Alt+drag selects instead of moving', async () => {
     await createProject();await createTask('Copy this task title');click('#close-panel');

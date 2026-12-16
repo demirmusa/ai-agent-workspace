@@ -20,6 +20,10 @@ const workItemNoun = item => projectCodeHost(item)?.workItemNoun || globalThis.A
 const remoteWorkItemLabel = item => [projectCodeHost(item)?.name, workItemNoun(item)].filter(Boolean).join(' ');
 /** The hosts that open pull requests ("GitHub"): the ones that are on, else all, since pull request delivery does not depend on the plugin switch. */
 const pullRequestHostName = () => { const hosts = (state.codeHosts || []).filter(host => host.capabilities.includes('pullRequests')), on = hosts.filter(host => host.enabled); return (on.length ? on : hosts).map(host => host.name).join(' / ') || globalThis.AIWSI18n.text('kod barındırıcı'); };
+/** The bounds of a limit on concurrent agents (global, team or project) as input attributes: the execution backend's highest limit (state.executionBackends). */
+const concurrencyLimitAttrs = (mode = state.settings?.executionMode) => { const bound = (state.executionBackends || []).find(backend => backend.id === mode)?.capabilities.maxConcurrent; return `min="1" step="1"${bound ? ` max="${bound}"` : ''}`; };
+/** The team that owns a project, with its agent limit (state.projectTeams); none without sign-in. */
+const projectTeam = item => state.projectTeams?.[item?.id];
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;
 const projectName = item => item?.general ? globalThis.AIWSI18n.text(item.name) : item?.name || '';
 const task = () => state.tasks.find(item => item.id === selectedTaskId);
