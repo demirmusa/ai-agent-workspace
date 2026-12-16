@@ -2,9 +2,10 @@
  * Turns the compact state broadcasts of the event stream into patches: only the records and top-level values that changed
  * since the previous broadcast travel, so a busy server sends kilobytes per change instead of the whole state.
  *
- * Every connected client receives the same broadcasts in order, so one baseline serves them all. A client that connects
- * gets a full state at that moment, which may be newer than the baseline; the next broadcast is then sent in full again so
- * that no client keeps a record that appeared and disappeared between two broadcasts.
+ * Every client of one audience (listeners with the same access, see state-stream.ts) receives the same broadcasts in
+ * order, so one baseline serves them all. A client that connects gets a full state at that moment, which may be newer
+ * than the baseline; the next broadcast is then sent in full again so that no client keeps a record that appeared and
+ * disappeared between two broadcasts.
  *
  * The baseline keeps each record's JSON. With the broadcast's marks (see `state-changes.ts`) only new, marked and swept
  * records are serialized again; without marks, or when they mark everything, every record is.
