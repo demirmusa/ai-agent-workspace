@@ -1,10 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export type Hashable = string | Uint8Array;
 
 /** Returns the lowercase hexadecimal SHA-256 digest of a string or byte array. */
 export function sha256(value: Hashable): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+/** A random URL-safe secret of `bytes` random bytes (base64url): tokens, session ids, OAuth state, nonce and PKCE verifier. */
+export function randomSecret(bytes = 32): string {
+  return randomBytes(bytes).toString('base64url');
 }
 
 /**

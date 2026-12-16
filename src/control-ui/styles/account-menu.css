@@ -1,0 +1,8 @@
+/* The account menu of a multi-user service: the signed-in person's initials in the top bar and a dropdown with who they are and signing out. */
+.account{position:relative;flex:none}
+.account-initials{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:var(--radius-pill);background:var(--accent);color:var(--accent-ink);font-size:10.5px;font-weight:600;line-height:1}
+.account-menu{position:absolute;z-index:60;top:calc(100% + 8px);right:0;display:flex;flex-direction:column;gap:2px;width:max-content;min-width:220px;max-width:min(320px,calc(100vw - 88px));font-size:13px}
+.account-name{margin:0;padding:6px 8px 0;color:var(--ink-strong);font-weight:600;overflow-wrap:anywhere}
+.account-detail{margin:0;padding:0 8px 6px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.account-detail:empty{display:none}
+.account-menu-item{display:block;width:100%;padding:6px 8px;border:0;border-radius:var(--radius-sm);background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}

@@ -4,11 +4,12 @@ import type { PluginManager } from '../../plugins.js';
 import type { TokenUsageMonitor } from '../../token-usage.js';
 import type { ProviderDetector } from '../../provider-detection.js';
 import type { ErrorLog } from '../../error-log.js';
+import type { Authentication, Principal } from '../../auth/authentication.js';
 import { readJsonBody, sendJson } from '../request.js';
 
 /** What the API routes work with; built once by the server. */
 export interface RouteServices {
-  service: ControlService; plugins: PluginManager; tokenUsage: TokenUsageMonitor; providerDetector: ProviderDetector; errorLog: ErrorLog;
+  service: ControlService; plugins: PluginManager; tokenUsage: TokenUsageMonitor; providerDetector: ProviderDetector; errorLog: ErrorLog; auth: Authentication;
   /** Reports, or with `install` installs, the bundled plugin development skill. */
   pluginSkill(install: boolean, force?: boolean): Promise<unknown>;
 }
@@ -17,6 +18,8 @@ export interface RouteServices {
 export class RouteContext {
   readonly parts: string[]; readonly resource: string | undefined; readonly id: string | undefined; readonly action: string | undefined;
   readonly query: URLSearchParams;
+  /** Who sent the request; set by the server before a route runs. Public sign-in requests stay `anonymous`. */
+  principal: Principal = { kind: 'anonymous' };
   constructor(readonly request: IncomingMessage, readonly response: ServerResponse, readonly url: URL, readonly path: string, readonly method: string, readonly app: RouteServices) {
     this.parts = path.split('/').filter(Boolean); this.resource = this.parts[1]; this.id = this.parts[2]; this.action = this.parts[3]; this.query = url.searchParams;
   }

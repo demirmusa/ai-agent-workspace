@@ -14,7 +14,7 @@ import { ControlError, type DefaultProvider, type Project, type ProjectConnectio
  */
 
 /** The capabilities a provider may implement; `CodeHostInfo.capabilities` lists the ones it has. */
-export const CODE_HOST_CAPABILITIES = ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'webhooks', 'users', 'images'] as const;
+export const CODE_HOST_CAPABILITIES = ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'webhooks', 'users', 'images', 'signIn'] as const;
 export type CodeHostCapability = typeof CODE_HOST_CAPABILITIES[number];
 
 /** The folder has no remote of this host; it can still get one with `repositories.create`. */
@@ -151,6 +151,21 @@ export interface CodeHostWebhooks {
 export interface CodeHostUser { login: string; name?: string; email?: string; url?: string }
 export interface CodeHostUsers { lookup(login: string): Promise<CodeHostUser | null> }
 
+// ── signIn: people sign in to a multi-user service with their account on the host (the host's OAuth app).
+/** Who signed in. `subject` is the host's stable user id (not the login, which can be renamed); `groups` are organizations and teams. */
+export interface CodeHostSignInUser { subject: string; login: string; name?: string; email?: string; emailVerified?: boolean; groups?: string[] }
+/**
+ * The service owns the flow (state, PKCE verifier, the session); the host only builds the authorization address and
+ * exchanges the code. Offered when the service names the host in AIWS_AUTH_CODE_HOST; a provider includes this capability
+ * only while its OAuth app is configured.
+ */
+export interface CodeHostSignIn {
+  /** Where the browser signs in; the host sends it back to `redirectUri` with `code` and `state`. */
+  authorizationUrl(request: { redirectUri: string; state: string; codeChallenge: string }): string;
+  /** Exchanges the code (with the S256 PKCE verifier) and reads the user; throws when the host refuses the code. */
+  complete(request: { redirectUri: string; code: string; codeVerifier: string }): Promise<CodeHostSignInUser>;
+}
+
 // ── images: pictures in work item bodies that tasks may download.
 export interface CodeHostImages {
   /** Whether an image URL belongs to this host and may be downloaded into a task. */
@@ -166,7 +181,7 @@ export interface CodeHostProvider {
   readonly name: string;
   identity?: CodeHostIdentity; repositories?: CodeHostRepositories; connections?: CodeHostConnections; workItems?: CodeHostWorkItems;
   labels?: CodeHostLabels; comments?: CodeHostComments; pullRequests?: CodeHostPullRequests; changes?: CodeHostChanges;
-  webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages;
+  webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages; signIn?: CodeHostSignIn;
 }
 /** A registered provider as clients see it (`ControlState.codeHosts`). `enabled` is the owning plugin's switch. */
 export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string }

@@ -8,6 +8,7 @@ import { aiProviders, DIRECT_PROMPT_LIMIT, type LaunchContext, type ProviderInvo
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
 import { superviseProcess } from './process-supervisor.js';
 import { ptyHosts } from './pty-hosts.js';
+import { SIGN_IN_SECRET_ENV } from './auth/authentication.js';
 
 export interface RuntimeCallbacks {
   output(stream: 'stdout' | 'stderr' | 'terminal', text: string): void;
@@ -108,6 +109,8 @@ export function prepareRuntime(project: Project, task: Task, run: Run, prompt: s
     for (const name of provider?.accounts?.overrideEnv ?? []) delete (env as NodeJS.ProcessEnv)[name];
     Object.assign(env, options.accountEnv);
   }
+  // Sign-in secrets stay with the service.
+  for (const name of SIGN_IN_SECRET_ENV) delete (env as NodeJS.ProcessEnv)[name];
   if (options.readOnly) {
     delete (env as NodeJS.ProcessEnv).AIWS_CONTROL_TOKEN; delete (env as NodeJS.ProcessEnv).AIWS_CONTROL_URL;
     delete (env as NodeJS.ProcessEnv).AIWS_RUN_ID; delete (env as NodeJS.ProcessEnv).AIWS_TASK_ID;

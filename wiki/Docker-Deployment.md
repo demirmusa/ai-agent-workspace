@@ -88,6 +88,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_AGENT_URL` | URL workers use to reach the control API |
 | `AIWS_CONTROL_SKILLS_VOLUME` | Volume that carries skill snapshots to workers |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the folder picker. Limit it to the project roots you mean to expose |
+| `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET` | Multi-user sign-in with an identity provider or GitHub; empty keeps single-user mode. See [Configuration](Configuration#sign-in) |
 
 The sample Compose file forwards API keys to workers. It does not mount subscription sign-in files from the host. OpenCode credentials depend on the provider you select; `OPENCODE_API_KEY` is not a universal key.
 
@@ -146,7 +147,8 @@ Pause maps to `docker pause` and `docker unpause`; stop removes the container. I
 
 - The HTTP port is published on the host's **127.0.0.1** only. For remote access use SSH port forwarding or a TLS reverse proxy.
 - The service container has access to the Docker socket, which is effectively high privilege on the host. Use a trusted, preferably dedicated host.
-- The control token grants file access and command execution. Give it only to operators you trust. There are no roles.
+- The control token grants file access and command execution. Give it only to operators you trust. There are no roles yet.
+- For several people, turn on [sign-in](Security#sign-in-multi-user-mode) behind the TLS reverse proxy instead of sharing the control token; the token then stays with the CLI and automation.
 - Workers never receive the control token. Each worker process gets a run token that reaches only its own run (ask, reply, session, complete, its prompt) and stops working when the process or the run ends. See [Run tokens](Security#run-tokens).
 
 More in [Security](Security).

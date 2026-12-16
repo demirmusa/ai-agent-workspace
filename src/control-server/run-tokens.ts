@@ -1,4 +1,5 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { randomSecret } from '../shared/core/hash.js';
 import type { Run } from './types.js';
 
 /**
@@ -64,7 +65,7 @@ export class RunTokens {
 
   /** A new token for the grant's subject; an earlier token of the same subject stops working. */
   issue(grant: TokenGrant): string {
-    const token = `${RUN_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
+    const token = `${RUN_TOKEN_PREFIX}${randomSecret()}`;
     this.entries.set(grant.subject, { digest: digest(token), grant, expiresAt: this.now() + this.maxAgeMs });
     return token;
   }

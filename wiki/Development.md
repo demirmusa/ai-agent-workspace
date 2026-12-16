@@ -137,6 +137,7 @@ The provider's credentials are read only on the server and never reach the brows
 - **A UI feature:** a new file under `src/control-ui/app/` (and a stylesheet under `styles/`), placed in `index.html` after the files it depends on.
 - **A built-in plugin:** a folder under `src/assets/plugins`; server code compiled with AIWS (such as a code host) goes under `src/plugins/<name>` and is listed in `src/plugins/index.ts`.
 - **A code host:** implement `CodeHostProvider` (`src/control-server/code-hosts.ts`) and register it from a plugin's server code with `context.codeHosts.register`; see [Plugins and Themes](Plugins-and-Themes#code-hosts).
+- **Sign-in and the request's principal:** `src/control-server/auth/` owns them (`authentication.ts`: sessions, CSRF, bootstrap and break-glass tokens, `RouteContext.principal`; `oidc.ts`: the OpenID Connect relying party). A code host signs people in through its `signIn` capability. Tests run against the mock provider in `control-server/tests/helpers/mock-oidc.ts`.
 - **An extension point:** `control-ui/plugin-host/*`, plus the documentation and skill updates mentioned above.
 
 ## Performance

@@ -1,0 +1,111 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { randomSecret, sha256 } from '../../shared/core/hash.js';
+import { writeJsonFileAtomic } from '../../shared/core/json.js';
+
+/**
+ * The people who signed in to a multi-user service and their browser sessions, kept in `<data dir>/auth.json` (0600).
+ * A session id lives only in the browser's HttpOnly cookie; this file keeps its SHA-256 digest, so a copy of the file
+ * signs nobody in. Users, teams and roles of later roadmap steps extend `AuthUser`.
+ */
+export const AUTH_FILE = 'auth.json';
+
+/** One way a user signs in: `method` is `oidc` or a code host id; `subject` is the stable id there (OIDC `sub`, the host's user id). */
+export interface UserIdentity { method: string; issuer?: string; subject: string; login?: string }
+export interface AuthUser {
+  id: string; name: string; email?: string; login?: string;
+  /** IdP group claims or code host organizations and teams, refreshed on every sign-in. */
+  groups: string[];
+  /** System administrator: the bootstrap admin, and the break-glass session. */
+  admin: boolean;
+  identities: UserIdentity[];
+  createdAt: string; lastSignInAt: string;
+}
+/** What a sign-in learned about the person. */
+export interface SignInProfile { identity: UserIdentity; name: string; email?: string; emailVerified: boolean; groups: string[] }
+export interface Session {
+  /** SHA-256 of the cookie value. */
+  digest: string; userId: string; method: string;
+  /** The synchronizer token the UI sends in X-AIWS-CSRF with every state-changing request. */
+  csrf: string;
+  createdAt: number; expiresAt: number; idleMs: number; lastSeenAt: number;
+}
+interface AuthData { version: 1; users: AuthUser[]; sessions: Session[]; bootstrapped: boolean }
+
+/** Last-use times are written at most this often; expiry by idleness is checked in memory. */
+const TOUCH_WRITE_MS = 60_000;
+const sameIdentity = (a: UserIdentity, b: UserIdentity): boolean => a.method === b.method && a.subject === b.subject && (a.issuer ?? '') === (b.issuer ?? '');
+
+export class AuthStore {
+  private data: AuthData;
+  private writing: Promise<void> = Promise.resolve();
+  private lastWrite = 0;
+  readonly path: string;
+
+  constructor(directory: string, private readonly now: () => number = Date.now) {
+    this.path = join(directory, AUTH_FILE);
+    let stored: Partial<AuthData> | undefined;
+    try { stored = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<AuthData>; } catch { stored = undefined; }
+    this.data = { version: 1, users: Array.isArray(stored?.users) ? stored.users : [], sessions: Array.isArray(stored?.sessions) ? stored.sessions : [], bootstrapped: stored?.bootstrapped === true };
+  }
+
+  /** Writes are serialized; the last one carries the latest data. The returned promise fails when this write fails. */
+  private save(): Promise<void> {
+    this.lastWrite = this.now();
+    const write = this.writing.then(() => writeJsonFileAtomic(this.path, this.data));
+    this.writing = write.catch(() => undefined);
+    return write;
+  }
+  /** A write nobody waits for (a session's last use, pruning); a failure is retried by the next write. */
+  private saveLater(): void { this.save().catch(() => undefined); }
+  /** Waits for pending writes, for a clean shutdown and tests. */
+  flush(): Promise<void> { return this.writing; }
+
+  get users(): readonly AuthUser[] { return this.data.users; }
+  user(id: string): AuthUser | undefined { return this.data.users.find((user) => user.id === id); }
+  userOf(identity: UserIdentity): AuthUser | undefined { return this.data.users.find((user) => user.identities.some((known) => sameIdentity(known, identity))); }
+  /** Records a sign-in: a new user for an unknown identity, else the known one with its name, email and groups refreshed. */
+  async signedIn(profile: SignInProfile, makeAdmin: boolean): Promise<AuthUser> {
+    const at = new Date(this.now()).toISOString();
+    let user = this.userOf(profile.identity);
+    if (!user) { user = { id: randomUUID(), name: profile.name, groups: [], admin: false, identities: [profile.identity], createdAt: at, lastSignInAt: at }; this.data.users.push(user); }
+    user.name = profile.name; user.groups = [...profile.groups]; user.lastSignInAt = at;
+    if (profile.email) user.email = profile.email; else delete user.email;
+    if (profile.identity.login) user.login = profile.identity.login;
+    user.identities = user.identities.map((known) => sameIdentity(known, profile.identity) ? profile.identity : known);
+    if (makeAdmin) user.admin = true;
+    await this.save();
+    return user;
+  }
+
+  get bootstrapped(): boolean { return this.data.bootstrapped || this.data.users.some((user) => user.admin); }
+  async markBootstrapped(): Promise<void> { this.data.bootstrapped = true; await this.save(); }
+
+  /** A new session; returns the cookie value, which is not kept. */
+  async createSession(userId: string, method: string, maxAgeMs: number, idleMs: number): Promise<{ id: string; session: Session }> {
+    const id = randomSecret(), at = this.now();
+    const session: Session = { digest: sha256(id), userId, method, csrf: randomSecret(), createdAt: at, expiresAt: at + maxAgeMs, idleMs, lastSeenAt: at };
+    this.prune(); this.data.sessions.push(session); await this.save();
+    return { id, session };
+  }
+  /** The live session of a cookie value; using it extends its idle time. Expired sessions are removed. */
+  session(id: string | undefined): Session | undefined {
+    if (!id) return undefined;
+    const digest = sha256(id), at = this.now();
+    const session = this.data.sessions.find((item) => item.digest === digest);
+    if (!session) return undefined;
+    if (!this.live(session, at)) { this.prune(); this.saveLater(); return undefined; }
+    session.lastSeenAt = at;
+    if (at - this.lastWrite > TOUCH_WRITE_MS) this.saveLater();
+    return session;
+  }
+  async endSession(id: string): Promise<boolean> {
+    const digest = sha256(id), before = this.data.sessions.length;
+    this.data.sessions = this.data.sessions.filter((session) => session.digest !== digest);
+    if (this.data.sessions.length === before) return false;
+    await this.save(); return true;
+  }
+  private live(session: Session, at: number): boolean { return session.expiresAt > at && session.lastSeenAt + session.idleMs > at; }
+  private prune(): void { const at = this.now(); this.data.sessions = this.data.sessions.filter((session) => this.live(session, at)); }
+}

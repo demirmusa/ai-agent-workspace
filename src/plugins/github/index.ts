@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { ghAuthToken } from '../../shared/github/gh-token.js';
-import { NoPullRequestChanges, type CodeHostComment, type CodeHostProvider, type WorkItemDownload } from '../../control-server/code-hosts.js';
+import { NoPullRequestChanges, type CodeHostComment, type CodeHostProvider, type CodeHostSignIn, type WorkItemDownload } from '../../control-server/code-hosts.js';
 import { ControlError, type ControlState, type DefaultProvider, type Project, type ProjectConnection, type ProjectLabel, type Task, type WorkItemLink } from '../../control-server/types.js';
 import { newId } from '../../control-server/service/common.js';
 import type { ImageStore } from '../../control-server/attachments.js';
@@ -8,6 +8,7 @@ import { GITHUB_HOST, GITHUB_TOKEN_ENV, REQUIRED_SCOPES, githubRepositoryFromRem
 import { ATTACHMENT_BRANCH } from './images.js';
 import { COMMENT_MARKER, remoteLabels, taskMarker, trustedAuthor } from './issues.js';
 import { ControlGitHub } from './client.js';
+import { GITHUB_OAUTH_ENV, githubSignIn, githubSignInSettings } from './sign-in.js';
 import type { BuiltInPlugin } from '../index.js';
 
 /**
@@ -73,11 +74,12 @@ async function downloadIssues(github: ControlGitHub, project: Project, tasks: Ta
 
 /** GitHub as a code host; every call goes through one ControlGitHub client. */
 /** `imageToken` authenticates image downloads from github.com; without it the gh login is read once, when first needed. */
-export function githubCodeHost(github: ControlGitHub, imageToken?: string): CodeHostProvider {
+/** `signIn` is GitHub sign-in for multi-user services, present only while its OAuth app is configured. */
+export function githubCodeHost(github: ControlGitHub, imageToken?: string, signIn?: CodeHostSignIn): CodeHostProvider {
   let checkedImageToken = false;
   return {
     id: GITHUB_HOST, name: 'GitHub',
-    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: GITHUB_TOKEN_ENV },
+    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret] },
     repositories: {
       fromRemote: (url) => githubRepositoryFromRemote(url),
       detect: async (path) => ({ ...await github.detect(path) }),
@@ -129,6 +131,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string): Code
         return imageToken ? { authorization: `Bearer ${imageToken}` } : {};
       },
     },
+    ...(signIn ? { signIn } : {}),
   };
 }
 
@@ -166,6 +169,6 @@ export const githubPlugin: BuiltInPlugin = {
   id: GITHUB_PLUGIN_ID,
   migrate: migrateGitHubFields,
   // AIWS_GITHUB_TOKEN is the token configured for the service; GH_TOKEN and GITHUB_TOKEN count as the environment's.
-  codeHost: () => { const token = process.env.AIWS_GITHUB_TOKEN; return githubCodeHost(new ControlGitHub(token), token); },
+  codeHost: () => { const token = process.env.AIWS_GITHUB_TOKEN, signIn = githubSignInSettings(); return githubCodeHost(new ControlGitHub(token), token, signIn && githubSignIn(signIn)); },
 };
 export { ControlGitHub } from './client.js';

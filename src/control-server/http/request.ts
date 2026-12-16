@@ -20,14 +20,36 @@ export function tokenMatches(actual: string | undefined, expected: string): bool
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+/** The value of one cookie of the request, or undefined. */
+export function readCookie(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie ?? '').split(';')) {
+    const split = part.indexOf('=');
+    if (split > 0 && part.slice(0, split).trim() === name) return part.slice(split + 1).trim() || undefined;
+  }
+  return undefined;
+}
+export interface CookieOptions { maxAgeSeconds?: number; secure: boolean }
+/** Adds a Set-Cookie header: always HttpOnly, SameSite=Lax and Path=/; `maxAgeSeconds: 0` deletes the cookie. */
+export function setCookie(response: ServerResponse, name: string, value: string, options: CookieOptions): void {
+  const cookie = [`${name}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', ...(options.secure ? ['Secure'] : []), ...(options.maxAgeSeconds === undefined ? [] : [`Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds))}`])].join('; ');
+  const previous = response.getHeader('Set-Cookie');
+  response.setHeader('Set-Cookie', [...(Array.isArray(previous) ? previous : previous === undefined ? [] : [String(previous)]), cookie]);
+}
+/** The request URL for a log line: values of parameters that may carry a credential (OAuth code and state, tokens) are left out. */
+export function loggedUrl(url: string | undefined): string {
+  const parsed = new URL(url ?? '/', 'http://localhost');
+  for (const name of [...parsed.searchParams.keys()]) if (/^(?:code|state|token|id_token|access_token)$/i.test(name)) parsed.searchParams.set(name, '[redacted]');
+  return `${parsed.pathname}${parsed.search}`;
+}
+
 /**
  * Rejects requests a browser makes on behalf of another site. On loopback the Host must be a known name (DNS rebinding
  * points a foreign name at 127.0.0.1); API calls must come from this origin (CSRF), and a browser-reported cross-site
- * fetch is refused even for reads.
+ * fetch is refused even for reads. `publicHost` is the host name of the public URL people sign in at (behind a proxy).
  */
-export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '') {
+export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', publicHost?: string) {
   const loopback = LOOPBACK_HOSTS.includes(listenHost);
-  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean)]);
+  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...(publicHost ? [publicHost] : [])]);
   return {
     host(request: IncomingMessage, url: URL): void {
       if (loopback && !allowed.has(url.hostname.replace(/^\[|\]$/g, ''))) throw new ControlError('Unexpected Host header.', 403);

@@ -42,6 +42,8 @@ aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
 
+With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer; browser sessions are for the UI.
+
 ## Projects
 
 | Command | Purpose |

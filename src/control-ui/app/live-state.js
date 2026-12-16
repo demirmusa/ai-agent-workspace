@@ -55,7 +55,7 @@ async function stream() {
   while(!controller.signal.aborted) {
     try {
       const response = await fetch('/api/events',{headers:token ? {Authorization:`Bearer ${token}`} : {},signal:controller.signal});
-      if (!response.ok) { if(response.status === 401) showTokenDialog(); throw new Error(globalThis.AIWSI18n.text('Canlı bağlantı kurulamadı')); }
+      if (!response.ok) { if(response.status === 401) void showSignInDialog(); throw new Error(globalThis.AIWSI18n.text('Canlı bağlantı kurulamadı')); }
       connection(true);
       // Search only newly received text for frame boundaries; rescanning a large
       // initial state on every network chunk is quadratic.

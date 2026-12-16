@@ -31,6 +31,9 @@ export function registerControlCommands(program: Command): void {
     .action(async (options) => {
       const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);
+      // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
+      if (running.auth.signIn) process.stdout.write(`Sign-in: ${running.auth.methods().map((method) => method.name).join(', ')} at ${running.auth.publicUrl}\n`);
+      if (running.auth.bootstrapPending && running.auth.bootstrapFile) process.stdout.write(`First administrator: sign in with the bootstrap token in ${running.auth.bootstrapFile}\n`);
       const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
       process.once('SIGINT', close); process.once('SIGTERM', close);
     });

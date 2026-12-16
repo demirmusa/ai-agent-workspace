@@ -131,6 +131,7 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `pullRequests` | `create(project, task)`, `changes(project, task)`, `merge(project, task)`, `deleteBranch(project, branch)` | Task delivery when the merge mode is pull request |
 | `changes` | `mark(project)` → a string that changes when the host changes | Automatic sync polling |
 | `images` | `allows(url)`, `headers?(url)` | Downloading images in work item bodies |
+| `signIn` | `authorizationUrl({ redirectUri, state, codeChallenge })` → URL string; `complete({ redirectUri, code, codeVerifier })` → `{ subject, login, name?, email?, emailVerified?, groups? }` (`subject` = the host's stable user id, `groups` = organizations/teams). AIWS owns state, PKCE (S256), sessions and the allow list; register it only while your OAuth app is configured, and never keep or log the user's token | The sign-in dialog of a multi-user service whose `AIWS_AUTH_CODE_HOST` names your host |
 | `webhooks`, `users` | `verify`/`parse`; `lookup(login)` | Declared; AIWS does not call them yet |
 
 `sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
