@@ -40,7 +40,7 @@ export class ExecutionBackendsService {
     const ids = this.ids();
     return ids.length > 1 ? `${ids.slice(0, -1).join(', ')} ${conjunction} ${ids.at(-1)}` : ids.join('');
   }
-  info(): ExecutionBackendInfo[] { return this.list().map(({ id, name, capabilities }) => ({ id, name, capabilities: { ...capabilities } })); }
+  info(): ExecutionBackendInfo[] { return this.list().map(({ id, name, label, capabilities }) => ({ id, name, label, capabilities: { ...capabilities } })); }
 }
 
 export const executionBackends = new ExecutionBackendsService()

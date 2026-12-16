@@ -1230,6 +1230,7 @@ window.AIWSTranslationsEn = {
   "Sağlayıcı ekle": "Add provider",
   "Henüz özel sağlayıcı yok.": "No custom providers yet.",
   "Agentların nerede ve kaç tanesinin aynı anda çalışacağını belirler.": "Controls where agents run and how many run at once.",
+  "Bu sistem (native)": "This system (native)",
   "Yalnız Docker modunda kullanılır.": "Used only in Docker mode.",
   "Codex, Claude, OpenCode, Antigravity ve GitHub Copilot erişimi agentın çalıştığı sistemde yapılandırılır. Docker modu için worker imajını oluştur ve sağlayıcı kimlik bilgilerini çalışma ortamına ekle.": "Codex, Claude, OpenCode, Antigravity and GitHub Copilot access is configured on the system where the agent runs. For Docker mode, build the worker image and add provider credentials to the runtime environment.",
   "Aynı anda en fazla bu kadar agent çalışır; diğerleri sırada bekler.": "At most this many agents run at once; the rest wait in the queue.",

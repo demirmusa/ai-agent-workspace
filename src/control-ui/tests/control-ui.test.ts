@@ -1374,6 +1374,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#breadcrumb-project').textContent).toBe('Settings');
     expect(element('#settings-page').textContent).toContain('Default provider');
     expect(element('#settings-tab-providers').textContent).toContain('Providers');
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>option.textContent)).toEqual(['This system (native)','Docker container']);
     click('#token-countdown');
     await wait(()=>expect(element('#token-usage-detail').textContent).toContain('No usage data'));
     expect(element('#modal h2').textContent).toBe('Token and quota usage');
@@ -3182,7 +3183,7 @@ describe('control center renderer with the real local API', () => {
     expect(element<HTMLImageElement>('#voice-panel .voice-provider .provider-icon img').getAttribute('src')).toBe('/icons/codex.svg');
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
     // The execution modes are the service's registered execution backends.
-    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','This system (native)'],['docker','Docker container']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','Bu sistem (native)'],['docker','Docker container']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
     await createProject();
     const project = server.service.snapshot().projects[0]!;
     const task = server.service.createTask({ projectId: project.id, title: 'Finite process', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("done")'] } });

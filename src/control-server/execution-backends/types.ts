@@ -61,7 +61,7 @@ export interface ExecutionCapabilities {
 }
 
 /** The backend list as settings, the interface and the CLI show it. */
-export interface ExecutionBackendInfo { id: string; name: string; capabilities: ExecutionCapabilities }
+export interface ExecutionBackendInfo { id: string; name: string; label: string; capabilities: ExecutionCapabilities }
 
 /** One provider turn of a run, as the service prepared it, before a backend wraps it. */
 export interface LaunchSpec {
@@ -94,8 +94,10 @@ export interface ReattachSpec { project: Project; task: Task; run: Run; options:
 export interface ExecutionBackend {
   /** The execution mode stored in settings and runs. */
   readonly id: string;
-  /** Shown in the settings. */
+  /** English name for the API, the CLI and logs. */
   readonly name: string;
+  /** The settings label: Turkish source text the interface translates (`AIWSI18n.text`), with its English entry in control-ui/translations-en.js. */
+  readonly label: string;
   readonly capabilities: ExecutionCapabilities;
   /** The run's paths as the agent sees them; prompts, provider arguments and attachments use these. */
   agentPaths(run: Run, project: Project): AgentPaths;

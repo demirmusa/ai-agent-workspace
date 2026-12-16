@@ -7,6 +7,7 @@ import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, P
 export class NativeBackend implements ExecutionBackend {
   readonly id = 'native';
   readonly name = 'This system (native)';
+  readonly label = 'Bu sistem (native)';
   readonly capabilities: ExecutionCapabilities = { host: true, pause: true, pty: true };
   agentPaths(run: Run, project: Project): AgentPaths {
     return { workspace: project.repositoryPath, input: run.inputDirectory ?? '', skills: run.skillsDirectory ?? '', join };

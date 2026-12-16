@@ -143,6 +143,24 @@ Pass the records the code changed in place to `changed()`:
 
 A forgotten mark does not lose data. Each save and broadcast also re-serializes a rotating 1/32 of the records, so an unmarked change still goes out after at most 32 saves or broadcasts, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save and broadcast also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`.
 
+## Execution backends
+
+Where agents run is an execution backend: one class implementing `ExecutionBackend` (`src/control-server/execution-backends/types.ts`), registered in `ExecutionBackendsService` (`execution-backends/service.ts`). The registry is the only list of execution modes: settings validation, `AIWS_CONTROL_EXECUTION_MODE`, the execution mode list in **Settings → Execution** (`state.executionBackends`) and `aiws control settings set --execution-mode` read it. A backend's `name` is the English name the API and CLI show; its `label` is the Turkish source text that Settings → Execution translates through `AIWSI18n.text`, so a new backend adds its label's English entry to `src/control-ui/translations-en.js`. A run keeps the ID of the backend that started it in `Run.executionMode`. Built in are `native` (`native.ts`: the provider runs on this machine as the service's user) and `docker` (`docker.ts`: each provider turn in its own `docker run --rm` worker container).
+
+| Part | What it does |
+|---|---|
+| `capabilities.host` | The agent runs on this machine as the service's user. Only then does a run keep the control token instead of a [run token](Security#run-tokens), resume or open host provider sessions, use provider accounts, get its session ID up front, take part in live sessions and share the main checkout's installed dependencies. |
+| `capabilities.pause` | Runs can pause and resume; otherwise pausing is refused. |
+| `capabilities.pty` | Runs can use an interactive terminal; otherwise every run streams its output. |
+| `agentPaths(run, project)` | The workspace, input folder (`prompt.md`, `agents.json`, `images/`) and skills folder as the agent sees them. Prompts, provider arguments (`LaunchContext.paths`), image attachments and the run's working directory use these. Docker: `/workspace`, `/run/aiws/input`, `/run/aiws/skills`. |
+| `prepare(spec)` | Wraps the provider's command line and environment (`LaunchSpec`) into the command that starts on this machine: the provider itself (native) or `docker run ...`. |
+| `launch(spec, prepared, callbacks)` | Starts it in stream or PTY mode and returns a `RuntimeHandle` (`stop`, `pause`, `resume`, terminal `input`/`resize`). Output and the end come back through the callbacks. `execution-backends/processes.ts` has the local primitives (`launchStream`, `launchPty`); a backend that drives a container passes a `ContainerControl`, so stop, pause and resume act on the container and the watchdog removes it if the service dies. |
+| `reattach(spec, callbacks)` (optional) | After a service restart, attaches a run whose agent kept working elsewhere again, with a new run token. A backend without it loses its agents with the service: their runs are interrupted and continue as after any restart. When the service closes, a handle with `detach()` of such a backend is let go instead of stopped. |
+| `cleanup(run)` (optional) | Removes what the backend kept for a run that ended for good (completed, failed, cancelled or interrupted). |
+| `assertRunFiles(dataDirectory)` (optional) | Refuses run files kept outside the data directory that cannot reach the agent (Docker with `AIWS_CONTROL_SKILLS_VOLUME` and a planning turn in a temporary folder). |
+
+The core never compares execution mode IDs: it asks `executionBackends.capabilities(mode)` (an unregistered mode, such as a run of a removed backend, can do nothing) or the run's backend. To add a backend, implement `ExecutionBackend` and register it; `src/control-server/tests/control-execution-backends.test.ts` registers a remote test backend from a test, without touching the core, and runs, stops, restarts and reattaches runs through it.
+
 ## Adding a voice provider
 
 Voice dictation sends microphone audio (16 kHz, mono, 16-bit PCM) from the browser to `/api/voice`, where `VoiceRelay` (`src/control-server/voice.ts`) forwards it to the selected provider's own speech service. To add a provider:

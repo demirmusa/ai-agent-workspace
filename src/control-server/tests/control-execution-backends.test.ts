@@ -14,6 +14,7 @@ import type { Run } from '../types.js';
 class RemoteTestBackend implements ExecutionBackend {
   readonly id = 'test-remote';
   readonly name = 'Remote test workers';
+  readonly label = 'Uzak test worker\'ları';
   readonly capabilities = { host: false, pause: false, pty: false };
   launches: Array<{ spec: LaunchSpec; prepared: PreparedLaunch; callbacks: RuntimeCallbacks; handle: RuntimeHandle & { stop: ReturnType<typeof vi.fn>; detach: ReturnType<typeof vi.fn> } }> = [];
   reattached: Array<{ spec: ReattachSpec; callbacks: RuntimeCallbacks }> = [];
@@ -74,7 +75,7 @@ describe('execution backends', () => {
     const { service } = await fixture();
     expect(service.snapshot().settings.executionMode).toBe('test-remote');
     expect(service.snapshot().executionBackends?.map((item) => item.id)).toEqual(['native', 'docker', 'test-remote']);
-    expect(service.snapshot().executionBackends?.at(-1)).toEqual({ id: 'test-remote', name: 'Remote test workers', capabilities: { host: false, pause: false, pty: false } });
+    expect(service.snapshot().executionBackends?.at(-1)).toEqual({ id: 'test-remote', name: 'Remote test workers', label: 'Uzak test worker\'ları', capabilities: { host: false, pause: false, pty: false } });
     expect(() => service.updateSettings({ executionMode: 'bogus' })).toThrow('Invalid executionMode. Choose native, docker or test-remote.');
     executionBackends.unregister('test-remote');
     expect(() => service.updateSettings({ executionMode: 'test-remote' })).toThrow('Invalid executionMode. Choose native or docker.');

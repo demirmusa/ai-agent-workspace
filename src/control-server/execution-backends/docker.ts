@@ -29,6 +29,7 @@ function containerControl(run: Run): ContainerControl {
 export class DockerBackend implements ExecutionBackend {
   readonly id = 'docker';
   readonly name = 'Docker container';
+  readonly label = 'Docker container';
   readonly capabilities: ExecutionCapabilities = { host: false, pause: true, pty: true };
   agentPaths(): AgentPaths {
     return { workspace: WORKSPACE, input: INPUT, skills: SKILLS, join: posix.join };
