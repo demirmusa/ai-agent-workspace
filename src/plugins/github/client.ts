@@ -1,7 +1,7 @@
 import { GitHubApi, type GitHubConnection } from './api.js';
 import { GitHubImages } from './images.js';
 import { deleteIssue, exportLabels, issueComments, lookupIssue, postComment, reactToComment, repositoryIssues, repositoryLabels, withoutTaskMarker, type IssueComment } from './issues.js';
-import { connectRepository, createRepository, detectRepository, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './projects.js';
+import { connectRepository, createRepository, detectRepository, listRepositories, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './projects.js';
 import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges } from './pulls.js';
 import type { PullRequestMerge } from '../../control-server/code-hosts.js';
 import { remoteChangeMark, syncProject, type SyncOptions, type SyncResult } from './sync.js';
@@ -34,6 +34,8 @@ export class ControlGitHub extends GitHubApi {
   labels(project: ControlProject): Promise<ProjectLabel[]> { return repositoryLabels(this, project); }
   async exportLabels(project: ControlProject, labels: ProjectLabel[]): Promise<{ created: string[]; updated: string[] }> { return exportLabels(this, project, labels, await this.labels(project)); }
   createRepository(repositoryPath: string, options: CreateRepositoryOptions = {}): ReturnType<typeof createRepository> { return createRepository(this, repositoryPath, options); }
+  /** Repositories the token can reach, for "clone from URL". */
+  repositories(): ReturnType<typeof listRepositories> { return listRepositories(this); }
   /** Posts a comment; local AIWS images in the body are published to GitHub first so the issue can show them. */
   async comment(project: ControlProject, issueNumber: number, body: string, images?: ImageStore): Promise<{ id: number; url: string }> {
     return postComment(this, project, issueNumber, project.connection ? await this.images.toRemote(project.connection.repository, body, images) : body);

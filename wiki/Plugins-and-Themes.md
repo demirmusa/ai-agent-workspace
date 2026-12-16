@@ -184,7 +184,7 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | Capability | What it does | Used by |
 |---|---|---|
 | `identity` | Account status, sign-in, environment variables that hold credentials (kept out of logs), Git credentials | Settings, `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the service's Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
-| `repositories` | Recognize a remote URL, detect a folder's repository, clone URL, list repositories | Project form, connect, delivery |
+| `repositories` | Recognize a remote URL, detect a folder's repository, clone URL, list repositories | Project form, connect, delivery; `list()` → `[{ repository, url, private? }]` (HTTPS clone URLs) fills the repository picker of **Clone from URL** and `GET /api/code-hosts/:host/repositories`, and `GET /api/code-hosts` flags such a host `listsRepositories`. `cloneUrl` is not called yet |
 | `connections` | Validate and create `Project.connection` | Project connect and edit |
 | `workItems` | Two-way sync (intake, status, labels, milestones), download, lookup, delete. The sync reports the work items it imported that were opened since the connection (`opened`); the core decides which of them start | Sync, automatic start of new work items, Blocked by references, task deletion |
 | `labels` | Import and export the repository's labels | Project labels |

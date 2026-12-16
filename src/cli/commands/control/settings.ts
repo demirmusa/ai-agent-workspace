@@ -25,6 +25,8 @@ export function registerSettingsCommands(control: Command): void {
   hosts.command('list').description('List the registered code hosts, their capabilities and whether their plugin is on.').action(async (_options, command) => print(await request(command, '/api/code-hosts')));
   hosts.command('status [host]').description('Show the account a code host uses and the access it lacks (default: the first code host).')
     .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/auth`)));
+  hosts.command('repositories [host]').description('List the repositories a code host can reach and their clone URLs, for projects create --clone (default: the first code host).')
+    .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/repositories`)));
   hosts.command('authorize [host]').description('Start the code host sign-in on the control-center computer (GitHub: gh device login with repo and project scopes).')
     .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/authorize`, 'POST', {})));
 }

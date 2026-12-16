@@ -69,6 +69,7 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*` | Multi-user sign-in, see [Sign-in](#sign-in) |
 | `AIWS_CONTROL_ALLOWED_HOSTS` | Extra allowed `Host` names on loopback (comma-separated), for example behind a reverse proxy |
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
+| `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
 | `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service |
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |

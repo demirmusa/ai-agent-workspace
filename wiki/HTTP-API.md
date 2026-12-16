@@ -104,8 +104,9 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/attachments`, `/api/attachments/:id` | POST / GET | Upload (base64 JSON) and download files |
 | `/api/directories` | GET | Folder browser under the allowed roots |
 | `/api/repository/detect`, `/api/repository/branches` | POST | Code host repository and board discovery from the Git remote (`{ path, host? }`); local branches |
-| `/api/code-hosts` | GET | Code hosts registered by plugins, their capabilities and whether their plugin is on |
+| `/api/code-hosts` | GET | Code hosts registered by plugins, their capabilities and whether their plugin is on; `listsRepositories` when the host can list repositories to clone |
 | `/api/code-hosts/:host/auth`, `/api/code-hosts/:host/authorize` | GET / POST | A code host's account state; start its sign-in (GitHub: `gh` device login) |
+| `/api/code-hosts/:host/repositories` | GET | Repositories the host's identity can reach, `[{ repository, url, private? }]`, for **Clone from URL** (409 when the host cannot list them) |
 | `/api/workspace` | GET | The general workspace (`project_general`) |
 | `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
@@ -129,7 +130,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects; `autoStartWorkItems` (boolean) and `autoStartLabel` (label name, `null` for none) start new code host work items without the trigger word |
+| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects; `autoStartWorkItems` (boolean) and `autoStartLabel` (label name, `null` for none) start new code host work items without the trigger word. A POST with `clone: { url, folder? }` instead of `repositoryPath` clones the URL into the projects root first and answers when the project exists ([Clone from a URL](Core-Concepts#clone-from-a-url)) |
 | `/api/projects/:id/connect`, `/sync` | POST | Connect to a code host (`host` optional, the rest is the host's options, such as a GitHub Projects board); sync |
 | `/api/projects/:id/work-items/download` | POST | Download repository work items (GitHub issues) that have no task yet |
 | `/api/projects/:id/labels`, `/labels/import`, `/labels/export` | PUT / POST | Project labels and code host label sync |

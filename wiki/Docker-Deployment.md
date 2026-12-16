@@ -80,7 +80,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_TOKEN` | API token. Required |
 | `AIWS_CONTROL_IMAGE` | Server image Compose runs. Default `aiws-control:local` (the local build) |
 | `AIWS_CONTROL_DOCKER_IMAGE` | Worker image for task runs. Default `aiws-control-worker:local` (the local build) |
-| `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required |
+| `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required. Compose also makes it the projects root (`AIWS_CONTROL_PROJECTS_ROOT`), so repositories cloned from a URL land there |
 | `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Provider credentials, forwarded to workers |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot (fine-grained token with Copilot Requests permission) |
@@ -100,6 +100,12 @@ On first start the Compose environment selects Docker execution and the worker i
 export AIWS_CONTROL_URL=http://127.0.0.1:4317
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
 aiws control projects create 'Server project' --path /srv/projects/my-app
+```
+
+Or let the service clone the repository into `AIWS_WORKSPACE_ROOT` with `AIWS_GITHUB_TOKEN` (a private repository works the same; the token never reaches the clone's configuration). The new project dialog offers the same as **Clone from URL**, with a picker of the repositories the token can reach:
+
+```bash
+aiws control projects create 'Server project' --clone https://github.com/acme/my-app.git
 ```
 
 Without `aiws` on the host, run the same command inside the service container, which already has the token:

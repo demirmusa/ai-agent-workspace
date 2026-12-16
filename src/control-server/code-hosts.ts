@@ -61,6 +61,8 @@ export interface CodeHostIdentity {
 // ── repositories: recognising, discovering and creating the host's repositories.
 /** A folder's repository on the host and what it can be connected to; host-specific fields (such as boards) ride along for the host's own UI. */
 export interface RepositoryDiscovery { repository: string | null; defaultBranch?: string; canCreateRepository?: boolean; suggestedName?: string; warning?: string; [field: string]: unknown }
+/** A repository a code host lists: its name on the host (such as owner/name) and its HTTPS clone URL. */
+export interface CodeHostRepository { repository: string; url: string; private?: boolean }
 export interface CreatedRepository { repository: string; url: string; pushed: boolean; warning?: string }
 export interface CodeHostRepositories {
   /** The repository a Git remote URL names on this host (such as owner/name), or null when the URL belongs elsewhere. */
@@ -69,8 +71,8 @@ export interface CodeHostRepositories {
   detect(path: string): Promise<RepositoryDiscovery>;
   /** The URL Git clones a repository of the host from. AIWS does not call it yet. */
   cloneUrl?(repository: string): string;
-  /** Repositories the signed-in identity can reach, for a repository picker. AIWS does not call it yet. */
-  list?(): Promise<Array<{ repository: string; url: string; private?: boolean }>>;
+  /** Repositories the host's identity can reach, for the picker of "clone from URL" (`url` is what Git clones over HTTPS). */
+  list?(): Promise<CodeHostRepository[]>;
 }
 
 // ── connections: linking a project to a repository and to where its work items are tracked.
@@ -194,7 +196,8 @@ export interface CodeHostProvider {
   webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages; signIn?: CodeHostSignIn;
 }
 /** A registered provider as clients see it (`ControlState.codeHosts`). `enabled` is the owning plugin's switch. */
-export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string }
+/** `listsRepositories`: the host can list repositories to clone (`repositories.list`). */
+export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string; listsRepositories?: true }
 
 const CODE_HOST_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const capabilitiesOf = (provider: CodeHostProvider): CodeHostCapability[] => CODE_HOST_CAPABILITIES.filter((capability) => provider[capability] !== undefined && provider[capability] !== null);
@@ -315,6 +318,6 @@ export class CodeHosts {
   /** Environment variables of every host's credentials. */
   credentialEnv(): string[] { return [...new Set(this.list().flatMap((provider) => provider.identity?.credentialEnv ?? []))]; }
   info(): CodeHostInfo[] {
-    return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}) }));
+    return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}), ...(provider.repositories?.list ? { listsRepositories: true as const } : {}) }));
   }
 }

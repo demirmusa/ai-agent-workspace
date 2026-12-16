@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isPathInside } from '../shared/core/paths.js';
 import { AgentGraph } from './agent-graph.js';
 import { aiProviders } from './ai-providers/index.js';
@@ -8,7 +8,7 @@ import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
 import { ContextWindows } from './context-window.js';
-import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus } from './code-hosts.js';
+import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostRepository } from './code-hosts.js';
 import { ErrorLog } from './error-log.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
@@ -65,7 +65,8 @@ import { BUILT_IN_PLUGINS } from '../plugins/index.js';
 
 export { GENERAL_WORKSPACE_ID, readyQueue } from './service/common.js';
 
-export interface ControlServiceOptions { dataDir?: string; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
+/** `projectsRoot` is the managed folder repositories cloned by URL go to; by default `projects` in the data directory. */
+export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
 
 /**
  * The control service: the public API of AI Agent Workspace over its state. Each domain
@@ -202,9 +203,10 @@ export class ControlService extends EventEmitter {
       event: (taskId, type, message, data) => ctx.event(null, taskId, type, message, data),
       changed,
     });
+    const projectsRoot = resolve(options.projectsRoot ?? join(this.store.directory, 'projects'));
     this.projects = new ProjectManager(ctx, { codeHosts: this.codeHosts, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.codeHostSync.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
-      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); } });
+      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, projectsRoot: () => projectsRoot });
     this.usageTriggers = new UsageTriggers(ctx);
     this.connectionWatch = new ConnectionWatch(ctx, { screen: (runId) => this.output.screen(runId), isSettling: (runId) => this.completion.isSettling(runId), pendingQuestion: (runId) => this.questions.pending(runId),
       usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), finish: (run, status, code, message) => this.completion.finish(run, status, code, message), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message) });
@@ -308,6 +310,8 @@ export class ControlService extends EventEmitter {
 
   // Projects
   createProject(input: unknown): Project { return this.projects.create(input); }
+  /** Clones `clone.url` into the projects root and creates the project on it (ProjectManager.clone). */
+  cloneProject(input: unknown): Promise<Project> { return this.projects.clone(input); }
   updateProject(projectId: string, input: unknown): Project { return this.projects.update(projectId, input); }
   setProjectTeam(projectId: string, teamId: string | undefined): Project { return this.projects.setTeam(projectId, teamId); }
   deleteProject(projectId: string): void { this.projects.delete(projectId); }
@@ -450,6 +454,8 @@ export class ControlService extends EventEmitter {
   detectRepository(input: unknown): Promise<unknown> { return this.codeHostSync.detectRepository(input); }
   connectProject(projectId: string, input: unknown): Promise<Project> { return this.codeHostSync.connectProject(projectId, input); }
   codeHostAuth(hostId: string): Promise<CodeHostAuthStatus> { return this.codeHostSync.authStatus(hostId); }
+  /** Repositories a code host lists, for "clone from URL". */
+  codeHostRepositories(hostId: string): Promise<CodeHostRepository[]> { return this.codeHostSync.repositories(hostId); }
   /** Starts the code host's sign-in on this computer. */
   authorizeCodeHost(hostId: string): Promise<CodeHostAuthorization> { return this.codeHostSync.authorize(hostId); }
   sync(projectId: string): Promise<Project> { return this.codeHostSync.sync(projectId); }

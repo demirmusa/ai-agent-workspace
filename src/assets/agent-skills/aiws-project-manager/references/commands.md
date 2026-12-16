@@ -8,6 +8,8 @@ All examples use IDs returned by the server. Substitute actual IDs; angle bracke
 aiws control projects list
 aiws control projects show <project-id>
 aiws control projects create "Project name" --path /absolute/backend/repository
+aiws control projects create "Project name" --clone https://host/owner/repository.git [--folder name]
+aiws control code-hosts repositories [host]
 aiws control projects update <project-id> --description "Updated description"
 aiws control projects update <project-id> --auto-start-work-items true --auto-start-label ai-ready
 aiws control projects branches <project-id>
@@ -16,7 +18,7 @@ aiws control projects plan <project-id> "Plan the requested change" --draft
 aiws control projects organize <project-id>
 ```
 
-`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `--auto-start-work-items true` makes new work items that people with write access open on the code host Ready without the trigger word; `--auto-start-label <label>` limits it to that label (`none` for every new one). `projects delete` removes project data; inspect its effects before use.
+`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `--auto-start-work-items true` makes new work items that people with write access open on the code host Ready without the trigger word; `--auto-start-label <label>` limits it to that label (`none` for every new one). `projects create --clone` makes the server clone an HTTPS repository URL into its projects root with the code host's credentials (never put a token in the URL); `code-hosts repositories` lists the repositories a code host can reach with their clone URLs. `projects delete` removes project data; inspect its effects before use.
 
 ## Tasks and execution
 

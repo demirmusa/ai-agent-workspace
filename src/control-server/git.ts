@@ -157,10 +157,16 @@ export async function remoteGit(cwd: string, remote: string, args: string[], res
   const url = resolve ? await gitAsync(cwd, ['remote', 'get-url', ...(args[0] === 'push' ? ['--push'] : []), remote]).catch(() => '') : '';
   return gitAsync(cwd, args, timeout, await remoteAuth(cwd, url, resolve));
 }
-/** Clones `url` into `target` (a folder that does not exist yet), authenticated like remoteGit. */
+/**
+ * Clones `url` into `target` (a folder that does not exist yet), authenticated like remoteGit. Only URLs credentials may
+ * go to are cloned (gitAuthUrl: HTTPS, plain HTTP only to this computer, no user in the URL), and Git may use no other
+ * protocol on the way: no file, ext or SSH transport, and no redirect to plain HTTP.
+ */
 export async function gitClone(url: string, target: string, resolve: GitAuthResolver | undefined, timeout = 600_000): Promise<void> {
-  const cwd = dirname(target);
-  await gitAsync(cwd, ['clone', '--', url, target], timeout, await remoteAuth(cwd, url, resolve));
+  const origin = gitAuthUrl(url);
+  if (!origin) throw new ControlError('Only HTTPS repository URLs without a user name can be cloned (plain HTTP only from this computer).');
+  const cwd = dirname(target), scheme = origin.slice(0, origin.indexOf(':')).toLowerCase();
+  await gitAsync(cwd, ['-c', 'protocol.allow=never', '-c', `protocol.${scheme}.allow=always`, 'clone', '--', url, target], timeout, await remoteAuth(cwd, url, resolve));
 }
 
 /** Git accepts the name for a branch, and it cannot be mistaken for an option or a reflog selector. */

@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { gitAsync, remoteGit } from '../../control-server/git.js';
-import { GITHUB_HOST, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
+import { GITHUB_HOST, isRepositorySlug, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
+import type { CodeHostRepository } from '../../control-server/code-hosts.js';
 import { ControlError, type TaskStatus } from '../../control-server/types.js';
 
 // Connecting a folder to GitHub: creating the repository, discovering and linking a Projects board, and its Status field.
@@ -36,6 +37,20 @@ export async function createRepository(api: GitHubApi, repositoryPath: string, o
   else try { await remoteGit(repositoryPath, remote, ['push', '-u', remote, 'HEAD'], api.gitAuth, 120_000); pushed = true; }
   catch (error) { warning = `Repository created, but pushing the current branch failed: ${(error as Error).message.split('\n')[0]} Run gh auth setup-git, then git push -u ${remote} HEAD.`; }
   return { repository: created.full_name, url: created.html_url, remote, pushed, ...(warning ? { warning } : {}) };
+}
+
+/** Pages of 100 repositories read for the clone picker; more are not listed. */
+const MAX_REPOSITORY_PAGES = 20;
+/** Repositories the token can reach (owned, collaborator, organization member), by name, with their HTTPS clone URL. */
+export async function listRepositories(api: GitHubApi): Promise<CodeHostRepository[]> {
+  const repositories: CodeHostRepository[] = [];
+  for (let page = 1; page <= MAX_REPOSITORY_PAGES; page++) {
+    const batch = await api.api<any[]>(`user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&per_page=100&page=${page}`);
+    if (!Array.isArray(batch)) break;
+    for (const item of batch) if (isRepositorySlug(item?.full_name) && typeof item.clone_url === 'string' && item.clone_url.startsWith('https://github.com/')) repositories.push({ repository: item.full_name, url: item.clone_url, private: item.private === true });
+    if (batch.length < 100) break;
+  }
+  return repositories;
 }
 
 /** The repository behind the folder's github.com remote and the open Projects boards linked to it or to its owner. */

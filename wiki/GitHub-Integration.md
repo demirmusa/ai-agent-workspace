@@ -59,7 +59,8 @@ Organization SSO and policies still apply. The Docker image has no `gh`; pass th
 ### Git credentials
 
 The service runs Git itself: it fetches the base branch when a task starts, pushes task branches for pull requests,
-deletes merged branches, and runs fetch, pull and push from the Git panel. Over HTTPS, `AIWS_GITHUB_TOKEN` (the token
+deletes merged branches, runs fetch, pull and push from the Git panel, and clones repositories added with
+[Clone from URL](Core-Concepts#clone-from-a-url). Over HTTPS, `AIWS_GITHUB_TOKEN` (the token
 configured for the service) authenticates these commands as well, so a server or container needs no `gh` and no
 credential helper. Pushing needs **Contents** read/write on the repository (classic PAT: `repo`).
 
@@ -70,6 +71,8 @@ credential helper. Pushing needs **Contents** read/write on the repository (clas
 - Where Git already has a credential helper for the URL (Git Credential Manager, `gh auth setup-git`, a configured
   `credential.helper`), Git keeps using it, so a desktop works as before. `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
   are used for API calls only; without `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
+- The clone picker of the new project dialog (and `aiws control code-hosts repositories github`) lists the repositories
+  the GitHub token can reach: owned, as a collaborator and through organization membership, at most 2,000.
 
 ## Sign in with GitHub
 
