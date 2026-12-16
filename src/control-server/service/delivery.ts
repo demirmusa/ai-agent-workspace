@@ -68,14 +68,15 @@ export class TaskDelivery {
     return connected?.pullRequests ? connected : this.remoteHost(project.repositoryPath) ?? undefined;
   }
   /**
-   * The host that handles a pull request delivery: the project's, else the only code host that has pull requests (an explicit
-   * pull request number on a task of a folder without a known remote goes there, and that host reports a missing remote).
+   * The host that handles a pull request delivery: the project's, else the only code host with pull requests whose plugin
+   * is on, else (none is on) the first one registered, a built-in (an explicit pull request number on a task of a folder
+   * without a known remote goes there, and that host reports a missing remote). Several hosts turned on leave it open.
    */
   private deliveryHost(project: Project): CodeHostProvider | undefined {
     const host = this.pullRequestHost(project);
     if (host) return host;
-    const candidates = this.deps.codeHosts.list().filter((provider) => provider.pullRequests);
-    return candidates.length === 1 ? candidates[0] : undefined;
+    const candidates = this.deps.codeHosts.list().filter((provider) => provider.pullRequests), on = candidates.filter((provider) => this.deps.codeHosts.enabled(provider));
+    return on.length ? (on.length === 1 ? on[0] : undefined) : candidates[0];
   }
   /** The host and its pull requests for a delivery that needs them. */
   private pullRequests(project: Project): { host: CodeHostProvider; pullRequests: NonNullable<CodeHostProvider['pullRequests']> } {

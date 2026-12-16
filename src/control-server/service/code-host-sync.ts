@@ -271,13 +271,13 @@ export class CodeHostSync {
     const what = action === 'answer' ? 'take this answer' : 'start this request', { reason } = refused;
     this.ctx.event(null, task.id, `${host.id}.trigger.refused`, `Did not ${what} from ${asker.label}: ${reason}`, { projectId: project.id, url, action, triggeredBy: asker.trigger });
     this.deps.audit.record({ category: 'task', type: 'trigger.refused', source: 'code-host', actor: asker.actor, message: `${asker.label} on ${host.name} was not allowed to ${action === 'answer' ? 'answer an agent of' : 'start'} task ${task.title}.`, projectId: project.id, taskId: task.id, data: { url, action, reason } });
-    if (comment) void host.comments?.react?.(project, comment.id, 'failed').catch(() => {});
+    if (comment) void host.comments?.react?.(project, comment.id, 'failed', comment.workItem).catch(() => {});
     this.postComment(project, task, `⚠️ **AIWS could not ${what}:** ${refused.notice}`);
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
   private async processComments(project: Project, host: CodeHostProvider, comments: CodeHostComment[], watch: CodeHostWatch): Promise<void> {
     const { ctx } = this, trigger = ctx.state.settings.agentTrigger;
-    const react = (comment: CodeHostComment, reaction: 'seen' | 'failed'): void => { void host.comments?.react?.(project, comment.id, reaction).catch(() => {}); };
+    const react = (comment: CodeHostComment, reaction: 'seen' | 'failed'): void => { void host.comments?.react?.(project, comment.id, reaction, comment.workItem).catch(() => {}); };
     for (const comment of comments) {
       if (this.stopped(host)) return;
       if (watch.seenComments.includes(comment.id)) continue;

@@ -942,7 +942,7 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#plugins-settings [data-plugin-skill-install]').textContent).toContain('Skill’i yükle'));
     expect(element('#plugin-install-path')).toBeTruthy();
     // Only the plugins that ship with AIWS remain: they say so and offer no way to remove them.
-    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(5));
+    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(6));
     expect(element('#plugins-settings').textContent).toContain('Yerleşik');
     expect(window.document.querySelector('#plugins-settings [data-plugin-uninstall]')).toBeNull();
   });
@@ -1322,6 +1322,9 @@ describe('control center renderer with the real local API', () => {
     window.eval("openRepositoryOnboarding('scan')");
     click('[data-action="repository-discovery"]');
     expect(element('#modal-title').textContent).toBe('Otomatik depo keşfi');expect(element<HTMLButtonElement>('#discovery-scan').disabled).toBe(true);
+    // The dialog preselects the host it was opened for. happy-dom selects the wrong option of a parsed select with three
+    // or more options (the built-in GitHub and Azure DevOps hosts list repositories too), so the test reads the markup.
+    expect(element('#discovery-host option[selected]').getAttribute('value')).toBe('scan');element<HTMLSelectElement>('#discovery-host').value='scan';
     element<HTMLInputElement>('#discovery-enabled').checked=true;input('#discovery-interval','15');input('#discovery-topic','aiws');
     submit('#modal form');
     await wait(()=>expect(server.service.snapshot().settings.repositoryDiscovery).toEqual({host:'scan',intervalMinutes:15,topic:'aiws'}));
@@ -2692,6 +2695,27 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-code-host-github')).toBeTruthy());
     await wait(()=>expect(element<HTMLInputElement>('#settings-github-enabled').checked).toBe(true));
     expect(server.service.snapshot().projects[0]!.connection?.repository).toBe('owner/repo');
+  });
+  it('shows the Azure DevOps plugin’s connection form and board row in project settings and disconnects from it', async () => {
+    await server.plugins.update('aiws.github',{enabled:false});await server.plugins.update('aiws.azure-devops',{enabled:true});
+    await wait(()=>expect(window.eval('AIWSPlugins.codeHostUiIds()')).toEqual(['azure-devops']));
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    server.service.updateProject(project.id,{connection:{host:'azure-devops',repository:'acme/Shop/app',areaPath:'Shop\\Web',workItemType:'User Story'}});
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-azure-devops');
+    await wait(()=>expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('acme/Shop/app'));
+    expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('Pano');expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('User Story · Shop\\Web');
+    expect(element<HTMLInputElement>('#settings-azure-enabled').checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-areaPath').value).toBe('Shop\\Web');
+    expect(element<HTMLInputElement>('#settings-field-workItemType').value).toBe('User Story');
+    // A state that is not a task status is refused before the page is saved.
+    input('#settings-field-statuses','{"shipped":"Closed"}');submit('#project-settings-form');
+    await wait(()=>expect(element('#project-settings-form .form-error').textContent).toBe('Durum eşlemesi geçerli görev durumları ve iş öğesi durum adlarından oluşmalı.'));
+    const form=element('#settings-azure-enabled');input('#settings-field-statuses','{"review":"Resolved"}');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]!.connection).toMatchObject({host:'azure-devops',statuses:{review:'Resolved'}}));
+    // The page is built again from the saved project; turning the form off then disconnects it.
+    await wait(()=>expect(element('#settings-azure-enabled')).not.toBe(form));expect(element<HTMLInputElement>('#settings-azure-enabled').checked).toBe(true);
+    element<HTMLInputElement>('#settings-azure-enabled').checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toBeFalsy());
+    await server.plugins.update('aiws.azure-devops',{enabled:false});
   });
   it('shows a code host plugin’s own connection form, status rows and texts in the new project dialog, project settings and settings', async () => {
     // A fake code host: its server code registers the "forge" host, its browser module the form, the status rows and the texts.
