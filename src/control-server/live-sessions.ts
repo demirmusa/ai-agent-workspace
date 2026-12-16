@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { DiscoveryHelper } from './discovery-helper.js';
 import { SessionHistory, type HistoryPointer } from './history.js';
 import type { ServiceMetrics } from './metrics.js';
+import { runEnded } from './service/common.js';
 import { UUID } from './source-files.js';
 import { ControlError, type HistoryProvider, type LiveSession, type LiveSessionPage, type Project, type ProjectTerminal, type Run, type SessionActivity, type Task } from './types.js';
 
@@ -31,8 +32,6 @@ interface Candidate { provider: HistoryProvider; sessionId: string; processId: n
 export const LIVE_SESSION_TTL_MS = 10_000;
 /** A scan whose native discovery failed is retried sooner. */
 const FAILED_SCAN_TTL_MS = 3000;
-const LIVE_STATUSES: ReadonlyArray<Run['status']> = ['running', 'waiting', 'paused'];
-const live = (run: Run): boolean => LIVE_STATUSES.includes(run.status);
 
 async function names(directory: string, maximum = 256): Promise<string[]> {
   const result: string[] = [];
@@ -84,7 +83,7 @@ function ownSessions({ runs, terminals }: LiveContext): Map<string, number> {
   const own = new Map<string, number>();
   for (const run of [...runs, ...terminals.filter((terminal) => terminal.terminalKind === 'agent')]) {
     const sessionId = run.sessionId ?? run.historyResume?.sessionId;
-    if (run.pid && sessionId && live(run) && run.executionMode === 'native' && aiProviders.isHistoryProvider(run.provider)) own.set(`${run.provider}:${sessionId.toLowerCase()}`, run.pid);
+    if (run.pid && sessionId && !runEnded(run) && run.executionMode === 'native' && aiProviders.isHistoryProvider(run.provider)) own.set(`${run.provider}:${sessionId.toLowerCase()}`, run.pid);
   }
   return own;
 }
@@ -108,8 +107,8 @@ export class LiveSessions {
   /** Everything a scan reads from the service's state, so a change to any of it scans again. */
   private key({ projects, runs, tasks, terminals }: LiveContext): string {
     return JSON.stringify([projects.map((entry) => [entry.id, entry.repositoryPath]),
-      runs.filter(live).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.historyResume?.sessionId, entry.status, entry.pid, entry.executionMode, tasks.find((task) => task.id === entry.taskId)?.projectId]),
-      terminals.filter((entry) => entry.terminalKind === 'agent' && live(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.status, entry.pid])]);
+      runs.filter((entry) => !runEnded(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.historyResume?.sessionId, entry.status, entry.pid, entry.executionMode, tasks.find((task) => task.id === entry.taskId)?.projectId]),
+      terminals.filter((entry) => entry.terminalKind === 'agent' && !runEnded(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.status, entry.pid])]);
   }
   private async load(external = true): Promise<LiveCache> {
     const context = this.context(), key = this.key(context), covers = (scope: boolean): boolean => scope || !external;
@@ -137,7 +136,7 @@ export class LiveSessions {
     const { projects, runs, tasks } = context;
     const warnings: string[] = [], items: LiveSession[] = [], scoped = new Map<string, ScopedLive>(), managedTitles: Record<string, string> = {}, activities = new Map<string, SessionActivity>();
     const managed = new Map<string, Run>();
-    for (const run of runs.filter((entry) => live(entry) && aiProviders.isHistoryProvider(entry.provider))) {
+    for (const run of runs.filter((entry) => !runEnded(entry) && aiProviders.isHistoryProvider(entry.provider))) {
       const task = tasks.find((entry) => entry.id === run.taskId); const project = projects.find((entry) => entry.id === task?.projectId); if (!project) continue;
       try {
         let pointer = this.bindings.get(run.id);
@@ -156,7 +155,7 @@ export class LiveSessions {
         else if (uuid) managed.set(`${run.provider}:${uuid}:${pathKey(await realpath(project.repositoryPath))}`, run);
       } catch { /* Never guess a managed terminal's provider identity. */ }
     }
-    if (this.bindings.size > 256) for (const id of this.bindings.keys()) if (!runs.some((run) => run.id === id && live(run))) this.bindings.delete(id);
+    if (this.bindings.size > 256) for (const id of this.bindings.keys()) if (!runs.some((run) => run.id === id && !runEnded(run))) this.bindings.delete(id);
     if (!external) return { expires: Date.now() + LIVE_SESSION_TTL_MS, external, page: { items, managedTitles, warnings }, scoped, activities };
 
     // Ownership evidence: Codex holds a lock file per open thread, Claude Code registers its PID per session.
