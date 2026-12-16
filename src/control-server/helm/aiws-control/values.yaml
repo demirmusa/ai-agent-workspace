@@ -13,6 +13,11 @@ team: ""
 # service generates an id once and keeps it on its data volume. If you set it, make it unique across every cluster and
 # installation that may connect the same repositories, such as `prod-payments`.
 controllerId: ""
+# Repository claims (AIWS_CONTROLLER_CLAIMS): with `on` the controller claims each connected repository on the code host
+# and works only on the repositories it holds; the code host credential then needs write access to repository variables
+# (GitHub: Variables read and write). Empty: on in per-team mode, where several controllers share organizations; in
+# single-controller mode the service setting decides (off unless a system administrator turns it on). `off` keeps them off.
+controllerClaims: ""
 
 nameOverride: ""
 fullnameOverride: ""

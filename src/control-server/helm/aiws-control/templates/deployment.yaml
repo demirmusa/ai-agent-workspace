@@ -84,6 +84,10 @@ spec:
             - name: AIWS_CONTROLLER_ID
               value: {{ . | quote }}
             {{- end }}
+            {{- with include "aiws.controllerClaims" . }}
+            - name: AIWS_CONTROLLER_CLAIMS
+              value: {{ . | quote }}
+            {{- end }}
             {{- if include "aiws.webhookSecret" . }}
             - name: {{ .Values.webhook.secretFileEnv }}
               value: /run/secrets/aiws-webhook/secret

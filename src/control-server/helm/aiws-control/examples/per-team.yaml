@@ -6,7 +6,8 @@
 mode: per-team
 team: payments
 # Optional: a readable controller id, unique across clusters, such as --set controllerId=prod-payments. Empty: the
-# service generates one and keeps it on its volume.
+# service generates one and keeps it on its volume. Repository claims are on in per-team mode (controllerClaims: on);
+# the team's code host credential needs write access to repository variables (GitHub: Variables read and write).
 
 controlSecrets:
   # Created per team in the team's namespace: the team's code host credentials.

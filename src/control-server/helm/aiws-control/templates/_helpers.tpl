@@ -54,7 +54,12 @@ aiws/team: {{ $.Values.team }}
 
 {{/* Environment variables the chart sets itself; `env` may not set them. */}}
 {{- define "aiws.ownedEnv" -}}
-AIWS_CONTROLLER_ID AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+{{- end -}}
+
+{{/* AIWS_CONTROLLER_CLAIMS: controllerClaims, else on in per-team mode (several controllers share organizations); empty leaves the service setting alone. */}}
+{{- define "aiws.controllerClaims" -}}
+{{- .Values.controllerClaims | default (ternary "on" "" (eq .Values.mode "per-team")) -}}
 {{- end -}}
 
 {{/* The Secret holding the webhook secret, or nothing when none is configured. */}}

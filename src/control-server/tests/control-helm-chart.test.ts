@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { kubernetesSettingsFromEnv } from '../execution-backends/kubernetes.js';
-import { CONTROLLER_ID_ENV } from '../service/code-host-claims.js';
+import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV } from '../service/code-host-claims.js';
 import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
 import { GITHUB_HOST } from '../../plugins/github/api.js';
 
@@ -151,6 +151,12 @@ describe('helm chart', () => {
     expect(controlContainer(plain).volumeMounts.map((item: { name: string }) => item.name)).not.toContain('webhook-secret');
     expect(plainEnv(plain)).not.toHaveProperty(GITHUB_WEBHOOK_ENV.secretFile);
     expect(plainEnv(plain)).not.toHaveProperty(CONTROLLER_ID_ENV);
+    // Single-controller mode leaves repository claims to the service setting (off by default) unless controllerClaims is set.
+    expect(plainEnv(plain)).not.toHaveProperty(CONTROLLER_CLAIMS_ENV);
+    expect(plainEnv(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`))).not.toHaveProperty(CONTROLLER_CLAIMS_ENV);
+    expect(plainEnv(render('aiws-control', 'aiws', '--set', 'controllerClaims=on'))[CONTROLLER_CLAIMS_ENV]).toBe('on');
+    expect(renderError('--set', 'controllerClaims=yes')).toContain('controllerClaims');
+    expect(renderError('--set', `env.${CONTROLLER_CLAIMS_ENV}=on`)).toContain('is set by the chart');
     const values = parse(read('src/control-server/helm/aiws-control/values.yaml'));
     expect(values.webhook).toMatchObject({ codeHost: GITHUB_HOST, secretFileEnv: GITHUB_WEBHOOK_ENV.secretFile });
     const manifests = render('aiws-control', 'aiws', '--set', 'webhook.ingress.enabled=true', '--set', 'webhook.ingress.host=hooks.example.com', '--set-string', 'webhook.secret.value=0123456789abcdef0123', '--set', 'controllerId=prod-main');
@@ -202,6 +208,8 @@ describe('helm chart', () => {
       expect(one(manifests, 'Role').metadata.namespace).toBe(`aiws-${name}-runs`);
       expect(one(manifests, 'ResourceQuota').spec.hard.pods).toBe('4');
       expect(plainEnv(manifests).AIWS_CONTROL_K8S_NAMESPACE).toBe(`aiws-${name}-runs`);
+      // Several teams' controllers share organizations: each one claims its repositories.
+      expect(plainEnv(manifests)[CONTROLLER_CLAIMS_ENV]).toBe('on');
       // Each team's controller has its own webhook Ingress and secret, in its own namespace.
       expect(one(manifests, 'Ingress', `aiws-${name}-webhook`).metadata.namespace).toBe(`aiws-${name}`);
       expect(one(manifests, 'Deployment').spec.template.spec.volumes.find((item: { name: string }) => item.name === 'webhook-secret').secret.secretName).toBe('aiws-webhook');
@@ -209,6 +217,7 @@ describe('helm chart', () => {
     // No object of one team has the same namespace and name as one of the other's.
     const keys = (manifests: Manifest[]) => manifests.map((item) => `${item.kind}/${item.metadata.namespace ?? ''}/${item.metadata.name}`);
     expect(keys(a).filter((key) => keys(b).includes(key))).toEqual([]);
+    expect(plainEnv(render('aiws-x', 'aiws-x', '-f', `${chartPath}/examples/per-team.yaml`, '--set', 'team=x', '--set', 'controllerClaims=off'))[CONTROLLER_CLAIMS_ENV]).toBe('off');
     expect(renderError('--set', 'mode=per-team')).toContain('per-team mode needs `team`');
     expect(renderError('--set', 'mode=per-team', '--set', 'team=Not_A_Label')).toContain('team');
   });
