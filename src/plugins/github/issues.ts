@@ -11,7 +11,8 @@ export const COMMENT_MARKER = '<!-- aiws-comment -->';
 const trustedAssociations = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** Only repository owners, organization members and collaborators may direct agents on this machine. */
 export const trustedAuthor = (association: unknown): boolean => typeof association === 'string' && trustedAssociations.has(association);
-export interface IssueComment { id: number; issueNumber: number; body: string; author: string; association: string; createdAt: string; url: string }
+/** `authorId`: the author's numeric GitHub user id, which stays when they rename their account. */
+export interface IssueComment { id: number; issueNumber: number; body: string; author: string; authorId?: string; association: string; createdAt: string; url: string }
 
 /** GitHub label objects (REST or GraphQL) as project labels; malformed entries are skipped. */
 export function remoteLabels(values: unknown): ProjectLabel[] {
@@ -93,7 +94,7 @@ export async function issueComments(api: GitHubApi, project: ControlProject, sin
     for (const entry of batch) {
       const issueNumber = Number(/\/issues\/(\d+)$/.exec(String(entry?.issue_url ?? ''))?.[1]);
       if (!Number.isSafeInteger(issueNumber) || typeof entry.body !== 'string' || String(entry.created_at) < since) continue;
-      result.push({ id: entry.id, issueNumber, body: entry.body, author: String(entry.user?.login ?? ''), association: String(entry.author_association ?? 'NONE'), createdAt: String(entry.created_at), url: String(entry.html_url ?? '') });
+      result.push({ id: entry.id, issueNumber, body: entry.body, author: String(entry.user?.login ?? ''), ...(Number.isSafeInteger(entry.user?.id) ? { authorId: String(entry.user.id) } : {}), association: String(entry.author_association ?? 'NONE'), createdAt: String(entry.created_at), url: String(entry.html_url ?? '') });
     }
     if (batch.length < 100) break;
   }
