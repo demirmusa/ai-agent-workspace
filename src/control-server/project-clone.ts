@@ -99,5 +99,5 @@ export class ProjectCloner {
 /** A clone error for people: Git's own (already without credentials) and, when Git could not sign in, what to do about it. */
 function cloneFailure(url: string, message: string): string {
   const unauthenticated = /could not read (?:Username|Password)|Authentication failed|terminal prompts disabled|returned error: 40[13]|Repository not found/i.test(message);
-  return `Could not clone ${url}. ${message}${unauthenticated ? ' Check the URL, and give the service access to the repository through its code host (Settings → Git, or the host\'s token on a server).' : ''}`;
+  return `Could not clone ${url}. ${message}${unauthenticated ? '\nCheck the URL, and give the service access to the repository through its code host (Settings → Git, or the host\'s token on a server).' : ''}`;
 }
