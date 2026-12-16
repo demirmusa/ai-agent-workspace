@@ -7,6 +7,8 @@ let token = sessionStorage.getItem('aiws.token') || '';
 let authSessionLoad = null;
 /** The service's sign-in mode and, when someone is signed in, the user and the session's CSRF token; read once per page. */
 function authSession() { return authSessionLoad ??= request('/auth/session', 'GET', undefined, {}).catch(() => ({ mode: 'local', methods: [], user: null })); }
+/** Reads the session again, after a change to the signed-in person's roles. */
+function reloadAuthSession() { authSessionLoad = null; return authSession(); }
 // Terminal keystrokes and resizes pass `quiet`: they stream continuously and are not user actions to wait for.
 async function api(path, method = 'GET', body, options = {}) {
   const tracked=method!=='GET'&&!options.quiet;

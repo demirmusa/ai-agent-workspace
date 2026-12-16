@@ -1616,7 +1616,7 @@ describe('control center renderer with the real local API', () => {
       click('#close-modal');
       window.eval(`renderAccount(${JSON.stringify({ user: { name: 'Ada Lovelace', email: 'ada@example.com', admin: true } })})`);
       expect(element('#account').hidden).toBe(false); expect(element('#account-initials').textContent).toBe('AL'); expect(element('#account-button').getAttribute('aria-label')).toBe('Hesap: Ada Lovelace');
-      click('#account-button'); expect(element('#account-menu').hidden).toBe(false); expect(window.document.activeElement?.id).toBe('sign-out');
+      click('#account-button'); expect(element('#account-menu').hidden).toBe(false); expect(window.document.activeElement?.id).toBe('open-team-admin');
       expect(element('#account-name').textContent).toBe('Ada Lovelace'); expect(element('#account-detail').textContent).toBe('ada@example.com · Yönetici');
       window.eval(`authSessionLoad=Promise.resolve({mode:'sign-in',methods:[],user:{name:'Ada Lovelace'},csrfToken:'csrf-of-the-session'})`);
       const reload = vi.fn(); Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
@@ -1626,6 +1626,73 @@ describe('control center renderer with the real local API', () => {
       expect(logout.init?.method).toBe('POST'); expect((logout.init?.headers as Record<string, string>)['X-AIWS-CSRF']).toBe('csrf-of-the-session');
       expect(element('#account-menu').hidden).toBe(true);
     } finally { window.fetch = base; }
+  });
+  it('administers users, teams, group mappings and project ownership from the account menu of a multi-user service', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const member={ id:'u-bob', name:'Bob Builder', email:'bob@example.com', admin:false, identities:[{ method:'oidc', groups:['engineering'] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { teamId:'team_eng', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] };
+    const admin={ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, identities:[{ method:'oidc', groups:[] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }] };
+    const teams=[{ id:'default', name:'Default', everyone:'member', groups:[], isDefault:true, projectIds:[project.id], members:[{ userId:'u-ada', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { userId:'u-bob', role:'member', sources:[{ kind:'everyone', role:'member' }] }] },
+      { id:'team_eng', name:'Engineering', description:'Builds the product', groups:[{ method:'oidc', group:'engineering', role:'member' }], isDefault:false, projectIds:[], members:[{ userId:'u-bob', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] }];
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }, { id:'github', name:'GitHub', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, teams:[{ id:'default', name:'Default', role:'member' }] }, csrfToken:'csrf-of-the-session' };
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams'&&method==='GET')return json(teams);
+        if(String(path)==='/api/users')return json([admin,member]);
+        return json({ ok:true });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      // A member sees no administration; a system administrator or team admin does.
+      window.eval(`renderAccount(${JSON.stringify({ user:{ name:'Bob Builder', admin:false, teams:[{ id:'team_eng', name:'Engineering', role:'member' }] } })})`);
+      expect(element('#open-team-admin').hidden).toBe(true);
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-team-admin').hidden).toBe(false);
+      click('#account-button');expect(window.document.activeElement?.id).toBe('open-team-admin');
+      click('#open-team-admin');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
+      expect([...window.document.querySelectorAll('#modal [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Ekipler','Kullanıcılar','Projeler']);
+      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('1 üye · 0 proje');
+      // People: their teams and roles, and the system administrator switch.
+      click('#modal [data-settings-subtab="users"]');
+      const bobRow=element('#modal [data-user-admin="u-bob"]').closest('li')!;
+      expect(bobRow.textContent).toContain('bob@example.com · Okta');expect(bobRow.textContent).toContain('Engineering · Üye');
+      expect(element<HTMLButtonElement>('#modal [data-user-remove="u-ada"]').disabled).toBe(true);
+      commit('#modal [data-user-admin="u-bob"]',undefined);
+      await wait(()=>expect(sent.find(request=>request.path==='/api/users/u-bob')).toEqual({ path:'/api/users/u-bob', method:'PATCH', body:{ admin:false } }));
+      // Project ownership.
+      await wait(()=>expect(window.document.querySelector(`#modal [data-project-team="${project.id}"]`)).not.toBeNull());
+      commit(`#modal [data-project-team="${project.id}"]`,'team_eng');
+      await wait(()=>expect(sent.some(request=>request.path===`/api/teams/team_eng/projects/${project.id}`&&request.method==='PUT')).toBe(true));
+      // The team editor: group mappings and members added by hand, saved together.
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-edit="team_eng"]')).not.toBeNull());
+      click('#modal [data-team-edit="team_eng"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Ekip: Engineering'));
+      assertModalShell();
+      expect(element<HTMLInputElement>('#field-name').value).toBe('Engineering');expect(element<HTMLSelectElement>('#field-everyone').value).toBe('');
+      expect(element('#modal [data-member-row="u-bob"]').textContent).toContain('Okta grubu engineering: Üye');expect(window.document.querySelector('#modal [data-member-row="u-bob"] [data-member-role]')).toBeNull();
+      click('#modal [data-team-group-add]');
+      const rows=window.document.querySelectorAll('#modal [data-group-row]');expect(rows).toHaveLength(2);
+      input('#modal [data-group-row]:last-child [data-group-name]','acme/devs');input('#modal [data-group-row]:last-child [data-group-method]','github');input('#modal [data-group-row]:last-child [data-group-role]','admin');
+      input('#modal [data-team-member-pick]','u-ada');input('#modal [data-team-member-pick-role]','admin');click('#modal [data-team-member-add]');
+      // The added row carries the chosen role. happy-dom ignores `selected` on a select's last option, so the test sets the value a browser shows.
+      expect(element('#modal [data-member-row="u-ada"] option[value="admin"]').hasAttribute('selected')).toBe(true);input('#modal [data-member-row="u-ada"] [data-member-role]','admin');
+      expect(element('#modal [data-team-member-pick]').textContent).not.toContain('Ada Lovelace');
+      input('#field-everyone','viewer');input('#field-name','Engineering team');
+      submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng'&&request.method==='PATCH')?.body).toEqual({ name:'Engineering team', description:'Builds the product', everyone:'viewer', groups:[{ method:'oidc', group:'engineering', role:'member' }, { method:'github', group:'acme/devs', role:'admin' }], members:[{ userId:'u-ada', role:'admin' }] }));
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+      // A new team.
+      click('#modal [data-team-new]');await wait(()=>expect(element('#modal-title').textContent).toBe('Yeni ekip'));
+      expect(window.document.querySelector('#modal [data-team-delete]')).toBeNull();
+      input('#field-name','Platform');submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[] }));
+    } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
   });
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const done=server.service.createTask({projectId:project.id,title:'Finished work',status:'done'});
