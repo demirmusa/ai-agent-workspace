@@ -7,7 +7,7 @@ Electron or browser / aiws control CLI
      ControlServer → ControlService → ControlStore
                          │               └─ control.db (SQLite) + settings.json
                          ├─ native process / Docker worker
-                         └─ GitHub REST + Projects GraphQL
+                         └─ code host plugins (built-in GitHub: REST + Projects GraphQL)
 ```
 
 The default address is `http://127.0.0.1:4317` for `aiws control serve`. The desktop app starts its own service on a free loopback port; `aiws control` discovers it automatically.
@@ -74,8 +74,9 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/token-usage` | GET | Quota usage; `?refresh=1` forces a scan |
 | `/api/attachments`, `/api/attachments/:id` | POST / GET | Upload (base64 JSON) and download files |
 | `/api/directories` | GET | Folder browser under the allowed roots |
-| `/api/repository/detect`, `/api/repository/branches` | POST | Git remote and GitHub Projects discovery; local branches |
-| `/api/github/auth`, `/api/github/authorize` | GET / POST | GitHub account state; start authorization |
+| `/api/repository/detect`, `/api/repository/branches` | POST | Code host repository and board discovery from the Git remote (`{ path, host? }`); local branches |
+| `/api/code-hosts` | GET | Code hosts registered by plugins, their capabilities and whether their plugin is on |
+| `/api/code-hosts/:host/auth`, `/api/code-hosts/:host/authorize` | GET / POST | A code host's account state; start its sign-in (GitHub: `gh` device login) |
 | `/api/workspace` | GET | The general workspace (`project_general`) |
 | `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
@@ -100,9 +101,9 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects |
-| `/api/projects/:id/connect`, `/sync` | POST | Connect to a GitHub Projects board; sync |
-| `/api/projects/:id/issues/download` | POST | Download repository issues that have no task yet |
-| `/api/projects/:id/labels`, `/labels/import`, `/labels/export` | PUT / POST | Project labels and GitHub label sync |
+| `/api/projects/:id/connect`, `/sync` | POST | Connect to a code host (`host` optional, the rest is the host's options, such as a GitHub Projects board); sync |
+| `/api/projects/:id/work-items/download` | POST | Download repository work items (GitHub issues) that have no task yet |
+| `/api/projects/:id/labels`, `/labels/import`, `/labels/export` | PUT / POST | Project labels and code host label sync |
 | `/api/projects/:id/milestones[/:milestoneId]`, `/milestones/current`, `/milestones/assign` | POST, PATCH, DELETE / PUT / POST | Milestones |
 | `/api/projects/:id/draft`, `/plan`, `/organize` | POST | AI draft (creates nothing), planner, backlog organizer |
 | `/api/projects/:id/git` | GET | Git panel: current branch, upstream state, branches, worktrees |

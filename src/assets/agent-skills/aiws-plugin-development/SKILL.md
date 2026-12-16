@@ -1,6 +1,6 @@
 ---
 name: aiws-plugin-development
-description: Build, theme, debug and package plugins for the AI Agent Workspace (the local Kanban/agent desktop app). Use when the user wants to add menus, pages, project tabs, task editor fields, task detail sections or tabs, card badges, commands, colour themes, server routes or agent prompt context to AIWS through its plugin system, or asks to create/fix/install an AIWS plugin or theme.
+description: Build, theme, debug and package plugins for the AI Agent Workspace (the local Kanban/agent desktop app). Use when the user wants to add menus, pages, project tabs, task editor fields, task detail sections or tabs, card badges, commands, colour themes, server routes, agent prompt context or code hosts (GitHub-like repository, work item and pull request providers) to AIWS through its plugin system, or asks to create/fix/install an AIWS plugin or theme.
 ---
 
 # AIWS plugin development
@@ -13,7 +13,7 @@ Read these references before writing code; they are the contract:
 
 - [manifest](references/manifest.md) – `plugin.json` fields, settings schema, theme declarations, limits.
 - [client API](references/client-api.md) – the `aiws` object passed to `activate(aiws)` in the browser: every extension point.
-- [server API](references/server-api.md) – optional `server.js`: routes, events, storage, agent prompt context; HTTP endpoints and CLI.
+- [server API](references/server-api.md) – optional `server.js`: routes, events, storage, agent prompt context, code hosts; HTTP endpoints and CLI.
 - [theme tokens](references/theme-tokens.md) – every CSS token a theme may re-value, with dark and light defaults.
 - [recipes](references/recipes.md) – complete, copyable solutions for common requests and a minimal skeleton.
 

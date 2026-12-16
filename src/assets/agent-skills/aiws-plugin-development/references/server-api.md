@@ -21,7 +21,7 @@ export function deactivate() {} // optional
 ```
 
 - Turning the plugin off (or uninstalling/updating it) calls the returned cleanup function, `deactivate()` and every
-  `context.onDispose` callback, and removes its routes, listeners and prompt contributors.
+  `context.onDispose` callback, and removes its routes, listeners, prompt contributors and code hosts.
 - Each activation imports the file with a new URL, so disable → enable reloads edited server code. Node caches imported
   dependencies by URL; restart AIWS after changing helper modules imported by `server.js`.
 - An exception in `activate` marks the server code `error` (see `aiws control plugins show <id>` → `server.error` and
@@ -41,6 +41,7 @@ export function deactivate() {} // optional
 | `routes.get/post/put/patch/delete(pattern, handler)` | Adds an HTTP route (below). |
 | `events.on(name, fn)` | Server-side events (below); returns a disposer. |
 | `prompt.contribute(fn(task, run))` | Text added to the agent prompt when a task run starts (below); returns a disposer. |
+| `codeHosts.register(provider)` | Adds a code host: repositories, work items, comments, pull requests (below); returns a disposer. |
 | `aiws.state()` | Snapshot of the public state (projects, tasks, runs, settings, ...). |
 | `aiws.tasks()`, `aiws.runs()`, `aiws.task(id)` | Copies of tasks/runs; `task(id)` throws a 404 error for unknown ids. |
 | `aiws.createTask(input)`, `aiws.updateTask(id, input)` | Same validation as `POST/PATCH /api/tasks`. Returns the saved task. |
@@ -99,6 +100,45 @@ prompt.contribute((task, run) => {
 Non-empty results of all plugins are added to the task prompt under `Plugin context:` as `[<plugin id>] <text>` (max
 20 000 characters per contribution). The function must be synchronous and fast; it runs when a run starts.
 
+### Code hosts
+
+A code host is where a project's repository lives and its work is tracked (GitHub is the built-in one, in
+`src/plugins/github`). The AIWS core talks only to this interface (`src/control-server/code-hosts.ts`), so a plugin can
+add another host. Register one provider per host; `id` is 2–41 lowercase letters, digits or `-` and must be unique.
+
+```js
+context.codeHosts.register({
+  id: 'acme', name: 'Acme Code',
+  identity: { status: async () => ({ authenticated: true, source: 'token', login: 'bot', scopes: [], missing: [] }) },
+  repositories: { fromRemote: url => /^https:\/\/code\.acme\.test\/(.+?)(?:\.git)?$/.exec(url)?.[1] ?? null, detect: async path => ({ repository: 'team/app' }) },
+  connections: { validate: input => ({ host: 'acme', repository: String(input.repository) }), connect: async (project, options) => ({ host: 'acme', repository: 'team/app' }) },
+  workItems: { noun: 'ticket', sync, download, lookup },
+  comments: { list, post, react },
+  pullRequests: { create, changes, merge, deleteBranch },
+});
+```
+
+Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` lists them). All methods may be async.
+
+| Capability | Members | AIWS uses it for |
+|---|---|---|
+| `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `gitCredentials?(repository)` | Settings and `aiws control code-hosts status/authorize` |
+| `repositories` | `fromRemote(url)` → `owner/name` or null, `detect(path)` (throw `MissingRemote` when the folder has no remote of the host), `cloneUrl?(repository)`, `list?()` | Detect, connect, choosing the host of a folder and its pull requests |
+| `connections` | `validate(input)` → connection with `host`, `connect(project, options, repositoryCreated?)` | `POST /api/projects/:id/connect`, project edits |
+| `workItems` | `noun`, `sync(project, tasks, { defaultProvider, intakeSince, connectedAt, trigger, ignored, images })` → `{ tasks, labels, milestones?, untrusted? }`, `download(project, tasks, options)`, `lookup(project, number)`, `delete?(project, link)` | Sync (intake, status, labels, milestones), work item download, Blocked by `#n`, task deletion |
+| `labels` | `list(project)`, `export(project, labels)` | Label import and export |
+| `comments` | `list(project, since)` → `[{ id, workItem, body, author, trusted, createdAt, url, own? }]`, `post(project, workItem, body, images?)`, `react?(project, id, 'seen'\|'failed')` | Questions and answers, run replies, requests with the trigger word |
+| `pullRequests` | `create(project, task)`, `changes(project, task)`, `merge(project, task)`, `deleteBranch(project, branch)` | Task delivery when the merge mode is pull request |
+| `changes` | `mark(project)` → a string that changes when the host changes | Automatic sync polling |
+| `images` | `allows(url)`, `headers?(url)` | Downloading images in work item bodies |
+| `webhooks`, `users` | `verify`/`parse`; `lookup(login)` | Declared; AIWS does not call them yet |
+
+`sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
+item; give new tasks an id such as `task_<uuid>`); AIWS keeps local edits made meanwhile and applies the rest. Trusted
+comments that contain the trigger word (`settings.agentTrigger`, `/ai` by default) become requests; `own: true` marks a
+comment AIWS posted. A host's sync work runs only while its plugin is on, and its journal events start with its id
+(`acme.sync`, `acme.error`, `acme.merge`, ...).
+
 ## HTTP API (control server)
 
 All paths are under the AIWS server (default `http://127.0.0.1:4317`); send `Authorization: Bearer <token>` when
@@ -118,6 +158,8 @@ All paths are under the AIWS server (default `http://127.0.0.1:4317`); send `Aut
 | `* /api/plugins/:id/routes/...` | The plugin's own routes. |
 | `GET /plugins/:id/:stamp/<file>` | Static plugin files (the browser uses `PluginInfo.assetBase`). |
 | `GET/POST /api/plugin-skill` | Status / install of this skill (`{ "force": true }` overwrites local edits). |
+| `GET /api/code-hosts` | Registered code hosts: `[{ id, name, pluginId, enabled, capabilities, workItemNoun? }]`. |
+| `GET /api/code-hosts/:host/auth`, `POST /api/code-hosts/:host/authorize` | A host's account state; start its sign-in. |
 | `PATCH /api/tasks/:id` | `{ "pluginData": { "<id>": {...} \| null } }` changes only the named plugins' data. |
 
 `PluginInfo`: `{ id, directory, mode: 'copy'|'link', enabled, installedAt, updatedAt, error?, manifest?, settings,

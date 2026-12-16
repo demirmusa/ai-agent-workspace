@@ -12,3 +12,8 @@ The plugin covers GitHub *sync*, the traffic in which GitHub reaches into this c
 While it is off these stop and the interface hides their controls; saved project connections are kept and work again
 when it is turned back on. Git work does not depend on it: branches, commits, pushes, and opening and merging pull
 requests keep working with the plugin off.
+
+Its server code is compiled with AIWS in `src/plugins/github` and implements the code host extension point
+(`src/control-server/code-hosts.ts`, see the Plugins and Themes wiki page); the AIWS core reaches GitHub only through it.
+When the service starts it moves the `github` fields older AIWS versions stored on projects, tasks and milestones to
+the provider-neutral `connection`, `workItem` and `remote` fields.

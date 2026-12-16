@@ -181,10 +181,22 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 
 ### State and navigation
 `aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, agents, skills,
-workflows, schedules, settings, generalWorkspace`. Treat it as read-only and change data through the API.
+workflows, schedules, settings, generalWorkspace, codeHosts`. Treat it as read-only and change data through the API.
+A project's code host link is `project.connection` (`{ host, repository, ... }`), a task's is `task.workItem`
+(`{ number, url }`), a milestone's is `milestone.remote`.
 `aiws.project()`, `aiws.task()`, `aiws.screen()` return the current selection.
 `aiws.navigate.page(id)`, `.screen(name)`, `.project(id)`, `.task(id)` (opens its project and panel),
 `.projectTab(id)` (your tab id, or a built-in: `board terminal schedules sessions settings`).
+
+### `aiws.codeHosts`
+Code hosts that plugins' server code registered (see server-api.md, "Code hosts").
+
+| Method | Result |
+|---|---|
+| `list()` | `[{ id, name, pluginId, enabled, capabilities, workItemNoun? }]` |
+| `get(id)` | One of them or `null`. |
+| `auth(id)` | Promise of `{ authenticated, source, login?, scopes, missing, message? }` (`GET /api/code-hosts/:id/auth`). |
+| `authorize(id)` | Promise of `{ launched, command, message }`: starts the host's sign-in on the server computer. |
 
 ## UI helpers (`aiws.ui`)
 
