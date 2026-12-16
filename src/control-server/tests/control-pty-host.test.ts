@@ -39,14 +39,14 @@ const SPAWNER = String.raw`const {spawn}=require('node:child_process'),fs=requir
 const start=(detached)=>{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached,stdio:'ignore',windowsHide:true});child.unref();return child.pid};
 const attached=start(false),detached=start(true);fs.writeFileSync(file+'.tmp',JSON.stringify({self:process.pid,attached,detached}));fs.renameSync(file+'.tmp',file);setInterval(()=>{},1000);`;
 
-interface Opened { link: ReturnType<PtyHosts['open']>; output: string; exited?: { code: number; error?: string }; lost?: string }
+interface Opened { link: ReturnType<PtyHosts['open']>; output: string; exited?: { code: number; error?: string }; lost?: string; paused?: string }
 function open(hosts: PtyHosts, script: string, args: string[], cwd: string, order?: string[], size = { cols: 80, rows: 24 }): Opened {
   const opened = {} as Opened; opened.output = '';
   opened.link = hosts.open({ executable: process.execPath, args: [script, ...args], env: { ...process.env }, cwd, ...size }, {
     output: (data) => { opened.output += data; order?.push(args[0]!); },
     exit: (code, error) => { opened.exited = { code, ...(error ? { error } : {}) }; },
     lost: (message) => { opened.lost = message; },
-    paused: () => {},
+    paused: (mode) => { opened.paused = mode; },
   });
   return opened;
 }
@@ -113,6 +113,26 @@ const write=()=>{while(n<120000){if(!process.stdout.write(lines()))return proces
     await waitFor(() => alive(host), (value) => !value, 15_000);
     await sleep(500);
     expect(alive(left)).toBe(true);
+  }, 30_000);
+
+  it('pauses a PTY the way the platform does: a checkpoint that ends it on Windows, SIGSTOP and SIGCONT elsewhere', async () => {
+    const root = temp(), script = join(root, 'program.cjs'); writeFileSync(script, PROGRAM);
+    const opened = open(new PtyHosts(), script, ['P'], root);
+    await waitFor(() => plain(opened.output), (value) => /P:40\b/.test(value));
+    opened.link.send({ type: 'pause' });
+    await waitFor(() => opened.paused, Boolean);
+    if (process.platform === 'win32') {
+      expect(opened.paused).toBe('checkpoint');
+      await waitFor(() => opened.exited, Boolean);
+      return;
+    }
+    expect(opened.paused).toBe('suspended');
+    // A stopped program reads nothing; once it continues it answers what was typed meanwhile.
+    opened.link.send({ type: 'input', data: '?' }); await sleep(400);
+    expect(plain(opened.output)).not.toContain('P-SIZE');
+    opened.link.send({ type: 'resume' });
+    await waitFor(() => plain(opened.output), (value) => value.includes('P-SIZE'));
+    opened.link.send({ type: 'stop' }); await waitFor(() => opened.exited, Boolean);
   }, 30_000);
 
   it('fails the PTYs of a host that cannot start instead of starting it again', async () => {
