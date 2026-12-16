@@ -38,3 +38,34 @@ export function localServiceUrl(directory?: string): string | undefined { return
 export function resolveControlUrl(explicit?: string): string {
   return explicit || process.env.AIWS_CONTROL_URL || localServiceUrl() || DEFAULT_CONTROL_URL;
 }
+
+/**
+ * Names a file holding the control credential, read instead of AIWS_CONTROL_TOKEN: a Kubernetes worker's run token is a
+ * mounted Secret that the service replaces in place when it issues a new one (after a restart).
+ */
+export const CONTROL_TOKEN_FILE_ENV = 'AIWS_CONTROL_TOKEN_FILE';
+
+/** The credential `aiws control` sends: AIWS_CONTROL_TOKEN, else the content of the file AIWS_CONTROL_TOKEN_FILE names, read again on every call. */
+export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.AIWS_CONTROL_TOKEN) return env.AIWS_CONTROL_TOKEN;
+  const file = env[CONTROL_TOKEN_FILE_ENV];
+  if (!file) return undefined;
+  try { return readFileSync(file, 'utf8').trim() || undefined; }
+  catch (error) { throw new Error(`Cannot read the control token from ${file} (${CONTROL_TOKEN_FILE_ENV}): ${(error as Error).message}`); }
+}
+
+/**
+ * After a token read from AIWS_CONTROL_TOKEN_FILE was refused: waits up to `waitMs` for the file to hold another token
+ * (the service issued a new one after a restart, and the kubelet refreshes a mounted Secret only within about a minute)
+ * and returns it. Undefined at once when `previous` did not come from that file, or when the file did not change in time.
+ */
+export async function replacedControlToken(previous: string, waitMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = 1_000): Promise<string | undefined> {
+  const read = (): string | undefined => { try { return resolveControlToken(env); } catch { return undefined; } };
+  if (env.AIWS_CONTROL_TOKEN || !env[CONTROL_TOKEN_FILE_ENV] || read() !== previous) return undefined;
+  for (const deadline = Date.now() + waitMs; Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    const current = read();
+    if (current && current !== previous) return current;
+  }
+  return undefined;
+}
