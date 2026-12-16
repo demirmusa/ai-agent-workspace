@@ -3792,6 +3792,21 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#sync-button').hidden).toBe(false));
     await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('GitHub · qa-owner/qa-repo'));expect(element('[data-code-host-status="github"]').textContent).toContain('qa-owner · #7');
     expect((element('#settings-field-statuses') as HTMLTextAreaElement).value).toContain('Doing');
+    // The repository is recorded for this control center at the first sync; another control center's claim stops the work and offers a takeover.
+    expect(element('[data-code-host-status="github"]').textContent).toContain('Sahip kontrol merkeziHenüz kaydedilmedi');
+    expect(element('[data-code-host-take-over]').hidden).toBe(true);
+    const claims = new Map([['qa-owner/qa-repo', 'payments-controller']]);
+    vi.spyOn(ControlGitHub.prototype, 'repositoryClaim').mockImplementation(async (repository) => claims.get(repository) ?? null);
+    const takeOver = vi.spyOn(ControlGitHub.prototype, 'takeOverRepository').mockImplementation(async (repository, controller) => { claims.set(repository, controller); });
+    const project = server.service.snapshot().projects[0]!;
+    await expect(server.service.sync(project.id)).rejects.toThrow('claimed by another controller (payments-controller)');
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('Başka bir kontrol merkezi (payments-controller)'));
+    expect(element('[data-code-host-take-over]').hidden).toBe(false);
+    click('[data-code-host-take-over]'); await confirmDialog();
+    const controller = server.service.snapshot().controllerId!;
+    await wait(() => expect(takeOver).toHaveBeenCalledWith('qa-owner/qa-repo', controller));
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain(`Bu kontrol merkezi (${controller})`));
+    expect(element('[data-code-host-take-over]').hidden).toBe(true);
     click('#project-tab-board');
   });
   it('creates reusable agent instructions and skills in UI and executes the inherited frozen configuration', async () => {
