@@ -31,7 +31,7 @@ export async function remoteChangeMark(github: GitHubApi, project: ControlProjec
   const [repositoryOwner, repositoryName] = connection.repository.split('/');
   const root = connection.ownerType === 'organization' ? 'organization' : 'user';
   const latest = 'first:1,orderBy:{field:UPDATED_AT,direction:DESC}';
-  const data = await github.graphql(`query($repositoryOwner:String!,$repositoryName:String!,$owner:String!,$number:Int!){repository(owner:$repositoryOwner,name:$repositoryName){issues(${latest}){nodes{updatedAt}} milestones(${latest}){nodes{updatedAt}}} ${root}(login:$owner){projectV2(number:$number){updatedAt}}}`, { repositoryOwner, repositoryName, owner: connection.owner, number: connection.number });
+  const data = await github.graphql(`query($repositoryOwner:String!,$repositoryName:String!,$owner:String!,$number:Int!){repository(owner:$repositoryOwner,name:$repositoryName){issues(${latest}){nodes{updatedAt}} milestones(${latest}){nodes{updatedAt}}} ${root}(login:$owner){projectV2(number:$number){updatedAt}}}`, { repositoryOwner, repositoryName, owner: connection.owner, number: connection.number }, repositoryOwner!);
   const board = data?.[root]?.projectV2?.updatedAt;
   if (!board || !data?.repository) return null;
   return [board, data.repository.issues?.nodes?.[0]?.updatedAt ?? '', data.repository.milestones?.nodes?.[0]?.updatedAt ?? ''].join('|');
@@ -45,7 +45,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
   const fields: Field[] = [];
   let cursor: string | null = null;
   do {
-    const data = await github.graphql(`query($owner:String!,$number:Int!,$after:String){${root}(login:$owner){projectV2(number:$number){id fields(first:100,after:$after){nodes{... on ProjectV2SingleSelectField{id name options{id name}}} pageInfo{hasNextPage endCursor}}}}}`, { owner: connection.owner, number: connection.number, after: cursor });
+    const data = await github.graphql(`query($owner:String!,$number:Int!,$after:String){${root}(login:$owner){projectV2(number:$number){id fields(first:100,after:$after){nodes{... on ProjectV2SingleSelectField{id name options{id name}}} pageInfo{hasNextPage endCursor}}}}}`, { owner: connection.owner, number: connection.number, after: cursor }, connection.owner);
     const value = data?.[root]?.projectV2;
     if (!value) throw new ControlError('GitHub Project bulunamadı veya token erişemiyor.', 502);
     projectId = value.id;
@@ -63,8 +63,8 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
     if (previous && optionFor(previous.status)?.name === remote.status) return previous.status;
     return (Object.keys(mapping) as TaskStatus[]).find((status) => mapping[status] === remote.status) ?? (Object.keys(mapping) as TaskStatus[]).find((status) => optionFor(status)?.name === remote.status) ?? 'backlog';
   };
-  const setStatus = (itemId: string, optionId: string) => github.graphql('mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}', { project: projectId, item: itemId, field: field.id, option: optionId });
-  const addItem = async (contentId: string): Promise<string> => (await github.graphql('mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}', { project: projectId, content: contentId })).addProjectV2ItemById.item.id;
+  const setStatus = (itemId: string, optionId: string) => github.graphql('mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}', { project: projectId, item: itemId, field: field.id, option: optionId }, connection.owner);
+  const addItem = async (contentId: string): Promise<string> => (await github.graphql('mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}', { project: projectId, content: contentId }, connection.owner)).addProjectV2ItemById.item.id;
   // Milestones first, so every task milestone has a repository number to compare with its issue's milestone.
   const milestones = await syncMilestones(github, connection.repository, project.milestones ?? [], project.milestoneDeletions ?? [], () => newId('milestone'));
   const milestoneNumber = (id: string | undefined): number | null | undefined => { if (!id) return null; const milestone = milestones.milestones.find((entry) => entry.id === id); return milestone ? milestone.remote?.number : null; };
@@ -76,7 +76,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
   const issueLabels = (values: unknown): string[] => remoteLabels(values).map((label) => { if (!seenLabels.has(labelKey(label.name))) seenLabels.set(labelKey(label.name), label); return label.name; });
   cursor = null;
   do {
-    const data = await github.graphql('query($id:ID!,$after:String,$status:String!){node(id:$id){... on ProjectV2{items(first:100,after:$after){nodes{id fieldValueByName(name:$status){... on ProjectV2ItemFieldSingleSelectValue{name}} content{... on Issue{id number title body url state createdAt authorAssociation repository{nameWithOwner} labels(first:100){nodes{name color description}} milestone{number}}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after: cursor, status: field.name });
+    const data = await github.graphql('query($id:ID!,$after:String,$status:String!){node(id:$id){... on ProjectV2{items(first:100,after:$after){nodes{id fieldValueByName(name:$status){... on ProjectV2ItemFieldSingleSelectValue{name}} content{... on Issue{id number title body url state createdAt authorAssociation repository{nameWithOwner} labels(first:100){nodes{name color description}} milestone{number}}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after: cursor, status: field.name }, connection.owner);
     const items = data?.node?.items;
     if (!items) throw new ControlError('GitHub Project kartları okunamadı.', 502);
     for (const item of items.nodes) if (item?.content?.repository?.nameWithOwner?.toLowerCase() === connection.repository.toLowerCase()) remotes.push({ ...item.content, itemId: item.id, status: item.fieldValueByName?.name ?? null, labels: issueLabels(item.content.labels?.nodes), milestone: issueMilestone(item.content.milestone), trusted: trustedAuthor(item.content.authorAssociation) });

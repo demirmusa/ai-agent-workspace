@@ -64,14 +64,14 @@ export async function detectRepository(api: GitHubApi, repositoryPath: string): 
   try {
     let after: string | null = null;
     do {
-      const data = await api.graphql('query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){projectsV2(first:100,after:$after){nodes{id number title url closed owner{__typename ... on User{login} ... on Organization{login}}} pageInfo{hasNextPage endCursor}}}}', { owner, repo: slug.split('/')[1], after });
+      const data = await api.graphql('query($owner:String!,$repo:String!,$after:String){repository(owner:$owner,name:$repo){projectsV2(first:100,after:$after){nodes{id number title url closed owner{__typename ... on User{login} ... on Organization{login}}} pageInfo{hasNextPage endCursor}}}}', { owner, repo: slug.split('/')[1], after }, owner);
       const connection = data?.repository?.projectsV2;
       for (const entry of connection?.nodes ?? []) if (entry && !entry.closed) projects.push({ id: entry.id, number: entry.number, title: entry.title, url: entry.url, owner: entry.owner?.login ?? owner, ownerType: entry.owner?.__typename === 'Organization' ? 'organization' : entry.owner?.__typename === 'User' ? 'user' : ownerType, linked: true });
       after = connection?.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
     } while (after);
     after = null;
     do {
-      const data = await api.graphql(`query($owner:String!,$after:String){${ownerType}(login:$owner){projectsV2(first:100,after:$after){nodes{id number title url closed} pageInfo{hasNextPage endCursor}}}}`, { owner, after });
+      const data = await api.graphql(`query($owner:String!,$after:String){${ownerType}(login:$owner){projectsV2(first:100,after:$after){nodes{id number title url closed} pageInfo{hasNextPage endCursor}}}}`, { owner, after }, owner);
       const connection = data?.[ownerType]?.projectsV2;
       for (const entry of connection?.nodes ?? []) if (entry && !entry.closed && !projects.some((existing) => existing.id === entry.id)) projects.push({ id: entry.id, number: entry.number, title: entry.title, url: entry.url, owner, ownerType, linked: false });
       after = connection?.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
@@ -89,18 +89,18 @@ export async function connectRepository(api: GitHubApi, discovery: GitHubDiscove
   if (options.createProject) {
     const owner = options.projectOwner ?? discovery.owner;
     const ownerType = ownerField(options.projectOwnerType ?? discovery.ownerType);
-    const ownerData = await api.graphql(`query($owner:String!){${ownerType}(login:$owner){id}}`, { owner });
+    const ownerData = await api.graphql(`query($owner:String!){${ownerType}(login:$owner){id}}`, { owner }, owner);
     if (!ownerData?.[ownerType]?.id) throw new ControlError('GitHub Project sahibi bulunamadı.', 502);
-    const created = await api.graphql('mutation($owner:ID!,$title:String!){createProjectV2(input:{ownerId:$owner,title:$title}){projectV2{id number title url}}}', { owner: ownerData[ownerType].id, title: options.projectTitle?.trim() || `${discovery.repository.split('/')[1]} · AIWS` });
+    const created = await api.graphql('mutation($owner:ID!,$title:String!){createProjectV2(input:{ownerId:$owner,title:$title}){projectV2{id number title url}}}', { owner: ownerData[ownerType].id, title: options.projectTitle?.trim() || `${discovery.repository.split('/')[1]} · AIWS` }, owner);
     const value = created.createProjectV2.projectV2;
     selected = { ...value, owner, ownerType, linked: false };
   }
   if (!selected) throw new ControlError('Bir GitHub Projects panosu seçin veya yeni pano oluşturun. Repository sahibi ve adı Git remote üzerinden bulundu.', 409);
   if (!selected.linked) {
     const repo = await api.api<any>(repositoryApi(discovery.repository));
-    await api.graphql('mutation($project:ID!,$repository:ID!){linkProjectV2ToRepository(input:{projectId:$project,repositoryId:$repository}){repository{id}}}', { project: selected.id, repository: repo.node_id });
+    await api.graphql('mutation($project:ID!,$repository:ID!){linkProjectV2ToRepository(input:{projectId:$project,repositoryId:$repository}){repository{id}}}', { project: selected.id, repository: repo.node_id }, selected.owner);
   }
-  const statuses = await ensureProjectStatuses(api, selected.id);
+  const statuses = await ensureProjectStatuses(api, selected.id, selected.owner);
   return { host: GITHUB_HOST, repository: discovery.repository, owner: selected.owner, ownerType: selected.ownerType, number: selected.number, statusField: 'Status', statuses };
 }
 
@@ -113,10 +113,11 @@ export function validateConnectOptions(options: ConnectOptions): void {
   if (options.projectOwnerType !== undefined && !['user', 'organization'].includes(options.projectOwnerType)) throw new ControlError('Invalid project owner type.');
 }
 
-async function ensureProjectStatuses(api: GitHubApi, projectId: string): Promise<Partial<Record<TaskStatus, string>>> {
+/** `owner`: the board's owner, whose GitHub App installation acts on it. */
+async function ensureProjectStatuses(api: GitHubApi, projectId: string, owner: string): Promise<Partial<Record<TaskStatus, string>>> {
   const fields: any[] = []; let after: string | null = null;
   do {
-    const data = await api.graphql('query($id:ID!,$after:String){node(id:$id){... on ProjectV2{fields(first:100,after:$after){nodes{... on ProjectV2SingleSelectField{id name options{id name color description}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after });
+    const data = await api.graphql('query($id:ID!,$after:String){node(id:$id){... on ProjectV2{fields(first:100,after:$after){nodes{... on ProjectV2SingleSelectField{id name options{id name color description}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after }, owner);
     const connection = data?.node?.fields; if (!connection) throw new ControlError('GitHub Project fields are not accessible.', 502);
     fields.push(...connection.nodes.filter((field: any) => field?.options)); after = connection.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
   } while (after);
@@ -128,7 +129,7 @@ async function ensureProjectStatuses(api: GitHubApi, projectId: string): Promise
     if (found) mapping[status] = found.name;
     else { options.push({ name, color: status === 'done' ? 'GREEN' : status === 'running' ? 'BLUE' : 'GRAY', description: 'AI Agent Workspace lifecycle' }); mapping[status] = name; }
   }
-  if (!field) await api.graphql('mutation($input:CreateProjectV2FieldInput!){createProjectV2Field(input:$input){projectV2Field{... on ProjectV2SingleSelectField{id}}}}', { input: { projectId, name: 'Status', dataType: 'SINGLE_SELECT', singleSelectOptions: options } });
-  else if (options.length !== existing.length) await api.graphql('mutation($input:UpdateProjectV2FieldInput!){updateProjectV2Field(input:$input){projectV2Field{... on ProjectV2SingleSelectField{id}}}}', { input: { fieldId: field.id, singleSelectOptions: options } });
+  if (!field) await api.graphql('mutation($input:CreateProjectV2FieldInput!){createProjectV2Field(input:$input){projectV2Field{... on ProjectV2SingleSelectField{id}}}}', { input: { projectId, name: 'Status', dataType: 'SINGLE_SELECT', singleSelectOptions: options } }, owner);
+  else if (options.length !== existing.length) await api.graphql('mutation($input:UpdateProjectV2FieldInput!){updateProjectV2Field(input:$input){projectV2Field{... on ProjectV2SingleSelectField{id}}}}', { input: { fieldId: field.id, singleSelectOptions: options } }, owner);
   return mapping;
 }

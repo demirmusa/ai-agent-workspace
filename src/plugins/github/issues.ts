@@ -1,4 +1,4 @@
-import { repositoryApi, type GitHubApi } from './api.js';
+import { pathScope, repositoryApi, type GitHubApi } from './api.js';
 import { labelKey, validateLabel } from '../../control-server/labels.js';
 import { ControlError, type ControlProject, type ProjectLabel } from '../../control-server/types.js';
 
@@ -34,9 +34,10 @@ export async function lookupIssue(api: GitHubApi, project: ControlProject, numbe
 
 /** Permanently deletes an issue of the linked repository. GitHub allows this only to repository admins and only through GraphQL. */
 export async function deleteIssue(api: GitHubApi, project: ControlProject, issue: { number: number; remoteId?: string }): Promise<void> {
+  const repository = linkedRepository(project);
   const issueId = issue.remoteId ?? (await lookupIssue(api, project, issue.number)).nodeId;
   if (!issueId) throw new ControlError('GitHub did not return the issue ID.', 502);
-  await api.graphql('mutation($issueId: ID!) { deleteIssue(input: { issueId: $issueId }) { clientMutationId } }', { issueId });
+  await api.graphql('mutation($issueId: ID!) { deleteIssue(input: { issueId: $issueId }) { clientMutationId } }', { issueId }, pathScope(repository)!);
 }
 
 /** Repository issues read in one listing; more pages than this are not scanned. */

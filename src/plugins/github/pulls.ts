@@ -74,12 +74,12 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   const slug = await slugOf(api, project), base = repositoryApi(slug);
   const [owner, repoName] = slug.split('/');
   const metadata = await api.api<any>(base);
-  if (!metadata.permissions?.push && !metadata.permissions?.maintain && !metadata.permissions?.admin) throw new ControlError('GitHub token does not have verified write permission for this repository.', 403);
+  if (!await api.canPush(slug, metadata)) throw new ControlError('The GitHub token or app does not have verified write permission for this repository.', 403);
   let number = task.pullRequest?.number;
   if (!number && task.workItem?.number) {
     const candidates: number[] = []; let after: string | null = null;
     do {
-      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number isCrossRepository repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.workItem.number, after });
+      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number isCrossRepository repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.workItem.number, after }, owner!);
       const connection = data?.repository?.issue?.closedByPullRequestsReferences;
       // Anyone can open a pull request from a fork that says it closes the issue; it is not a candidate and cannot block the task's own.
       for (const entry of connection?.nodes ?? []) if (!entry.isCrossRepository && entry.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase()) candidates.push(entry.number);
@@ -98,7 +98,7 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   if (!related && task.workItem?.number) {
     let after: string | null = null;
     do {
-      const data = await api.graphql('query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){closingIssuesReferences(first:100,after:$after){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, number, after });
+      const data = await api.graphql('query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){closingIssuesReferences(first:100,after:$after){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, number, after }, owner!);
       const connection = data?.repository?.pullRequest?.closingIssuesReferences;
       related = !!connection?.nodes?.some((issue: any) => issue.number === task.workItem!.number && issue.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase());
       after = !related && connection?.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
@@ -116,6 +116,6 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
     return { ...result, merged: merged.merged === true, ...(merged.sha ? { mergeSha: String(merged.sha) } : {}), message: String(merged.message ?? 'GitHub merge request completed.') };
   }
   if (!metadata.allow_auto_merge) return { ...result, merged: false, message: 'Checks or reviews are pending. Enable GitHub repository auto-merge to queue this pull request.' };
-  await api.graphql('mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method}){pullRequest{number autoMergeRequest{enabledAt}}}}', { id: pull.node_id, method: mergeMethod.toUpperCase() });
+  await api.graphql('mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method}){pullRequest{number autoMergeRequest{enabledAt}}}}', { id: pull.node_id, method: mergeMethod.toUpperCase() }, owner!);
   return { ...result, merged: false, message: 'GitHub auto-merge enabled; required checks and reviews still control the merge.' };
 }
