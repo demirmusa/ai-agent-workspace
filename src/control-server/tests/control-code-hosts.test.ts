@@ -129,6 +129,9 @@ describe('code host extension point', () => {
     expect(service.task(task.id).remoteInstructions).toEqual([expect.stringContaining('Request from @alice on Fake Host ticket #1 (https://fake.test/c/1):\nalso add a test')]);
     expect(fake().reactions).toEqual([{ id: 1, reaction: 'seen' }]);
     expect(service.snapshot().events.filter((event) => event.taskId === task.id && event.type === 'fakehost.comment.ignored')).toHaveLength(1);
+    // The audit log names the code host as the source of the work it started, and the person behind a comment.
+    expect(service.auditLog.query({ sources: ['code-host'] }).items.map((record) => [record.type, record.category, record.actor.name, record.taskId, record.projectId]).reverse()).toEqual([
+      ['task.queued', 'task', 'Fake Host', task.id, project.id], ['task.requested', 'task', '@alice on Fake Host', task.id, project.id]]);
 
     // Pull requests: the finished run's branch is delivered through the host, and its reply is posted on the ticket.
     const commit = "const {execFileSync:x}=require('node:child_process');require('node:fs').writeFileSync('fix.txt','fixed');x('git',['add','.']);x('git',['-c','user.name=Agent','-c','user.email=agent@example.test','commit','-q','-m','Fix'])";

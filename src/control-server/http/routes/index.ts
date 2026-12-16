@@ -8,9 +8,10 @@ import { taskRunRoutes } from './tasks.js';
 import { authRoutes } from './auth.js';
 import { directoryRoutes } from './directory.js';
 import { tokenRoutes } from './tokens.js';
+import { auditRoutes } from './audit.js';
 
 /** Every route of the control API; each resource has exactly one owner module. */
-export const API_ROUTES: readonly Route[] = [...systemRoutes, ...catalogRoutes, ...pluginRoutes, ...projectRoutes, ...taskRunRoutes, ...authRoutes, ...directoryRoutes, ...tokenRoutes];
+export const API_ROUTES: readonly Route[] = [...systemRoutes, ...catalogRoutes, ...pluginRoutes, ...projectRoutes, ...taskRunRoutes, ...authRoutes, ...directoryRoutes, ...tokenRoutes, ...auditRoutes];
 
 /** Finds the route of a request: the most specific pattern of its method that matches (route-pattern.ts). */
 export class Router {

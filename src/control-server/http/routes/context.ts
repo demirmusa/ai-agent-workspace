@@ -41,10 +41,14 @@ export class RouteContext {
   private parsedBody: Promise<unknown> | undefined;
   /** The JSON body, read once: a permission check may read it before the route. `maximum` raises the default 2 MiB limit for uploads. */
   body(maximum?: number): Promise<unknown> { return this.parsedBody ??= readJsonBody(this.request, maximum); }
+  /** The JSON body if the route or its permission check read it; never starts reading (the audit record reads it after the route). */
+  readBody(): Promise<unknown> | undefined { return this.parsedBody; }
+  /** The value the route answered with (`send`), for the audit record of a created record. */
+  reply: unknown;
   /** Query parameters as a plain object, for list and page options. */
   params(): Record<string, string> { return Object.fromEntries(this.query); }
   /** Sends a JSON reply; returns true so a route can `return c.send(...)`. */
-  send(code: number, value: unknown): true { sendJson(this.response, code, value); return true; }
+  send(code: number, value: unknown): true { this.reply = value; sendJson(this.response, code, value); return true; }
   ok(): true { return this.send(200, { ok: true }); }
 }
 

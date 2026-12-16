@@ -273,6 +273,10 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET tokens': 'signed-in',
   'POST tokens': 'signed-in',
   'DELETE tokens/:token': 'signed-in',
+
+  // The audit log (http/routes/audit.ts): service-wide, for system administrators.
+  'GET audit': 'system',
+  'GET audit/export': 'system',
 };
 
 /** The routes without a permission declaration: they are refused for everyone, and the route inventory test lists them. */

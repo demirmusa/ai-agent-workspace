@@ -342,6 +342,8 @@ export interface ControlSettings {
   terminalGpu: boolean;
   /** Days after which a finished task run keeps only the end of its terminal replay (RETAINED_REPLAY_LIMIT in store.ts); 0 keeps replays whole. */
   replayRetentionDays: number;
+  /** Days the audit log keeps a record (audit-log.ts); 0 keeps every record. */
+  auditRetentionDays: number;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }

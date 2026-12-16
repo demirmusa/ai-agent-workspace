@@ -6,6 +6,7 @@ import { aiProviders } from './ai-providers/index.js';
 import { executionBackends, type AgentPaths } from './execution-backends/index.js';
 import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
+import { AuditLog } from './audit-log.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
 import { ContextWindows } from './context-window.js';
 import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostRepository } from './code-hosts.js';
@@ -101,6 +102,10 @@ export class ControlService extends EventEmitter {
   readonly metrics = new ServiceMetrics();
   /** Tokens of workers outside the service's account; each reaches only its own run. */
   readonly runTokens = new RunTokens();
+  /** Who did what, when and from where (audit-log.ts); kept apart from the state and the journal. */
+  readonly auditLog: AuditLog;
+  /** The team that owns a project, for the audit log's team filter; the server sets the directory's rule when sign-in is on. */
+  teamOf: (project: Project) => string | undefined = (project) => project.teamId;
   /** Moves run workspaces to workers that share no disk with the service, and their results back. */
   readonly runTransfer: RunTransfer;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
@@ -156,6 +161,7 @@ export class ControlService extends EventEmitter {
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV], () => this.codeHosts.secrets()), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     const changed = (): void => ctx.changed();
+    this.auditLog = new AuditLog(this.store, { redact: (value) => ctx.journal.redact(value), retentionDays: () => this.store.state.settings.auditRetentionDays, teamOf: (projectId) => { try { return this.teamOf(ctx.project(projectId)); } catch { return undefined; } } });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
@@ -195,7 +201,7 @@ export class ControlService extends EventEmitter {
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
-    this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
+    this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importLabels(projectId, input), exportLabels: (projectId) => this.exportLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);
@@ -293,8 +299,11 @@ export class ControlService extends EventEmitter {
   get usageSource(): (() => Promise<ProviderUsage[]>) | undefined { return this.usageTriggers.source; }
   set usageSource(source: (() => Promise<ProviderUsage[]>) | undefined) { if (source) this.usageTriggers.source = source; else delete this.usageTriggers.source; }
   setConnection(url: string, token?: string): void { this.url = url; this.token = token; this.connected = true; }
-  /** Writes a service-level event (such as `auth.sign-in`) to the journal. */
-  audit(type: string, message: string, data?: Record<string, unknown>): void { this.ctx.event(null, null, type, message, data); this.ctx.changed(); }
+  /** Writes a record of the audit log (such as `auth.sign-in`); its category follows from the type (audit-log.ts). */
+  audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void {
+    const projectId = typeof data?.projectId === 'string' ? data.projectId : undefined;
+    this.auditLog.record({ type, message, ...(person ? { actor: { kind: 'user', ...person } } : {}), ...(projectId ? { projectId } : {}), ...(data ? { data } : {}) });
+  }
 
   // State
   snapshot(): ControlState { return structuredClone(this.view()); }

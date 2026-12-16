@@ -115,8 +115,8 @@ export interface AuthenticationDeps {
   directory: string;
   controlToken: string | undefined;
   codeHost(id: string): CodeHostProvider | undefined;
-  /** Writes an `auth.*` event to the journal. */
-  audit(type: string, message: string, data?: Record<string, unknown>): void;
+  /** Writes an `auth.*` record to the audit log (audit-log.ts); `person` is who signed in, when the request had no principal yet. */
+  audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -265,7 +265,7 @@ export class Authentication {
     const user = await store.signedIn(profile, bootstrap);
     if (bootstrap) await this.finishBootstrap(user);
     const { id } = await store.createSession(user.id, methodId, this.sessionMaxMs(), this.idleMs());
-    this.deps.audit('auth.sign-in', `${user.name} signed in with ${this.methodName(methodId)}.`, { userId: user.id, method: methodId });
+    this.deps.audit('auth.sign-in', `${user.name} signed in with ${this.methodName(methodId)}.`, { userId: user.id, method: methodId }, { userId: user.id, name: user.name });
     return { id, user };
   }
 
@@ -320,7 +320,7 @@ export class Authentication {
     await this.store!.markBootstrapped();
     this.bootstrapSecret = undefined;
     if (this.bootstrapFile) rmSync(this.bootstrapFile, { force: true });
-    this.deps.audit('auth.bootstrap', `${user.name} signed in with the bootstrap token and is the first administrator.`, { userId: user.id });
+    this.deps.audit('auth.bootstrap', `${user.name} signed in with the bootstrap token and is the first administrator.`, { userId: user.id }, { userId: user.id, name: user.name });
   }
 
   /** Whether AIWS_AUTH_ALLOWED lets the person in; emails and domains count only when the provider verified the email. */
