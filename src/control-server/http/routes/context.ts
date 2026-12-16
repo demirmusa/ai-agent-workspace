@@ -21,8 +21,9 @@ export class RouteContext {
     this.parts = path.split('/').filter(Boolean); this.resource = this.parts[1]; this.id = this.parts[2]; this.action = this.parts[3]; this.query = url.searchParams;
   }
   get service(): ControlService { return this.app.service; }
-  /** The JSON body; `maximum` raises the default 2 MiB limit for uploads. */
-  body(maximum?: number): Promise<unknown> { return readJsonBody(this.request, maximum); }
+  private parsedBody: Promise<unknown> | undefined;
+  /** The JSON body, read once: a permission check may read it before the route. `maximum` raises the default 2 MiB limit for uploads. */
+  body(maximum?: number): Promise<unknown> { return this.parsedBody ??= readJsonBody(this.request, maximum); }
   /** Query parameters as a plain object, for list and page options. */
   params(): Record<string, string> { return Object.fromEntries(this.query); }
   /** Sends a JSON reply; returns true so a route can `return c.send(...)`. */

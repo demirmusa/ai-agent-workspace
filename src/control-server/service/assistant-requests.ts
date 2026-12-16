@@ -1,6 +1,7 @@
 import { aiProviders } from '../ai-providers/index.js';
 import { draftTask, draftTasks, organizeTasks, planningActivity, planTasks } from '../assistant.js';
 import type { ControlCatalog } from '../catalog.js';
+import type { RunTokens } from '../run-tokens.js';
 import { ControlError, type AgentDefinition, type Provider, type ProviderArgs, type Task, type TaskOrganization } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { newId, now, text } from './common.js';
@@ -14,6 +15,8 @@ export interface AssistantDependencies {
   launchProviderArgs(projectId: string): ProviderArgs;
   /** Where agents reach the control API. */
   connection(): { url: string; token: string | undefined };
+  /** Issues the organizer's worker token when it runs outside the service's account. */
+  runTokens: RunTokens;
 }
 
 /** Streams planning output lines; complete ones are passed on, a partial line waits for the next chunk. */
@@ -123,7 +126,8 @@ export class AssistantRequests {
     const onOutput = lineReader((line) => { if (ctx.closing) return; const activity = planningActivity(line); if (activity) deps.emit('organize', { projectId, requestId, activity }); });
     ctx.event(null, null, 'organize.started', `Task organizer started with ${provider} for ${tasks.filter((task) => task.status === 'backlog').length} backlog and ${tasks.filter((task) => task.status === 'ready').length} ready tasks.`, { projectId, requestId });
     ctx.changed();
-    const { url, token } = deps.connection();
+    const { url, token: controlToken } = deps.connection();
+    const token = deps.runTokens.forOrganizer(ctx.state.settings.executionMode, requestId, tasks.filter((task) => task.status === 'backlog' && !task.externalDependency).map((task) => task.id), controlToken, () => this.organizing.get(projectId)?.requestId === requestId);
     ctx.background(organizeTasks(project, {
       tasks: structuredClone(tasks), defaultProvider: provider, defaultModels: settings.defaultModels, dataDir: ctx.store.directory, signal: abort.signal, onOutput,
       executionMode: ctx.state.settings.executionMode, image: ctx.state.settings.dockerImage, providerArgs: deps.launchProviderArgs(project.id),
@@ -135,6 +139,7 @@ export class AssistantRequests {
       organization.status = abort.signal.aborted ? 'cancelled' : 'failed'; organization.error = error.message;
       if (!ctx.closing) ctx.event(null, null, `organize.${organization.status}`, error.message, { projectId, requestId });
     }).finally(() => {
+      deps.runTokens.revoke(requestId);
       organization.finishedAt = now(); this.organizing.delete(projectId);
       if (!ctx.closing) ctx.changed();
     }));

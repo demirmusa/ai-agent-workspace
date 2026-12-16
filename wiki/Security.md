@@ -18,7 +18,8 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 | Remote access without authorization | Listening on a non-loopback address requires `AIWS_CONTROL_TOKEN`; the server will not start without it. Tokens are compared in constant time |
 | DNS rebinding | On loopback the `Host` header must be a known name or listed in `AIWS_CONTROL_ALLOWED_HOSTS` |
 | Cross-site requests | `Origin` must match the host; `Sec-Fetch-Site` must be `same-origin` or `none`, for reads too |
-| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control and GitHub tokens and provider credentials are redacted in events, task messages and GitHub comments |
+| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run and GitHub tokens and provider credentials are redacted in events, task messages and GitHub comments |
+| A worker controlling other runs or projects | Docker workers receive a run token instead of the control token; see [Run tokens](#run-tokens) |
 | Framing and foreign scripts | `X-Frame-Options: DENY` and a strict Content Security Policy (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) |
 | Memory exhaustion | 2 MiB JSON bodies, upload cap, early `Content-Length` rejection, slow SSE clients are dropped |
 | Path traversal | Static files, plugin files and project files are checked against their root; `..` and escaping symlinks are rejected. A project path outside its root is refused before it is touched, so a request cannot probe other folders or make the computer contact a network share |
@@ -28,9 +29,27 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 
 ### What the token grants
 
-The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. There are no operator accounts, roles, per-task tokens or approval policies. In Docker mode the same API token is passed to workers so they can ask questions.
+The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. There are no operator accounts, roles or approval policies. Native agents receive the control token (see below); Docker workers do not.
 
 For remote access, keep the service on loopback and use an SSH port forward or a TLS reverse proxy. Never put the token in a URL you share or log.
+
+### Run tokens
+
+A worker that runs outside the service's own account (every execution backend except native, today Docker) never receives the control token. Each process of a run gets its own **run token** in `AIWS_CONTROL_TOKEN` instead:
+
+| Property | Detail |
+|---|---|
+| Random | `aiws_run_` followed by 32 random bytes (base64url). The prefix lets the journal redact a run token it does not know and lets secret scanners find one |
+| Scoped to one run | Reaches only `GET /api/runs/<own run>`, its `prompt`, `POST` its `questions`, `reply`, `session` and `complete`, `GET` the questions that run asked, `POST /api/attachments` (images for `aiws control ask --image`) and `PATCH /api/tasks/<own task>` with only `requestedActions` (deployment requests). Everything else is 403: the state, the event stream, settings, other runs and tasks, terminals, files, plugins, answering questions |
+| Short-lived | Revoked when its process exits and when its run ends; a new process of the run (a continuation, a resume, an answered question) gets a new token and the previous one stops working. A token is valid for 24 hours at most, even while its process keeps running |
+| Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every run, and with it every token |
+| Refused when ended | A run token that is unknown, revoked or expired is answered with 401, also on a service without a control token. It is never treated as the control token |
+
+The task queue organizer, which also runs in a worker, receives a token of the same kind that may only change the dependencies, priority and Ready/Backlog status of the backlog tasks it was given; it is revoked when the organizer finishes. Planning and drafting turns receive no token at all.
+
+Native runs keep the control token, as on the desktop: they run as your account, can read the data directory anyway, and agents use the full `aiws control` CLI there (for example to create tasks).
+
+The token reaches the worker as an environment variable (`docker run --env AIWS_CONTROL_TOKEN`, never on the command line). Docker keeps a container's environment in its configuration until the container is removed; workers run with `--rm`.
 
 ## Provider credentials and prompt injection
 
@@ -78,6 +97,7 @@ See [GitHub Integration](GitHub-Integration).
 
 - In Docker mode the control service has access to the Docker socket, which is high privilege on the host.
 - Workers do not mount the socket. They start with `--cap-drop=ALL`, `no-new-privileges` and CPU, memory and PID limits.
+- Workers receive a [run token](#run-tokens), not the control token.
 - Compose publishes the HTTP port on the host's `127.0.0.1` only and refuses to start without a token and a workspace root.
 
 See [Docker Deployment](Docker-Deployment).
@@ -107,7 +127,8 @@ Use separate tokens for runner registration, repository automation and Projects.
 - Agents need outbound network access to reach their provider. Egress is not filtered by default, so credential exfiltration through prompt injection remains possible.
 - The selected provider's credentials are readable and writable by the agent.
 - Build, install and test hooks execute arbitrary project code; container isolation does not replace host or VM isolation.
-- The control token is not scoped per task.
+- The control token is not scoped per task. Native agents hold it; only workers of other backends get a [run token](#run-tokens).
+- A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
 - In runner mode the agent reads the issue an allowed actor starts, whoever wrote it. Read an outsider's issue before you label it or run the command on it.

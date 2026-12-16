@@ -18,6 +18,7 @@ import { ProjectTerminals, type ProjectTerminal } from './project-terminals.js';
 import { ProviderModels, type ProviderModelOptions } from './provider-models.js';
 import type { GitChanges, GitMergeResult, GitOverview } from './repository-git.js';
 import { RunScriptMemory } from './run-script-memory.js';
+import { RunTokens } from './run-tokens.js';
 import { TaskDraftMemory } from './task-draft.js';
 import { ScheduleCatalog } from './schedules.js';
 import { readTextHead } from './source-files.js';
@@ -86,6 +87,8 @@ export class ControlService extends EventEmitter {
   readonly providerModels: ProviderModels;
   /** Rolling measurements of this service (`GET /api/system/metrics`). */
   readonly metrics = new ServiceMetrics();
+  /** Tokens of workers outside the service's account; each reaches only its own run. */
+  readonly runTokens = new RunTokens();
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
   /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
@@ -145,7 +148,7 @@ export class ControlService extends EventEmitter {
     this.providerModels = new ProviderModels(options.providerModels);
     this.github = new ControlGitHub(options.githubToken);
 
-    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), connection });
+    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), connection, runTokens: this.runTokens });
     this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
     this.delivery = new TaskDelivery(ctx, { github: this.github, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
@@ -155,10 +158,10 @@ export class ControlService extends EventEmitter {
     this.output = new RunOutput(ctx, { broadcaster: this.broadcaster, ask: (runId, input, prompt) => this.ask(runId, input, prompt), detectUsageLimit: (run, text) => this.reports.detectUsageLimit(run, text),
       recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source), dialogClosed: (question) => this.questions.dialogClosed(question), resumeIfAnswered: (run) => this.questions.resumeIfAnswered(run) });
     this.completion = new RunCompletion(ctx, { history: this.history, signals: this.signals, autoMerge: (task) => this.execution.autoMerge(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task),
-      cancelQuestions: (runId) => this.questions.cancel(runId), takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.githubBridge.postRunReply(task, run, status, summary) });
+      cancelQuestions: (runId) => this.questions.cancel(runId), runTokens: this.runTokens, takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.githubBridge.postRunReply(task, run, status, summary) });
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt);
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
-      planningAgents: this.assistant.planningAgents, connection, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
+      planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task), githubEnabled: () => this.githubBridge.enabled(),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });

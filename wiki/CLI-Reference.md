@@ -120,7 +120,7 @@ aiws control tasks update task_ID --status done
 
 ## Commands agents call
 
-Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run.
+Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens): `ask`, `reply`, `complete` and `session` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
 
 ```bash
 aiws control ask "Should the API response stay backward compatible?"

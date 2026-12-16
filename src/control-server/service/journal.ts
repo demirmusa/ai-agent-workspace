@@ -1,5 +1,6 @@
 import { redactSecrets } from '../../shared/core/redact.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { RUN_TOKEN_PATTERN, RUN_TOKEN_PREFIX } from '../run-tokens.js';
 import type { ControlStore } from '../store.js';
 import type { ControlEvent, Run, TaskMessage } from '../types.js';
 import { newId, now } from './common.js';
@@ -9,7 +10,7 @@ const GITHUB_TOKEN_ENV = ['AIWS_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'];
 
 /**
  * Writes the event journal and task conversations. Every entry is redacted of the
- * control token and the credentials in the environment, and both logs stay bounded.
+ * control token, run tokens and the credentials in the environment, and both logs stay bounded.
  */
 export class Journal {
   private source: ControlEvent[] | undefined;
@@ -24,8 +25,8 @@ export class Journal {
   redact<T>(value: T): T {
     const secrets = this.secrets();
     // Output lines are journaled often; most contain no secret at all.
-    if (!secrets.length || (typeof value === 'string' && !secrets.some((secret) => value.includes(secret)))) return value;
-    return redactSecrets(value, { secrets, replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
+    if (typeof value === 'string' && !value.includes(RUN_TOKEN_PREFIX) && !secrets.some((secret) => value.includes(secret))) return value;
+    return redactSecrets(value, { secrets, patterns: [RUN_TOKEN_PATTERN], replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
   }
   event(runId: string | null, taskId: string | null, type: string, message: string, data?: unknown): ControlEvent {
     const events = this.store.state.events;

@@ -19,12 +19,13 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 | Token | When `AIWS_CONTROL_TOKEN` is set, every `/api/*` request except `/api/health` needs `Authorization: Bearer <token>` |
 | Non-loopback bind | Listening on anything other than `127.0.0.1`, `localhost` or `::1` requires a token; the server refuses to start without one |
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
+| Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
 | Host check | On loopback, the `Host` header must be a loopback name, the listen address or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
 | Origin check | `Origin`, when present, must match the host; `Sec-Fetch-Site` must be `same-origin` or `none` |
 | Body | Writes need `Content-Type: application/json` (415 otherwise); the body limit is 2 MiB (413 beyond it) |
 | Errors | `{ "error": "..." }` with the matching status code; JSON responses carry `Cache-Control: no-store` |
 
-The token grants local file and command execution on the service host. There are no per-user roles or per-task tokens. See [Security](Security).
+The token grants local file and command execution on the service host. There are no per-user roles; only workers outside the service's account get per-run tokens. See [Security](Security).
 
 ```bash
 curl http://127.0.0.1:4317/api/health

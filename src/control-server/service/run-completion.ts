@@ -1,6 +1,7 @@
 import { aiProviders } from '../ai-providers/index.js';
 import type { SessionHistory } from '../history.js';
 import { readTranscriptUsage } from '../run-usage.js';
+import type { RunTokens } from '../run-tokens.js';
 import { ControlError, type Run, type RunUsage, type Task, type TokenCounts } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
@@ -23,6 +24,8 @@ export interface RunCompletionDependencies {
   mergeIfDue(task: Task): void;
   recheckGitHubRemote(task: Task): void;
   cancelQuestions(runId: string): void;
+  /** The run's worker token is revoked when the run ends. */
+  runTokens: RunTokens;
   /** Tokens the run's stream output reported, removed from the live tally. */
   takeUsage(runId: string): RunUsage | undefined;
   reply(runId: string, input: unknown): Run;
@@ -39,6 +42,7 @@ export class RunCompletion {
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
+    this.deps.runTokens.revoke(run.id);
     this.recordUsage(run);
     const task = this.ctx.task(run.taskId);
     const autoMerge = this.deps.autoMerge(task);

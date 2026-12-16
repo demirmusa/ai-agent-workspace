@@ -80,7 +80,7 @@ An older version of AIWS can still open the database, but it does not show the r
 
 Agent processes inherit the environment of the service. Start the service from an account and shell that only hold credentials you are willing to give to agents.
 
-Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, when needed, `AIWS_CONTROL_TOKEN`.
+Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run.
 
 ## Global settings
 
