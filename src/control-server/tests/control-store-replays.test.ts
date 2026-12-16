@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { ControlStore, databaseStatistics, decodeReplay, encodeReplay, fullVacuumPlan, REPLAY_ENCODING, RETAINED_REPLAY_LIMIT, replayTail, storageMaintenance, TERMINAL_REPLAY_LIMIT, type PageInfo } from '../store.js';
+import headless from '@xterm/headless';
+import { ControlStore, databaseStatistics, decodeReplay, encodeReplay, fullVacuumPlan, REPLAY_ENCODING, RETAINED_REPLAY_LIMIT, storageMaintenance, TERMINAL_REPLAY_LIMIT, type PageInfo } from '../store.js';
+import { replayCut, replayTail } from '../replay-cut.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import type { ProjectTerminal, Run, Task } from '../types.js';
+import { terminalSize, type ProjectTerminal, type Run, type Task } from '../types.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], servers: RunningControlServer[] = [];
 const limits = { ...storageMaintenance };
@@ -26,11 +28,67 @@ const rows = (store: ControlStore, table: 'terminal_chunks' | 'terminal_replays'
   const db = new DatabaseSync(store.path, { readOnly: true });
   try { return db.prepare(`SELECT * FROM ${table} WHERE run_id = ?`).all(runId) as Array<Record<string, unknown>>; } finally { db.close(); }
 };
-/** Runs maintenance steps until no work is left, as the idle timer would. */
-const drain = (store: ControlStore, now = later(), budget = 25) => {
+/** Runs maintenance steps until no work is left, as the idle timer would, waiting for each cut replay to be rendered. */
+const drain = async (store: ControlStore, now = later(), budget = 25) => {
   const total = { compacted: 0, trimmed: 0, removed: 0, vacuumedPages: 0, steps: 0 };
-  for (let more = true; more;) { const step = store.maintain(budget, now); more = step.more; total.steps++; total.compacted += step.compacted; total.trimmed += step.trimmed; total.removed += step.removed; total.vacuumedPages += step.vacuumedPages; if (total.steps > 10_000) throw new Error('Maintenance never finished'); }
+  for (let more = true; more;) { const step = store.maintain(budget, now); more = step.more; total.steps++; total.compacted += step.compacted; total.trimmed += step.trimmed; total.removed += step.removed; total.vacuumedPages += step.vacuumedPages; if (total.steps > 10_000) throw new Error('Maintenance never finished'); await step.waiting; }
   return total;
+};
+/**
+ * The final screen the Agent Console shows for a replay that ends at stream offset `end` (control-ui/terminal.js: the
+ * size recorded at the replay's start, then each recorded resize inside it): each row's text and each cell's colors.
+ */
+const consoleScreen = async (replay: string, end: number, item: Run) => {
+  const resizes = (item.terminalResizes?.length ?? 0) > 1 ? item.terminalResizes! : [], start = end - replay.length;
+  const initial = resizes.filter((resize) => resize.offset <= start).at(-1) ?? resizes[0] ?? terminalSize(item);
+  const screen = new headless.Terminal({ cols: initial.cols, rows: initial.rows, scrollback: 5000, allowProposedApi: true });
+  const write = (data: string) => new Promise<void>((resolve) => screen.write(data, resolve));
+  let from = 0;
+  for (const resize of resizes.filter((step) => step.offset > start && step.offset < end)) { await write(replay.slice(from, resize.offset - start)); screen.resize(resize.cols, resize.rows); from = resize.offset - start; }
+  await write(replay.slice(from));
+  const buffer = screen.buffer.active, text: string[] = [], colors: string[] = [];
+  for (let y = 0; y < screen.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y)!; text.push(line.translateToString(false, 0, screen.cols).trimEnd());
+    colors.push(Array.from({ length: screen.cols }, (_, x) => { const cell = line.getCell(x)!; return `${cell.getFgColorMode()}:${cell.getFgColor()}/${cell.getBgColorMode()}:${cell.getBgColor()}/${cell.isBold()}`; }).join(' '));
+  }
+  screen.dispose();
+  return { buffer: buffer.type, text, colors };
+};
+/**
+ * A full-screen agent CLI as Claude Code or Codex draws one: on the alternate screen, a colored frame, an input box and a
+ * status line drawn once, then `frames` frames that only rewrite the row that changed.
+ */
+const fullScreenAgent = (frames: number) => {
+  let text = `\u001b[?1049h\u001b[?25l\u001b[2J\u001b[H\u001b[38;5;75m╭${'─'.repeat(78)}╮`;
+  for (let row = 2; row < 24; row++) text += `\u001b[${row};1H│\u001b[${row};80H│`;
+  text += `\u001b[24;1H╰${'─'.repeat(78)}╯\u001b[0m\u001b[26;1H\u001b[1;48;5;236m > ask anything \u001b[0m\u001b[30;1H\u001b[32m● model · 42% context\u001b[0m`;
+  for (let frame = 0; frame < frames; frame++) text += `\u001b[${3 + (frame % 20)};3H\u001b[3${1 + (frame % 7)}mstep ${frame} ${'·'.repeat(frame % 50)}\u001b[0m\u001b[K\u001b[38;5;75m\u001b[${3 + (frame % 20)};80H│\u001b[0m`;
+  return text;
+};
+/**
+ * A full-screen agent CLI that fills its rows at 120 columns and is then made 80 columns wide, so its rows keep cells the
+ * narrower screen hides; afterwards `frames` frames rewrite some rows and leave a background color set.
+ */
+const narrowedAgent = (frames: number) => {
+  let text = '\u001b[?1049h\u001b[H';
+  for (let row = 1; row <= 30; row++) text += `\u001b[${row};1H\u001b[3${1 + (row % 7)}m${String(row % 10).repeat(120)}`;
+  const narrowed = text.length;
+  for (let frame = 0; frame < frames; frame++) text += `\u001b[${3 + (frame % 10)};3H\u001b[0;1;48;2;30;40;50mstep ${frame} ${'·'.repeat(frame % 40)}\u001b[K`;
+  return { text, narrowed };
+};
+/** A shell prints `lines` lines; then an agent CLI draws `frames` frames on the alternate screen and exits back to the shell. */
+const shellThenAgent = (lines: number, frames: number) => {
+  let text = '';
+  for (let line = 0; line < lines; line++) text += `$ line ${line}\r\n`;
+  text += '\u001b[?1049h\u001b[H';
+  for (let frame = 0; frame < frames; frame++) text += `\u001b[${1 + (frame % 20)};1Hframe ${frame} ${'·'.repeat(frame % 50)}\u001b[K`;
+  return `${text}\u001b[?1049l`;
+};
+/** An agent CLI that keeps its input box below a scroll region on the normal screen (as Codex does) and scrolls `lines` lines of output inside the region. */
+const inlineAgent = (lines: number) => {
+  let text = `\u001b[2J\u001b[22;1H\u001b[36m${'━'.repeat(60)}\u001b[0m\u001b[24;1H\u001b[1m› type here\u001b[0m\u001b[1;20r\u001b[?25l`;
+  for (let line = 0; line < lines; line++) text += `\u001b[20;1H\n\u001b[3${1 + (line % 7)}mline ${line} ${'='.repeat(line % 40)}\u001b[0m`;
+  return text;
 };
 /** Turns a database this version wrote into one an older version left: no compressed replays, no backup marker, no incremental vacuum. */
 const makeOlder = (path: string) => {
@@ -116,7 +174,7 @@ describe('terminal replay storage', () => {
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(after.slice(-TERMINAL_REPLAY_LIMIT));
   });
 
-  it('keeps only the end of an old task run replay, keeps project terminals and recent runs whole, and keeps everything with retention 0', () => {
+  it('keeps only the end of an old task run replay, keeps project terminals and recent runs whole, and keeps everything with retention 0', async () => {
     let store = open(directory());
     const now = Date.now(), long = output(300_000, 'old');
     store.state.tasks.push(task('task_a'));
@@ -124,15 +182,16 @@ describe('terminal replay storage', () => {
     store.state.terminals.push(terminal('shell_old', now - 20 * DAY));
     for (const item of [...store.state.runs, ...store.state.terminals]) store.appendTerminal(item, long);
     store.save();
-    expect(drain(store, now)).toMatchObject({ compacted: 3 });
+    expect(await drain(store, now)).toMatchObject({ compacted: 3 });
     const kept = store.terminalOutput(store.state.runs[0]!);
-    expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT); expect(kept.length).toBeGreaterThan(RETAINED_REPLAY_LIMIT - 256);
-    expect(long.endsWith(kept)).toBe(true); expect(kept.startsWith('\u001b')).toBe(true);
+    // The newest output as it was, after the screen the older output left (see the render test below).
+    expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT); expect(kept.length).toBeGreaterThan(RETAINED_REPLAY_LIMIT - 10_000);
+    expect(long.endsWith(kept.slice(-(RETAINED_REPLAY_LIMIT - 10_000)))).toBe(true);
     expect(rows(store, 'terminal_replays', 'run_old')[0]).toMatchObject({ offset: 300_000 - kept.length, length: kept.length });
     expect(store.terminalOutput(store.state.runs[1]!)).toBe(long);
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(long);
     // The hourly check trims a run once it passes the retention.
-    expect(drain(store, now + 15 * DAY)).toMatchObject({ trimmed: 1, compacted: 0 });
+    expect(await drain(store, now + 15 * DAY)).toMatchObject({ trimmed: 1, compacted: 0 });
     expect(store.terminalOutput(store.state.runs[1]!).length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(long);
 
@@ -140,13 +199,96 @@ describe('terminal replay storage', () => {
     store.state.settings.replayRetentionDays = 0;
     store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_old', 'task_a', now - 400 * DAY));
     store.appendTerminal(store.state.runs[0]!, long); store.save();
-    expect(drain(store, now)).toMatchObject({ compacted: 1, trimmed: 0 });
+    expect(await drain(store, now)).toMatchObject({ compacted: 1, trimmed: 0 });
     expect(store.terminalOutput(store.state.runs[0]!)).toBe(long);
-    expect(drain(store, now + 400 * DAY)).toMatchObject({ trimmed: 0 });
+    expect(await drain(store, now + 400 * DAY)).toMatchObject({ trimmed: 0 });
     expect(TERMINAL_REPLAY_LIMIT).toBeGreaterThan(RETAINED_REPLAY_LIMIT);
   });
 
-  it('converts the chunks an older version left in small batches after a backup, resumes after a restart and drops chunks without a run', () => {
+  it('cuts an old full-screen agent replay so the Agent Console still shows its frame, input box and status line in their colors', async () => {
+    const store = open(directory()), now = Date.now(), replay = fullScreenAgent(6_000);
+    expect(replay.length).toBeGreaterThan(2 * RETAINED_REPLAY_LIMIT);
+    store.state.tasks.push(task('task_a'));
+    // Where the cut falls for this replay, and how long the screen put in front of it is.
+    const probe = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, { cols: 100, rows: 30, terminalMode: 'pty' });
+    let same = 0; while (probe[probe.length - 1 - same] === replay[replay.length - 1 - same]) same++;
+    const inside = replay.length - same - Math.floor((probe.length - same) / 2);
+    // The console redraws a replay at the sizes recorded by offset from its start. Two resizes that fall inside that
+    // screen would be applied in the middle of drawing it, so the cut has to move on.
+    const old = { ...run('run_tui', 'task_a', now - 20 * DAY), cols: 100, rows: 30, terminalResizes: [{ offset: 0, cols: 100, rows: 30 }, { offset: inside, cols: 60, rows: 30 }, { offset: inside + 300, cols: 100, rows: 30 }] };
+    store.state.runs.push(old); store.appendTerminal(old, replay); store.save();
+    // The cut is rendered off the step: the step says what it waits for, and a later step writes the cut.
+    const first = store.maintain(25, now);
+    expect(first).toMatchObject({ compacted: 0, more: true }); expect(first.waiting).toBeInstanceOf(Promise);
+    expect(rows(store, 'terminal_chunks', 'run_tui')).toHaveLength(1);
+    await first.waiting;
+    expect(store.maintain(25, now)).toMatchObject({ compacted: 1 });
+    const kept = store.terminalOutput(old), whole = await consoleScreen(replay, replay.length, old);
+    expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+    expect(rows(store, 'terminal_replays', 'run_tui')[0]).toMatchObject({ offset: replay.length - kept.length, length: kept.length });
+    // The kept replay starts after both resizes: the console draws the screen in front of it at the size it had there.
+    expect(replay.length - kept.length).toBeGreaterThanOrEqual(inside + 300);
+    expect(whole.text[0]).toMatch(/^╭─{59}/); expect(whole.text[25]).toBe(' > ask anything'); expect(whole.text[29]).toBe('● model · 42% context');
+    expect(await consoleScreen(kept, replay.length, old)).toEqual(whole);
+    // The newest part alone (the plain cut) loses what was drawn once.
+    const plain = await consoleScreen(replayTail(replay, RETAINED_REPLAY_LIMIT), replay.length, old);
+    expect(plain.text[0]).toBe(''); expect(plain.text[29]).toBe('');
+  });
+
+  it('restores the scroll region an agent keeps its input box below', async () => {
+    const replay = inlineAgent(5_000), item = { ...run('run_inline', 'task_a', 0), cols: 100, rows: 30 };
+    const kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, item), whole = await consoleScreen(replay, replay.length, item);
+    expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+    expect(whole.text[19]).toMatch(/^line 4999 /); expect(whole.text[21]).toBe('━'.repeat(60)); expect(whole.text[23]).toBe('› type here');
+    expect(await consoleScreen(kept, replay.length, item)).toEqual(whole);
+  });
+
+  it('keeps the screen exact when it got narrower before the cut and colors are still set at the cut', async () => {
+    const { text: replay, narrowed } = narrowedAgent(8_000), item = { ...run('run_narrow', 'task_a', 0), cols: 80, rows: 30, terminalResizes: [{ offset: 0, cols: 120, rows: 30 }, { offset: narrowed, cols: 80, rows: 30 }] };
+    const kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, item), whole = await consoleScreen(replay, replay.length, item);
+    expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+    expect(whole.buffer).toBe('alternate'); expect(whole.text[0]).toBe('1'.repeat(80)); expect(whole.text[29]).toBe('0'.repeat(80));
+    expect(await consoleScreen(kept, replay.length, item)).toEqual(whole);
+  });
+
+  it('keeps the rows above the normal screen that a resize after the cut brings back into view', async () => {
+    const replay = shellThenAgent(100, 6_000), item = { ...run('run_shell', 'task_a', 0), cols: 100, rows: 40 };
+    // The window gets taller while the agent runs, well after where the cut falls: the shell screen under it takes rows from above.
+    const probe = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, { ...item, rows: 30 });
+    let same = 0; while (probe[probe.length - 1 - same] === replay[replay.length - 1 - same]) same++;
+    const resized = { ...item, terminalResizes: [{ offset: 0, cols: 100, rows: 30 }, { offset: replay.length - same + 20_000, cols: 100, rows: 40 }] };
+    const kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, resized), whole = await consoleScreen(replay, replay.length, resized);
+    expect(replay.length - kept.length).toBeLessThan(replay.length - same + 20_000);
+    expect(whole.buffer).toBe('normal'); expect(whole.text[0]).toBe('$ line 61');
+    expect(await consoleScreen(kept, replay.length, resized)).toEqual(whole);
+  });
+
+  it('drops a cut whose replay grew while it was rendered, and cuts it again', async () => {
+    const store = open(directory()), now = Date.now(), replay = fullScreenAgent(6_000);
+    store.state.tasks.push(task('task_a'));
+    const old = run('run_tui', 'task_a', now - 20 * DAY);
+    store.state.runs.push(old); store.appendTerminal(old, replay); store.save();
+    const first = store.maintain(25, now);
+    expect(first.waiting).toBeInstanceOf(Promise);
+    // The run is resumed and writes more before the cut is ready.
+    Object.assign(old, { status: 'running', finishedAt: null }); store.appendTerminal(old, '\u001b[28;1Hresumed'); store.save();
+    Object.assign(old, { status: 'completed', finishedAt: iso(now - 20 * DAY) }); store.save(); delete old.terminalOutput;
+    await first.waiting;
+    expect(await drain(store, now)).toMatchObject({ compacted: 1 });
+    const kept = store.terminalOutput(old);
+    expect(kept.endsWith('\u001b[28;1Hresumed')).toBe(true); expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+    expect(rows(store, 'terminal_chunks', 'run_tui')).toHaveLength(0);
+    expect((await consoleScreen(kept, replay.length + 17, old)).text[27]).toBe('resumed');
+  });
+
+  it('falls back to the plain cut, and keeps the whole replay when it fits', async () => {
+    expect(await replayCut('short', 0, 10, { terminalMode: 'pty' })).toBe('short');
+    // Without the emulator (here it cannot read the run's size) the newest output is still kept.
+    const broken = { terminalMode: 'pty' as const, get cols(): number { throw new Error('No size'); } };
+    expect(await replayCut(`${'x'.repeat(100)}\u001b[31mred`, 0, 20, broken)).toBe('\u001b[31mred');
+  });
+
+  it('converts the chunks an older version left in small batches after a backup, resumes after a restart and drops chunks without a run', async () => {
     const root = directory(); let store = open(root);
     store.state.tasks.push(task('task_a'));
     for (let index = 0; index < 5; index++) store.state.runs.push(run(`run_${index}`, 'task_a'));
@@ -168,7 +310,7 @@ describe('terminal replay storage', () => {
     const backupTime = statSync(backup).mtimeMs;
     store = reopen(store);
     expect(statSync(backup).mtimeMs).toBe(backupTime);
-    const rest = drain(store, later(), 0);
+    const rest = await drain(store, later(), 0);
     expect(rest.compacted + rest.removed).toBe(5); expect(rest.steps).toBeGreaterThanOrEqual(5);
     for (const item of [...store.state.runs, ...store.state.terminals]) {
       expect(store.terminalOutput(item)).toBe(expected.get(item.id));
@@ -249,7 +391,7 @@ describe('database vacuum', () => {
     expect(after.fileBytes).toBeLessThan(before.fileBytes);
     expect(readFileSync(join(root, 'logs', 'errors.log'), 'utf8')).toMatch(/Compacting control\.db once[\s\S]*Compacted control\.db in/);
     // Compaction frees the chunk pages; idle steps return them to the file system.
-    const work = drain(store);
+    const work = await drain(store);
     expect(work.compacted).toBe(1); expect(work.vacuumedPages).toBeGreaterThan(0);
     expect(databaseStatistics(store.path).freelistCount).toBe(0);
     expect(databaseStatistics(store.path).fileBytes).toBeLessThan(after.fileBytes / 3);

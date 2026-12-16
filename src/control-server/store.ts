@@ -10,6 +10,7 @@ import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
+import { replayCut } from './replay-cut.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
@@ -31,83 +32,6 @@ export function encodeReplay(text: string): Uint8Array { return deflateSync(Buff
 export function decodeReplay(encoding: string, data: Uint8Array): string {
   if (encoding !== REPLAY_ENCODING) throw new Error(`Unknown terminal replay encoding: ${encoding}`);
   return inflateSync(data).toString('utf8');
-}
-/** Escape sequences that carry a string (OSC, DCS, SOS, PM, APC): they run until BEL (OSC) or the next ESC (the string terminator). */
-const STRING_SEQUENCES = new Set([']', 'P', 'X', '^', '_']);
-/**
- * The index after the escape sequence that starts with the ESC at `escape` (0 for none), as xterm.js parses it: a
- * control sequence ends at its final byte, a string at BEL or the next ESC; another ESC, CAN or SUB cuts any sequence short.
- * A sequence still open where the text ends ends there.
- */
-function sequenceEnd(text: string, escape: number): number {
-  if (escape < 0) return 0;
-  const kind = text[escape + 1];
-  if (kind === undefined) return text.length;
-  const string = STRING_SEQUENCES.has(kind), control = kind === '[';
-  for (let index = escape + (string || control ? 2 : 1); index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code === 0x1b) return index;
-    if (code === 0x18 || code === 0x1a) return index + 1;
-    if (string) { if (kind === ']' && code === 0x07) return index + 1; continue; }
-    // C0 controls inside a sequence are carried out without ending it; DEL is ignored.
-    if (code < 0x20 || code === 0x7f) continue;
-    // Parameters and intermediates (a control sequence), or intermediates (any other escape sequence), come before the final byte.
-    if (code <= (control ? 0x3f : 0x2f)) continue;
-    return index + 1;
-  }
-  return text.length;
-}
-const highSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
-const lowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
-/**
- * Where a replay cut near `from` begins, so the kept part is parsed as it was inside the whole replay: at the next
- * escape sequence within 256 characters (an ESC ends whatever sequence came before it), else at the next line start
- * outside an escape sequence, else at the first character outside one. A surrogate pair is never split.
- */
-function replayBoundary(text: string, from: number): number {
-  if (from >= text.length) return text.length;
-  const escape = text.indexOf('\u001b', from);
-  if (escape >= 0 && escape < from + 256) return escape;
-  // Plain text around `from`, unless the last sequence before it is still open there (a long title or hyperlink).
-  let cut = Math.max(from, from > 0 ? sequenceEnd(text, text.lastIndexOf('\u001b', from - 1)) : 0);
-  if (escape >= 0 && cut >= escape) return escape;
-  const line = text.indexOf('\n', cut);
-  if (line >= 0 && line < from + 256 && (escape < 0 || line < escape)) return line + 1;
-  if (cut > 0 && cut < text.length && lowSurrogate(text.charCodeAt(cut)) && highSurrogate(text.charCodeAt(cut - 1))) cut++;
-  return cut;
-}
-/** DEC private modes that change how output is drawn, with their defaults: alternate screen, origin mode, autowrap, cursor visibility. */
-const DISPLAY_MODES: Record<string, 'h' | 'l'> = { 47: 'l', 1047: 'l', 1049: 'l', 6: 'l', 7: 'h', 25: 'h' };
-const ALTERNATE_SCREEN = new Set(['47', '1047', '1049']);
-/**
- * The sequences that restore the drawing state `dropped` leaves behind: the alternate screen, the scroll region and the
- * other display modes it changed. Agent CLIs switch to the alternate screen when they start, so without them a cut
- * replay of a full-screen agent would be drawn into the normal screen and fill the scrollback with redrawn frames.
- */
-function displayState(dropped: string): string {
-  let alternate = '', region = '';
-  const modes = new Map<string, string>();
-  for (const [sequence, privateMode, parameters, final] of dropped.matchAll(/\u001b\[(\?)?([\d;]*)([hlr])/g)) {
-    if (final === 'r') { if (!privateMode) region = parameters ? sequence : ''; continue; }
-    if (!privateMode) continue;
-    for (const mode of parameters!.split(';')) {
-      if (ALTERNATE_SCREEN.has(mode)) { alternate = final === 'h' ? `\u001b[?${mode}h` : ''; region = ''; }
-      else if (mode in DISPLAY_MODES) modes.set(mode, final!);
-    }
-  }
-  return alternate + region + [...modes].filter(([mode, value]) => value !== DISPLAY_MODES[mode]).map(([mode, value]) => `\u001b[?${mode}${value}`).join('');
-}
-/**
- * The last `limit` characters of a replay. The cut starts at an escape sequence or line, and the kept part starts with the
- * display state the dropped part left (see displayState). What a full-screen agent drew only before the cut, such as a
- * footer it never redrew, is not restored.
- */
-export function replayTail(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  let cut = replayBoundary(text, text.length - limit), state = displayState(text.slice(0, cut));
-  // The restored state takes room from the kept part: the cut moves on, to a boundary again, until both fit.
-  while (cut < text.length && state.length + text.length - cut > limit) { cut = replayBoundary(text, text.length - limit + state.length); state = displayState(text.slice(0, cut)); }
-  return state.length + text.length - cut <= limit ? state + text.slice(cut) : '';
 }
 /** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
 const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
@@ -204,8 +128,12 @@ export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requ
   if (freeDiskBytes() < neededBytes) return { run: false, reason: 'disk', neededBytes };
   return { run: true, reason: null, neededBytes };
 }
-/** What one maintenance step did: replays compacted, trimmed to their retention and removed with their run, and free pages returned to the file system. */
-export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean }
+/**
+ * What one maintenance step did: replays compacted, trimmed to their retention and removed with their run, and free pages
+ * returned to the file system. `waiting` is set while a cut replay is rendered off the step (see replayCut); it settles
+ * once the cut is ready, and the next step writes it.
+ */
+export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
 export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
 const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
@@ -344,6 +272,8 @@ export class ControlStore {
   private damagedReplays = new Set<string>();
   /** Totals of the current maintenance pass, logged when it did much. */
   private pass = { compacted: 0, trimmed: 0, removed: 0, started: 0 };
+  /** The cut replay being rendered (see compact): the run, the stored end offset and the limit it is for, and the result once ready. */
+  private cut: { runId: string; end: number; limit: number; replay?: string; ready: Promise<void> } | undefined;
   constructor(directory = defaultControlDataDir(), private readonly metrics?: ServiceMetrics) {
     this.directory = resolve(directory);
     this.path = join(this.directory, CONTROL_DATABASE_FILE); this.settingsPath = join(this.directory, 'settings.json'); this.legacyPath = join(this.directory, 'state.json');
@@ -399,6 +329,8 @@ export class ControlStore {
       // The next run with chunks after a given one: a seek on the primary key, never a scan of the chunk text.
       nextChunkRun: db.prepare('SELECT run_id FROM terminal_chunks WHERE run_id > ? ORDER BY run_id LIMIT 1'),
       readReplay: db.prepare('SELECT offset, length, encoding, data FROM terminal_replays WHERE run_id = ?'),
+      replayEnd: db.prepare('SELECT offset + length AS end FROM terminal_replays WHERE run_id = ?'),
+      lastChunk: db.prepare('SELECT offset, data FROM terminal_chunks WHERE run_id = ? ORDER BY offset DESC LIMIT 1'),
       writeReplay: db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET offset = excluded.offset, length = excluded.length, encoding = excluded.encoding, data = excluded.data'),
       trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
       deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
@@ -639,14 +571,19 @@ export class ControlStore {
     if (this.saveTimer || this.dirty || this.terminalPending.size) this.save();
     return Promise.resolve();
   }
-  /** Runs maintain() while the service is idle: soon again while work is left, rarely when there is none. The service starts it; a store a tool opens does not. */
+  /**
+   * Runs maintain() while the service is idle: soon again while work is left, rarely when there is none; a step waiting
+   * for a cut replay is followed by one once the cut is ready. The service starts it; a store a tool opens does not.
+   */
   startMaintenance(): void {
     if (this.maintenanceTimer || this.closed) return;
     const next = (delay: number): void => {
       this.maintenanceTimer = setTimeout(() => {
-        let more = false;
-        try { more = this.maintain().more; } catch (error) { process.emitWarning(`AIWS database maintenance failed: ${(error as Error).message}`); }
-        if (!this.closed) next(more ? MAINTENANCE_BUSY_MS : MAINTENANCE_IDLE_MS);
+        let step: MaintenanceStep | undefined;
+        try { step = this.maintain(); } catch (error) { process.emitWarning(`AIWS database maintenance failed: ${(error as Error).message}`); }
+        if (this.closed) return;
+        if (step?.waiting) void step.waiting.then(() => { if (!this.closed) next(MAINTENANCE_BUSY_MS); });
+        else next(step?.more ? MAINTENANCE_BUSY_MS : MAINTENANCE_IDLE_MS);
       }, delay);
       this.maintenanceTimer.unref();
     };
@@ -657,7 +594,8 @@ export class ControlStore {
    * one compressed row; chunks whose run is gone are dropped. Compressed replays are checked hourly: a task run past its
    * retention keeps its last RETAINED_REPLAY_LIMIT characters, a replay whose run is gone is dropped. Then free pages go
    * back to the file system. A live run's replay is never touched. The step stops once `budgetMs` is spent (after at
-   * least one replay) and tells whether work is left; after a restart the walk simply starts over.
+   * least one replay), or at a replay that waits for its cut (see compact), and tells whether work is left; after a
+   * restart the walk simply starts over.
    */
   maintain(budgetMs = MAINTENANCE_STEP_MS, now = Date.now()): MaintenanceStep {
     const step: MaintenanceStep = { compacted: 0, trimmed: 0, removed: 0, vacuumedPages: 0, more: false };
@@ -668,13 +606,19 @@ export class ControlStore {
       for (const run of this.state.runs) owners.set(run.id, { run, terminal: false });
       for (const run of this.state.terminals) owners.set(run.id, { run, terminal: true });
       this.pass.started ||= now;
+      const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
+        const owner = owners.get(runId);
+        return !owner ? 'removed' : this.settled(owner.run, now) ? this.compact(owner.run, this.replayLimit(owner, now)) : 'skipped';
+      };
       while (!step.more) {
-        const runId = (statements.nextChunkRun!.get(this.chunkCursor) as { run_id: string } | undefined)?.run_id;
+        const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
         if (runId === undefined) { this.chunkCursor = ''; break; }
         this.chunkCursor = runId;
-        const owner = owners.get(runId);
-        if (!owner) { statements.deleteChunks!.run(runId); step.removed++; }
-        else if (this.settled(owner.run, now) && this.compact(runId, this.replayLimit(owner, now))) step.compacted++;
+        const result = handle(runId);
+        // The walk goes on from this replay once its cut is ready.
+        if (result === 'waiting') { this.chunkCursor = cursor; step.waiting = this.cut!.ready; step.more = true; break; }
+        if (result === 'removed') { statements.deleteChunks!.run(runId); step.removed++; }
+        else if (result === 'compacted') step.compacted++;
         else continue;
         step.more = spent();
       }
@@ -684,9 +628,11 @@ export class ControlStore {
           .filter(({ run_id: runId, length }) => { const owner = owners.get(runId); return !owner || length > this.replayLimit(owner, now); }).map((row) => row.run_id);
       }
       while (!step.more && this.replayChecks.length) {
-        const runId = this.replayChecks.pop()!, owner = owners.get(runId);
-        if (!owner) { statements.deleteReplay!.run(runId); step.removed++; }
-        else if (this.settled(owner.run, now) && this.compact(runId, this.replayLimit(owner, now))) step.trimmed++;
+        const runId = this.replayChecks.at(-1)!, result = handle(runId);
+        if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
+        this.replayChecks.pop();
+        if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
+        else if (result === 'compacted') step.trimmed++;
         else continue;
         step.more = spent();
       }
@@ -713,19 +659,40 @@ export class ControlStore {
     const days = this.state.settings.replayRetentionDays, finished = Date.parse(run.finishedAt ?? run.startedAt);
     return !terminal && days > 0 && replayFinished(run) && now - (Number.isNaN(finished) ? 0 : finished) > days * 86_400_000 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
   }
-  /** Rewrites a run's stored replay as one compressed row of its last `limit` characters, in one transaction. A replay that cannot be decoded is left alone. */
-  private compact(runId: string, limit: number): boolean {
-    const db = this.db!, statements = this.statements;
+  /**
+   * Rewrites a run's stored replay as one compressed row of at most `limit` characters. A longer replay is cut by
+   * replayCut(), which renders the dropped part in a terminal emulator outside the maintenance step, one replay at a time:
+   * until the cut is ready this returns 'waiting', and a later call writes it, unless the stored replay grew or the limit
+   * changed meanwhile. A replay that cannot be decoded is left alone.
+   */
+  private compact(run: Run, limit: number): 'compacted' | 'waiting' | 'skipped' {
+    const cut = this.cut;
+    if (cut && cut.replay === undefined) return 'waiting';
+    this.cut = undefined;
+    if (cut?.runId === run.id && cut.limit === limit && cut.end === this.storedEnd(run.id)) return this.writeReplay(run.id, cut.replay!, cut.end);
+    const { text, end, damaged } = this.storedReplay(run.id);
+    if (damaged) return 'skipped';
+    if (text.length <= limit) return this.writeReplay(run.id, text, end);
+    const next: NonNullable<ControlStore['cut']> = { runId: run.id, end, limit, ready: Promise.resolve() };
+    next.ready = replayCut(text, end - text.length, limit, run).then((replay) => { next.replay = replay; });
+    this.cut = next;
+    return 'waiting';
+  }
+  /** Where a run's stored replay ends in its terminal stream: at its last chunk, else at its compressed row. */
+  private storedEnd(runId: string): number {
+    const chunk = this.statements.lastChunk!.get(runId) as { offset: number; data: string } | undefined;
+    return chunk ? chunk.offset + chunk.data.length : (this.statements.replayEnd!.get(runId) as { end: number } | undefined)?.end ?? 0;
+  }
+  /** Stores `replay`, which ends at stream offset `end`, as a run's one compressed row in place of its chunks, in one short transaction. */
+  private writeReplay(runId: string, replay: string, end: number): 'compacted' {
+    const db = this.db!, statements = this.statements, data = replay ? encodeReplay(replay) : undefined;
     db.exec('BEGIN IMMEDIATE');
     try {
-      const { text, end, damaged } = this.storedReplay(runId);
-      if (damaged) { db.exec('ROLLBACK'); return false; }
-      const kept = replayTail(text, limit);
-      if (kept) statements.writeReplay!.run(runId, end - kept.length, kept.length, REPLAY_ENCODING, encodeReplay(kept));
+      if (data) statements.writeReplay!.run(runId, end - replay.length, replay.length, REPLAY_ENCODING, data);
       else statements.deleteReplay!.run(runId);
       statements.deleteChunks!.run(runId);
       db.exec('COMMIT');
-      return true;
+      return 'compacted';
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
       throw error;
