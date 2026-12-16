@@ -3,7 +3,8 @@ import { Window } from 'happy-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // terminal.js with a fake xterm: the input latency measurement (a debug tool, off by default) times a key from its keydown
-// to the first live output xterm has written after it, per run, and records nothing while it is off.
+// to the first live output xterm has written after it, per run, and records nothing while it is off. A flood reaches xterm
+// in pieces, so other terminals' keys and echoes are not held up behind its parsing.
 const windows: Window[] = [];
 afterEach(async () => { for (const window of windows.splice(0)) { await window.happyDOM.abort(); await window.happyDOM.close(); } });
 
@@ -65,6 +66,22 @@ describe('terminal input latency', () => {
     expect(result['run-shell']!.samples.frame).toEqual([18, 40, 35]);
     expect(result['run-shell']!.written).toEqual({ n: 3, p50: 25, p95: 30, max: 30 });
     expect(shell.terminal.written.join('')).toBe('abcprompt');
+  });
+
+  it('hands a flood to xterm in pieces, one per task, behind which later output waits, and small output at once', async () => {
+    const { open } = await mount();
+    const flood = open('run-flood'), other = open('run-other');
+    const big = Array.from({ length: 100_000 }, (_, index) => String.fromCharCode(97 + index % 26)).join('');
+    flood.receive(0, big); flood.receive(big.length, 'tail');
+    // Only the first piece is parsed in this task; the rest and the output that followed come in later tasks, in order.
+    expect(flood.terminal.written).toEqual([big.slice(0, 32768)]);
+    other.receive(0, 'echo');
+    expect(other.terminal.written).toEqual(['echo']);
+    await vi.waitFor(() => expect(flood.terminal.written.join('')).toBe(`${big}tail`));
+    expect(flood.terminal.written.map(piece => piece.length)).toEqual([32768, 32768, 32768, 1696, 4]);
+    // Once the flood is through, small output goes straight in again.
+    flood.receive(big.length + 4, '!');
+    expect(flood.terminal.written.at(-1)).toBe('!');
   });
 
   it('records nothing while it is off', async () => {

@@ -14,6 +14,18 @@
   const INPUT_BATCH = 32768;
   // Output held for a hidden terminal; beyond this the terminal reloads its replay when it is shown again.
   const HELD_LIMIT = 4_000_000;
+  // xterm parses everything it has been given in slices of up to 12 ms, and no other terminal's key or echo is handled
+  // meanwhile. A flood (a large `cat`) is therefore handed over in pieces of this size, one per task, which parse in
+  // a few milliseconds each; smaller output goes straight in. See "Terminal input latency" in wiki/Development.md.
+  const WRITE_PIECE = 32768;
+  // The next task, without the 4 ms that nested timers wait.
+  const nextTask = (() => {
+    const Channel = window.MessageChannel || globalThis.MessageChannel;
+    if (!Channel) return task => setTimeout(task, 0);
+    const channel = new Channel(), tasks = [];
+    channel.port1.onmessage = () => tasks.shift()?.();
+    return task => { tasks.push(task); channel.port2.postMessage(null); };
+  })();
   function receive(runId, offset, data) {
     for (const view of views) if (view.runId === runId) view.receive(offset, data);
   }
@@ -315,10 +327,20 @@
       if (!pre) { pre = host.ownerDocument.createElement('pre'); pre.className = 'terminal-fallback'; element.append(pre); }
       pre.textContent = replay || globalThis.AIWSI18n.text(loading ? 'Terminal yükleniyor…' : 'Henüz terminal çıktısı yok.');
     };
+    // Output not yet handed to xterm (see WRITE_PIECE), oldest first, and whether a piece of it is being parsed.
+    let pieces = [], feeding = false;
+    const feed = () => {
+      const item = pieces[0];
+      if (!item || destroyed) { feeding = false; return; }
+      const piece = item.data.slice(0, WRITE_PIECE); item.data = item.data.slice(WRITE_PIECE);
+      if (!item.data) pieces.shift();
+      feeding = true;
+      terminal.write(piece, () => { if (!item.data) item.written?.(); nextTask(feed); });
+    };
     const write = (data, written) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(() => terminal.write(data, written), data.length);
+      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) terminal.write(data, written); else { pieces.push({ data, written }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -343,7 +365,7 @@
       }, output.length);
     };
     const reset = (output, endOffset, resizes) => {
-      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false;
+      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
       if (revision && terminal) xterm(() => terminal.reset?.());
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
