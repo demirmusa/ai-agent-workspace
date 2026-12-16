@@ -29,7 +29,7 @@ Everything a plugin registers belongs to it. Disable, reload or remove the plugi
 
 ## Built-in plugins
 
-These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub plugin is off until you turn it on, so AIWS works only locally by default.
+These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub and Azure DevOps plugins are off until you turn them on, so AIWS works only locally by default.
 
 | Plugin | In the chat |
 |---|---|
@@ -38,6 +38,7 @@ These plugins ship with AIWS. The technology plugins are on without installation
 | `aiws.electron` | electron-builder, Forge, rebuild: packaging steps and outputs, warnings about weakened security settings |
 | `aiws.angular` | `ng` and `nx`: bundle sizes, budget warnings, build errors, Karma and Jest results |
 | `aiws.github` | Off by default. The GitHub [code host](#code-hosts) (server code in `src/plugins/github`, its connection form in `client.js`): project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
+| `aiws.azure-devops` | Off by default. The Azure DevOps [code host](#code-hosts) (server code and its API mapping, `DESIGN.md`, in `src/plugins/azure-devops`; its connection form in `client.js`): Azure Repos repositories and pull requests, Azure Boards work items and states, work item comments, change polling and service hooks. See [Azure DevOps Integration](Azure-DevOps-Integration) |
 
 They can be turned on or off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
 
@@ -188,7 +189,7 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | `connections` | Validate and create `Project.connection` | Project connect and edit |
 | `workItems` | Two-way sync (intake, status, labels, milestones), download, lookup, delete. The sync reports the work items it imported that were opened since the connection (`opened`) and who opened each (`openedBy`: `{ [number]: { id, login } }`); the core decides which of them start | Sync, automatic start of new work items, Blocked by references, task deletion |
 | `labels` | Import and export the repository's labels | Project labels |
-| `comments` | List comments (with the author's stable account id, `authorId`), post questions/answers/results, react | Questions, run replies, trigger requests |
+| `comments` | List comments (with the author's stable account id, `authorId`), post questions/answers/results, react (`react(project, commentId, reaction, workItem)`: the comment's work item is passed for hosts whose reaction API needs it) | Questions, run replies, trigger requests |
 | `pullRequests` | Create, read changes, merge, delete the branch | Task delivery |
 | `changes` | Change detection for automatic sync: `scope(project)` names the account (such as the organization) one poll covers and `poll({ scope, projects, cursor })` returns `{ changes: [{ kind, repository, workItem? }], cursor, budget? }`; or, without scopes, `mark(project)`, a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval; only projects connected to a changed repository synchronize. See [Change detection](#change-detection) |
 | `images` | Which image URLs tasks may download, with which headers | Task images |

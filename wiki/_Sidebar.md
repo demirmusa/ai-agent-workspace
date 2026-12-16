@@ -15,6 +15,7 @@
 - [Git, Worktrees and Merging](Git-Worktrees-and-Merging)
 - [Schedules and General Workspace](Schedules-and-General-Workspace)
 - [GitHub Integration](GitHub-Integration)
+- [Azure DevOps Integration](Azure-DevOps-Integration)
 - [Plugins and Themes](Plugins-and-Themes)
 
 **Operations**

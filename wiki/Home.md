@@ -21,6 +21,7 @@ New here? Follow these three pages in order:
 | [Git, Worktrees and Merging](Git-Worktrees-and-Merging) | Task branches, worktrees, automatic merge, conflicts, the Git panel |
 | [Schedules and General Workspace](Schedules-and-General-Workspace) | Scheduled and recurring tasks; work that is not tied to a repository |
 | [GitHub Integration](GitHub-Integration) | Two-way sync with GitHub Projects, managing work from your phone, pull requests |
+| [Azure DevOps Integration](Azure-DevOps-Integration) | Azure Repos and Azure Boards: work item sync, comments, pull requests, service hooks |
 | [Plugins and Themes](Plugins-and-Themes) | Installing and writing plugins; color themes |
 
 ## Operations
