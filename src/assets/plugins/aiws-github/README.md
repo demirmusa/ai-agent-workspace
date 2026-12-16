@@ -24,3 +24,8 @@ the provider-neutral `connection`, `workItem` and `remote` fields.
 GitHub access comes from a personal token or `gh auth`, or from a GitHub App (`AIWS_GITHUB_APP_*`, `app.ts`): then AIWS
 acts as the app's bot with short-lived installation tokens for the accounts the app is installed on. Setup and
 permissions: the GitHub Integration wiki page, "GitHub App".
+
+With a webhook secret (`AIWS_GITHUB_WEBHOOK_SECRET_FILE` or `AIWS_GITHUB_WEBHOOK_SECRET`, `webhooks.ts`) the plugin
+verifies GitHub's webhook deliveries (`X-Hub-Signature-256`) and reports the issues, comments, pull requests, board
+cards and installations they name as changes, so automatic sync reacts within seconds. Setup: the GitHub Integration
+wiki page, "Webhooks".

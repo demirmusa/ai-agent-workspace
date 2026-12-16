@@ -1,0 +1,7 @@
+{
+  "action": "opened",
+  "issue": { "html_url": "https://github.com/acme/not-connected/issues/3", "id": 2876543299, "node_id": "I_kwDOLx0aBc6rS1zz", "number": 3, "title": "Not ours", "user": { "login": "musa", "id": 1001, "type": "User" }, "state": "open", "created_at": "2026-12-16T09:00:00Z", "updated_at": "2026-12-16T09:00:00Z", "author_association": "OWNER", "body": "" },
+  "repository": { "id": 812345699, "name": "not-connected", "full_name": "acme/not-connected", "private": true, "owner": { "login": "acme", "id": 2002, "type": "Organization" } },
+  "organization": { "login": "acme", "id": 2002 },
+  "sender": { "login": "musa", "id": 1001, "type": "User" }
+}

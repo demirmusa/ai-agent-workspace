@@ -25,6 +25,7 @@ services:
       AIWS_GITHUB_APP_ID: "${AIWS_GITHUB_APP_ID:-}"
       AIWS_GITHUB_APP_PRIVATE_KEY_FILE: "${AIWS_GITHUB_APP_PRIVATE_KEY_FILE:-}"
       AIWS_GITHUB_APP_INSTALLATIONS: "${AIWS_GITHUB_APP_INSTALLATIONS:-}"
+      AIWS_GITHUB_WEBHOOK_SECRET_FILE: "${AIWS_GITHUB_WEBHOOK_SECRET_FILE:-}"
       # Commit identity the service uses where neither the repository nor the user has one (Dockerfile.control).
       AIWS_GIT_USER_NAME: "${AIWS_GIT_USER_NAME:-}"
       AIWS_GIT_USER_EMAIL: "${AIWS_GIT_USER_EMAIL:-}"

@@ -106,6 +106,8 @@ export class GitHubApi {
     if (this.appError) throw new ControlError(`GitHub App: ${this.appError}`, 503);
     return account && this.app ? this.app.token(account) : undefined;
   }
+  /** The GitHub App's installations changed (a webhook said so): they are read again on next use. */
+  installationsChanged(installation?: number): void { this.app?.installationsChanged(installation); }
   /** Tokens held in memory (GitHub App installation tokens), for redaction. */
   secrets(): string[] { return this.app?.secrets() ?? []; }
 

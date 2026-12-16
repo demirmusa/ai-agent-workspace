@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
  * A loopback stand-in for api.github.com that keeps a few organizations' repositories, issues, comments, milestones and
  * Projects boards in memory and answers the REST and GraphQL calls the GitHub plugin makes for sync and change polling.
  * It counts every request per rate limit resource, answers conditional GETs with 304 and sends GitHub's rate limit
- * headers, so tests can measure what polling costs. Its clock is Date.now(), which tests may fake.
+ * headers, so tests can measure what polling costs; webhook tests read boards by node id. Its clock is Date.now(), which tests may fake.
  */
 export interface FakeIssue { repository: string; number: number; title: string; body: string; state: 'open' | 'closed'; association: string; createdAt: string; updatedAt: string }
 export interface FakeComment { id: number; repository: string; issue: number; body: string; author: string; association: string; createdAt: string }
@@ -166,6 +166,11 @@ export class FakeGitHubApi {
       const board = this.boards.find((entry) => entry.owner === variables.owner && entry.number === variables.number);
       const root = query.includes('organization(login:$owner)') ? 'organization' : 'user';
       return { data: { [root]: { projectV2: board ? { id: board.id, fields: { nodes: [{ id: 'F_status', name: 'Status', options: STATUSES.map((name) => ({ id: `O_${name}`, name })) }], pageInfo: { hasNextPage: false, endCursor: null } } } : null } } };
+    }
+    // A board by its node id, as webhook board events name it.
+    if (query.includes('... on ProjectV2{number owner')) {
+      const board = this.boards.find((entry) => entry.id === variables.id);
+      return { data: { node: board ? { number: board.number, owner: { login: board.owner } } : null } };
     }
     if (query.includes('items(first:100')) {
       const board = this.boards.find((entry) => entry.id === variables.id);

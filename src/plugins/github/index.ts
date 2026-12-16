@@ -11,6 +11,7 @@ import { ControlGitHub } from './client.js';
 import { changeScope } from './changes.js';
 import { GITHUB_OAUTH_ENV, githubSignIn, githubSignInSettings } from './sign-in.js';
 import { GITHUB_APP_ENV, githubAppSettings, type GitHubAppSettings } from './app.js';
+import { GITHUB_WEBHOOK_ENV, githubBoardLookup, githubWebhooks, githubWebhookSecret } from './webhooks.js';
 import type { BuiltInPlugin } from '../index.js';
 
 /**
@@ -78,11 +79,13 @@ async function downloadIssues(github: ControlGitHub, project: Project, tasks: Ta
 /** GitHub as a code host; every call goes through one ControlGitHub client. */
 /** `imageToken` authenticates image downloads from github.com; without it the gh login is read once, when first needed. */
 /** `signIn` is GitHub sign-in for multi-user services, present only while its OAuth app is configured. */
-export function githubCodeHost(github: ControlGitHub, imageToken?: string, signIn?: CodeHostSignIn): CodeHostProvider {
+/** `webhookSecret` turns on webhook intake: the configured secret, or the error reading it gave (deliveries are then refused). */
+export function githubCodeHost(github: ControlGitHub, imageToken?: string, signIn?: CodeHostSignIn, webhookSecret?: string | Error): CodeHostProvider {
   let checkedImageToken = false;
+  const heldSecrets = typeof webhookSecret === 'string' ? [webhookSecret] : [];
   return {
     id: GITHUB_HOST, name: 'GitHub',
-    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret, GITHUB_APP_ENV.privateKey], secrets: () => github.secrets(),
+    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret, GITHUB_APP_ENV.privateKey, GITHUB_WEBHOOK_ENV.secret], secrets: () => [...github.secrets(), ...heldSecrets],
       // Only the GitHub App's installation tokens or a service token are given to Git; a desktop keeps gh's or its own credential helper.
       ...(github.hasGitCredentials() ? { gitCredentials: (repository: string) => github.gitCredentials(repository) } : {}) },
     repositories: {
@@ -128,6 +131,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       deleteBranch: (project, branch) => github.deleteBranch(project, branch),
     },
     changes: { scope: changeScope, poll: (query) => github.pollChanges(query) },
+    ...(webhookSecret === undefined ? {} : { webhooks: githubWebhooks(webhookSecret, { board: githubBoardLookup(github), installationsChanged: (installation) => github.installationsChanged(installation) }) }),
     images: {
       allows: allowedGitHubImage,
       async headers(url) {
@@ -176,11 +180,13 @@ export const githubPlugin: BuiltInPlugin = {
   migrate: migrateGitHubFields,
   // AIWS_GITHUB_TOKEN is the token configured for the service; GH_TOKEN and GITHUB_TOKEN count as the environment's.
   // A GitHub App (AIWS_GITHUB_APP_*) acts for the accounts it is installed on; a wrong app configuration is reported, never ignored.
+  // A webhook secret (AIWS_GITHUB_WEBHOOK_SECRET*) turns on webhook intake; a wrong one refuses every delivery and settings show why.
   codeHost: () => {
     const token = process.env.AIWS_GITHUB_TOKEN, signIn = githubSignInSettings();
-    let app: GitHubAppSettings | Error | undefined;
+    let app: GitHubAppSettings | Error | undefined, webhookSecret: string | Error | undefined;
     try { app = githubAppSettings(); } catch (error) { app = error as Error; }
-    return githubCodeHost(new ControlGitHub(token, fetch, app), token, signIn && githubSignIn(signIn));
+    try { webhookSecret = githubWebhookSecret(); } catch (error) { webhookSecret = error as Error; }
+    return githubCodeHost(new ControlGitHub(token, fetch, app), token, signIn && githubSignIn(signIn), webhookSecret);
   },
 };
 export { ControlGitHub } from './client.js';
