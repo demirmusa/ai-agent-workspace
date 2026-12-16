@@ -222,6 +222,10 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET runs/:run': 'view',
   'GET runs/:run/prompt': 'view',
   'GET runs/:run/events': 'view',
+  // Workspace transfer: a remote worker downloads its run's input and source and uploads its result, with its run token.
+  'GET runs/:run/workspace/input': 'view',
+  'GET runs/:run/workspace/source': 'view',
+  'POST runs/:run/workspace/result': 'run',
   'GET runs/:run/terminal': 'view',
   'POST runs/:run/input': 'run',
   'POST runs/:run/terminal/input': 'run',

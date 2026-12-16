@@ -90,6 +90,12 @@ export interface ReattachSpec { project: Project; task: Task; run: Run; options:
  * that started it in `Run.executionMode`. A backend is free to run the agent elsewhere: it gets the run's input
  * (`Run.inputDirectory`, `Run.skillsDirectory`) on this machine, reports output and the end through the callbacks
  * and is stopped, paused and resumed through the handle it returns.
+ *
+ * A backend whose workers share no disk with the service (Kubernetes) moves the workspace through the transfer API
+ * (service/run-transfer.ts) with the run token: the worker's init step runs `aiws control transfer download`, its
+ * finish step `aiws control transfer upload`, and `aiws control complete` uploads before it completes. The finish step
+ * may still upload after the run completed, as long as the backend has not reported the end yet: report `close` only
+ * once the finish step is over, and let `stop` end the worker without it.
  */
 export interface ExecutionBackend {
   /** The execution mode stored in settings and runs. */

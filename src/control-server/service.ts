@@ -59,14 +59,18 @@ import { SettingsManager } from './service/settings.js';
 import { stateView } from './service/state-view.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
+import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './service/run-transfer.js';
 import { serviceTiming } from './service/timing.js';
 import { UsageTriggers } from './service/usage-triggers.js';
 import { BUILT_IN_PLUGINS } from '../plugins/index.js';
 
 export { GENERAL_WORKSPACE_ID, readyQueue } from './service/common.js';
 
-/** `projectsRoot` is the managed folder repositories cloned by URL go to; by default `projects` in the data directory. */
-export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
+/**
+ * `projectsRoot` is the managed folder repositories cloned by URL go to; by default `projects` in the data directory.
+ * `transfer` limits the workspace transfers of remote workers (service/run-transfer.ts).
+ */
+export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
 
 /**
  * The control service: the public API of AI Agent Workspace over its state. Each domain
@@ -95,6 +99,8 @@ export class ControlService extends EventEmitter {
   readonly metrics = new ServiceMetrics();
   /** Tokens of workers outside the service's account; each reaches only its own run. */
   readonly runTokens = new RunTokens();
+  /** Moves run workspaces to workers that share no disk with the service, and their results back. */
+  readonly runTransfer: RunTransfer;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
   /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
@@ -190,6 +196,7 @@ export class ControlService extends EventEmitter {
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importLabels(projectId, input), exportLabels: (projectId) => this.exportLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);
+    this.runTransfer = new RunTransfer(ctx, { ...DEFAULT_TRANSFER_LIMITS, ...options.transfer });
     const fields = new TaskFieldValidator(ctx, this.catalog, this.workflows);
     this.tasks = new TaskManager(ctx, { fields, codeHosts: this.codeHosts, activeHost: (project) => this.codeHostSync.activeHost(project), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.codeHostSync.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckRemote: (task) => this.delivery.recheckRemote(task),

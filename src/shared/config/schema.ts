@@ -20,6 +20,25 @@ export const RepositorySchema = z
   })
   .strict();
 
+/**
+ * Repository paths (Git glob patterns) that agents must not change: `security.protectedPaths` of the repository's
+ * `.aiworkspace/config.json`. The control server refuses a remote worker's result that touches one
+ * (control-server/service/run-transfer.ts).
+ */
+export const ProtectedPathsSchema = z
+  .array(RelativeRepositoryPathSchema)
+  .max(100, 'must contain at most 100 protected paths')
+  .superRefine((paths, context) => {
+    const seen = new Set<string>();
+    paths.forEach((path, index) => {
+      const key = path.replaceAll('\\', '/');
+      if (seen.has(key)) {
+        context.addIssue({ code: 'custom', path: [index], message: `duplicates protected path ${path}` });
+      }
+      seen.add(key);
+    });
+  });
+
 export const SecuritySchema = z
   .object({
     allowedActors: z
@@ -40,19 +59,7 @@ export const SecuritySchema = z
         });
       }),
     allowPublicRepository: z.boolean(),
-    protectedPaths: z
-      .array(RelativeRepositoryPathSchema)
-      .max(100, 'must contain at most 100 protected paths')
-      .superRefine((paths, context) => {
-        const seen = new Set<string>();
-        paths.forEach((path, index) => {
-          const key = path.replaceAll('\\', '/');
-          if (seen.has(key)) {
-            context.addIssue({ code: 'custom', path: [index], message: `duplicates protected path ${path}` });
-          }
-          seen.add(key);
-        });
-      }),
+    protectedPaths: ProtectedPathsSchema,
   })
   .strict()
   // On a public repository "*" would let any GitHub account start agents on the self-hosted runner.
