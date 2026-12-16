@@ -1400,7 +1400,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#breadcrumb-project').textContent).toBe('Settings');
     expect(element('#settings-page').textContent).toContain('Default provider');
     expect(element('#settings-tab-providers').textContent).toContain('Providers');
-    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>option.textContent)).toEqual(['This system (native)','Docker container']);
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>option.textContent)).toEqual(['This system (native)','Docker container','Kubernetes Job']);
     click('#token-countdown');
     await wait(()=>expect(element('#token-usage-detail').textContent).toContain('No usage data'));
     expect(element('#modal h2').textContent).toBe('Token and quota usage');
