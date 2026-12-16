@@ -67,6 +67,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET code-hosts': 'signed-in',
   'GET code-hosts/:host/auth': 'signed-in',
   'POST code-hosts/:host/authorize': 'system',
+  // Lists repositories with the service's code host sign-in, to add a project by cloning one: a system administrator action like adding a project.
+  'GET code-hosts/:host/repositories': 'system',
   'GET workspace': generalWorkspace,
   'GET questions/:question': 'view',
   'POST questions/:question/answer': 'answer',
