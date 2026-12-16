@@ -21,12 +21,13 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 | Session (multi-user mode) | With [sign-in](Security#sign-in-multi-user-mode) configured, a browser sends its HttpOnly session cookie instead of a token; every request but GET and HEAD then needs the session's CSRF token in `X-AIWS-CSRF` (403 otherwise). The control token keeps working as a bearer; any other bearer is 401. Requests without either are 401 |
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
 | Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
+| Permissions | Every route declares who may call it; see [Permissions](Security#permissions). On a multi-user service a record of a project the person does not see is 404, an action their team role does not allow is 403. Without sign-in nothing changes |
 | Host check | On loopback, the `Host` header must be a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
 | Origin check | `Origin`, when present, must match the host; `Sec-Fetch-Site` must be `same-origin` or `none` |
 | Body | Writes need `Content-Type: application/json` (415 otherwise); the body limit is 2 MiB (413 beyond it) |
 | Errors | `{ "error": "..." }` with the matching status code; JSON responses carry `Cache-Control: no-store` |
 
-The token grants local file and command execution on the service host. There are no roles yet (signed-in people have the same access); only workers outside the service's account get per-run tokens. See [Security](Security).
+The token grants local file and command execution on the service host and acts as a system administrator; signed-in people act with their team roles, and workers outside the service's account get per-run tokens. See [Security](Security).
 
 ```bash
 curl http://127.0.0.1:4317/api/health
@@ -59,12 +60,12 @@ Only on a multi-user service (otherwise 404). People are named by id, email or l
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/users` | GET | System administrators and team admins: `[{ id, name, email, login, admin, identities: [{ method, login, groups }], teams: [membership], createdAt, lastSignInAt }]`. A membership is `{ teamId, role, sources: [{ kind: 'manual' \| 'everyone' \| 'group', role, method?, group? }] }` |
+| `/api/users` | GET | System administrators and team admins: `[{ id, name, email, login, admin, identities: [{ method, login, groups }], teams: [membership], createdAt, lastSignInAt }]`. A membership is `{ teamId, role, sources: [{ kind: 'manual' \| 'everyone' \| 'group', role, method?, group? }] }`. A team admin gets `email` only of people in the teams they manage, no `groups`, and only those teams' memberships |
 | `/api/users/:user` | PATCH | `{ admin }`: make a person a system administrator or take it away (409 for the last one) |
 | `/api/users/:user` | DELETE | Remove a person, their sessions and memberships added by hand (not yourself, not the last administrator) |
 | `/api/teams` | GET | The teams the caller administers: `[{ id, name, description, everyone, groups: [{ method, group, role }], members: [{ userId, role, sources }], projectIds, isDefault }]` |
 | `/api/teams` | POST | System administrators: `{ name, description?, everyone?, groups?, members? }` creates a team |
-| `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`), `groups` and `members` (`[{ userId, role }]`, the list of members added by hand); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
+| `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`; `admin` only by a system administrator), `groups` and `members` (`[{ userId, role }]`, the list of members added by hand); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
 | `/api/teams/:team/members/:user` | PUT, DELETE | `{ role }` adds a person by hand or changes their role; DELETE removes that membership (group memberships stay) |
 | `/api/teams/:team/projects/:project` | PUT | System administrators: the team becomes the project's owner (`project.teamId`; the default team clears it) |
 
@@ -72,7 +73,7 @@ Only on a multi-user service (otherwise 404). People are named by id, email or l
 
 ## Live updates (SSE)
 
-`GET /api/events` is a Server-Sent Events stream. On connect it sends the full state, then patches.
+`GET /api/events` is a Server-Sent Events stream. On connect it sends the full state, then patches. On a multi-user service each person receives only the projects of their teams and what belongs to them (see [Permissions](Security#permissions)); their state carries `access: { roles: { <projectId>: role }, actions: { <action>: lowest role } }`. The service closes a stream whose session ended or whose access changed; the browser reconnects and receives the state it now may see.
 
 | `type` | Content |
 |---|---|
@@ -180,7 +181,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/plugins/:id/logs`, `/storage[/:key]` | GET / GET, PUT, DELETE | Server log and plugin storage |
 | `/api/plugins/:id/routes/...` | any | Routes registered by the plugin's `server.js` |
 
-Plugin routes never receive the `Authorization` or `Cookie` headers. See [Plugins and Themes](Plugins-and-Themes).
+Plugin routes never receive the `Authorization` or `Cookie` headers. On a multi-user service, installing, changing and removing plugins, their logs, storage writes and plugin routes are for system administrators; the list and storage reads are open to everyone signed in. See [Plugins and Themes](Plugins-and-Themes).
 
 
 ## Related pages

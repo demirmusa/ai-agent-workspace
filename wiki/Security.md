@@ -54,7 +54,7 @@ By default the service has no user accounts: the desktop app and the local CLI u
 
 **The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
 
-**What a signed-in person may do.** Roles (below) decide who may manage users and teams. For everything else, every signed-in person still has the operator's full access (the same as the control token, see below) until permission checks on projects, tasks and settings arrive. Restrict sign-in with `AIWS_AUTH_ALLOWED` and assign the app only to the people who should operate the service.
+**What a signed-in person may do.** Their role in the team that owns a project decides what they see and do there, and only system administrators change the service itself; see [Permissions](#permissions). Restrict sign-in with `AIWS_AUTH_ALLOWED` as well: everyone who signs in gets the role for everyone of each team that has one (the `Default` team gives `member`).
 
 Single sign-on: signing out ends the AIWS session only, not the session at the identity provider, so the next sign-in may not ask for a password.
 
@@ -65,9 +65,9 @@ A multi-user service keeps its people and teams in `auth.json`. Single-user mode
 | Role | Who | May |
 |---|---|---|
 | System administrator | The first administrator (bootstrap token), the break-glass session, the control token (CLI), and people an administrator makes one | Everything: create and delete teams, make or remove system administrators, remove people, move projects between teams, and everything a team admin may do in every team |
-| Team admin | A team role | Change the team's name, description, role for everyone, group mappings and members; list people to add them |
-| Member | A team role | Work in the team's projects (enforced with the coming permission checks) |
-| Viewer | A team role | Read the team's projects (enforced with the coming permission checks) |
+| Team admin | A team role | Everything a member may do, plus the projects' settings; change the team's name, description, role for everyone (not to team admin), group mappings and members; list people to add them |
+| Member | A team role | Work in the team's projects: tasks, runs, answers, Git, terminals, run scripts and files |
+| Viewer | A team role | Read the team's projects, their tasks, runs, journal, history, changes and files |
 
 **Where a person's team role comes from.** The highest of these counts:
 
@@ -77,13 +77,34 @@ A multi-user service keeps its people and teams in `auth.json`. Single-user mode
 
 **One team needs no setup.** The `Default` team cannot be deleted, owns every project without another team (also the general workspace) and gives everyone the member role. Rename it, change its role for everyone, or add more teams when you need them. A team that owns projects cannot be deleted until its projects move to another team.
 
-**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes a journal event: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
+**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. Only a system administrator may make everyone an admin of a team (role for everyone `admin`). A team admin sees every person's name and login to add them, but emails, sign-in groups and memberships only of the teams they manage. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes a journal event: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
 
 Manage them in the app (account menu → **Users and teams**, shown to system administrators and team admins), with [`aiws control users` and `aiws control teams`](CLI-Reference#users-and-teams) or through the [HTTP API](HTTP-API#users-and-teams).
 
+### Permissions
+
+Every API request passes one permission check (`src/control-server/auth/permissions.ts`) before its route runs. Each route declares what it needs in `src/control-server/http/routes/permissions.ts`; a route without a declaration is refused for everyone, and a test that lists every route fails until it has one. Without sign-in, the local user and the control token may do everything, exactly as before.
+
+| Permission | Who may | Routes, for example |
+|---|---|---|
+| `view` | Viewers and higher of the project's team | The project, its tasks, runs, questions, journal, history, changes, branches, Git panel and files (reading) |
+| `run` | Members and higher | Create, change, run, stop, archive, fork and delete tasks; messages; schedules; milestones; planning and drafting; sync; provider sessions |
+| `answer` | Members and higher | Answer an agent's question or approval |
+| `merge` | Members and higher | Merge, delete and other Git commands of the Git panel; revert or stage changed files |
+| `terminal` | Members and higher | Project terminals, run scripts, writing and creating files |
+| `manage` | Team admins | The project's settings (a different repository folder needs a system administrator), labels, code host connection |
+| `system` | System administrators | Global settings, providers and their accounts, plugins and plugin routes, agents, skills and workflows, adding, ordering and removing projects, folder browsing, live sessions, metrics |
+| `signed-in` | Everyone signed in | Lists such as `/api/state`, `/api/projects` and `/api/tasks`, which show only the projects the person sees |
+
+**What a person sees.** `/api/state` and the event stream (`/api/events`) hold only the projects of the person's teams, with their tasks, runs, questions, journal entries, planner messages, schedules and workflows, and only the terminal output, file and planning events of those projects. Service-wide journal entries (sign-ins, team changes) are for system administrators. A record of a project the person does not see is not found (404); an action their role does not allow is forbidden (403). The state of such a person carries `access`: their role in each project and the role each action needs, so the app hides or disables what would be refused.
+
+**Changes while connected.** At every state broadcast the service checks each event stream again: a stream whose session ended is closed, and one whose access changed (a new role, a project moved to another team) is closed so that the browser reconnects with what the person now sees.
+
+**Unsaved task forms** are kept per person.
+
 ### What the token grants
 
-The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. Team roles do not limit it yet; signed-in people have the same access. Native agents receive the control token (see below); Docker workers do not.
+The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. It acts as a system administrator; team roles do not limit it. Native agents receive the control token (see below); Docker workers do not.
 
 For remote access, keep the service on loopback and use an SSH port forward or a TLS reverse proxy. Never put the token in a URL you share or log.
 
@@ -188,7 +209,9 @@ Use separate tokens for runner registration, repository automation and Projects.
 - A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
-- In multi-user mode every signed-in person has full access until roles exist; `AIWS_AUTH_ALLOWED` is the only limit. Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.
+- Team roles separate what people see and do through the service, not what runs on its host. Native agents and project terminals run as the service's account, hold the control token and can read every project's folder and the service's data; a member with a terminal or a native agent can reach other teams' projects that way. Separate teams that must not reach each other's code with Docker (or later Kubernetes) workers and give project terminals only to people you trust with the host.
+- Plugin server code does not know who calls it, so plugin routes are for system administrators on a multi-user service, and the plugin list, settings and storage that the app's plugin code reads are visible to everyone signed in. Attachments are read by their random id; whoever has the id of another team's attachment can read it.
+- Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.
 - Group entries of `AIWS_AUTH_ALLOWED` rely on what the provider reports: an IdP group claim must be configured to be sent, and GitHub lists only organizations that let the OAuth app read membership.
 - In runner mode the agent reads the issue an allowed actor starts, whoever wrote it. Read an outsider's issue before you label it or run the command on it.
 - On Windows, POSIX file modes are best effort. Protect `~/.aiws` with NTFS permissions, disk encryption and a separate account where it matters.
