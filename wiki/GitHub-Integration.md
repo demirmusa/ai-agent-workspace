@@ -158,7 +158,7 @@ A multi-user service without an identity provider can let people sign in with th
 1. Create an OAuth app (GitHub → Settings → Developer settings → OAuth Apps, or the organization's settings) with the callback URL `<AIWS_CONTROL_PUBLIC_URL>/auth/callback/github`.
 2. Start the service with `AIWS_AUTH_CODE_HOST=github`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET`, `AIWS_CONTROL_PUBLIC_URL` and `AIWS_AUTH_ALLOWED`, for example `group:acme` for the members of the `acme` organization or `group:acme/platform` for one team.
 
-The sign-in asks for `read:user`, `user:email` and `read:org` and uses PKCE. AIWS reads the user's id, login, name, verified primary email, organizations and teams, then revokes the token; the session does not keep GitHub access. People are matched by their GitHub user id, so renaming a login keeps the account. An organization that restricts OAuth apps lists its membership only after an owner approves the app; until then `group:` entries for it do not match. The client secret is redacted from the journal like the GitHub token.
+The sign-in asks for `read:user`, `user:email` and `read:org` and uses PKCE. AIWS reads the user's id, login, name, verified primary email, organizations and teams, then revokes the token; the session does not keep GitHub access. People are matched by their GitHub user id, so renaming a login keeps the account. Someone who signs in with single sign-on links their GitHub account from the account menu (**Linked accounts → Link with GitHub**), which runs the same OAuth sign-in; see [Only linked users](#only-linked-users). An organization that restricts OAuth apps lists its membership only after an owner approves the app; until then `group:` entries for it do not match. The client secret is redacted from the journal like the GitHub token.
 
 ## What syncs
 
@@ -392,6 +392,20 @@ aiws control projects update project_ID --auto-start-work-items false
 ```
 
 The same rules as for `/ai` apply: only issues opened after the connection by the owner, members or collaborators start, also when a board workflow added them to the board first; issues from before the connection, issues already imported and issues by anyone else never start. A started issue becomes a **Ready** task, so its dependencies, the project's and the global agent limits and the queue order decide when it runs, and the next sync moves its card to Ready. Only an issue that arrives in Backlog starts: one whose card is already in another column (such as Done) keeps that status. The journal records each start as a `github.intake` event with the reason (`trigger`, `label` or `automatic`).
+
+### Only linked users
+
+On a multi-user service, a project can let only people whose GitHub account is linked to their AIWS user start work from GitHub. Turn on **Only users with a linked GitHub account and permission in this project** in **Project settings → Git → GitHub** (under the connection form), or:
+
+```bash
+aiws control projects update project_ID --linked-users-only true
+aiws control users link ada@example.com github ada-gh       # a system administrator links someone's account
+aiws control users unlink ada@example.com github
+```
+
+With the option on, a new issue (with `/ai` or **Start new issues automatically**), a request with `/ai` and an answer to an agent's question count only when the GitHub account is linked to an AIWS user whose role in the project's team allows it: member or higher (a viewer may not). Anyone else with write access gets 😕 and a comment that names only their login and says they are not allowed to start work (or answer) in this project; the reason, with the AIWS user and role, is in the journal and the audit log, not on the possibly public issue. A new issue of theirs stays in Backlog for someone allowed to start. The write-access rule still applies first. People link their own account from the account menu (**Linked accounts → Link with GitHub**, the GitHub OAuth app of [Sign in with GitHub](#sign-in-with-github) is needed); such an account also signs them in. A system administrator can link one by login; that one only names the person on triggers and never signs in. The lookup by login reads public account data with the [GitHub App](#github-app)'s installation token of any account the app acts for, else with the token order above; without either it fails with a message that says so. AIWS keeps the GitHub user id, so a renamed login stays linked. See [Security](Security#linked-code-host-accounts).
+
+Whether or not the option is on, the journal names who asked: `github.request`, `github.answer` and `github.intake` events and the audit log record the linked AIWS user (or the GitHub login when nobody linked the account), and the run a request or a new issue starts carries it (`triggeredBy`, shown in its `started` event as "Requested by …").
 
 **Running in the background.** Closing the desktop window sends the app to the system tray; polling and agents continue. The tray menu can start the app hidden at login. Quit from the tray to stop everything, including running agents.
 

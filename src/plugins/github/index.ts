@@ -116,8 +116,9 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       delete: (project, link: WorkItemLink) => github.deleteIssue(project, link),
     },
     labels: { list: (project) => github.labels(project), export: (project, labels) => github.exportLabels(project, labels) },
+    users: { lookup: (login) => github.user(login) },
     comments: {
-      list: async (project, since) => (await github.comments(project, since)).map((comment): CodeHostComment => ({ id: comment.id, workItem: comment.issueNumber, body: comment.body, author: comment.author, association: comment.association, trusted: trustedAuthor(comment.association), createdAt: comment.createdAt, url: comment.url, own: comment.body.includes(COMMENT_MARKER) })),
+      list: async (project, since) => (await github.comments(project, since)).map((comment): CodeHostComment => ({ id: comment.id, workItem: comment.issueNumber, body: comment.body, author: comment.author, ...(comment.authorId ? { authorId: comment.authorId } : {}), association: comment.association, trusted: trustedAuthor(comment.association), createdAt: comment.createdAt, url: comment.url, own: comment.body.includes(COMMENT_MARKER) })),
       post: (project, workItem, body, images) => github.comment(project, workItem, body, images),
       react: (project, commentId, reaction) => github.react(project, commentId, reaction === 'seen' ? 'eyes' : 'confused'),
     },

@@ -67,7 +67,8 @@ export interface SignInOptions {
 export const SIGN_IN_SECRET_ENV = ['AIWS_AUTH_OIDC_CLIENT_SECRET', 'AIWS_AUTH_BOOTSTRAP_TOKEN', 'AIWS_AUTH_BREAK_GLASS_TOKEN'] as const;
 export const CSRF_HEADER = 'x-aiws-csrf';
 export const BOOTSTRAP_TOKEN_FILE = 'auth-bootstrap-token';
-const OIDC_METHOD = 'oidc';
+/** The sign-in method id of OpenID Connect; every other method is a code host's id. */
+export const OIDC_METHOD = 'oidc';
 const BREAK_GLASS_USER: AuthUser = { id: 'break-glass', name: 'Break-glass administrator', groups: [], admin: true, identities: [], createdAt: new Date(0).toISOString(), lastSignInAt: new Date(0).toISOString() };
 const BREAK_GLASS_MAX_MS = 60 * 60 * 1000, BREAK_GLASS_IDLE_MS = 15 * 60 * 1000;
 const LOGIN_MAX_AGE_MS = 10 * 60 * 1000, MAX_PENDING_LOGINS = 500;
@@ -106,7 +107,8 @@ export function publicOrigin(value: string): URL {
 }
 const pkceChallenge = (verifier: string): string => createHash('sha256').update(verifier).digest('base64url');
 
-interface PendingLogin { method: string; nonce: string; verifier: string; createdAt: number; bootstrap: boolean }
+/** `link`: the signed-in person who links this code host account to their own, instead of signing in with it. */
+interface PendingLogin { method: string; nonce: string; verifier: string; createdAt: number; bootstrap: boolean; link?: string }
 /** What the browser is sent to, and the state its login cookie must carry back. */
 export interface LoginStart { location: string; state: string }
 export interface SignInMethod { id: string; name: string; available: boolean }
@@ -230,27 +232,40 @@ export class Authentication {
     return session && user ? { user, session } : undefined;
   }
 
+  /**
+   * Starts linking a code host account to the signed-in person: the host's own sign-in proves the account is theirs, and
+   * its callback adds it to their account (`complete`) instead of opening a session. Triggers from the account's
+   * comments and work items then act as this person.
+   */
+  async startLink(principal: Principal, methodId: string): Promise<LoginStart> {
+    const user = principal.kind === 'user' ? principal.user : undefined;
+    if (!user || user.id === BREAK_GLASS_USER.id) throw new ControlError('Sign in in the browser with your own account to link an account.', 403);
+    if (methodId === OIDC_METHOD) throw new ControlError('Only code host accounts can be linked.', 400);
+    return this.start(methodId, false, user.id);
+  }
   /** Starts a sign-in with a method: the address to send the browser to, and the state for its login cookie. */
-  async start(methodId: string, bootstrap = false): Promise<LoginStart> {
+  async start(methodId: string, bootstrap = false, link?: string): Promise<LoginStart> {
     const method = this.methods().find((item) => item.id === methodId);
     if (!method) throw new SignInError('unavailable', `Unknown sign-in method ${methodId}.`, 404);
     if (!method.available) throw new SignInError('unavailable', `Sign-in with ${method.name} is not available: its plugin is not loaded or its app is not configured.`, 409);
     const state = randomSecret(), nonce = randomSecret(), verifier = randomSecret(), redirectUri = this.redirectUri(methodId), codeChallenge = pkceChallenge(verifier);
     const location = methodId === OIDC_METHOD ? await this.oidc!.authorizationUrl({ redirectUri, state, nonce, codeChallenge }) : this.deps.codeHost(methodId)!.signIn!.authorizationUrl({ redirectUri, state, codeChallenge });
     this.prunePending();
-    this.pending.set(state, { method: methodId, nonce, verifier, createdAt: this.now(), bootstrap });
+    this.pending.set(state, { method: methodId, nonce, verifier, createdAt: this.now(), bootstrap, ...(link ? { link } : {}) });
     return { location, state };
   }
 
   /**
    * Completes a sign-in at its callback address: `state` must be the one in the browser's login cookie and still
    * pending (once), the code is exchanged with the PKCE verifier, and the person must be allowed. Returns the new
-   * session's cookie value.
+   * session's cookie value. A link started by `startLink` must come back to the same person's session (`current`); it
+   * adds the account to them and opens no session (`linked`).
    */
-  async complete(methodId: string, query: URLSearchParams, cookieState: string | undefined): Promise<{ id: string; user: AuthUser }> {
+  async complete(methodId: string, query: URLSearchParams, cookieState: string | undefined, current?: AuthUser): Promise<{ id: string; user: AuthUser } | { linked: string; user: AuthUser }> {
     const state = query.get('state') ?? undefined, pending = state ? this.pending.get(state) : undefined;
     if (state) this.pending.delete(state);
     if (!pending || !tokenMatches(cookieState, state!) || pending.method !== methodId || this.now() - pending.createdAt > LOGIN_MAX_AGE_MS) throw new SignInError('expired', 'The sign-in was not started in this browser, was already used or took too long (state).');
+    if (pending.link && pending.link !== current?.id) throw new SignInError('expired', 'The account link did not come back to the session that started it.');
     const error = query.get('error');
     if (error) throw new SignInError('denied', `The identity provider ended the sign-in: ${error.slice(0, 80)}.`);
     const code = query.get('code');
@@ -259,7 +274,9 @@ export class Authentication {
     const profile = methodId === OIDC_METHOD
       ? this.oidcProfile(await this.oidc!.complete({ code, redirectUri, codeVerifier: pending.verifier, nonce: pending.nonce }))
       : await this.codeHostProfile(methodId, code, redirectUri, pending.verifier);
-    const store = this.store!, known = store.userOf(profile.identity);
+    if (pending.link) return { linked: methodId, user: await this.link(pending.link, profile) };
+    // Only an account that signs its person in counts here: one an administrator linked neither signs in nor passes as an administrator.
+    const store = this.store!, known = store.signInUserOf(profile.identity);
     const bootstrap = pending.bootstrap && this.bootstrapPending;
     if (!bootstrap && !known?.admin && !this.allows(profile)) throw new SignInError('not-allowed', `${profile.name} (${profile.email ?? profile.identity.login ?? profile.identity.subject}) is not allowed to sign in (AIWS_AUTH_ALLOWED).`, 403);
     const user = await store.signedIn(profile, bootstrap);
@@ -301,6 +318,15 @@ export class Authentication {
     this.deps.audit('auth.sign-out', `${found.user.name} signed out.`, { userId: found.user.id });
   }
 
+  /** Adds the account a code host sign-in proved to the person who asked to link it; a proved account also signs them in. */
+  private async link(userId: string, profile: SignInProfile): Promise<AuthUser> {
+    let user: AuthUser;
+    try { user = await this.store!.linkIdentity(userId, { ...profile.identity, groups: [...profile.groups] }); }
+    catch (error) { throw error instanceof ControlError && error.statusCode === 409 ? new SignInError('in-use', error.message, 409) : error; }
+    const host = this.methodName(profile.identity.method), login = profile.identity.login ? `@${profile.identity.login}` : profile.identity.subject;
+    this.deps.audit('user.account.linked', `${user.name} linked their ${host} account ${login}.`, { userId: user.id, method: profile.identity.method, account: profile.identity.login, accountId: profile.identity.subject }, { userId: user.id, name: user.name });
+    return user;
+  }
   /** Records a failed sign-in in the journal; the message never holds a code, state or token. */
   failed(methodId: string, error: unknown): void {
     this.deps.audit('auth.failed', `Sign-in with ${this.methodName(methodId)} failed: ${(error as Error)?.message ?? String(error)}`, { method: methodId, reason: error instanceof SignInError ? error.reason : 'invalid' });

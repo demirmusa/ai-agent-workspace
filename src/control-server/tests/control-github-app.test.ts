@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GITHUB_APP_ENV, GitHubApp, INSTALLATIONS_BACKOFF, JWT_CLOCK_SKEW, TOKEN_REFRESH_MARGIN, githubAppSettings, parseInstallations, type GitHubAppSettings } from '../../plugins/github/app.js';
-import { pathScope } from '../../plugins/github/api.js';
+import { GITHUB_TOKEN_ENV, pathScope } from '../../plugins/github/api.js';
 import { ControlGitHub, githubCodeHost } from '../../plugins/github/index.js';
 import { CodeHosts } from '../code-hosts.js';
 import { remoteGit } from '../git.js';
@@ -15,6 +15,9 @@ import type { ControlStore } from '../store.js';
 import type { ControlProject } from '../types.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { startGitHttpServer, type GitHttpServer } from './helpers/git-http-server.js';
+
+// The machine's own gh login never stands in for the credentials a test gives.
+vi.mock('../../shared/github/gh-token.js', () => ({ ghAuthToken: async () => undefined }));
 
 const { privateKey: KEY, publicKey: PUBLIC } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = KEY.export({ type: 'pkcs1', format: 'pem' }).toString();
@@ -65,6 +68,8 @@ async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Arra
     if (!personal && !tokenValid(authorization)) { send(401, { message: 'Bad credentials' }); return; }
     const login = personal ? 'musa' : 'aiws-test[bot]';
     if (path === 'user') { send(personal ? 200 : 403, personal ? { login } : { message: 'Resource not accessible by integration' }); return; }
+    const account = /^(?:users\/octo-cat|user\/583231)$/.test(path);
+    if (account) { send(200, { id: 583231, login: 'octo-cat', html_url: 'https://github.com/octo-cat' }); return; }
     if (path === 'graphql') { send(200, { data: { search: { pageInfo: { hasNextPage: false }, nodes: [{ number: 3, updatedAt: '2026-12-01T00:00:00Z', repository: { nameWithOwner: 'acme/app' } }] }, b0: { projectV2: { id: 'PVT_1', updatedAt: '2026-12-02T00:00:00Z' } } } }); return; }
     const comment = /^repos\/([\w-]+\/[\w-]+)\/issues\/(\d+)\/comments$/.exec(path);
     if (comment && request.method === 'POST') { send(201, { id: 900, html_url: `https://github.com/${comment[1]}/issues/${comment[2]}#issuecomment-900`, body: body.body, user: { login } }); return; }
@@ -295,6 +300,25 @@ describe('GitHub App identity', () => {
     await expect(githubCodeHost(github).identity!.gitCredentials!('acme/app')).rejects.toThrow('GitHub App');
     expect(await github.authStatus()).toMatchObject({ authenticated: false, source: 'app', message: expect.stringContaining('AIWS_GITHUB_APP_ID') });
     expect(fake.requests).toEqual([]);
+  });
+
+  it('looks accounts up with an installation token of an account the app acts for, and says clearly when it cannot', async () => {
+    const fake = await fakeGitHub(), host = githubCodeHost(new ControlGitHub(undefined, fake.request, settings()));
+    expect(await host.users!.lookup('octo-cat')).toMatchObject({ id: '583231', login: 'octo-cat' });
+    expect(await host.users!.lookup('583231')).toMatchObject({ id: '583231', login: 'octo-cat' });
+    expect(fake.used(/^users?\//)).toEqual(['ghs_11_1_secretpart', 'ghs_11_1_secretpart']);
+    // Only the accounts AIWS_GITHUB_APP_INSTALLATIONS lists are used.
+    const listed = await fakeGitHub(), only = githubCodeHost(new ControlGitHub(undefined, listed.request, settings({ installations: parseInstallations('octo') })));
+    expect(await only.users!.lookup('octo-cat')).toMatchObject({ id: '583231' });
+    expect(listed.used(/^users\//)).toEqual(['ghs_22_1_secretpart']);
+    // An app installed nowhere AIWS may use, without a personal token: a clear error instead of a call as someone else.
+    const saved = Object.fromEntries(GITHUB_TOKEN_ENV.map((name) => [name, process.env[name]]));
+    for (const name of GITHUB_TOKEN_ENV) delete process.env[name];
+    try {
+      const nowhere = await fakeGitHub({ installations: [] }), lonely = githubCodeHost(new ControlGitHub(undefined, nowhere.request, settings()));
+      await expect(lonely.users!.lookup('octo-cat')).rejects.toThrow(/^AIWS cannot look up GitHub accounts: .*neither AIWS_GITHUB_TOKEN nor gh auth login/);
+      expect(nowhere.used(/^users\//)).toEqual([]);
+    } finally { for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value; }
   });
 
   it('names the account a REST path acts on', () => {

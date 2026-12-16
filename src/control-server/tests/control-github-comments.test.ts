@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { ControlGitHub, COMMENT_MARKER, type IssueComment } from '../../plugins/github/client.js';
+import { githubCodeHost } from '../../plugins/github/index.js';
 import { triggeredRequest } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
 
@@ -140,7 +141,7 @@ describe('GitHub issue conversation', () => {
   it('adds trusted new issues to the board and reports the ones opened since the connection', async () => {
     const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
     const mutations: any[] = [];
-    const issue = (number: number, body: string, association = 'OWNER', created = '2026-10-17T10:00:00Z') => ({ number, node_id: `I_${number}`, title: `Issue ${number}`, body, html_url: `https://github.com/owner/repo/issues/${number}`, created_at: created, author_association: association });
+    const issue = (number: number, body: string, association = 'OWNER', created = '2026-10-17T10:00:00Z') => ({ number, node_id: `I_${number}`, title: `Issue ${number}`, body, html_url: `https://github.com/owner/repo/issues/${number}`, created_at: created, author_association: association, ...(number === 8 ? { user: { login: 'musa', id: 7 } } : {}) });
     const request = (async (url: string | URL | Request, options?: RequestInit) => {
       const path = String(url).replace('https://api.github.com/', ''); const body = options?.body ? JSON.parse(String(options.body)) : undefined;
       let value: any = { number: 1, node_id: 'x', html_url: '', title: '', body: '', state: 'open' };
@@ -148,7 +149,7 @@ describe('GitHub issue conversation', () => {
         if (body.query.includes('fields(first:100')) value = { data: { user: { projectV2: { id: 'PVT', fields: { nodes: [{ id: 'field', name: 'Status', options: [{ id: 'todo', name: 'Todo' }, { id: 'ready', name: 'Ready' }, { id: 'done', name: 'Done' }] }], pageInfo: { hasNextPage: false } } } } } };
         else if (body.query.includes('items(first:100')) {
           // Board items: one opened after the connection (an auto-add workflow put it there), one from before, one by a stranger.
-          const item = (number: number, created: string, association = 'OWNER') => ({ id: `PVTI_B${number}`, fieldValueByName: null, content: { ...issue(number, 'On the board', association, created), id: `I_${number}`, url: `https://github.com/owner/repo/issues/${number}`, state: 'OPEN', authorAssociation: association, createdAt: created, repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: [] }, milestone: null } });
+          const item = (number: number, created: string, association = 'OWNER') => ({ id: `PVTI_B${number}`, fieldValueByName: null, content: { ...issue(number, 'On the board', association, created), id: `I_${number}`, url: `https://github.com/owner/repo/issues/${number}`, state: 'OPEN', authorAssociation: association, createdAt: created, ...(number === 20 ? { author: { login: 'bea', databaseId: 520 } } : {}), repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: [] }, milestone: null } });
           value = { data: { node: { items: { nodes: [item(20, '2026-10-17T11:00:00Z'), item(21, '2026-10-01T00:00:00Z'), item(22, '2026-10-17T11:00:00Z', 'NONE')], pageInfo: { hasNextPage: false } } } } };
         }
         else { mutations.push(body); value = { data: { addProjectV2ItemById: { item: { id: `PVTI_${body.variables.content}` } }, updateProjectV2ItemFieldValue: { projectV2Item: { id: 'x' } } } }; }
@@ -162,6 +163,8 @@ describe('GitHub issue conversation', () => {
     // The service decides which new issues start (trigger word, the project's option), so they all arrive in Backlog.
     expect(result.tasks.map((task) => [task.workItem?.number, task.status])).toEqual([[20, 'backlog'], [21, 'backlog'], [8, 'backlog'], [9, 'backlog']]);
     expect(result.opened).toEqual([20, 8, 9]);
+    // Who opened them, by the stable numeric id the service maps to AIWS users; issue 9 came without an author.
+    expect(result.openedBy).toEqual({ 20: { id: '520', login: 'bea' }, 8: { id: '7', login: 'musa' } });
     expect(result.untrusted).toEqual([22]);
     expect(mutations.filter((entry) => entry.query.includes('addProjectV2ItemById')).map((entry) => entry.variables.content)).toEqual(['I_8', 'I_9']);
     expect(mutations.some((entry) => entry.query.includes('updateProjectV2ItemFieldValue'))).toBe(false);
@@ -174,16 +177,31 @@ describe('GitHub issue conversation', () => {
       const path = String(url).replace('https://api.github.com/', ''); calls.push(`${options?.method} ${path}`);
       if (path === 'user') return new Response(JSON.stringify({ login: 'musa' }), { status: 200, headers: { 'x-oauth-scopes': 'repo, read:org' } });
       if (path.includes('/comments?')) return new Response(JSON.stringify([
-        { id: 1, issue_url: 'https://api.github.com/repos/owner/repo/issues/5', body: 'hi', user: { login: 'musa' }, author_association: 'OWNER', created_at: '2026-10-17T10:00:00Z', html_url: 'u' },
+        { id: 1, issue_url: 'https://api.github.com/repos/owner/repo/issues/5', body: 'hi', user: { login: 'musa', id: 42 }, author_association: 'OWNER', created_at: '2026-10-17T10:00:00Z', html_url: 'u' },
         { id: 2, issue_url: 'https://api.github.com/repos/owner/repo/issues/6', body: 'edited old', user: { login: 'x' }, author_association: 'NONE', created_at: '2026-10-01T10:00:00Z', html_url: 'u' },
       ]));
       return new Response(JSON.stringify({ id: 99, html_url: 'https://github.com/owner/repo/issues/5#issuecomment-99' }), { status: 201 });
     }) as typeof fetch;
     const github = new ControlGitHub('token', request);
-    expect(await github.comments(project, '2026-10-17T09:00:00Z')).toMatchObject([{ id: 1, issueNumber: 5, author: 'musa', association: 'OWNER' }]);
+    expect(await github.comments(project, '2026-10-17T09:00:00Z')).toMatchObject([{ id: 1, issueNumber: 5, author: 'musa', authorId: '42', association: 'OWNER' }]);
     expect(await github.authStatus()).toMatchObject({ authenticated: true, login: 'musa', scopes: ['repo', 'read:org'], missing: ['project'] });
     const created = await github.comment(project, 5, 'Answer');
     expect(created.id).toBe(99); expect(calls.at(-1)).toBe('POST repos/owner/repo/issues/5/comments');
+  });
+
+  it('looks up GitHub accounts by login or numeric id for linking them to AIWS users', async () => {
+    const calls: string[] = [];
+    const request = (async (url: string | URL | Request) => {
+      const path = String(url).replace('https://api.github.com/', ''); calls.push(path);
+      if (path === 'users/octo-cat' || path === 'user/583231') return new Response(JSON.stringify({ id: 583231, login: 'octo-cat', name: 'The Octocat', html_url: 'https://github.com/octo-cat' }));
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    }) as typeof fetch;
+    const host = githubCodeHost(new ControlGitHub('token', request));
+    expect(await host.users!.lookup('@octo-cat')).toEqual({ id: '583231', login: 'octo-cat', name: 'The Octocat', url: 'https://github.com/octo-cat' });
+    expect(await host.users!.lookup('583231')).toMatchObject({ id: '583231', login: 'octo-cat' });
+    expect(await host.users!.lookup('nobody-here')).toBeNull();
+    await expect(host.users!.lookup('../repos/x')).rejects.toThrow('login');
+    expect(calls).toEqual(['users/octo-cat', 'user/583231', 'users/nobody-here']);
   });
 
   it('mirrors agent questions to the issue and accepts the answer from a trusted comment', async () => {

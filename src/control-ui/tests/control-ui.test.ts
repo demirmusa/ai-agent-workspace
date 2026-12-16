@@ -1666,6 +1666,7 @@ describe('control center renderer with the real local API', () => {
       const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
       if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
         if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
         if(String(path)==='/api/auth/session')return json(session);
         if(String(path)==='/api/teams'&&method==='GET')return json(teams);
         if(String(path)==='/api/users')return json([admin,member]);
@@ -1743,6 +1744,7 @@ describe('control center renderer with the real local API', () => {
       const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
       if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
         if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
         if(String(path)==='/api/auth/session')return json(session);
         if(String(path)==='/api/teams')return json(teams);
         if(String(path)==='/api/users')return json([]);
@@ -1850,6 +1852,61 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(element('#modal').textContent).toContain('Bu bağlantı bir API anahtarı kullanıyor'));
       expect(window.document.querySelector('#modal [data-token-new]')).toBeNull();
     } finally { window.fetch=base; }
+  });
+
+  it('links code host accounts: a person through the host\'s sign-in, a system administrator for someone by login', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }, { id:'forge', name:'Forge', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, method:'oidc', teams:[], accounts:[] as { method:string; login?:string }[] }, csrfToken:'csrf-of-the-session' };
+    const bob={ id:'u-bob', name:'Bob Builder', email:'bob@example.com', admin:false, identities:[{ method:'oidc', groups:[] }, { method:'forge', login:'bobb', groups:[], linkedBy:'u-ada' }], teams:[] };
+    const base=window.fetch,codeHosts=window.eval('state.codeHosts'),sent:{ path:string; method:string; body:unknown }[]=[];
+    window.eval(`state.codeHosts=[{id:'forge',name:'Forge',pluginId:'acme.forge',enabled:true,capabilities:['users','signIn']}]`);
+    const assign=vi.fn();Object.defineProperty(window.location,'assign',{ value:assign, configurable:true });
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown, status=200)=>new window.Response(JSON.stringify(value),{ status });
+      if(String(path).startsWith('/api/users')||String(path).startsWith('/api/auth/')){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/auth/link/forge')return json({ redirect:'https://forge.example/login?state=s' });
+        if(String(path)==='/api/users')return json([{ ...bob }]);
+        return json(bob);
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      // The account menu lists the code hosts the person can link; linking signs in with the host.
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-linked-accounts').hidden).toBe(false);
+      click('#open-linked-accounts');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Bağlı hesaplar'));
+      assertModalShell();
+      expect(element('#modal .team-admin-row').textContent).toContain('Bağlı hesap yok');
+      click('#modal [data-account-sign-in-link="forge"]');
+      await wait(()=>expect(assign).toHaveBeenCalledWith('https://forge.example/login?state=s'));
+      expect(sent).toEqual([{ path:'/api/auth/link/forge', method:'POST', body:undefined }]);
+      // A linked account is listed with its login and can be unlinked.
+      session.user.accounts=[{ method:'forge', login:'ada-l' }];
+      click('#open-linked-accounts');
+      await wait(()=>expect(element('#modal .team-admin-row').textContent).toContain('Bağlı hesap: Forge @ada-l'));
+      expect(window.document.querySelector('#modal [data-account-unlink="forge"]')).not.toBeNull();
+      // Coming back from the host, the app says what happened.
+      window.history.replaceState(null,'','/?account-link-error=in-use');
+      window.eval(`{const reason=takeAddressParameter('account-link-error');if(reason)error(AIWSI18n.text(accountLinkErrors[reason]))}`);
+      expect(window.location.search).toBe('');
+      // A system administrator links someone's account by login from the users list, and sees who linked it.
+      window.eval(`showLinkedAccounts('u-bob')`);
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Bob Builder · bağlı hesaplar'));
+      expect(element('#modal .team-admin-row').textContent).toContain('Forge @bobb · yönetici bağladı');
+      click('#modal [data-account-unlink="forge"]');
+      await wait(()=>expect(element('#modal').textContent).toContain('Hesap bağlantısı kaldırılsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.path==='/api/users/u-bob/accounts/forge'&&request.method==='DELETE')).toBe(true));
+      await wait(()=>expect(window.document.querySelector('#modal [data-account-link-form="forge"]')).not.toBeNull());
+      click('#modal [data-account-link-form="forge"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Forge hesabı bağla'));
+      input('#field-account','bobb');submit('#modal form');
+      await wait(()=>expect(sent.at(-1)).toEqual({ path:'/api/users/u-bob/accounts/forge', method:'PUT', body:{ account:'bobb' } }));
+      await wait(()=>expect(element('#modal [data-account-back]').textContent).toBe('Kullanıcılara dön'));
+    } finally { window.fetch=base; window.eval(`state.codeHosts=${JSON.stringify(codeHosts)}`); }
   });
 
   it('shows system administrators the audit log with filters, more pages and exports from the account menu', async () => {
@@ -2639,12 +2696,15 @@ describe('control center renderer with the real local API', () => {
     // The project's automatic start of new tickets sits under the connected host's form and saves with the page.
     const intake='[data-code-host-intake="forge"]',autoStart=()=>element<HTMLInputElement>(`${intake} input[name="autoStartWorkItems"]`);
     expect(element(intake).textContent).toContain('Yeni ticket kayıtlarını otomatik başlat');expect(element(intake).textContent).toContain('Forge üzerinde açtığı ticket kayıtları');expect(autoStart().checked).toBe(false);
-    const saved=element(intake);autoStart().checked=true;input('#settings-field-autoStartLabel','ai-ready');submit('#project-settings-form');
-    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({autoStartWorkItems:true,autoStartLabel:'ai-ready',connection:{host:'forge'}}));
+    // Next to it: whether only people whose linked account allows it may start work from the host.
+    const linkedOnly=()=>element<HTMLInputElement>(`${intake} input[name="linkedUsersOnly"]`);
+    expect(element(intake).textContent).toContain('Yalnız Forge hesabı bağlı ve bu projede yetkisi olan kullanıcılar');expect(linkedOnly().checked).toBe(false);
+    const saved=element(intake);autoStart().checked=true;linkedOnly().checked=true;input('#settings-field-autoStartLabel','ai-ready');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({autoStartWorkItems:true,autoStartLabel:'ai-ready',linkedUsersOnly:true,connection:{host:'forge'}}));
     // The page is built again from the saved project.
-    await wait(()=>expect(element(intake)).not.toBe(saved));expect(autoStart().checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-autoStartLabel').value).toBe('ai-ready');
-    const labelled=element(intake);input('#settings-field-autoStartLabel','');submit('#project-settings-form');
-    await wait(()=>expect(server.service.snapshot().projects[0]).not.toHaveProperty('autoStartLabel'));expect(server.service.snapshot().projects[0]!.autoStartWorkItems).toBe(true);
+    await wait(()=>expect(element(intake)).not.toBe(saved));expect(autoStart().checked).toBe(true);expect(linkedOnly().checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-autoStartLabel').value).toBe('ai-ready');
+    const labelled=element(intake);input('#settings-field-autoStartLabel','');linkedOnly().checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).not.toHaveProperty('autoStartLabel'));expect(server.service.snapshot().projects[0]!.autoStartWorkItems).toBe(true);expect(server.service.snapshot().projects[0]).not.toHaveProperty('linkedUsersOnly');
     // Turning the host's form off disconnects the project; the option has no place without a connection.
     await wait(()=>expect(element(intake)).not.toBe(labelled));
     (element<HTMLInputElement>('#settings-forge-on')).checked=false;submit('#project-settings-form');

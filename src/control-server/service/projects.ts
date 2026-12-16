@@ -89,6 +89,7 @@ export class ProjectManager {
     if (value.reviewSlot === undefined) delete project.reviewSlot;
     if (value.worker === undefined) delete project.worker;
     if (!value.autoStartWorkItems) delete project.autoStartWorkItems;
+    if (!value.linkedUsersOnly) delete project.linkedUsersOnly;
     if (value.autoStartLabel === undefined) delete project.autoStartLabel;
     this.deps.refreshInheritedProviders(projectId);
     if (disconnected) {
@@ -229,7 +230,8 @@ export class ProjectManager {
     const agentHandoffMode = input.agentHandoffMode === undefined ? previous?.agentHandoffMode ?? 'fresh' : validateHandoffMode(input.agentHandoffMode);
     const autoStartWorkItems = input.autoStartWorkItems ?? previous?.autoStartWorkItems ?? false; if (typeof autoStartWorkItems !== 'boolean') throw new ControlError('autoStartWorkItems must be a boolean.');
     const autoStartLabel = input.autoStartLabel === undefined ? previous?.autoStartLabel : input.autoStartLabel === null || input.autoStartLabel === '' ? undefined : validateLabel({ name: input.autoStartLabel }).name;
+    const linkedUsersOnly = input.linkedUsersOnly ?? previous?.linkedUsersOnly ?? false; if (typeof linkedUsersOnly !== 'boolean') throw new ControlError('linkedUsersOnly must be a boolean.');
     const worker = validateProjectWorker(input.worker, previous?.worker);
-    return { ...(worker ? { worker } : {}), taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(reviewSlot === undefined ? {} : { reviewSlot }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
+    return { ...(worker ? { worker } : {}), ...(linkedUsersOnly ? { linkedUsersOnly } : {}), taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(reviewSlot === undefined ? {} : { reviewSlot }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
   }
 }

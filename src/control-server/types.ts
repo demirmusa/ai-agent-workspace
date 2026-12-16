@@ -148,6 +148,12 @@ export interface Project {
   autoStartWorkItems?: boolean;
   /** With autoStartWorkItems, only new work items with this label (any case) start; absent means every new one. */
   autoStartLabel?: string;
+  /**
+   * Only people whose code host account is linked to an AIWS user, and whose role in the project's team allows it, may
+   * start work, send requests or answer agents from work items and comments (auth/permissions.ts `codeHostTrigger`).
+   * Absent: anyone with write access to the repository may, as before.
+   */
+  linkedUsersOnly?: boolean;
   /** The built-in general workspace: a plain folder of the control service, not tied to a repository or Git. */
   general?: true;
   /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
@@ -261,6 +267,8 @@ export interface Task {
   scheduleId?: string; scheduledFor?: string;
   /** Requests from code host comments waiting for the task's first run. */
   remoteInstructions?: string[];
+  /** Who asked on the code host for the run the task waits for; the run takes it over when it starts (`Run.triggeredBy`). */
+  triggeredBy?: RunTrigger;
   workItem?: WorkItemLink;
   createdAt: string; updatedAt: string;
 }
@@ -271,6 +279,8 @@ export interface TokenCounts { inputTokens: number; outputTokens: number; cacheR
 export interface RunUsage extends TokenCounts { costUsd: number | null; recordedAt: string }
 /** Where a provider's credentials for a run come from: its team's own, the installation's defaults, or nowhere. */
 export type CredentialSource = 'team' | 'installation' | 'none';
+/** A code host account (`host` is the host's id, `account` the login) that asked for work, and the AIWS user it is linked to (absent when nobody linked it). */
+export interface RunTrigger { host: string; hostName: string; account: string; userId?: string; name?: string }
 export interface Run {
   executionInfo?: RunExecutionInfo;
   id: string; taskId: string; status: RunStatus; provider: Provider;
@@ -296,6 +306,8 @@ export interface Run {
   credentialSource?: { teamId: string; source: CredentialSource };
   /** The pull request this run's work was delivered through; `Task.pullRequest` only holds the latest one. */
   pullRequest?: { number: number; url?: string };
+  /** The code host account (and the AIWS user it is linked to) whose work item or comment started this run. */
+  triggeredBy?: RunTrigger;
   /** This run continues the task after another agent's run was handed off. */
   handoff?: { fromRunId: string; fromProvider: Provider; fromAgentName: string; mode: AgentHandoffMode; reason?: string; summaryModel?: string };
 }
