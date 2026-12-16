@@ -63,4 +63,12 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- if and .Values.networkPolicy.controlIngressFrom .Values.networkPolicy.webhookIngressFrom }}
+    # The webhook Ingress's controller; the Ingress itself forwards only the webhook path.
+    - ports:
+        - protocol: TCP
+          port: 4317
+      from:
+        {{- toYaml .Values.networkPolicy.webhookIngressFrom | nindent 8 }}
+    {{- end }}
 {{- end }}

@@ -80,6 +80,14 @@ spec:
               value: {{ include "aiws.agentUrl" . }}
             - name: AIWS_CONTROL_DOCKER_IMAGE
               value: {{ include "aiws.workerImage" . }}
+            {{- with .Values.controllerId }}
+            - name: AIWS_CONTROLLER_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if include "aiws.webhookSecret" . }}
+            - name: {{ .Values.webhook.secretFileEnv }}
+              value: /run/secrets/aiws-webhook/secret
+            {{- end }}
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
               value: {{ $value | toString | quote }}
@@ -123,6 +131,11 @@ spec:
               mountPath: /tmp
             - name: home
               mountPath: /home/aiws
+            {{- if include "aiws.webhookSecret" . }}
+            - name: webhook-secret
+              mountPath: /run/secrets/aiws-webhook
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -131,6 +144,16 @@ spec:
           emptyDir: {}
         - name: home
           emptyDir: {}
+        {{- with include "aiws.webhookSecret" . }}
+        - name: webhook-secret
+          secret:
+            secretName: {{ . }}
+            # Readable by the service's group only (fsGroup 1000): 0440.
+            defaultMode: 288
+            items:
+              - key: {{ $.Values.webhook.secret.key }}
+                path: secret
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

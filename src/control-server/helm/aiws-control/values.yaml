@@ -8,6 +8,12 @@ mode: single-controller
 # The team this release serves; required in per-team mode (a DNS label, such as `payments`). It labels every object.
 team: ""
 
+# This controller's id in repository claims (AIWS_CONTROLLER_ID). A controller works only on repositories it claims, so
+# two controllers never work on the same repository (wiki: Kubernetes Deployment → Several controllers). Empty: the
+# service generates an id once and keeps it on its data volume. If you set it, make it unique across every cluster and
+# installation that may connect the same repositories, such as `prod-payments`.
+controllerId: ""
+
 nameOverride: ""
 fullnameOverride: ""
 # DNS domain of the cluster's Services; workers reach the service at <service>.<namespace>.svc.<clusterDomain>.
@@ -99,11 +105,41 @@ ingress:
     # A TLS Secret in the release namespace; empty serves plain HTTP.
     secretName: ""
 
+# Code host webhooks (wiki: GitHub Integration → Webhooks): the webhook secret as a file, and an Ingress that makes only
+# the webhook path public, so the rest of the API can stay internal. In per-team mode every release has its own secret,
+# Ingress host or path, and webhook.
+webhook:
+  # The code host whose endpoint (POST /api/code-hosts/<codeHost>/webhook) the Ingress exposes.
+  codeHost: github
+  # The environment variable the code host plugin reads the path of the secret file from.
+  secretFileEnv: AIWS_GITHUB_WEBHOOK_SECRET_FILE
+  secret:
+    # A Secret in the release namespace holding the webhook secret under `key`. It is mounted read-only at
+    # /run/secrets/aiws-webhook/secret and its path given in `secretFileEnv`.
+    existingSecret: ""
+    key: secret
+    # When not empty, the chart creates the Secret <fullname>-webhook from it (pass it like providerKeys.values, never
+    # in a committed file). Empty with no existingSecret: no secret is mounted.
+    value: ""
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    # The public path. Empty: the service's own path, /api/code-hosts/<codeHost>/webhook. Another path (several teams
+    # on one host) needs your ingress controller to rewrite it to the service's path, through `annotations`.
+    path: ""
+    tls:
+      secretName: ""
+
 networkPolicy:
   enabled: true
   # Who may reach the service's port besides the workers, as NetworkPolicy peers (for example the ingress controller's
   # namespace). Empty: any client may reach that port; no other port is open.
   controlIngressFrom: []
+  # With controlIngressFrom set: the peers of the webhook Ingress's controller (a public ingress controller in another
+  # namespace, for example), which may then reach the service's port too.
+  webhookIngressFrom: []
   # The cluster DNS that workers may query.
   dns:
     - namespaceSelector:

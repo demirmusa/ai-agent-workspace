@@ -54,7 +54,17 @@ aiws/team: {{ $.Values.team }}
 
 {{/* Environment variables the chart sets itself; `env` may not set them. */}}
 {{- define "aiws.ownedEnv" -}}
-AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+AIWS_CONTROLLER_ID AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+{{- end -}}
+
+{{/* The Secret holding the webhook secret, or nothing when none is configured. */}}
+{{- define "aiws.webhookSecret" -}}
+{{- if .Values.webhook.secret.existingSecret -}}{{ .Values.webhook.secret.existingSecret }}{{- else if .Values.webhook.secret.value -}}{{ include "aiws.fullname" . }}-webhook{{- end -}}
+{{- end -}}
+
+{{/* The service's webhook path of the code host. */}}
+{{- define "aiws.webhookPath" -}}
+{{- printf "/api/code-hosts/%s/webhook" .Values.webhook.codeHost -}}
 {{- end -}}
 
 {{/* Refuses values that would deploy something broken or put a secret in plain sight. */}}
@@ -71,7 +81,16 @@ AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIW
 {{- if eq (include "aiws.runsNamespace" .) .Release.Namespace -}}
 {{- fail "runs.namespace must differ from the release namespace: worker pods are isolated per namespace" -}}
 {{- end -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{1,40}$" .Values.webhook.codeHost) -}}
+{{- fail (printf "webhook.codeHost must be a code host id such as github, not %q" .Values.webhook.codeHost) -}}
+{{- end -}}
+{{- if and .Values.controllerId (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}$" .Values.controllerId)) -}}
+{{- fail (printf "controllerId must be 1-100 letters, digits or . _ : @ / - starting with a letter or digit, not %q" .Values.controllerId) -}}
+{{- end -}}
 {{- $owned := splitList " " (include "aiws.ownedEnv" .) -}}
+{{- if (include "aiws.webhookSecret" .) -}}
+{{- $owned = append $owned .Values.webhook.secretFileEnv -}}
+{{- end -}}
 {{- range $name, $value := .Values.env -}}
 {{- if has $name $owned -}}
 {{- fail (printf "env.%s is set by the chart; use the chart's own value for it" $name) -}}

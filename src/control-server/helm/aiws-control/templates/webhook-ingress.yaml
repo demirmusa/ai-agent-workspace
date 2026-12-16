@@ -1,0 +1,42 @@
+{{- if .Values.webhook.ingress.enabled }}
+{{- if not .Values.webhook.ingress.host }}
+{{- fail "webhook.ingress.enabled needs webhook.ingress.host" }}
+{{- end }}
+{{- $path := default (include "aiws.webhookPath" .) .Values.webhook.ingress.path }}
+{{- if not (hasPrefix "/" $path) }}
+{{- fail "webhook.ingress.path must start with /" }}
+{{- end }}
+# Only the code host's webhook endpoint, so the code host can reach it while the rest of the API stays internal. The
+# endpoint needs no session: the code host's signature with the webhook secret is its credential.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "aiws.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "control") | nindent 4 }}
+  {{- with .Values.webhook.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.webhook.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.webhook.ingress.tls.secretName }}
+  tls:
+    - hosts: [{{ $.Values.webhook.ingress.host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.webhook.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ $path }}
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "aiws.fullname" . }}
+                port:
+                  name: http
+{{- end }}
