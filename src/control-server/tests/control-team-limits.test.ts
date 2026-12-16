@@ -65,7 +65,7 @@ describe('team and project limits on concurrent agents', () => {
   });
 
   it('lets other teams start while a team at its limit waits, in queue order and with continuations', async () => {
-    const { service, project, task, running } = await fixture({ alpha: { id: 'alpha', name: 'Alpha', maxConcurrent: 1 }, beta: { id: 'beta', name: 'Beta' } }, { maxConcurrent: 2, reviewSlot: 'release' });
+    const { service, project, task, running } = await fixture({ alpha: { id: 'alpha', name: 'Alpha', maxConcurrent: 1 }, beta: { id: 'beta', name: 'Beta' } }, { maxConcurrent: 3, reviewSlot: 'release' });
     const alpha = project('Alpha', 'alpha'), beta = project('Beta', 'beta');
     // Alpha's tasks are first in the queue; the second one meets the team limit and Beta's task starts past it.
     for (const title of ['A1', 'A2']) task(alpha, title, { status: 'ready', priority: 3 });
@@ -85,6 +85,8 @@ describe('team and project limits on concurrent agents', () => {
     await expect(service.sendTaskMessage(a1.id, { text: 'Rename the helper', continueSession: true })).resolves.toBeNull();
     expect(service.task(a1.id)).toMatchObject({ status: 'ready', queueReason: 'All execution slots of team Alpha are occupied (team limit 1).', queuedContinuation: { awaitingSlot: true } });
     expect(service.snapshot().events.filter(event => event.taskId === a1.id && event.type === 'queued').at(-1)?.message).toBe('All execution slots of team Alpha are occupied (team limit 1). The continuation starts when a slot frees up.');
+    // With one global slot left after A2, B2 starts only because the waiting follow-up does not reserve it.
+    service.updateSettings({ maxConcurrent: 2 });
     service.startTask(task(beta, 'B2').id);
     expect(running()).toEqual(['A2', 'B2']);
     // When A2 ends, the continuation takes the team's slot ahead of Alpha's other ready tasks.
