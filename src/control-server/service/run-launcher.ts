@@ -152,9 +152,12 @@ export class RunLauncher {
     const skillsDirectory = materializeRunSkills(ctx.store.directory, run.id, executionSnapshot);
     if (skillsDirectory) run.skillsDirectory = skillsDirectory;
     run.inputDirectory = join(ctx.store.directory, 'runs', run.id, 'input'); mkdirSync(run.inputDirectory, { recursive: true, mode: 0o755 });
+    // The run a code host request waited for is that request's: the event names who asked.
+    if (task.triggeredBy) { run.triggeredBy = task.triggeredBy; delete task.triggeredBy; }
     task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); state.runs.push(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
-    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}`); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
+    const asked = run.triggeredBy && `${run.triggeredBy.name ? `${run.triggeredBy.name} (@${run.triggeredBy.account})` : `@${run.triggeredBy.account}`} on ${run.triggeredBy.hostName}`;
+    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}${asked ? ` Requested by ${asked}.` : ''}`, run.triggeredBy ? { triggeredBy: run.triggeredBy } : undefined); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
   }
   /** Starts a provider turn of the run: links dependencies, prepares attached images and the account, writes the prompt and spawns the process. */
   launch(run: Run): void {

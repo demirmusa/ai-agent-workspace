@@ -3,9 +3,10 @@ import { GitHubImages } from './images.js';
 import { deleteIssue, exportLabels, issueComments, lookupIssue, postComment, reactToComment, repositoryIssues, repositoryLabels, withoutTaskMarker, type IssueComment } from './issues.js';
 import { connectRepository, createRepository, detectRepository, listRepositories, repositoryFile, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './projects.js';
 import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges } from './pulls.js';
-import type { CodeHostChangePoll, CodeHostChangeQuery, PullRequestMerge } from '../../control-server/code-hosts.js';
+import type { CodeHostChangePoll, CodeHostChangeQuery, CodeHostUser, PullRequestMerge } from '../../control-server/code-hosts.js';
 import { pollChanges } from './changes.js';
 import { syncProject, type SyncOptions, type SyncResult } from './sync.js';
+import { lookupUser } from './users.js';
 import type { ImageStore } from '../../control-server/attachments.js';
 import type { GitChanges } from '../../control-server/repository-git.js';
 import type { ControlProject, ControlTask, DefaultProvider, ProjectLabel } from '../../control-server/types.js';
@@ -45,6 +46,8 @@ export class ControlGitHub extends GitHubApi {
   }
   react(project: ControlProject, commentId: number, content: 'eyes' | 'confused'): Promise<void> { return reactToComment(this, project, commentId, content); }
   comments(project: ControlProject, since: string): Promise<IssueComment[]> { return issueComments(this, project, since); }
+  /** A GitHub account by login or numeric id, for linking it to an AIWS user; null when there is none. */
+  user(login: string): Promise<CodeHostUser | null> { return lookupUser(this, login); }
   detect(repositoryPath: string): Promise<GitHubDiscovery> { return detectRepository(this, repositoryPath); }
   async connect(repositoryPath: string, options: ConnectOptions = {}): Promise<GitHubConnection> {
     validateConnectOptions(options);

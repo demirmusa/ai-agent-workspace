@@ -154,8 +154,8 @@ describe('Control CLI', () => {
     await run('settings', 'set', '--default-provider', 'claude', '--task-merge-mode', 'pull-request', '--review-slot', 'release');
     await run('projects', 'update', 'project_a', '--use-worktree', 'true', '--main-branch', 'develop');
     await run('projects', 'update', 'project_b', '--use-worktree', 'false');
-    await run('projects', 'update', 'project_c', '--auto-start-work-items', 'true', '--auto-start-label', 'ai-ready');
-    await run('projects', 'update', 'project_c', '--auto-start-work-items', 'false', '--auto-start-label', 'none');
+    await run('projects', 'update', 'project_c', '--auto-start-work-items', 'true', '--auto-start-label', 'ai-ready', '--linked-users-only', 'true');
+    await run('projects', 'update', 'project_c', '--auto-start-work-items', 'false', '--auto-start-label', 'none', '--linked-users-only', 'false');
     await run('projects', 'update', 'project_c', '--review-slot', 'keep');
     await run('projects', 'update', 'project_c', '--review-slot', 'inherit');
     expect(calls[0]).toMatchObject({ path: '/api/agents', body: { name: 'Reviewer', provider: 'codex', instructions: '# Review skill\nRead the supporting resources.', context: 'Project background', skillIds: ['skill_a', 'skill_b'] } });
@@ -166,8 +166,8 @@ describe('Control CLI', () => {
     expect(calls[5]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request', reviewSlot: 'release' } });
     expect(calls[6]).toEqual({ path: '/api/projects/project_a', body: { useWorktree: true, mainBranch: 'develop' } });
     expect(calls[7]).toEqual({ path: '/api/projects/project_b', body: { useWorktree: false } });
-    expect(calls[8]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: true, autoStartLabel: 'ai-ready' } });
-    expect(calls[9]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: false, autoStartLabel: null } });
+    expect(calls[8]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: true, autoStartLabel: 'ai-ready', linkedUsersOnly: true } });
+    expect(calls[9]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: false, autoStartLabel: null, linkedUsersOnly: false } });
     expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
     expect(calls[11]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
   });
@@ -362,6 +362,12 @@ describe('Control CLI', () => {
       expect((await run('teams', 'assign-project', 'Platform team', project.id)).projectIds).toEqual([project.id]);
       await expect(run('teams', 'delete', 'Platform team')).rejects.toThrow(/owns 1 project/);
       expect((await run('users', 'admin', 'ada', 'true')).admin).toBe(true);
+      // Code host accounts are linked by the login the host looks up, and kept by its stable id.
+      running.service.codeHosts.register('test.forge', { id: 'forge', name: 'Forge', users: { lookup: async (login) => login === 'octo' ? { id: '42', login: 'octo' } : null } });
+      expect((await run('users', 'link', 'ada', 'forge', 'octo')).identities[1]).toEqual({ method: 'forge', login: 'octo', groups: [], linkedBy: 'control-token' });
+      expect(running.auth.store!.userOf({ method: 'forge', subject: '42' })?.id).toBe(ada.id);
+      await expect(run('users', 'link', 'ada', 'forge', 'nobody')).rejects.toThrow(/no account nobody/);
+      expect((await run('users', 'unlink', 'ada', 'forge')).identities.map((identity: any) => identity.method)).toEqual(['oidc']);
       await expect(run('users', 'admin', 'ada', 'false')).rejects.toThrow(/last administrator/);
       await expect(run('users', 'admin', 'ada', 'maybe')).rejects.toThrow(/true or false/);
       await run('teams', 'assign-project', 'default', project.id); await run('teams', 'delete', 'Platform team');

@@ -46,8 +46,11 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   // Sign-in, users, teams and tokens: auth/authentication.ts, auth/directory.ts, auth/provider-credentials.ts and auth/api-tokens.ts record them with their details.
   'POST auth/token': null,
   'POST auth/logout': null,
+  'POST auth/link/:method': null,
   'PATCH users/:user': null,
   'DELETE users/:user': null,
+  'PUT users/:user/accounts/:host': null,
+  'DELETE users/:user/accounts/:host': null,
   'POST teams': null,
   'PATCH teams/:team': null,
   'DELETE teams/:team': null,

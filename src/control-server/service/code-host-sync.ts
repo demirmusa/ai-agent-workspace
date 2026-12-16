@@ -1,23 +1,37 @@
 import { basename, isAbsolute } from 'node:path';
 import type { Attachments } from '../attachments.js';
-import { MissingRemote, triggeredRequest, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHostRepository, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
+import { MissingRemote, triggeredRequest, type CodeHostAccount, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHostRepository, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
 import { gitAsync, gitAuthUrl } from '../git.js';
 import { labelKey, mergeLabels } from '../labels.js';
-import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type Task, type TaskMessage } from '../types.js';
+import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type RunTrigger, type Task, type TaskMessage } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
 import { CodeHostChangeFeed } from './code-host-changes.js';
 import { CodeHostWebhookIntake } from './code-host-webhooks.js';
 import type { ControlContext } from './context.js';
 import type { AuditActor, AuditLog } from '../audit-log.js';
+import type { CodeHostTrigger } from '../auth/permissions.js';
 
-/** The person behind a code host comment, as the audit log names them. */
-const commenter = (host: CodeHostProvider, comment: CodeHostComment): AuditActor => ({ kind: 'code-host', name: `@${comment.author} on ${host.name}` });
+/** Who asked on a code host: the account, and the AIWS user it is linked to. Recorded on the events, the audit log and the run it starts. */
+interface Asker { trigger: RunTrigger; actor: AuditActor; label: string }
+function askerOf(host: CodeHostProvider, account: CodeHostAccount | string | undefined, user: CodeHostTrigger['user']): Asker {
+  const login = typeof account === 'string' ? account : account?.login;
+  const label = user ? `${user.name}${login ? ` (@${login})` : ''}` : login ? `@${login}` : host.name;
+  return {
+    trigger: { host: host.id, hostName: host.name, account: login ?? '', ...(user ? { userId: user.id, name: user.name } : {}) },
+    // The audit log names the AIWS user a linked account acts as; an account nobody linked is named as the host's.
+    actor: user ? { kind: 'user', name: user.name, userId: user.id } : { kind: 'code-host', name: login ? `@${login} on ${host.name}` : host.name },
+    label,
+  };
+}
+const accountOf = (comment: CodeHostComment): CodeHostAccount | undefined => comment.authorId ? { id: comment.authorId, login: comment.author } : undefined;
 
 export interface CodeHostSyncDependencies {
   attachments: Attachments;
   /** Code host triggers that start work or answer agents are audited with the code host as their source. */
   audit: AuditLog;
+  /** Whether a trusted account's trigger may act in the project, and as which AIWS user (auth/permissions.ts `codeHostTrigger`). */
+  trigger(project: Project, host: CodeHostProvider, account: CodeHostAccount | undefined, action: 'run' | 'answer'): CodeHostTrigger;
   learnLabels(projectId: string, tags: string[]): void;
   /** Applies the milestones a sync returned; `before` are the project's milestones when the sync started. */
   applyMilestones(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): void;
@@ -149,7 +163,7 @@ export class CodeHostSync {
         } else {
           const added = { ...remote, projectId };
           // The pushed status reaches the host on the next sync, which the dirty mark brings forward.
-          if (added.workItem && opened.has(added.workItem.number) && this.startIntake(project, host, added)) dirty = true;
+          if (added.workItem && opened.has(added.workItem.number) && this.startIntake(project, host, added, result.openedBy?.[added.workItem.number])) dirty = true;
           state.tasks.push(added);
         }
       }
@@ -229,17 +243,36 @@ export class CodeHostSync {
    * work items automatically and the item carries the project's label (any item when none is set). The queue then applies
    * dependencies, agent limits and its order. Only a Backlog item starts, so a status chosen on the host (such as Done) stays.
    */
-  private startIntake(project: Project, host: CodeHostProvider, task: Task): boolean {
+  private startIntake(project: Project, host: CodeHostProvider, task: Task, author: CodeHostAccount | undefined): boolean {
     if (task.status !== 'backlog' || task.externalDependency || !task.workItem) return false;
     const trigger = this.ctx.state.settings.agentTrigger, label = project.autoStartLabel;
     const triggered = triggeredRequest(`${task.title}\n${task.description}`, trigger) !== null;
     if (!triggered && !(project.autoStartWorkItems && (!label || (task.tags ?? []).some((tag) => labelKey(tag) === labelKey(label))))) return false;
-    task.status = 'ready';
+    const noun = host.workItems?.noun ?? 'work item', access = this.deps.trigger(project, host, author, 'run'), asker = askerOf(host, author, access.user);
+    if (access.refused) {
+      // The work item stays in Backlog; someone allowed can still start it.
+      this.refuse(project, host, task, asker, access.refused, 'run', task.workItem.url);
+      return false;
+    }
+    task.status = 'ready'; task.triggeredBy = asker.trigger;
     const reason = triggered ? 'trigger' : label ? 'label' : 'automatic';
     const why = { trigger: `it addresses the agent with ${trigger}`, label: `it has the label ${label}`, automatic: 'the project starts new work items automatically' }[reason];
-    this.ctx.event(null, task.id, `${host.id}.intake`, `${host.name} ${host.workItems?.noun ?? 'work item'} #${task.workItem.number} is ready: ${why}.`, { projectId: project.id, url: task.workItem.url, reason });
-    this.deps.audit.record({ category: 'task', type: 'task.queued', source: 'code-host', actor: { kind: 'code-host', name: host.name }, message: `${host.name} queued task ${task.title}: ${why}.`, projectId: project.id, taskId: task.id, data: { url: task.workItem.url, reason } });
+    const by = author ? ` ${asker.label} opened it.` : '';
+    this.ctx.event(null, task.id, `${host.id}.intake`, `${host.name} ${noun} #${task.workItem.number} is ready: ${why}.${by}`, { projectId: project.id, url: task.workItem.url, reason, ...(author ? { triggeredBy: asker.trigger } : {}) });
+    this.deps.audit.record({ category: 'task', type: 'task.queued', source: 'code-host', actor: author ? asker.actor : { kind: 'code-host', name: host.name }, message: `${host.name} queued task ${task.title}: ${why}.${by}`, projectId: project.id, taskId: task.id, data: { url: task.workItem.url, reason } });
     return true;
+  }
+  /**
+   * A trigger the project does not let its author make: recorded with the full reason in the journal and the audit log,
+   * marked as refused on the comment, and noticed on the work item. The work item may be public, so its comment names
+   * only the account (`refused.notice`), never the AIWS user, role or team.
+   */
+  private refuse(project: Project, host: CodeHostProvider, task: Task, asker: Asker, refused: NonNullable<CodeHostTrigger['refused']>, action: 'run' | 'answer', url: string | undefined, comment?: CodeHostComment): void {
+    const what = action === 'answer' ? 'take this answer' : 'start this request', { reason } = refused;
+    this.ctx.event(null, task.id, `${host.id}.trigger.refused`, `Did not ${what} from ${asker.label}: ${reason}`, { projectId: project.id, url, action, triggeredBy: asker.trigger });
+    this.deps.audit.record({ category: 'task', type: 'trigger.refused', source: 'code-host', actor: asker.actor, message: `${asker.label} on ${host.name} was not allowed to ${action === 'answer' ? 'answer an agent of' : 'start'} task ${task.title}.`, projectId: project.id, taskId: task.id, data: { url, action, reason } });
+    if (comment) void host.comments?.react?.(project, comment.id, 'failed').catch(() => {});
+    this.postComment(project, task, `⚠️ **AIWS could not ${what}:** ${refused.notice}`);
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
   private async processComments(project: Project, host: CodeHostProvider, comments: CodeHostComment[], watch: CodeHostWatch): Promise<void> {
@@ -254,18 +287,21 @@ export class CodeHostSync {
       if (!task) continue;
       const request = triggeredRequest(comment.body, trigger);
       const pending = ctx.state.questions.find((question) => question.taskId === task.id && question.status === 'pending');
-      if ((pending || request !== null) && !comment.trusted) {
+      if (!pending && request === null) continue;
+      // The host's trust filter (write access) is the first gate and stays silent; the project's rule for linked users is the second.
+      if (!comment.trusted) {
         ctx.event(null, task.id, `${host.id}.comment.ignored`, `Ignored a request from @${comment.author}${comment.association ? ` (${comment.association})` : ''}; only owners, members and collaborators may direct agents.`, { url: comment.url });
         continue;
       }
+      const action = pending ? 'answer' : 'run', access = this.deps.trigger(project, host, accountOf(comment), action), asker = askerOf(host, comment.author, access.user);
+      if (access.refused) { this.refuse(project, host, task, asker, access.refused, action, comment.url, comment); continue; }
       try {
         if (pending) {
           const answer = (request ?? comment.body).trim() || comment.body.trim();
           if (pending.source === 'terminal') this.deps.answerNativePrompt(pending, answer); else this.deps.answer(pending.id, { answer });
-          ctx.event(null, task.id, `${host.id}.answer`, `@${comment.author} answered from ${host.name}.`, { url: comment.url });
-          this.deps.audit.record({ category: 'answer', type: 'question.answered', source: 'code-host', actor: commenter(host, comment), message: `@${comment.author} answered a question of task ${task.title} on ${host.name}.`, projectId: project.id, taskId: task.id, data: { url: comment.url } });
-        } else if (request !== null) await this.request(task, host, request, comment);
-        else continue;
+          ctx.event(null, task.id, `${host.id}.answer`, `${asker.label} answered from ${host.name}.`, { url: comment.url, triggeredBy: asker.trigger });
+          this.deps.audit.record({ category: 'answer', type: 'question.answered', source: 'code-host', actor: asker.actor, message: `${asker.label} answered a question of task ${task.title} on ${host.name}.`, projectId: project.id, taskId: task.id, data: { url: comment.url } });
+        } else await this.request(task, host, request!, comment, asker);
         react(comment, 'seen');
       } catch (error) {
         const message = (error as Error).message.replace(/^HISTORY_FALLBACK_CONFIRMATION:\s*/, '');
@@ -275,14 +311,20 @@ export class CodeHostSync {
       }
     }
   }
-  private async request(task: Task, host: CodeHostProvider, request: string, comment: CodeHostComment): Promise<void> {
+  private async request(task: Task, host: CodeHostProvider, request: string, comment: CodeHostComment, asker: Asker): Promise<void> {
     const { ctx } = this, noun = host.workItems?.noun ?? 'work item';
     const instruction = `Request from @${comment.author} on ${host.name} ${noun} #${comment.workItem} (${comment.url}):\n${request || 'Report the current status of this task.'}\n\nAnswer it; record your answer with aiws control reply so it is posted back to the ${noun}.`;
     const previous = ctx.lastRun(task);
-    ctx.event(null, task.id, `${host.id}.request`, `@${comment.author}: ${request}`, { url: comment.url });
-    this.deps.audit.record({ category: 'task', type: 'task.requested', source: 'code-host', actor: commenter(host, comment), message: `@${comment.author} sent a request to task ${task.title} on ${host.name}.`, projectId: task.projectId, taskId: task.id, data: { url: comment.url } });
+    ctx.event(null, task.id, `${host.id}.request`, `${asker.label}: ${request}`, { url: comment.url, triggeredBy: asker.trigger });
+    this.deps.audit.record({ category: 'task', type: 'task.requested', source: 'code-host', actor: asker.actor, message: `${asker.label} sent a request to task ${task.title} on ${host.name}.`, projectId: task.projectId, taskId: task.id, data: { url: comment.url } });
     if (previous && !runEnded(previous)) { this.deps.postMessage(task.id, { text: instruction, authorType: 'user' }); return; }
-    if (previous) { await this.deps.sendTaskMessage(task.id, { text: instruction, continueSession: true, allowHistoryFallback: true }); return; }
+    // The run this request starts (now, or when a slot frees up) is recorded as the asker's.
+    task.triggeredBy = asker.trigger;
+    if (previous) {
+      try { await this.deps.sendTaskMessage(task.id, { text: instruction, continueSession: true, allowHistoryFallback: true }); }
+      finally { if (task.status !== 'ready') delete task.triggeredBy; }
+      return;
+    }
     // Never-run tasks keep the request for their first run and join the queue.
     task.remoteInstructions = [...(task.remoteInstructions ?? []), instruction].slice(-20);
     ctx.addMessage(task.id, 'user', instruction);

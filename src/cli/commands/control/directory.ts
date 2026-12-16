@@ -26,6 +26,10 @@ export function registerDirectoryCommands(control: Command): void {
       print(await request(command, `/api/users/${segment(user)}`, 'PATCH', { admin: admin === 'true' }));
     });
   users.command('remove <user>').description('Remove a person, their sessions and the memberships added by hand.').action(async (user, _options, command) => print(await request(command, `/api/users/${segment(user)}`, 'DELETE')));
+  users.command('link <user> <host> <account>').description('Link a person\'s account on a code host (such as github), looked up by its login and kept by its stable id: their comments and work items then act as them (system administrators).')
+    .action(async (user, host, account, _options, command) => print(await request(command, `/api/users/${segment(user)}/accounts/${segment(host)}`, 'PUT', { account })));
+  users.command('unlink <user> <host>').description('Unlink a person\'s code host account (the person or a system administrator).')
+    .action(async (user, host, _options, command) => print(await request(command, `/api/users/${segment(user)}/accounts/${segment(host)}`, 'DELETE')));
 
   const teams = control.command('teams').description('Teams, members, roles (viewer, member, admin), IdP group mappings and project ownership.');
   teams.command('list').action(async (_options, command) => print(await request(command, '/api/teams')));

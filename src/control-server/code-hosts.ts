@@ -113,8 +113,10 @@ export interface MilestoneSync { milestones: ProjectMilestone[]; deleted: number
  * `opened`: the work items this sync imported as new tasks that were opened at or after `connectedAt`. The core decides
  * whether they start (the trigger word, the project's "start new work items automatically" option); items it does not list,
  * such as ones from before the connection, never start by themselves.
+ * `openedBy`: who opened each of the `opened` work items, by number. The core maps the account to an AIWS user; a project
+ * that lets only linked users start work never starts an item without one.
  */
-export interface WorkItemSyncResult { tasks: Task[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[]; opened?: number[] }
+export interface WorkItemSyncResult { tasks: Task[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[]; opened?: number[]; openedBy?: Record<number, CodeHostAccount> }
 export interface WorkItemDownload { repository: string; tasks: Task[]; labels: ProjectLabel[]; untrusted: number }
 export interface RemoteWorkItem { number: number; title: string; body: string; url: string; state: 'open' | 'closed'; nodeId?: string }
 export interface CodeHostWorkItems {
@@ -138,8 +140,11 @@ export interface CodeHostLabels {
 }
 
 // ── comments: questions, answers and results on work items, and the requests (trigger word) people write there.
-/** `trusted`: the author may direct agents (write access). `own`: AIWS wrote it, so it is never a request. */
-export interface CodeHostComment { id: number; workItem: number; body: string; author: string; trusted: boolean; association?: string; createdAt: string; url: string; own?: boolean }
+/**
+ * `trusted`: the author may direct agents (write access). `own`: AIWS wrote it, so it is never a request. `authorId`: the
+ * host's stable id of the author (CodeHostAccount.id), which the core maps to an AIWS user.
+ */
+export interface CodeHostComment { id: number; workItem: number; body: string; author: string; authorId?: string; trusted: boolean; association?: string; createdAt: string; url: string; own?: boolean }
 export interface CodeHostComments {
   /** Comments on the repository's work items created at or after `since`, oldest first. */
   list(project: Project, since: string): Promise<CodeHostComment[]>;
@@ -221,9 +226,17 @@ export interface CodeHostWebhooks {
    */
   parse(request: CodeHostWebhookRequest, projects: Project[]): CodeHostWebhookDelivery | Promise<CodeHostWebhookDelivery>;
 }
-// ── users: declared for sign-in mapping; AIWS does not call it yet.
-export interface CodeHostUser { login: string; name?: string; email?: string; url?: string }
-export interface CodeHostUsers { lookup(login: string): Promise<CodeHostUser | null> }
+// ── users: the host's accounts, which administrators link to AIWS users (auth/directory.ts) so triggers run as that user.
+/**
+ * An account on the host: `id` is its stable id (such as GitHub's numeric user id), which stays when the account is
+ * renamed; `login` is its current name, for people to read. AIWS links accounts and maps triggers by `id` only.
+ */
+export interface CodeHostAccount { id: string; login: string }
+export interface CodeHostUser extends CodeHostAccount { name?: string; email?: string; url?: string }
+export interface CodeHostUsers {
+  /** The account with this login (or this stable id), or null when the host has none. */
+  lookup(login: string): Promise<CodeHostUser | null>;
+}
 
 // ── signIn: people sign in to a multi-user service with their account on the host (the host's OAuth app).
 /** Who signed in. `subject` is the host's stable user id (not the login, which can be renamed); `groups` are organizations and teams. */

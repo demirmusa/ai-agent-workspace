@@ -38,6 +38,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET auth/session': 'public',
   'POST auth/token': 'public',
   'POST auth/logout': 'signed-in',
+  // Authentication.startLink accepts only a person signed in in the browser.
+  'POST auth/link/:method': 'signed-in',
 
   // Service-wide (http/routes/system.ts).
   'GET token-usage': 'signed-in',
@@ -270,6 +272,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET users': 'directory',
   'PATCH users/:user': 'directory',
   'DELETE users/:user': 'directory',
+  'PUT users/:user/accounts/:host': 'directory',
+  'DELETE users/:user/accounts/:host': 'directory',
   'GET teams': 'directory',
   'POST teams': 'directory',
   'GET teams/:team': 'directory',

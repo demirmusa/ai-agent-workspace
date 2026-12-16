@@ -182,6 +182,17 @@ export class GitHubApp {
     return found?.id;
   }
 
+  /**
+   * An account the app acts for (lowercase login), for a call that reads public data and acts on no account, such as
+   * looking a user up; undefined when it acts for none.
+   */
+  async anyAccount(): Promise<string | undefined> {
+    const configured = this.settings.installations;
+    for (const [account, id] of configured ?? []) if (id) return account;
+    const listed = [...(await this.known()).keys()];
+    return configured ? listed.find((account) => configured.has(account)) : listed[0];
+  }
+
   /** The access token of the installation that acts for `account`, minted when there is none or it expires soon; undefined where the app may not act. */
   async token(account: string): Promise<InstallationToken | undefined> {
     const installation = await this.installation(account);

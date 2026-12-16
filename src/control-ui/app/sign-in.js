@@ -2,11 +2,16 @@
 // Signing in to the control server: the access token dialog of a service with a control token, the sign-in dialog of a
 // multi-user service (identity provider, code host, first-run and break-glass tokens), the account menu and signing out.
 const signInErrors={expired:'Oturum açma süresi doldu ya da başka bir sekmede başladı. Yeniden dene.',denied:'Kimlik sağlayıcı oturum açmayı sonlandırdı.','not-allowed':'Bu hesabın bu sunucuda oturum açmasına izin verilmiyor.',unavailable:'Kimlik sağlayıcıya şu an ulaşılamıyor.',invalid:'Oturum açma doğrulanamadı. Yeniden dene.'};
-/** Why a sign-in that came back to the app failed (`?sign-in-error=<reason>`); read once and removed from the address. */
+/** A parameter the server's sign-in redirect added to the address (`?sign-in-error=<reason>`), read once and removed from it; '' when absent. */
+function takeAddressParameter(name){
+  const url=new URL(location.href),value=url.searchParams.get(name);if(!value)return '';
+  url.searchParams.delete(name);history.replaceState(history.state,'',`${url.pathname}${url.search}${url.hash}`);
+  return value;
+}
+/** Why a sign-in that came back to the app failed. */
 function takeSignInError(){
-  const url=new URL(location.href),reason=url.searchParams.get('sign-in-error');if(!reason)return '';
-  url.searchParams.delete('sign-in-error');history.replaceState(history.state,'',`${url.pathname}${url.search}${url.hash}`);
-  return globalThis.AIWSI18n.text(signInErrors[reason]||signInErrors.invalid);
+  const reason=takeAddressParameter('sign-in-error');
+  return reason?globalThis.AIWSI18n.text(signInErrors[reason]||signInErrors.invalid):'';
 }
 let signInDialogOpening=false;
 /** Opens on a 401: the access token dialog, or on a multi-user service its sign-in choices. */
@@ -37,6 +42,10 @@ function showSignInChoices(config){
 }
 
 // The account menu: who is signed in, team administration, API tokens and signing out. Shown only on a multi-user service.
+/** A person's code host account as people read it: the host and the login (linked-accounts.js, team-admin.js). */
+const linkedAccountText=(host,login)=>login?`${host} @${login}`:host;
+/** Code host sign-in methods of the service, whose accounts people link to theirs (linked-accounts.js). */
+const codeHostSignInMethods=session=>(session?.methods||[]).filter(method=>method.id!=='oidc');
 /** System administrators and team admins may open the users and teams dialog (team-admin.js). */
 const canAdministerTeams=user=>!!user&&(user.admin||(user.teams||[]).some(team=>team.role==='admin'));
 function accountInitials(name){return String(name||'?').trim().split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()||'?';}
@@ -46,6 +55,8 @@ function renderAccount(session){
   $('#account-initials').textContent=accountInitials(user.name);$('#account-button').setAttribute('aria-label',label);$('#account-button').title=label;
   $('#account-name').textContent=user.name;$('#account-detail').textContent=[user.email||user.login,user.admin?t.text('Yönetici'):''].filter(Boolean).join(' · ');
   $('#open-team-admin').hidden=!canAdministerTeams(user);
+  // Linking a code host account needs the browser session and a code host to link.
+  $('#open-linked-accounts').hidden=user.method==='api-token'||!codeHostSignInMethods(session).length&&!(user.accounts||[]).length;
   // The audit log is for system administrators; a token without the admin scope cannot read it.
   $('#open-audit-log').hidden=!user.admin||!canAdministerService();
   // A connection with an API token (the desktop app) has no browser session to end.

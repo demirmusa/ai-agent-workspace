@@ -17,7 +17,7 @@ export interface IdTokenClaims { iss: string; sub: string; aud: string | string[
 
 /** A sign-in that cannot complete; `reason` is what the browser is told (`/?sign-in-error=<reason>`), the message goes to the journal. */
 export class SignInError extends ControlError {
-  constructor(readonly reason: 'expired' | 'denied' | 'invalid' | 'not-allowed' | 'unavailable', message: string, statusCode = 400) { super(message, statusCode); }
+  constructor(readonly reason: 'expired' | 'denied' | 'invalid' | 'not-allowed' | 'unavailable' | 'in-use', message: string, statusCode = 400) { super(message, statusCode); }
 }
 
 /** JWS algorithms AIWS verifies; `none` and the HMAC family (whose key would be the client secret) are never accepted. */
