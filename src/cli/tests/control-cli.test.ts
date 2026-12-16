@@ -171,7 +171,7 @@ describe('Control CLI', () => {
     expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
     expect(calls[11]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
   });
-  it('checks and takes over the repository claim of a project, and connects with a takeover', async () => {
+  it('turns repository claims on and off, checks and takes over the claim of a project, and connects with a takeover', async () => {
     const calls: Array<{ path: string; method: string; body: any }> = [];
     const server = createServer((request, response) => {
       let body = ''; request.on('data', (chunk) => { body += chunk; });
@@ -184,11 +184,16 @@ describe('Control CLI', () => {
     await run('projects', 'claim', 'project_a');
     await run('projects', 'claim', 'project_a', '--take-over');
     await run('projects', 'connect', 'project_a', '--take-over');
+    await run('settings', 'set', '--controller-claims', 'on');
+    await run('settings', 'set', '--controller-claims', 'off');
+    await expect(run('settings', 'set', '--controller-claims', 'yes')).rejects.toThrow();
     await expect(run('projects', 'connect', 'project_a', '--repository', 'acme/app', '--owner', 'acme', '--number', '1', '--take-over')).rejects.toThrow('--take-over needs Git discovery');
     expect(calls).toEqual([
       { path: '/api/projects/project_a/claim', method: 'POST', body: {} },
       { path: '/api/projects/project_a/claim', method: 'POST', body: { takeOver: true } },
       { path: '/api/projects/project_a/connect', method: 'POST', body: { createProject: false, takeOver: true } },
+      { path: '/api/settings', method: 'PATCH', body: { controllerClaims: true } },
+      { path: '/api/settings', method: 'PATCH', body: { controllerClaims: false } },
     ]);
   });
 
