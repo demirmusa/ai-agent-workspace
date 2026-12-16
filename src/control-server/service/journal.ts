@@ -1,15 +1,18 @@
 import { redactSecrets } from '../../shared/core/redact.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { RUN_TOKEN_PATTERN, RUN_TOKEN_PREFIX } from '../run-tokens.js';
+import { API_TOKEN_PATTERN, PERSONAL_TOKEN_PREFIX, SERVICE_TOKEN_PREFIX } from '../auth/api-tokens.js';
 import type { ControlStore } from '../store.js';
 import type { ControlEvent, Run, TaskMessage } from '../types.js';
 import { newId, now } from './common.js';
 
 const MAX_EVENTS = 20_000, MAX_EVENT_BYTES = 8_000_000, MAX_MESSAGES = 10_000;
+/** Tokens recognised by their shape, without knowing their value: run tokens and API tokens. */
+const TOKEN_PREFIXES = [RUN_TOKEN_PREFIX, PERSONAL_TOKEN_PREFIX, SERVICE_TOKEN_PREFIX], TOKEN_PATTERNS = [RUN_TOKEN_PATTERN, API_TOKEN_PATTERN];
 
 /**
  * Writes the event journal and task conversations. Every entry is redacted of the
- * control token, run tokens and the credentials in the environment, and both logs stay bounded.
+ * control token, run and API tokens and the credentials in the environment, and both logs stay bounded.
  */
 export class Journal {
   private source: ControlEvent[] | undefined;
@@ -25,8 +28,8 @@ export class Journal {
   redact<T>(value: T): T {
     const secrets = this.secrets();
     // Output lines are journaled often; most contain no secret at all.
-    if (typeof value === 'string' && !value.includes(RUN_TOKEN_PREFIX) && !secrets.some((secret) => value.includes(secret))) return value;
-    return redactSecrets(value, { secrets, patterns: [RUN_TOKEN_PATTERN], replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
+    if (typeof value === 'string' && !TOKEN_PREFIXES.some((prefix) => value.includes(prefix)) && !secrets.some((secret) => value.includes(secret))) return value;
+    return redactSecrets(value, { secrets, patterns: TOKEN_PATTERNS, replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
   }
   event(runId: string | null, taskId: string | null, type: string, message: string, data?: unknown): ControlEvent {
     const events = this.store.state.events;

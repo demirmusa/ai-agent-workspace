@@ -10,7 +10,7 @@ import { ProviderDetector, type ProviderDetectionOptions } from './provider-dete
 import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
 import { PluginManager } from './plugins.js';
 import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '../shared/core/agent-skills.js';
-import { LOOPBACK_HOSTS, SECURITY_HEADERS, loggedUrl, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
+import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, loggedUrl, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
 import { StaticAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { DirtyRecords } from './state-changes.js';
@@ -19,6 +19,7 @@ import { Router } from './http/routes/index.js';
 import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
 import { INVALID_RUN_TOKEN, RunTokens } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
+import { ApiTokens } from './auth/api-tokens.js';
 import { Directory } from './auth/directory.js';
 import { Permissions } from './auth/permissions.js';
 import { randomSecret } from '../shared/core/hash.js';
@@ -45,6 +46,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   // With sign-in, the service's own agents and terminals still need a credential: without a configured control token they get one for this process only.
   const token = options.token ?? process.env.AIWS_CONTROL_TOKEN ?? (signIn ? randomSecret() : undefined);
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
+  // A client connects to a multi-user service with its API token in AIWS_CONTROL_TOKEN; that value is not this service's own token.
+  if (ApiTokens.looksLike(token)) throw new ControlError('AIWS_CONTROL_TOKEN holds an API token, with which the CLI and the desktop app connect to a service; a service needs a control token of its own. Unset it or give it another value to start a service.');
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
     ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
@@ -95,7 +98,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     if (!path.startsWith('/api/')) { await assets.serve(request, response, path, url.searchParams.has('v')); return; }
     guard.origin(request);
     // EventSource cannot send headers, so only the event stream accepts the token as a query parameter.
-    const bearer = request.headers.authorization?.startsWith('Bearer ') ? request.headers.authorization.slice(7) : undefined;
+    const bearer = bearerToken(request);
     const context = new RouteContext(request, response, url, path, method, app);
     const found = router.find(method, context.parts.slice(1)), permission = found && ROUTE_PERMISSIONS[routeKey(found.route)];
     // A run token is checked against its grant (run-tokens.ts), also on a service without a control token; an ended or unknown one is refused.

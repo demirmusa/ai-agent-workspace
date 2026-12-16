@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Authentication } from '../../auth/authentication.js';
+import type { AuthUser } from '../../auth/store.js';
 import { SignInError } from '../../auth/oidc.js';
-import { readCookie, setCookie } from '../request.js';
+import { bearerToken, readCookie, setCookie } from '../request.js';
 import { route, type Route } from './context.js';
 
 /**
@@ -47,10 +48,17 @@ export async function authNavigation(auth: Authentication, request: IncomingMess
 export const authRoutes: readonly Route[] = [
   route('GET', 'auth/config', (c) => c.send(200, c.app.auth.config())),
   route('GET', 'auth/session', (c) => {
-    const auth = c.app.auth, found = auth.session(c.request);
+    const auth = c.app.auth;
     // `teams` lets the UI offer team administration; route permissions are checked on the server.
-    const teams = found && c.app.directory ? c.app.directory.teamRoles(found.user) : [];
-    return c.send(200, { ...auth.config(), user: found ? { id: found.user.id, name: found.user.name, ...(found.user.email ? { email: found.user.email } : {}), ...(found.user.login ? { login: found.user.login } : {}), admin: found.user.admin, method: found.session.method, teams } : null,
+    const person = (user: AuthUser, method: string) => ({ id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin, method, teams: c.app.directory ? c.app.directory.teamRoles(user) : [] });
+    // The CLI and the desktop app connect with an API token as a bearer: who it acts for, without a cookie or CSRF token.
+    const bearer = bearerToken(c.request), verified = bearer === undefined ? undefined : auth.tokens?.verify(bearer);
+    if (verified) {
+      const { token, user } = verified;
+      return c.send(200, { ...auth.config(), user: user ? person(user, 'api-token') : null, token: { id: token.id, kind: token.kind, name: token.name, scopes: token.scopes, ...(token.teamId ? { teamId: token.teamId, role: token.role } : {}), ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}) } });
+    }
+    const found = auth.session(c.request);
+    return c.send(200, { ...auth.config(), user: found ? person(found.user, found.session.method) : null,
       ...(found ? { csrfToken: found.session.csrf, expiresAt: new Date(found.session.expiresAt).toISOString() } : {}) });
   }),
   route('POST', 'auth/token', async (c) => {

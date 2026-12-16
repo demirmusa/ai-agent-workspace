@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ControlError, type Project } from '../types.js';
 import { jsonObject } from '../validation.js';
-import type { Principal } from './authentication.js';
+import { actingUser, actorOf, type Principal } from './authentication.js';
 import { DEFAULT_TEAM_ID, TEAM_ROLES, type AuthStore, type AuthUser, type GroupMapping, type Team, type TeamRole, type UserIdentity } from './store.js';
 
 /**
@@ -73,12 +73,17 @@ export class Directory {
 
   // Reading
 
-  /** Who the principal is in the directory: system administrators (also the control token and break-glass) manage everything. */
-  isSystemAdmin(principal: Principal): boolean { return principal.kind === 'control-token' || (principal.kind === 'user' && principal.user.admin); }
+  /**
+   * Who the principal is in the directory: system administrators (also the control token and break-glass) manage
+   * everything. A personal API token is its owner (auth/permissions.ts lets only a token with the admin scope reach
+   * administration); a service token is nobody here.
+   */
+  isSystemAdmin(principal: Principal): boolean { return principal.kind === 'control-token' || !!actingUser(principal)?.admin; }
   /** The principal's role in a team: a system administrator counts as the team's admin. */
   roleIn(principal: Principal, teamId: string): TeamRole | undefined {
     if (this.isSystemAdmin(principal)) return 'admin';
-    return principal.kind === 'user' ? membershipsOf(principal.user, this.store.teams).find((membership) => membership.teamId === teamId)?.role : undefined;
+    const user = actingUser(principal);
+    return user && membershipsOf(user, this.store.teams).find((membership) => membership.teamId === teamId)?.role;
   }
   memberships(user: AuthUser): Membership[] { return membershipsOf(user, this.store.teams); }
   /** The teams a person belongs to and their role in each, for their own session. */
@@ -138,7 +143,8 @@ export class Directory {
     if (team.id === DEFAULT_TEAM_ID) throw new ControlError('The default team cannot be deleted.', 409);
     const owned = this.deps.projects().filter((project) => this.teamOf(project) === team.id);
     if (owned.length) throw new ControlError(`Team ${team.name} owns ${owned.length} project(s); move them to another team first.`, 409);
-    await this.store.update(({ teams }) => { teams.splice(teams.indexOf(team), 1); });
+    // The team's service tokens go with it.
+    await this.store.update((records) => { records.teams.splice(records.teams.indexOf(team), 1); records.tokens = records.tokens.filter((token) => token.teamId !== team.id); });
     this.audit(principal, 'team.deleted', `deleted team ${team.name}`, { teamId: team.id });
   }
   /** Adds a person to a team by hand with a role, changes that role, or with `null` removes the hand-added membership. */
@@ -168,15 +174,16 @@ export class Directory {
     }
     return this.userView(user);
   }
-  /** Removes a person, their sessions and hand-added memberships. If AIWS_AUTH_ALLOWED still lets them in, signing in makes a new account. */
+  /** Removes a person, their sessions, personal API tokens and hand-added memberships. If AIWS_AUTH_ALLOWED still lets them in, signing in makes a new account. */
   async removeUser(principal: Principal, userReference: string): Promise<void> {
     this.requireSystemAdmin(principal);
     const user = this.findUser(userReference);
-    if (principal.kind === 'user' && principal.user.id === user.id) throw new ControlError('You cannot remove your own account.', 409);
+    if (actingUser(principal)?.id === user.id) throw new ControlError('You cannot remove your own account.', 409);
     if (user.admin && this.admins() === 1) throw new ControlError(`${user.name} is the last administrator.`, 409);
     await this.store.update((records) => {
       records.users.splice(records.users.indexOf(user), 1);
       records.sessions = records.sessions.filter((session) => session.userId !== user.id);
+      records.tokens = records.tokens.filter((token) => token.userId !== user.id);
       for (const team of records.teams) team.members = team.members.filter((member) => member.userId !== user.id);
     });
     this.audit(principal, 'user.removed', `removed the account of ${user.name}`, { userId: user.id });
@@ -213,8 +220,8 @@ export class Directory {
   private requireTeamAdmin(principal: Principal, team: Team): void { if (this.roleIn(principal, team.id) !== 'admin') throw new ControlError(`Only an admin of team ${team.name} may do this.`, 403); }
   private admins(): number { return this.store.users.filter((user) => user.admin).length; }
   private audit(principal: Principal, type: string, action: string, data: Record<string, unknown>): void {
-    const actor = principal.kind === 'user' ? principal.user : undefined;
-    this.deps.audit(type, `${actor?.name ?? 'The control token'} ${action}.`, { ...data, ...(actor ? { by: actor.id } : {}) });
+    const actor = actorOf(principal);
+    this.deps.audit(type, `${actor.name} ${action}.`, { ...data, ...actor.data });
   }
 
   /** Validates and applies the fields of a team the input names; throws before changing anything. */
