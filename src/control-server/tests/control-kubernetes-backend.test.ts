@@ -10,6 +10,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CONTROL_TOKEN_FILE_ENV, replacedControlToken, resolveControlToken } from '../../shared/core/control-endpoint.js';
 import { controlFetch } from '../../cli/commands/control/client.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 /** A Kubernetes API in memory: Jobs get one pod whose state and log the test drives. */
 class FakeCluster implements KubernetesClient {
@@ -112,7 +113,8 @@ const events = (service: ControlService, runId: string, type: string) => service
 
 describe('Kubernetes execution backend', () => {
   it('runs a turn as a Job whose pod downloads its workspace, gets a run token and no host access', async () => {
-    const { service, project, task } = await fixture({ AIWS_CONTROL_K8S_DEADLINE_SECONDS: '3600', AIWS_CONTROL_K8S_TTL_SECONDS: '120', AIWS_CONTROL_K8S_PROVIDER_SECRET: 'team-keys' });
+    const { service, project, task } = await fixture({ AIWS_CONTROL_K8S_TTL_SECONDS: '120', AIWS_CONTROL_K8S_PROVIDER_SECRET: 'team-keys' });
+    service.updateSettings({ worker: { timeoutMinutes: 60 } });
     expect(executionBackends.capabilities('kubernetes')).toEqual({ host: false, pause: false, pty: false });
     const run = service.startTask(task.id);
     expect(run).toMatchObject({ executionMode: 'kubernetes', terminalMode: 'stream' });
@@ -128,6 +130,7 @@ describe('Kubernetes execution backend', () => {
     expect(pod.volumes!.map((volume) => volume.emptyDir ? `${volume.name}:emptyDir` : `${volume.name}:${volume.secret?.secretName}`)).toEqual(['workspace:emptyDir', 'input:emptyDir', 'skills:emptyDir', `token:${name}-token`]);
     const [download] = pod.initContainers!, [agent] = pod.containers;
     expect(download!.image).toBe('registry.example/aiws-worker:1');
+    expect(agent!.resources).toEqual({ requests: { cpu: '250m', memory: '512Mi' }, limits: { cpu: '2', memory: '4Gi' } });
     expect(download!.command).toEqual(['aiws', 'control', 'transfer', 'download', '--workspace', '/workspace', '--input', '/run/aiws/input']);
     expect(agent!.command!.slice(0, 2)).toEqual(['sh', '-c']);
     expect(agent!.command![2]).toContain('aiws control transfer upload --workspace /workspace');
@@ -222,6 +225,26 @@ describe('Kubernetes execution backend', () => {
     expect(cluster.deleted.some((item) => item.startsWith(`job/aiws-${run.id.replace('_', '-')}-`))).toBe(true);
   });
 
+  it('gives each project its own worker image, resources and deadline', async () => {
+    const { service, project, task } = await fixture();
+    const workspace = join(roots.at(-1)!, 'python'); mkdirSync(workspace);
+    const python = service.createProject({ name: 'Python', repositoryPath: workspace, worker: { image: 'registry.example/python-worker:3.13', cpuRequest: '1', cpuLimit: '4', memoryRequest: '2Gi', memoryLimit: '8Gi', timeoutMinutes: 90 } });
+    service.updateProject(project.id, { worker: { cpuLimit: '100m', memoryLimit: '256Mi' } });
+    const other = service.createTask({ projectId: python.id, title: 'Python work', description: 'Work', provider: 'command', command: { executable: 'worker', args: [] } });
+    const first = service.startTask(task.id); await vi.waitFor(() => expect(cluster.jobs.size).toBe(1));
+    const own = cluster.job().spec!;
+    const second = service.startTask(other.id); await vi.waitFor(() => expect(cluster.jobs.size).toBe(2));
+    const theirs = cluster.job().spec!;
+    // The first project keeps the global image; its requests are lowered to its own smaller limits.
+    expect(own.template.spec!.containers[0]).toMatchObject({ image: 'registry.example/aiws-worker:1', resources: { requests: { cpu: '100m', memory: '256Mi' }, limits: { cpu: '100m', memory: '256Mi' } } });
+    expect(own.activeDeadlineSeconds).toBe(24 * 3600);
+    for (const container of [...theirs.template.spec!.initContainers!, ...theirs.template.spec!.containers]) {
+      expect(container).toMatchObject({ image: 'registry.example/python-worker:3.13', resources: { requests: { cpu: '1', memory: '2Gi' }, limits: { cpu: '4', memory: '8Gi' } } });
+    }
+    expect(theirs.activeDeadlineSeconds).toBe(90 * 60);
+    await service.stop(first.id); await service.stop(second.id);
+  });
+
   it('follows a Job again after a restart with a new run token, from the last output it had', async () => {
     const { service, task, dataDir } = await fixture();
     const run = service.startTask(task.id);
@@ -261,12 +284,12 @@ describe('Kubernetes execution backend', () => {
 
   it('refuses turns that cannot move their workspace through the transfer API', () => {
     const backend = new KubernetesBackend({ connect: async () => new FakeCluster() });
-    const spec = { run: { id: 'planner_1' }, options: { image: 'worker', controlUrl: '', readOnly: true }, invocation: { executable: 'claude', args: [], input: '' }, env: {}, providerEnv: {} };
+    const spec = { run: { id: 'planner_1' }, options: { worker: defaultWorker('worker'), controlUrl: '', readOnly: true }, invocation: { executable: 'claude', args: [], input: '' }, env: {}, providerEnv: {} };
     expect(() => backend.prepare(spec as never)).toThrow('Kubernetes workers run task runs only');
   });
 
   it('reads its settings from the environment', () => {
-    expect(kubernetesSettingsFromEnv({})).toEqual({ connection: {}, providerSecret: 'aiws-provider-keys', deadlineSeconds: 86400, ttlSeconds: 600 });
+    expect(kubernetesSettingsFromEnv({})).toEqual({ connection: {}, providerSecret: 'aiws-provider-keys', ttlSeconds: 600 });
     expect(kubernetesSettingsFromEnv({ AIWS_CONTROL_K8S_CONTEXT: 'aiws-k8s', AIWS_CONTROL_K8S_NAMESPACE: 'runs' }).connection).toEqual({ context: 'aiws-k8s', namespace: 'runs' });
     expect(() => kubernetesSettingsFromEnv({ AIWS_CONTROL_K8S_TTL_SECONDS: '-1' })).toThrow('AIWS_CONTROL_K8S_TTL_SECONDS must be a whole number of seconds above 0.');
   });
