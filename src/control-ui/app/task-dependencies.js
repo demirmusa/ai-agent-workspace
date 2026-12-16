@@ -2,7 +2,7 @@
 // The Blocked by search of the task information tab.
 let infoDependencyResults=[],infoSearchTimer,infoSearchController,infoSearchSequence=0;
 // Search results carry the full task id as their code; show the same short key the task header uses.
-const dependencyResultKey=result=>result.issueNumber?`#${result.issueNumber}`:result.id?localTaskKey(result.id):result.code||result.reference;
+const dependencyResultKey=result=>result.workItemNumber?`#${result.workItemNumber}`:result.id?localTaskKey(result.id):result.code||result.reference;
 async function infoDependencySearch(item){
   const input=document.querySelector('#info-blocked-search'),results=document.querySelector('#info-blocked-results'),label=document.querySelector('#info-blocked-state');if(!input)return;
   const q=input.value.trim();infoSearchController?.abort();const sequence=++infoSearchSequence;

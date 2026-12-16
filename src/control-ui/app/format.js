@@ -26,4 +26,4 @@ function shortId(id) { return String(id).replace(/^[a-z]+[_-]/i,'').slice(0,6).t
 /** The key of a local task: AIWS- and its short id. */
 const localTaskKey=id=>`AIWS-${shortId(id)}`;
 /** The key a task is known by: its GitHub issue number, else its local key. */
-const taskKey=item=>item.github?.issueNumber?`#${item.github.issueNumber}`:localTaskKey(item.id);
+const taskKey=item=>item.workItem?.number?`#${item.workItem.number}`:localTaskKey(item.id);

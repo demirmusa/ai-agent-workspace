@@ -2,10 +2,12 @@
 // Lookups derived from the state: projects, tasks, runs, providers and agents.
 // The general workspace opens like a project, but is listed under Agents instead of among the projects.
 const project = () => state.projects.find(item => item.id === projectId) || (projectId && state.generalWorkspace?.id === projectId ? state.generalWorkspace : undefined);
-/** The GitHub plugin is on: only then does the interface show GitHub sync, issues and project connections. */
-const githubEnabled = () => state.githubEnabled !== false;
-/** A project's GitHub connection as the interface may use it: none while the GitHub plugin is off. */
-const projectGitHub = item => githubEnabled() ? item?.github : undefined;
+/** Code hosts come from plugins (state.codeHosts); their sync, work items and project connections show only while a plugin that connects projects is on. */
+const codeHostEnabled = () => !state.codeHosts || state.codeHosts.some(host => host.enabled && host.capabilities.includes('connections'));
+/** A project's code host connection as the interface may use it: none while the plugin of its host is off. */
+const projectConnection = item => { const host = state.codeHosts?.find(entry => entry.id === item?.connection?.host); return item?.connection && (!state.codeHosts || host?.enabled) ? item.connection : undefined; };
+/** The code host a project is connected to, or else the first one that can connect projects. */
+const connectionHostId = item => item?.connection?.host || state.codeHosts?.find(host => host.capabilities.includes('connections'))?.id || '';
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;
 const projectName = item => item?.general ? globalThis.AIWSI18n.text(item.name) : item?.name || '';
 const task = () => state.tasks.find(item => item.id === selectedTaskId);
@@ -40,7 +42,7 @@ const tasks = () => state.tasks.filter(item => !item.sessionContinuation&&(activ
 /** Search text folded the same way on both sides: Turkish lower case, with dotted and dotless i treated alike (AIWS matches aiws). */
 const searchFold = text => String(text).toLocaleLowerCase('tr').replace(/ı/g,'i');
 // The search matches the title, description, task key (AIWS-AB12CD or #42) and label names; task tags hold the label names.
-const taskMatchesQuery = (item,needle=searchFold(query)) => !needle||searchFold(`${item.title} ${item.description} ${taskKey(item)} ${item.github?.issueNumber||''} ${(item.tags||[]).join(' ')}`).includes(needle);
+const taskMatchesQuery = (item,needle=searchFold(query)) => !needle||searchFold(`${item.title} ${item.description} ${taskKey(item)} ${item.workItem?.number||''} ${(item.tags||[]).join(' ')}`).includes(needle);
 // Tasks waiting for their scheduled start live on the schedules tab, not the board.
 const boardTasks = () => tasks().filter(item => item.archivedAt||!scheduledWaiting(item));
 /** The project board's milestone filter: '' shows every task, 'none' the tasks without a milestone. It applies to one project's board only. */

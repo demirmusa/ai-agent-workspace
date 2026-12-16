@@ -75,6 +75,13 @@
         getData: id => clone(host.bridge.state().tasks.find(task => task.id === id)?.pluginData?.[plugin.id] || null),
         sendMessage: (id, text) => http(`/tasks/${encodeURIComponent(id)}/messages`, { method: 'POST', body: { text } }),
       },
+      // Code hosts registered by plugins' server code (context.codeHosts.register), with their capabilities and plugin state.
+      codeHosts: {
+        list: () => clone(host.bridge.state().codeHosts || []),
+        get: id => clone((host.bridge.state().codeHosts || []).find(entry => entry.id === id) || null),
+        auth: id => http(`/code-hosts/${encodeURIComponent(id)}/auth`),
+        authorize: id => http(`/code-hosts/${encodeURIComponent(id)}/authorize`, { method: 'POST', body: {} }),
+      },
       state: () => host.bridge.state(),
       project: () => host.bridge.project() || null,
       task: () => host.bridge.task() || null,
