@@ -48,7 +48,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 | Symptom | Check |
 |---|---|
 | Pull fails | Pull is fast-forward only; resolve a diverged branch in your own terminal |
-| Push or fetch hangs or fails | Git commands never prompt. Authenticate Git beforehand (credential manager, SSH key or `gh auth login`) |
+| Push or fetch hangs or fails | Git commands never prompt. Authenticate Git beforehand (credential manager, SSH key or `gh auth login`), or on a server set `AIWS_GITHUB_TOKEN` for HTTPS remotes ([Git credentials](GitHub-Integration#git-credentials)) |
 | Merge reports a conflict | The task's agent is started to resolve it on the task branch; if that fails, the Git panel lists the conflicting files |
 | Worktree is not removed | Worktrees with uncommitted changes and remote branches containing commits not in main are kept and reported |
 

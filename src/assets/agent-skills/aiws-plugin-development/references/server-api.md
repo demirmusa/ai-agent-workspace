@@ -122,7 +122,7 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 
 | Capability | Members | AIWS uses it for |
 |---|---|---|
-| `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `gitCredentials?(repository)` | Settings and `aiws control code-hosts status/authorize` |
+| `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `gitCredentials?(repository)` → `{ username, password, expiresAt? }` or undefined | Settings and `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the server's own Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
 | `repositories` | `fromRemote(url)` → `owner/name` or null, `detect(path)` (throw `MissingRemote` when the folder has no remote of the host), `cloneUrl?(repository)`, `list?()` | Detect, connect, choosing the host of a folder and its pull requests |
 | `connections` | `validate(input)` → connection with `host`, `connect(project, options, repositoryCreated?)` | `POST /api/projects/:id/connect`, project edits |
 | `workItems` | `noun`, `sync(project, tasks, { defaultProvider, intakeSince, connectedAt, trigger, ignored, images })` → `{ tasks, labels, milestones?, untrusted? }`, `download(project, tasks, options)`, `lookup(project, number)`, `delete?(project, link)` | Sync (intake, status, labels, milestones), work item download, Blocked by `#n`, task deletion |
@@ -143,6 +143,15 @@ comment AIWS posted. A host's sync work runs only while its plugin is on, and it
 The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
 settings); the host's connection form, status rows and texts come from the plugin's browser module with
 `aiws.codeHosts.register` (client-api.md, "`aiws.codeHosts`"). A host without one gets the neutral parts only.
+
+`gitCredentials(repository)` is asked before every network Git command the server runs against a remote the host
+recognises (`fromRemote`): fetching a task's base branch, Git panel fetch/pull/push, pushing and deleting task branches,
+cloning. AIWS hands the answer to that one Git command through an askpass helper (`GIT_ASKPASS`): it never goes to
+`.git/config`, the remote URL, the command line, the journal or an error message, and it goes only to HTTPS URLs (plain
+HTTP only to this computer) of the remote's own server. Define `gitCredentials` only while the host has credentials
+for Git, and return `expiresAt` (ISO time) for short-lived tokens so they are asked for again in time. Where the user
+configured a Git credential helper for the URL (a desktop with a credential manager or `gh auth setup-git`), Git keeps
+using it and `gitCredentials` is not asked.
 
 ## HTTP API (control server)
 
