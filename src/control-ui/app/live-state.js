@@ -9,7 +9,9 @@ void firstState.then(()=>performance.mark('aiws:first-state'));
 function applyState(data,delta,{deferRender=false}={}) {
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data)journalVersion++;
   if(data.aiProviders)applyAIProviders(data.aiProviders);
-  Object.assign(state,data);
+  // A full state (every one carries schemaVersion) without an access summary belongs to someone who may do everything.
+  if('schemaVersion' in data&&!('access' in data))delete state.access;
+  Object.assign(state,data);syncAccess();
   if(data.aiProviders||data.settings)window.AIWSVoice?.refresh();
   if(data.settings)applyTerminalGpu();
   applyOptimisticMoves();applyPendingTaskEdits();if(delta)mergeJournal(delta);
