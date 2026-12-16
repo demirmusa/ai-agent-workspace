@@ -366,6 +366,26 @@ describe('Control CLI', () => {
     } finally { await running.close(); vi.unstubAllEnvs(); }
   });
 
+  it('stores a team\'s provider credentials from the environment, never from the command line, and shows only hints', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aiws-credentials-cli-')); directories.push(directory);
+    const token = 'control-token-of-the-credentials-cli-test', value = 'sk-ant-cli-team-key-0123456789abcdef';
+    vi.stubEnv('AIWS_CONTROL_TOKEN', token); vi.stubEnv('TEAM_ANTHROPIC_KEY', value);
+    const running = await startControlServer({ port: 0, dataDir: join(directory, 'data'), token, signIn: { publicUrl: 'https://aiws.example.com', oidc: { issuer: 'https://idp.example.com', clientId: 'aiws' }, allowed: ['*'] } });
+    try {
+      let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((text) => { printed = String(text); return true; });
+      const run = async (...args: string[]) => { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, ...args]); return JSON.parse(printed); };
+      const set = await run('teams', 'set-credential', 'default', 'ANTHROPIC_API_KEY', '--from-env', 'TEAM_ANTHROPIC_KEY');
+      expect(set.providers.find((item: any) => item.id === 'claude')).toMatchObject({ source: 'team', variables: [{ name: 'ANTHROPIC_API_KEY', set: true, hint: '…cdef' }] });
+      expect(printed).not.toContain(value);
+      expect((await run('teams', 'credentials', 'Default')).installationCredentials).toBe(true);
+      expect((await run('teams', 'installation-credentials', 'default', 'deny')).installationCredentials).toBe(false);
+      await expect(run('teams', 'installation-credentials', 'default', 'maybe')).rejects.toThrow(/allow or deny/);
+      await expect(run('teams', 'set-credential', 'default', 'OPENAI_API_KEY', '--from-env', 'UNSET_VARIABLE_OF_THE_TEST')).rejects.toThrow(/is not set/);
+      expect((await run('teams', 'usage', 'default', '--days', '7'))).toMatchObject({ teamId: 'default', days: 7, total: { runs: 0 } });
+      expect((await run('teams', 'remove-credential', 'default', 'ANTHROPIC_API_KEY')).providers.find((item: any) => item.id === 'claude').source).toBe('none');
+    } finally { await running.close(); vi.unstubAllEnvs(); }
+  });
+
   it('connects with a personal API token, shows who it is, and manages tokens', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aiws-tokens-cli-')); directories.push(directory);
     const token = 'control-token-of-the-tokens-cli-test';

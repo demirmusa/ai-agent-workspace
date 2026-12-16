@@ -1,10 +1,22 @@
+import { password } from '@inquirer/prompts';
 import { Option, type Command } from 'commander';
 import { print, projectRef, request, segment } from './client.js';
 
 const ROLES = ['viewer', 'member', 'admin'];
+
+/** A credential value: from the environment variable `--from-env` names, a hidden prompt, or standard input; never a command line argument. */
+async function credentialValue(variable: string, fromEnv: string | undefined): Promise<string> {
+  let value: string;
+  if (fromEnv) value = process.env[fromEnv] ?? '';
+  else if (process.stdin.isTTY) value = await password({ message: `${variable} (stored encrypted for the team, not shown again)`, mask: '*' });
+  else { const chunks: Buffer[] = []; for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk)); value = Buffer.concat(chunks).toString('utf8'); }
+  value = value.trim();
+  if (!value) throw new Error(fromEnv ? `${fromEnv} is not set.` : 'No value: type it at the prompt or pipe it on standard input.');
+  return value;
+}
 type Mapping = { method: string; group: string; role: string };
 
-/** Users, teams and roles of a multi-user service (sign-in configured); the control token acts as a system administrator. */
+/** Users, teams, roles and team provider credentials of a multi-user service (sign-in configured); the control token acts as a system administrator. */
 export function registerDirectoryCommands(control: Command): void {
   const users = control.command('users').description('People who signed in to a multi-user service, and system administrators.');
   users.command('list').action(async (_options, command) => print(await request(command, '/api/users')));
@@ -39,6 +51,20 @@ export function registerDirectoryCommands(control: Command): void {
     if (kept.length === list.length) throw new Error(`Group ${group} of ${method} is not mapped to the team.`);
     return kept;
   }));
+  teams.command('credentials <team>').description('The team\'s provider credential variables: which are set (with their last characters), never their values, and where each provider\'s runs take credentials from.')
+    .action(async (team, _options, command) => print(await request(command, `/api/teams/${segment(team)}/credentials`)));
+  teams.command('set-credential <team> <variable>').description('Store the team\'s value of a provider credential variable (such as ANTHROPIC_API_KEY), encrypted; runs of the team\'s projects use it. The value comes from a hidden prompt, standard input or --from-env, never from the command line.')
+    .option('--from-env <name>', 'read the value from this environment variable of the CLI')
+    .action(async (team, variable, options, command) => print(await request(command, `/api/teams/${segment(team)}/credentials/${segment(variable)}`, 'PUT', { value: await credentialValue(variable, options.fromEnv) })));
+  teams.command('remove-credential <team> <variable>').description('Remove the team\'s value; its runs use the installation\'s credentials again where allowed.')
+    .action(async (team, variable, _options, command) => print(await request(command, `/api/teams/${segment(team)}/credentials/${segment(variable)}`, 'DELETE')));
+  teams.command('installation-credentials <team> <allow|deny>').description('Whether runs of the team may use the installation\'s provider credentials for providers the team has none for (system administrators).')
+    .action(async (team, choice, _options, command) => {
+      if (choice !== 'allow' && choice !== 'deny') throw new Error('<allow|deny> must be allow or deny.');
+      print(await request(command, `/api/teams/${segment(team)}/credentials`, 'PATCH', { installationCredentials: choice === 'allow' }));
+    });
+  teams.command('usage <team>').description('Runs, tokens and reported cost of the team\'s projects by provider and credential source.').option('--days <days>', 'how many days back (1 to 366)', '30')
+    .action(async (team, options, command) => print(await request(command, `/api/teams/${segment(team)}/usage?days=${encodeURIComponent(options.days)}`)));
   teams.command('assign-project <team> <project>').description('Make the team the owner of a project (use the default team to undo).')
     .action(async (team, project, _options, command) => print(await request(command, `/api/teams/${segment(team)}/projects/${segment(projectRef(project))}`, 'PUT', {})));
 }
