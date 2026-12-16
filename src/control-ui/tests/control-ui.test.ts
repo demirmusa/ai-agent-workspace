@@ -3181,6 +3181,8 @@ describe('control center renderer with the real local API', () => {
     expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('codex');
     expect(element<HTMLImageElement>('#voice-panel .voice-provider .provider-icon img').getAttribute('src')).toBe('/icons/codex.svg');
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
+    // The execution modes are the service's registered execution backends.
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','This system (native)'],['docker','Docker container']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
     await createProject();
     const project = server.service.snapshot().projects[0]!;
     const task = server.service.createTask({ projectId: project.id, title: 'Finite process', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("done")'] } });

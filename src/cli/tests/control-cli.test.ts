@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { controlRequest } from '../commands/control.js';
 import { readZipArchive } from '../../control-server/plugins.js';
 import { startControlServer } from '../../control-server/index.js';
+import { executionBackends, NativeBackend } from '../../control-server/execution-backends/index.js';
 import { createProgram } from '../index.js';
 
 const servers: ReturnType<typeof createServer>[] = [];
@@ -182,6 +183,26 @@ describe('Control CLI', () => {
       { method: 'PATCH', path: '/api/settings', body: { replayRetentionDays: 7 } },
       { method: 'POST', path: '/api/system/vacuum', body: {} },
     ]);
+  });
+  it('offers the registered execution backends as execution modes', async () => {
+    const calls: unknown[] = [];
+    const server = createServer((request, response) => {
+      let body = ''; request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => { calls.push(JSON.parse(body)); response.setHeader('content-type', 'application/json'); response.end('{}'); });
+    });
+    servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    let errors = ''; vi.spyOn(process.stderr, 'write').mockImplementation((value) => { errors += String(value); return true; });
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    executionBackends.register(Object.assign(new NativeBackend(), { id: 'cli-test' }));
+    try {
+      await run('settings', 'set', '--execution-mode', 'docker');
+      await run('settings', 'set', '--execution-mode', 'cli-test');
+      await expect(run('settings', 'set', '--execution-mode', 'bogus')).rejects.toThrow();
+      expect(errors).toContain('Allowed choices are native, docker, cli-test.');
+    } finally { executionBackends.unregister('cli-test'); }
+    expect(calls).toEqual([{ executionMode: 'docker' }, { executionMode: 'cli-test' }]);
   });
   it('rejects an invalid question timeout before making an API mutation', async () => {
     const request = vi.spyOn(globalThis, 'fetch');
