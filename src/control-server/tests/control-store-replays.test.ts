@@ -56,6 +56,12 @@ describe('terminal replay storage', () => {
     expect(replayTail('abcdef\u001b[31mred', 10)).toBe('\u001b[31mred');
     expect(replayTail('abcdef\r\nline', 8)).toBe('line');
     expect(replayTail('x'.repeat(1000), 10)).toBe('x'.repeat(10));
+    // Never inside a sequence that is still open at the cut (here a long window title), nor between the halves of a surrogate pair.
+    expect(replayTail(`${'a'.repeat(100)}\u001b]0;${'t'.repeat(400)}\u0007${'b'.repeat(50)}`, 200)).toBe('b'.repeat(50));
+    expect(replayTail('🚀'.repeat(1000), 11)).toBe('🚀'.repeat(5));
+    // Making room for the restored state moves the cut past a sequence's start: it moves on to the sequence's end, not into it.
+    const room = `\u001b[?1049h${'p'.repeat(100)}abc\u001b[?25l${'x'.repeat(21)}`;
+    expect(replayTail(room, 30)).toBe(`\u001b[?1049h\u001b[?25l${'x'.repeat(16)}`);
     // The kept part starts in the drawing state the dropped part left: the alternate screen an agent opened at its
     // start, its scroll region and a hidden cursor. Modes that were turned back off, or that only concern input, are not repeated.
     const agent = '\u001b[?1049h\u001b[?1000;1006h\u001b[2;20r\u001b[?25l' + 'frame '.repeat(100) + '\u001b[Hlast';

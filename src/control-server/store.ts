@@ -32,11 +32,49 @@ export function decodeReplay(encoding: string, data: Uint8Array): string {
   if (encoding !== REPLAY_ENCODING) throw new Error(`Unknown terminal replay encoding: ${encoding}`);
   return inflateSync(data).toString('utf8');
 }
-/** Where a replay cut near `start` begins: the next escape sequence or line when one is near, so no half color or cursor sequence is printed. */
-function replayBoundary(text: string, start: number): number {
-  const window = text.slice(start, start + 256), escape = window.indexOf('\u001b'), line = window.indexOf('\n');
-  const boundaries = [escape, line < 0 ? -1 : line + 1].filter((index) => index >= 0);
-  return start + (boundaries.length ? Math.min(...boundaries) : 0);
+/** Escape sequences that carry a string (OSC, DCS, SOS, PM, APC): they run until BEL (OSC) or the next ESC (the string terminator). */
+const STRING_SEQUENCES = new Set([']', 'P', 'X', '^', '_']);
+/**
+ * The index after the escape sequence that starts with the ESC at `escape` (0 for none), as xterm.js parses it: a
+ * control sequence ends at its final byte, a string at BEL or the next ESC; another ESC, CAN or SUB cuts any sequence short.
+ * A sequence still open where the text ends ends there.
+ */
+function sequenceEnd(text: string, escape: number): number {
+  if (escape < 0) return 0;
+  const kind = text[escape + 1];
+  if (kind === undefined) return text.length;
+  const string = STRING_SEQUENCES.has(kind), control = kind === '[';
+  for (let index = escape + (string || control ? 2 : 1); index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 0x1b) return index;
+    if (code === 0x18 || code === 0x1a) return index + 1;
+    if (string) { if (kind === ']' && code === 0x07) return index + 1; continue; }
+    // C0 controls inside a sequence are carried out without ending it; DEL is ignored.
+    if (code < 0x20 || code === 0x7f) continue;
+    // Parameters and intermediates (a control sequence), or intermediates (any other escape sequence), come before the final byte.
+    if (code <= (control ? 0x3f : 0x2f)) continue;
+    return index + 1;
+  }
+  return text.length;
+}
+const highSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+const lowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+/**
+ * Where a replay cut near `from` begins, so the kept part is parsed as it was inside the whole replay: at the next
+ * escape sequence within 256 characters (an ESC ends whatever sequence came before it), else at the next line start
+ * outside an escape sequence, else at the first character outside one. A surrogate pair is never split.
+ */
+function replayBoundary(text: string, from: number): number {
+  if (from >= text.length) return text.length;
+  const escape = text.indexOf('\u001b', from);
+  if (escape >= 0 && escape < from + 256) return escape;
+  // Plain text around `from`, unless the last sequence before it is still open there (a long title or hyperlink).
+  let cut = Math.max(from, from > 0 ? sequenceEnd(text, text.lastIndexOf('\u001b', from - 1)) : 0);
+  if (escape >= 0 && cut >= escape) return escape;
+  const line = text.indexOf('\n', cut);
+  if (line >= 0 && line < from + 256 && (escape < 0 || line < escape)) return line + 1;
+  if (cut > 0 && cut < text.length && lowSurrogate(text.charCodeAt(cut)) && highSurrogate(text.charCodeAt(cut - 1))) cut++;
+  return cut;
 }
 /** DEC private modes that change how output is drawn, with their defaults: alternate screen, origin mode, autowrap, cursor visibility. */
 const DISPLAY_MODES: Record<string, 'h' | 'l'> = { 47: 'l', 1047: 'l', 1049: 'l', 6: 'l', 7: 'h', 25: 'h' };
@@ -67,9 +105,9 @@ function displayState(dropped: string): string {
 export function replayTail(text: string, limit: number): string {
   if (text.length <= limit) return text;
   let cut = replayBoundary(text, text.length - limit), state = displayState(text.slice(0, cut));
-  if (state) { cut = Math.max(cut, replayBoundary(text, text.length - limit + state.length)); state = displayState(text.slice(0, cut)); }
-  const kept = text.slice(cut), over = state.length + kept.length - limit;
-  return state + (over > 0 ? kept.slice(over) : kept);
+  // The restored state takes room from the kept part: the cut moves on, to a boundary again, until both fit.
+  while (cut < text.length && state.length + text.length - cut > limit) { cut = replayBoundary(text, text.length - limit + state.length); state = displayState(text.slice(0, cut)); }
+  return state.length + text.length - cut <= limit ? state + text.slice(cut) : '';
 }
 /** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
 const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
