@@ -167,7 +167,8 @@ export class TaskManager {
   }
   /** Deletes the task's work item on the code host first, then the task; when the host refuses, the task is kept. */
   async deleteWithIssue(taskId: string): Promise<void> {
-    const task = this.ctx.task(taskId), project = this.ctx.project(task.projectId), host = this.deps.codeHosts.ofProject(project);
+    // Downloaded work items link tasks of projects without a connection too: their host is the folder's remote's.
+    const task = this.ctx.task(taskId), project = this.ctx.project(task.projectId), host = await this.deps.codeHosts.ofFolder(project) ?? this.deps.codeHosts.preferred('workItems');
     if (host) this.deps.codeHosts.requireEnabled(host);
     this.assertRemovable(task);
     if (!task.workItem || task.externalDependency || !host?.workItems?.delete) throw new ControlError('Task is not linked to an issue of this project.', 409);
