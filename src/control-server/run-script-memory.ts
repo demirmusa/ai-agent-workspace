@@ -1,6 +1,5 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SecretBox } from '../shared/core/secret-box.js';
 import { ControlError } from './types.js';
 import type { ControlStore } from './store.js';
 
@@ -11,19 +10,19 @@ type Entry = string | Record<string, string | boolean>;
 
 /** Last run-script parameters per script, encrypted (AES-256-GCM) in the control database so they survive restarts and browser changes. */
 export class RunScriptMemory {
-  private key: Buffer | undefined;
-  constructor(private readonly store: ControlStore) {}
+  private readonly box: SecretBox;
+  constructor(private readonly store: ControlStore) { this.box = SecretBox.fromKeyFile(join(store.directory, 'run-script-args.key')); }
 
   history(projectId: string, scriptId: string): Entry[] {
     const stored = this.store.getMeta(this.metaKey(projectId, scriptId));
     if (!stored) return [];
-    try { return this.clean(JSON.parse(this.decrypt(stored))); } catch { return []; }
+    try { return this.clean(JSON.parse(this.box.open(stored))); } catch { return []; }
   }
 
   save(projectId: string, scriptId: string, history: unknown): Entry[] {
     const entries = this.clean(history);
     if (JSON.stringify(entries).length > MAX_BYTES) throw new ControlError('Script parameters are too large.');
-    if (entries.length) this.store.setMeta(this.metaKey(projectId, scriptId), this.encrypt(JSON.stringify(entries)));
+    if (entries.length) this.store.setMeta(this.metaKey(projectId, scriptId), this.box.seal(JSON.stringify(entries)));
     else this.store.deleteMeta(this.metaKey(projectId, scriptId));
     return entries;
   }
@@ -43,27 +42,5 @@ export class RunScriptMemory {
       seen.add(key);
       return true;
     }).slice(0, MAX_HISTORY);
-  }
-
-  private secret(): Buffer {
-    if (this.key) return this.key;
-    const path = join(this.store.directory, 'run-script-args.key');
-    // 'wx' never replaces a key another request created a moment earlier; replacing it would make saved history unreadable.
-    try { writeFileSync(path, randomBytes(32).toString('base64'), { mode: 0o600, flag: 'wx' }); try { chmodSync(path, 0o600); } catch { /* Best effort on Windows. */ } }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    return this.key = Buffer.from(readFileSync(path, 'utf8').trim(), 'base64');
-  }
-
-  private encrypt(text: string): string {
-    const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', this.secret(), iv);
-    const data = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-    return [iv, cipher.getAuthTag(), data].map((part) => part.toString('base64')).join('.');
-  }
-
-  private decrypt(stored: string): string {
-    const [iv, tag, data] = stored.split('.').map((part) => Buffer.from(part, 'base64'));
-    const decipher = createDecipheriv('aes-256-gcm', this.secret(), iv!);
-    decipher.setAuthTag(tag!);
-    return Buffer.concat([decipher.update(data!), decipher.final()]).toString('utf8');
   }
 }
