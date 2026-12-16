@@ -46,6 +46,8 @@ function renderAccount(session){
   $('#account-initials').textContent=accountInitials(user.name);$('#account-button').setAttribute('aria-label',label);$('#account-button').title=label;
   $('#account-name').textContent=user.name;$('#account-detail').textContent=[user.email||user.login,user.admin?t.text('Yönetici'):''].filter(Boolean).join(' · ');
   $('#open-team-admin').hidden=!canAdministerTeams(user);
+  // The audit log is for system administrators; a token without the admin scope cannot read it.
+  $('#open-audit-log').hidden=!user.admin||!canAdministerService();
   // A connection with an API token (the desktop app) has no browser session to end.
   $('#sign-out').hidden=user.method==='api-token';
 }

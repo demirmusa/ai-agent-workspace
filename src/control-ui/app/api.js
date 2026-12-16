@@ -20,12 +20,19 @@ async function api(path, method = 'GET', body, options = {}) {
     return data;
   }finally{if(tracked)trackChange(-1);}
 }
-async function request(path, method, body, options) {
+/** Sends an API request with the access token or the session's CSRF token; the app names itself, so the audit log records it as the source. */
+async function apiFetch(path, method, body, options) {
   const csrf = method !== 'GET' && !token ? (await authSession()).csrfToken : undefined;
-  const response = await fetch(`/api${path}`, {method, ...(options.signal?{signal:options.signal}:{}), headers:{...(body !== undefined ? {'Content-Type':'application/json'} : {}),...(token ? {Authorization:`Bearer ${token}`} : {}),...(csrf ? {'X-AIWS-CSRF':csrf} : {})}, ...(body !== undefined ? {body:JSON.stringify(body)} : {})});
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) { if(response.status === 401) void showSignInDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
-  return data;
+  const response = await fetch(`/api${path}`, {method, ...(options.signal?{signal:options.signal}:{}), headers:{'X-AIWS-Client':'ui',...(body !== undefined ? {'Content-Type':'application/json'} : {}),...(token ? {Authorization:`Bearer ${token}`} : {}),...(csrf ? {'X-AIWS-CSRF':csrf} : {})}, ...(body !== undefined ? {body:JSON.stringify(body)} : {})});
+  if (!response.ok) { const data = await response.json().catch(() => ({})); if(response.status === 401) void showSignInDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
+  return response;
+}
+async function request(path, method, body, options) { return await (await apiFetch(path, method, body, options)).json().catch(() => ({})); }
+/** Saves the file a GET request answers with (such as an export) under the name the server gives it. */
+async function apiDownload(path, fallbackName) {
+  const response = await apiFetch(path, 'GET', undefined, {}), name = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') || '')?.[1] || fallbackName;
+  const url = URL.createObjectURL(await response.blob()), link = Object.assign(document.createElement('a'), {href:url, download:name});
+  document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 // With a live stream the journal (events/messages) arrives as deltas; a refresh
 // then only needs the compact state instead of megabytes of history.

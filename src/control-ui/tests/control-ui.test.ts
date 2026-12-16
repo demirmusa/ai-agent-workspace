@@ -1786,6 +1786,46 @@ describe('control center renderer with the real local API', () => {
     } finally { window.fetch=base; }
   });
 
+  it('shows system administrators the audit log with filters, more pages and exports from the account menu', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-root', name:'Root Admin', admin:true, method:'oidc', teams:[] }, csrfToken:'csrf-of-the-session' };
+    const record=(seq: number, category: string, source: string, message: string)=>({ id:`audit_${seq}`, seq, at:'2026-12-01T10:00:00.000Z', category, type:`${category}.x`, source, actor:{ kind:'user', name:'Ada Lovelace', userId:'u-ada' }, message });
+    const base=window.fetch,requests:{ path:string; client:string|null }[]=[];
+    const created=window.URL.createObjectURL,revoked=window.URL.revokeObjectURL;
+    window.URL.createObjectURL=(()=>'blob:audit') as typeof URL.createObjectURL;window.URL.revokeObjectURL=(()=>undefined) as typeof URL.revokeObjectURL;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path),json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(url==='/api/auth/session')return json(session);
+      if(url.startsWith('/api/audit')){
+        requests.push({ path:url, client:new window.Headers(init?.headers as Record<string, string>).get('X-AIWS-Client') });
+        if(url.startsWith('/api/audit/export'))return new window.Response('at,category\r\n',{ status:200, headers:{ 'content-type':'text/csv', 'content-disposition':'attachment; filename="aiws-audit-2026-12-16.csv"' } });
+        return json(url.includes('cursor=3')?{ items:[record(2,'auth','ui','Ada signed in.')] }:{ items:[record(3,'task','cli','Ada started task <b>Fix</b>.')], nextCursor:'3' });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-audit-log').hidden).toBe(false);
+      click('#account-button');click('#open-audit-log');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Denetim kaydı'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
+      await wait(()=>expect(window.document.querySelectorAll('#modal .team-admin-row')).toHaveLength(1));
+      // Messages are escaped; category and source are shown as chips, with who did it.
+      const row=element('#modal .team-admin-row');
+      expect(row.innerHTML).toContain('&lt;b&gt;Fix&lt;/b&gt;');expect(row.textContent).toContain('Görevler');expect(row.textContent).toContain('CLI');expect(row.textContent).toContain('Ada Lovelace');
+      click('#modal [data-audit-more]');
+      await wait(()=>expect(window.document.querySelectorAll('#modal .team-admin-row')).toHaveLength(2));
+      expect(window.document.querySelector('#modal [data-audit-more]')).toBeNull();
+      commit('#audit-category','auth');
+      await wait(()=>expect(requests.at(-1)?.path).toBe('/api/audit?category=auth&limit=100'));
+      click('#modal [data-audit-export="csv"]');
+      await wait(()=>expect(requests.at(-1)?.path).toBe('/api/audit/export?category=auth&format=csv'));
+      // The app names itself, so the audit log records it as the source of its requests.
+      expect(requests.every(request=>request.client==='ui')).toBe(true);
+      // Everyone else does not see the entry.
+      window.eval(`renderAccount(${JSON.stringify({ ...session, user:{ ...session.user, admin:false } })})`);
+      expect(element('#open-audit-log').hidden).toBe(true);
+    } finally { window.fetch=base; window.URL.createObjectURL=created; window.URL.revokeObjectURL=revoked; window.eval('authSessionLoad=null'); }
+  });
   it('hides and disables what a signed-in person may not do in a project, and gives it back when their access allows it', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     const actions={ view:'viewer', run:'member', answer:'member', merge:'member', terminal:'member', manage:'admin' };
@@ -3452,10 +3492,10 @@ describe('control center renderer with the real local API', () => {
   it('saves provider CLI arguments one per line, preserves argv boundaries, and restores independent values on the settings page', async () => {
     const update=vi.spyOn(server.service,'updateSettings');click('#settings-button');click('#settings-tab-providers');
     expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe('');expect(element<HTMLTextAreaElement>('#provider-args-codex').placeholder).toBe('--yolo');expect(element('[data-provider-args="codex"]').hasAttribute('open')).toBe(true);expect(element('[data-provider-args="claude"]').hasAttribute('open')).toBe(false);
-    edit('#provider-args-codex','--yolo\n\n--config\nmodel_reasoning_effort="high"\n--model\n value with spaces \n   ');edit('#provider-args-claude','--verbose');edit('#provider-args-opencode','--log-level\nDEBUG');edit('#provider-args-copilot','--reasoning-effort\nhigh');click('#settings-tab-general');edit('#field-maxConcurrent','5');click('#settings-tab-git');edit('#field-autoSyncSeconds','0');
+    edit('#provider-args-codex','--yolo\n\n--config\nmodel_reasoning_effort="high"\n--model\n value with spaces \n   ');edit('#provider-args-claude','--verbose');edit('#provider-args-opencode','--log-level\nDEBUG');edit('#provider-args-copilot','--reasoning-effort\nhigh');click('#settings-tab-general');edit('#field-maxConcurrent','5');edit('#field-auditRetentionDays','90');click('#settings-tab-git');edit('#field-autoSyncSeconds','0');
     expect(element('#settings-save-status').textContent).toBe('Kaydedilmemiş değişiklikler var');expect(element('#settings-tab-providers').classList.contains('has-changes')).toBe(true);submit('#settings-form');
     const expected={codex:['--yolo','--config','model_reasoning_effort="high"','--model',' value with spaces '],claude:['--verbose'],opencode:['--log-level','DEBUG'],agy:[],copilot:['--reasoning-effort','high']};
-    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:expected,maxConcurrent:5,autoSyncSeconds:0}));expect(update).toHaveBeenCalledWith(expect.objectContaining({providerArgs:expected}));expect(server.service.snapshot().runs).toHaveLength(0);expect(server.service.snapshot().tasks).toHaveLength(0);
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:expected,maxConcurrent:5,autoSyncSeconds:0,auditRetentionDays:90}));expect(update).toHaveBeenCalledWith(expect.objectContaining({providerArgs:expected}));expect(server.service.snapshot().runs).toHaveLength(0);expect(server.service.snapshot().tasks).toHaveLength(0);
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#overview-nav');click('#settings-button');click('#settings-tab-providers');expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe(expected.codex.join('\n'));expect(element<HTMLTextAreaElement>('#provider-args-claude').value).toBe('--verbose');expect(element<HTMLTextAreaElement>('#provider-args-opencode').value).toBe('--log-level\nDEBUG');click('#settings-tab-general');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
     click('#settings-tab-providers');input('#provider-args-claude','');submit('#settings-form');await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:{...expected,claude:[]}}));
     await closeWindow(window, pageIdle);await mountRenderer();click('#settings-button');click('#settings-tab-providers');expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe(expected.codex.join('\n'));expect(element<HTMLTextAreaElement>('#provider-args-claude').value).toBe('');expect(server.service.snapshot().runs).toHaveLength(0);
@@ -3491,7 +3531,7 @@ describe('control center renderer with the real local API', () => {
     await createProject();click('#settings-button');
     expect(element('#modal').hasAttribute('open')).toBe(false);expect(element('#settings-button').classList.contains('active')).toBe(true);expect(element('#settings-button').getAttribute('aria-current')).toBe('page');expect(element('#breadcrumb-project').textContent).toBe('Ayarlar');expect(element('#board-toolbar').hidden).toBe(true);expect(element('#create-task').hidden).toBe(true);
     expect(element('[role="tablist"].settings-tabs').getAttribute('aria-label')).toBe('Çalışma ayarları bölümleri');expect(element('#settings-tab-general').getAttribute('aria-selected')).toBe('true');expect(element('#settings-panel').getAttribute('role')).toBe('tabpanel');expect(element('#settings-panel').getAttribute('aria-labelledby')).toBe('settings-tab-general');expect(element('#settings-tab-providers').getAttribute('tabindex')).toBe('-1');
-    expect([...window.document.querySelectorAll('#settings-panel [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Sistem','Görünüm']);expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(true);
+    expect([...window.document.querySelectorAll('#settings-panel [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Sistem','Görünüm','Denetim kaydı']);expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);expect(element<HTMLInputElement>('#field-auditRetentionDays').value).toBe('365');expect(element('#settings-subpanel-work-general-audit [data-open-audit-log]')).not.toBeNull();expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(true);
     element('#settings-subtab-work-general-system').focus();element('#settings-subtab-work-general-system').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}) as unknown as Event);
     expect(element('#settings-subtab-work-general-appearance').getAttribute('aria-selected')).toBe('true');expect(window.document.activeElement?.id).toBe('settings-subtab-work-general-appearance');expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(false);expect(element('#settings-subpanel-work-general-system').hidden).toBe(true);expect(JSON.parse(window.localStorage.getItem('aiws.settings-subtabs')||'{}')['work-general']).toBe('appearance');
     click('#settings-subtab-work-general-system');expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);
