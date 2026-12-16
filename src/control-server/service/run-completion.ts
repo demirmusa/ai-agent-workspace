@@ -25,7 +25,7 @@ export interface RunCompletionDependencies {
   mergeIfDue(task: Task): void;
   recheckRemote(task: Task): void;
   cancelQuestions(runId: string): void;
-  /** The run's worker token is revoked when the run ends. */
+  /** The run's worker token is revoked when the run ends, or when its process exits after that. */
   runTokens: RunTokens;
   /** Tokens the run's stream output reported, removed from the live tally. */
   takeUsage(runId: string): RunUsage | undefined;
@@ -66,7 +66,8 @@ export class RunCompletion {
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
-    this.deps.runTokens.revoke(run.id);
+    // A process that is still finishing keeps its token for the result upload; the token goes when the process exits.
+    if (!this.ctx.handles.has(run.id)) this.deps.runTokens.revoke(run.id);
     this.cleanup(run);
     this.recordUsage(run);
     const task = this.ctx.task(run.taskId);
