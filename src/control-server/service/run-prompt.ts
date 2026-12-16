@@ -9,8 +9,8 @@ export type PluginPrompt = (task: Task, run: Run) => string;
 const TRANSCRIPT_EVENTS = new Set(['stdout', 'stderr', 'command', 'answer']);
 /** The instruction a continued session gets when the user resumes a task without writing a new message. */
 export const CONTINUE_MESSAGE = 'Continue this task where it stopped. Do not wait for a new message: finish what the user asked earlier in this conversation without repeating work you already completed, verify the result, then follow the AIWS instructions below.';
-/** The instruction an interrupted session gets when the service starts again. */
-export const RESTART_CONTINUE_MESSAGE = 'AIWS restarted while you were working on this task: your previous process was stopped, and a command running at that moment did not finish. Check the state of the workspace, then continue where you left off without repeating work you already completed, verify the result, and follow the AIWS instructions below.';
+/** The instruction an interrupted session gets when the service, or the PTY host its terminal ran in, starts again. */
+export const RESTART_CONTINUE_MESSAGE = 'AIWS or its terminal host restarted while you were working on this task: your previous process was stopped, and a command running at that moment did not finish. Check the state of the workspace, then continue where you left off without repeating work you already completed, verify the result, and follow the AIWS instructions below.';
 
 /** The final-answer instruction; the reply is shown to the user, so the agent must not repeat it in its own output. */
 const replyInstruction = (runId: string): string => `Final answer: aiws control reply --run ${runId} "Your answer". The user sees this reply, so do not repeat it in your console output; end your turn with at most one short line.`;

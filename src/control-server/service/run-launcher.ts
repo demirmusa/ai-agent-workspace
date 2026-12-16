@@ -46,6 +46,8 @@ export interface RunLauncherDependencies {
   /** False while the plugin of the task's code host is off: requests that arrived from there stay on the task and are not given to a run. */
   remoteInstructionsEnabled(task: Task): boolean;
   finish(run: Run, status: Run['status'], code: number, message?: string): void;
+  /** The run's process ended with the PTY host, not by itself: the run is interrupted and continues the way it does after a service restart. */
+  interrupted(run: Run, cause: string): void;
   recordSession(run: Run, sessionId: string, source: TaskSession['source']): void;
   pendingQuestion(runId: string): boolean;
   usageLimitWaiting(runId: string): boolean;
@@ -214,34 +216,38 @@ export class RunLauncher {
     }
     const reader = deps.output.reader(run, task), { url, token: controlToken } = deps.connection();
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run));
+    /** The provider process ended; `lost`: with the PTY host, not by itself. */
+    const ended = (code: number, error: string | undefined, lost = false): void => {
+      ctx.handles.delete(run.id); delete run.pid;
+      if (token && token !== controlToken) deps.runTokens.revoke(run.id, token);
+      deps.output.closed(run.id);
+      if (ctx.closing) return;
+      reader.end();
+      deps.cancelQuestions(run.id, 'terminal');
+      const { signals } = deps;
+      if (signals.pausing.has(run.id) || signals.checkpoint.has(run.id)) { signals.checkpoint.add(run.id); ctx.changed(); return; }
+      const interrupted = signals.interrupting.delete(run.id);
+      if (runEnded(run)) { ctx.changed(); deps.mergeIfDue(task); return; }
+      if (deps.usageLimitWaiting(run.id)) {
+        run.status = 'waiting'; task.status = 'waiting'; task.updatedAt = now();
+        ctx.event(run.id, task.id, 'waiting', `Waiting for ${run.provider} quota reset to continue automatically.`);
+        ctx.changed(); return;
+      }
+      if (reader.failure) { deps.finish(run, 'failed', code, reader.failure); return; }
+      if (deps.pendingQuestion(run.id)) {
+        run.status = 'waiting'; task.status = 'waiting'; ctx.event(run.id, task.id, 'waiting', 'Execution ended while awaiting an answer. Answer to continue.'); ctx.changed(); return;
+      }
+      if (interrupted && !run.pendingCommands.length) { signals.idle.add(run.id); ctx.event(run.id, task.id, 'interrupted.turn', 'Stopped by user. Waiting for the next instruction.'); ctx.changed(); return; }
+      if (lost) { deps.interrupted(run, error!); return; }
+      if (run.pendingCommands.length) { run.continuation++; ctx.event(run.id, task.id, 'continuation', 'Applying queued user instructions in a new provider turn.'); ctx.changed(); this.launch(run); return; }
+      deps.finish(run, code === 0 && !reader.failure ? 'completed' : 'failed', code, reader.failure ?? error);
+    };
     try {
       const handle = launchRuntime(project, task, run, prompt, { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(project.id),
         controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) }, {
         output: (stream, value) => { if (!ctx.closing) reader.write(stream, value); },
-        close: (code, error) => {
-          ctx.handles.delete(run.id); delete run.pid;
-          if (token && token !== controlToken) deps.runTokens.revoke(run.id, token);
-          deps.output.closed(run.id);
-          if (ctx.closing) return;
-          reader.end();
-          deps.cancelQuestions(run.id, 'terminal');
-          const { signals } = deps;
-          if (signals.pausing.has(run.id) || signals.checkpoint.has(run.id)) { signals.checkpoint.add(run.id); ctx.changed(); return; }
-          const interrupted = signals.interrupting.delete(run.id);
-          if (runEnded(run)) { ctx.changed(); deps.mergeIfDue(task); return; }
-          if (deps.usageLimitWaiting(run.id)) {
-            run.status = 'waiting'; task.status = 'waiting'; task.updatedAt = now();
-            ctx.event(run.id, task.id, 'waiting', `Waiting for ${run.provider} quota reset to continue automatically.`);
-            ctx.changed(); return;
-          }
-          if (reader.failure) { deps.finish(run, 'failed', code, reader.failure); return; }
-          if (deps.pendingQuestion(run.id)) {
-            run.status = 'waiting'; task.status = 'waiting'; ctx.event(run.id, task.id, 'waiting', 'Execution ended while awaiting an answer. Answer to continue.'); ctx.changed(); return;
-          }
-          if (interrupted && !run.pendingCommands.length) { signals.idle.add(run.id); ctx.event(run.id, task.id, 'interrupted.turn', 'Stopped by user. Waiting for the next instruction.'); ctx.changed(); return; }
-          if (run.pendingCommands.length) { run.continuation++; ctx.event(run.id, task.id, 'continuation', 'Applying queued user instructions in a new provider turn.'); ctx.changed(); this.launch(run); return; }
-          deps.finish(run, code === 0 && !reader.failure ? 'completed' : 'failed', code, reader.failure ?? error);
-        },
+        close: (code, error) => ended(code, error),
+        lost: (message) => ended(1, message, true),
       });
       ctx.handles.set(run.id, handle); if (handle.pid) run.pid = handle.pid; ctx.changed();
     } catch (error) { deps.finish(run, 'failed', 127, (error as Error).message); }
