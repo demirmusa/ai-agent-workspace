@@ -2655,12 +2655,21 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-subtab-work-git-code-hosts').textContent).toBe('Forge');expect(element('label[for="field-autoSyncSeconds"]').textContent).toBe('Forge eşitleme aralığı (saniye)');
     expect(element('label[for="field-agentTrigger"]').textContent).toBe('Forge AI çağrısı');expect(element('#settings-subpanel-work-git-code-hosts').textContent).toContain('Forge tetikleyici açıklaması.');
     expect(element('#settings-subpanel-work-git-code-hosts .settings-subpanel-description').textContent).toBe('Forge eşitlemesi.');
+    // The change detection mode is offered only while a host takes webhooks; Forge has none.
+    expect(window.document.querySelector('#field-changeDetection')).toBeNull();
+    const mode=window.document.createElement('div');mode.innerHTML=window.eval(`changeDetectionField('both')`);
+    expect([...mode.querySelectorAll('option')].map(option=>[option.value,option.hasAttribute('selected')])).toEqual([['polling',false],['webhook',false],['both',true]]);
     // Under the sync settings: what automatic sync watches and the budget the host has left.
     await wait(()=>expect(element('#code-host-polling').textContent).toBe(server.service.snapshot().settings.autoSyncSeconds?'Henüz izlenen bağlı proje yok.':'Otomatik eşitleme kapalı.'));
     const polling=window.document.createElement('div');polling.innerHTML=window.eval(`codeHostPollingMarkup(${JSON.stringify({autoSyncSeconds:30,reconcileMinutes:15,probed:2,pending:0,scopes:[{host:'forge',scope:'acme',projects:3,lastPollAt:'2026-12-16T09:00:00Z',waitingUntil:'2026-12-16T09:10:00Z',budget:[{resource:'graphql',limit:5000,remaining:4321,resetAt:'2026-12-16T10:00:00Z'}]}]})})`);
     const lines=[...polling.querySelectorAll('li')].map(item=>[...item.children].map(child=>child.textContent));
     expect(lines[0]![0]).toBe('Forge · acme');expect(lines[0]![1]).toMatch(/^3 proje · son denetim /);expect(lines[0]![2]).toMatch(/^graphql: 4\.321 \/ 5\.000 istek kaldı, /);expect(lines[0]![3]).toMatch(/^Forge beklemeyi istedi; /);
     expect(lines[1]).toEqual(['2 proje tek tek denetleniyor']);
+    // The webhook endpoints: the address to give the host and the deliveries it sent, or why it takes none.
+    polling.innerHTML=window.eval(`codeHostPollingMarkup(${JSON.stringify({autoSyncSeconds:30,reconcileMinutes:15,probed:0,pending:0,scopes:[],webhooks:[{host:'forge',path:'/api/code-hosts/forge/webhook',url:'https://aiws.example.com/api/code-hosts/forge/webhook',active:true,accepted:4,duplicates:1,refused:2,lastDeliveryAt:'2026-12-16T09:00:00Z'},{host:'forge',path:'/api/code-hosts/forge/webhook',active:false,error:'<b>short</b>',accepted:0,duplicates:0,refused:0}]})})`);
+    const hooks=[...polling.querySelectorAll('li')].map(item=>[...item.children].map(child=>child.textContent));
+    expect(hooks[0]!.slice(0,2)).toEqual(['Forge webhook','https://aiws.example.com/api/code-hosts/forge/webhook']);expect(hooks[0]![2]).toMatch(/^4 teslim alındı · 1 tekrar · 2 reddedildi · son teslim /);
+    expect(hooks[1]).toEqual(['Forge webhook','/api/code-hosts/forge/webhook','Kapalı: değişiklik algılamada webhook seçili değil.','<b>short</b>']);
   });
   it('shows Blocked by on the card and focuses the blinking blocker card when clicked', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const blocker=server.service.createTask({projectId:project.id,title:'Card blocker'});const child=server.service.createTask({projectId:project.id,title:'Card dependent',dependsOn:[blocker.id]});
