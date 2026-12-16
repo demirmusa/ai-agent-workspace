@@ -10,10 +10,11 @@ export function registerSettingsCommands(control: Command): void {
   settings.command('set').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
     .addOption(new Option('--execution-mode <mode>').choices(executionBackends.ids()))
     .addOption(new Option('--default-provider <provider>').choices(aiProviders.ids()))
+    .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it for the next task (release)').choices(['keep', 'release']))
     .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>').option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
     .action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
-      ...(options.taskMergeMode ? { taskMergeMode: options.taskMergeMode } : {}),
+      ...(options.taskMergeMode ? { taskMergeMode: options.taskMergeMode } : {}), ...(options.reviewSlot ? { reviewSlot: options.reviewSlot } : {}),
       ...(options.defaultProvider ? { defaultProvider: options.defaultProvider } : {}),
       ...(options.executionMode ? { executionMode: options.executionMode } : {}), ...(options.dockerImage ? { dockerImage: options.dockerImage } : {}),
       ...(options.maxConcurrent !== undefined ? { maxConcurrent: Number(options.maxConcurrent) } : {}), ...(options.autoSyncSeconds !== undefined ? { autoSyncSeconds: Number(options.autoSyncSeconds) } : {}),
