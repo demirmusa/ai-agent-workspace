@@ -82,7 +82,7 @@ export function snapshotMetrics(snapshot: PerfSnapshot): SnapshotMetric[] {
     for (const table of database.tables) { add('database', `${table.name} rows`, 'count', table.rows); add('database', `${table.name} bytes`, 'bytes', table.bytes); add('database', `${table.name} index bytes`, 'bytes', table.indexBytes); }
     for (const collection of database.collections) { add('database', `records.${collection.name} rows`, 'count', collection.rows); add('database', `records.${collection.name} bytes`, 'bytes', collection.bytes); }
     const replays = database.replays;
-    add('database', 'replays', 'count', replays.count); add('database', 'orphaned replays', 'count', replays.orphaned); add('database', 'replay bytes', 'bytes', replays.bytes); add('database', 'largest replay', 'bytes', replays.largest?.bytes);
+    add('database', 'replays', 'count', replays.count); add('database', 'compressed replays', 'count', replays.compressed); add('database', 'orphaned replays', 'count', replays.orphaned); add('database', 'replay bytes', 'bytes', replays.bytes); add('database', 'largest replay', 'bytes', replays.largest?.bytes);
   }
   const service = snapshot.service.metrics;
   if (service) {
@@ -133,11 +133,11 @@ export function renderSnapshot(snapshot: PerfSnapshot): string {
   if (!database) sections.push(`Database\n${snapshot.databaseNote ?? '-'}`);
   else {
     const replays = database.replays, largest = replays.largest;
-    sections.push(`Database ${database.path}\nfile ${bytes(database.fileBytes)}, WAL ${bytes(database.walBytes)}, free ${bytes(database.freeBytes)} (${count(database.freelistCount)} of ${count(database.pageCount)} pages)`);
+    sections.push(`Database ${database.path}\nfile ${bytes(database.fileBytes)}, WAL ${bytes(database.walBytes)}, free ${bytes(database.freeBytes)} (${count(database.freelistCount)} of ${count(database.pageCount)} pages)${database.autoVacuum ? `, auto_vacuum ${database.autoVacuum}` : ''}`);
     sections.push(renderTable(['table', 'rows', 'bytes', 'index bytes'], database.tables.map((table) => [table.name, count(table.rows), bytes(table.bytes), bytes(table.indexBytes)])));
     if (database.collections.length) sections.push(renderTable(['records collection', 'rows', 'bytes'], database.collections.map((collection) => [collection.name, count(collection.rows), bytes(collection.bytes)])));
-    sections.push(`Terminal replays: ${count(replays.count)} (${count(replays.runs)} task runs, ${count(replays.terminals)} terminals, ${count(replays.orphaned)} orphaned), ${bytes(replays.bytes)} in ${count(replays.chunks)} chunks`
-      + (largest ? `\nLargest replay: ${largest.id} (${largest.owner ?? 'orphaned'}), ${bytes(largest.bytes)} in ${count(largest.chunks)} chunks` : ''));
+    sections.push(`Terminal replays: ${count(replays.count)} (${count(replays.runs)} task runs, ${count(replays.terminals)} terminals, ${count(replays.orphaned)} orphaned), ${bytes(replays.bytes)} in ${count(replays.chunks)} chunks${replays.compressed === undefined ? '' : ` and ${count(replays.compressed)} compressed rows`}`
+      + (largest ? `\nLargest replay: ${largest.id} (${largest.owner ?? 'orphaned'}), ${bytes(largest.bytes)} ${largest.chunks ? `in ${count(largest.chunks)} chunks` : 'compressed'}` : ''));
   }
   const service = snapshot.service, metrics = service.metrics;
   if (!metrics) sections.push(`Service${service.url ? ` ${service.url}` : ''}\n${service.note ?? '-'}`);
