@@ -63,9 +63,15 @@ export interface CodeHostIdentity {
 // ── repositories: recognising, discovering and creating the host's repositories.
 /** A folder's repository on the host and what it can be connected to; host-specific fields (such as boards) ride along for the host's own UI. */
 export interface RepositoryDiscovery { repository: string | null; defaultBranch?: string; canCreateRepository?: boolean; suggestedName?: string; warning?: string; [field: string]: unknown }
-/** A repository a code host lists: its name on the host (such as owner/name) and its HTTPS clone URL. */
-export interface CodeHostRepository { repository: string; url: string; private?: boolean }
+/**
+ * A repository a code host lists: its name on the host (such as owner/name) and its HTTPS clone URL. `topics` are the
+ * host's tags of the repository, `pushedAt` changes whenever its content does (opt-in discovery reads `.aiws.yml` again
+ * only then), and `archived` repositories are never onboarded automatically.
+ */
+export interface CodeHostRepository { repository: string; url: string; private?: boolean; topics?: string[]; pushedAt?: string; archived?: boolean }
 export interface CreatedRepository { repository: string; url: string; pushed: boolean; warning?: string }
+/** The most of a repository file `repositories.file` returns. */
+export const MAX_REPOSITORY_FILE = 64 * 1024;
 export interface CodeHostRepositories {
   /** The repository a Git remote URL names on this host (such as owner/name), or null when the URL belongs elsewhere. */
   fromRemote(url: string): string | null;
@@ -73,8 +79,16 @@ export interface CodeHostRepositories {
   detect(path: string): Promise<RepositoryDiscovery>;
   /** The URL Git clones a repository of the host from. AIWS does not call it yet. */
   cloneUrl?(repository: string): string;
-  /** Repositories the host's identity can reach, for the picker of "clone from URL" (`url` is what Git clones over HTTPS). */
+  /**
+   * Repositories the host's identity can reach (`url` is what Git clones over HTTPS): the picker of "clone from URL",
+   * bulk onboarding and opt-in discovery. A host acting through an app lists the repositories of its installations.
+   */
   list?(): Promise<CodeHostRepository[]>;
+  /**
+   * The text of a file on the default branch of a listed repository, or null when there is none; opt-in discovery asks
+   * for `.aiws.yml` before cloning. A larger file than MAX_REPOSITORY_FILE throws.
+   */
+  file?(repository: string, path: string): Promise<string | null>;
 }
 
 // ── connections: linking a project to a repository and to where its work items are tracked.
@@ -257,8 +271,8 @@ export interface CodeHostProvider {
   webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages; signIn?: CodeHostSignIn;
 }
 /** A registered provider as clients see it (`ControlState.codeHosts`). `enabled` is the owning plugin's switch. */
-/** `listsRepositories`: the host can list repositories to clone (`repositories.list`). */
-export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string; listsRepositories?: true }
+/** `listsRepositories`: the host can list repositories to clone (`repositories.list`); `readsFiles`: it can read a repository file before cloning (`repositories.file`). */
+export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string; listsRepositories?: true; readsFiles?: true }
 
 const CODE_HOST_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const capabilitiesOf = (provider: CodeHostProvider): CodeHostCapability[] => CODE_HOST_CAPABILITIES.filter((capability) => provider[capability] !== undefined && provider[capability] !== null);
@@ -381,6 +395,6 @@ export class CodeHosts {
   /** Secret values every host holds in memory now (identity.secrets). */
   secrets(): string[] { return this.list().flatMap((provider) => { try { return provider.identity?.secrets?.() ?? []; } catch { return []; } }); }
   info(): CodeHostInfo[] {
-    return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}), ...(provider.repositories?.list ? { listsRepositories: true as const } : {}) }));
+    return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}), ...(provider.repositories?.list ? { listsRepositories: true as const } : {}), ...(provider.repositories?.file ? { readsFiles: true as const } : {}) }));
   }
 }

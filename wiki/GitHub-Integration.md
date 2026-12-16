@@ -127,7 +127,7 @@ How it works:
 Limits: GitHub gives apps no access to Projects boards owned by a personal account, so a board of a user account needs a
 personal token (leave that account out of `AIWS_GITHUB_APP_INSTALLATIONS`). Creating a new repository from AIWS
 (**Create and connect a new GitHub repository**) and downloading images attached on github.com still use the personal
-token. In native execution mode agents run as the same operating system user as the service and could read the key file;
+token. The repository list (clone picker, bulk onboarding, discovery) uses the installations. In native execution mode agents run as the same operating system user as the service and could read the key file;
 Docker execution keeps it out of the worker containers.
 
 ### Git credentials
@@ -148,8 +148,22 @@ repository (classic PAT: `repo`).
   helper in the repository's own `.git/config` is ignored, because an agent can write it (see
   [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to)). `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
   are used for API calls only; without a GitHub App or `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
-- The clone picker of the new project dialog (and `aiws control code-hosts repositories github`) lists the repositories
-  the GitHub token can reach: owned, as a collaborator and through organization membership, at most 2,000.
+- The clone picker of the new project dialog, bulk onboarding (and `aiws control code-hosts repositories github`) list
+  the repositories AIWS can clone, at most 2,000. With a [GitHub App](#github-app): the repositories of each of its
+  installations (the accounts `AIWS_GITHUB_APP_INSTALLATIONS` allows), read with that installation's token, so an
+  app-only server needs no personal token for it. Without an app: the repositories the token can reach (owned, as a
+  collaborator and through organization membership). Each entry carries the repository's topics, its last push and
+  whether it is archived.
+
+### Bulk onboarding and `.aiws.yml`
+
+[Bulk onboarding](Core-Concepts#add-many-repositories-at-once) adds many GitHub repositories as projects at once
+(`aiws control projects onboard --host github --match 'acme/*'`); with **Connect**, each is connected to the Projects
+board linked to it (a repository without one is added unconnected, with a warning). For
+[opt-in discovery](Core-Concepts#opt-in-discovery), AIWS reads `.aiws.yml` from the default branch through the contents
+API (`GET /repos/<owner>/<name>/contents/.aiws.yml`, with the installation token or the personal token) before
+cloning, and re-reads it only after the repository's `pushed_at` changes. A topic (`--discovery-topic aiws`) is the
+repository topic set on GitHub (About → Topics); it needs no API call per repository.
 
 ## Sign in with GitHub
 

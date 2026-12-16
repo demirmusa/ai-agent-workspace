@@ -150,6 +150,12 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET projects/:project': 'view',
   'PATCH projects/:project': projectSettings,
   'DELETE projects/:project': 'system',
+  // Bulk onboarding and opt-in discovery add projects from a code host, so they are system administrator actions like adding one.
+  'POST onboarding': 'system',
+  'GET onboarding': 'system',
+  'POST onboarding/scan': 'system',
+  'GET onboarding/:job': 'system',
+  'POST onboarding/:job/cancel': 'system',
   'GET projects/:project/script-candidates': 'terminal',
   'GET projects/:project/script-parameters': 'terminal',
   'GET projects/:project/run-script-history/:script': 'terminal',

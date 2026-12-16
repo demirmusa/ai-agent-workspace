@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { gitAsync, remoteGit } from '../../control-server/git.js';
-import { GITHUB_HOST, isRepositorySlug, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
-import type { CodeHostRepository } from '../../control-server/code-hosts.js';
+import { GITHUB_HOST, GitHubUnavailable, isRepositorySlug, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
+import { MAX_REPOSITORY_FILE, type CodeHostRepository } from '../../control-server/code-hosts.js';
 import { ControlError, type TaskStatus } from '../../control-server/types.js';
 
 // Connecting a folder to GitHub: creating the repository, discovering and linking a Projects board, and its Status field.
@@ -39,18 +39,55 @@ export async function createRepository(api: GitHubApi, repositoryPath: string, o
   return { repository: created.full_name, url: created.html_url, remote, pushed, ...(warning ? { warning } : {}) };
 }
 
-/** Pages of 100 repositories read for the clone picker; more are not listed. */
+/** Pages of 100 repositories read per account; more are not listed. */
 const MAX_REPOSITORY_PAGES = 20;
-/** Repositories the token can reach (owned, collaborator, organization member), by name, with their HTTPS clone URL. */
-export async function listRepositories(api: GitHubApi): Promise<CodeHostRepository[]> {
+/** A repository of a GitHub listing, or null for an entry without a valid name or github.com HTTPS clone URL. */
+function listedRepository(item: any): CodeHostRepository | null {
+  if (!isRepositorySlug(item?.full_name) || typeof item.clone_url !== 'string' || !item.clone_url.startsWith('https://github.com/')) return null;
+  const topics = Array.isArray(item.topics) ? item.topics.filter((topic: unknown): topic is string => typeof topic === 'string') : [];
+  return { repository: item.full_name, url: item.clone_url, private: item.private === true, ...(topics.length ? { topics } : {}), ...(typeof item.pushed_at === 'string' ? { pushedAt: item.pushed_at } : {}), ...(item.archived === true ? { archived: true } : {}) };
+}
+/** Every page of a listing; `page` reads one page of up to 100 entries. */
+async function pages(page: (number: number) => Promise<unknown[] | undefined>): Promise<CodeHostRepository[]> {
   const repositories: CodeHostRepository[] = [];
-  for (let page = 1; page <= MAX_REPOSITORY_PAGES; page++) {
-    const batch = await api.api<any[]>(`user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&per_page=100&page=${page}`);
+  for (let number = 1; number <= MAX_REPOSITORY_PAGES; number++) {
+    const batch = await page(number);
     if (!Array.isArray(batch)) break;
-    for (const item of batch) if (isRepositorySlug(item?.full_name) && typeof item.clone_url === 'string' && item.clone_url.startsWith('https://github.com/')) repositories.push({ repository: item.full_name, url: item.clone_url, private: item.private === true });
+    for (const item of batch) { const repository = listedRepository(item); if (repository) repositories.push(repository); }
     if (batch.length < 100) break;
   }
   return repositories;
+}
+/**
+ * Repositories AIWS can clone, by name, with their HTTPS clone URL, topics and last push. With a GitHub App: the
+ * repositories of each installation it may act through (an installation that cannot be read is left out while another
+ * can); otherwise the ones the token reaches (owned, collaborator, organization member).
+ */
+export async function listRepositories(api: GitHubApi): Promise<CodeHostRepository[]> {
+  const accounts = await api.appAccounts();
+  if (!accounts) return pages((page) => api.api<any[]>(`user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&per_page=100&page=${page}`));
+  const byName = new Map<string, CodeHostRepository>(), errors: unknown[] = [];
+  for (const account of accounts) {
+    try { for (const repository of await pages(async (page) => (await api.api<{ repositories?: unknown[] }>(`installation/repositories?per_page=100&page=${page}`, 'GET', undefined, account))?.repositories)) byName.set(repository.repository.toLowerCase(), repository); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length && errors.length === accounts.length) throw errors[0];
+  return [...byName.values()].sort((a, b) => a.repository.localeCompare(b.repository));
+}
+
+/** The text of a file on the repository's default branch, or null when there is none (or it is a folder). */
+export async function repositoryFile(api: GitHubApi, slug: string, path: string): Promise<string | null> {
+  const segments = path.split('/');
+  if (!path || segments.some((segment) => !segment || segment === '.' || segment === '..')) throw new ControlError('Invalid repository file path.');
+  const response = await api.send(`${repositoryApi(slug)}/contents/${segments.map(encodeURIComponent).join('/')}`, 'GET', undefined);
+  if (response.status === 404) { await response.body?.cancel(); return null; }
+  if (response.status >= 500) { await response.body?.cancel(); throw new GitHubUnavailable(`GitHub is unavailable (${response.status}).`, 502); }
+  const value = await response.json().catch(() => undefined) as { type?: string; size?: number; encoding?: string; content?: string; message?: string } | unknown[] | undefined;
+  if (!response.ok) throw new ControlError(`GitHub: ${(value as { message?: string } | undefined)?.message ?? response.status}`, 502);
+  if (!value || Array.isArray(value) || value.type !== 'file') return null;
+  if ((value.size ?? 0) > MAX_REPOSITORY_FILE) throw new ControlError(`${path} in ${slug} is larger than ${MAX_REPOSITORY_FILE / 1024} KiB.`, 413);
+  if (value.encoding !== 'base64' || typeof value.content !== 'string') throw new ControlError(`GitHub did not return the content of ${path} in ${slug}.`, 502);
+  return Buffer.from(value.content, 'base64').toString('utf8');
 }
 
 /** The repository behind the folder's github.com remote and the open Projects boards linked to it or to its owner. */

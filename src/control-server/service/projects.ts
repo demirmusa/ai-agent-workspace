@@ -60,9 +60,10 @@ export class ProjectManager {
   /**
    * Clones `clone.url` into a new folder of the projects root (`clone.folder`, else the repository's name) with the code
    * host's Git credentials, then creates the project on it like `create`. Unless given, the main and default branch are
-   * the branch the repository's HEAD names. A failed clone or project leaves no folder behind.
+   * the branch the repository's HEAD names. A failed clone or project leaves no folder behind. `fieldsOf` adds fields
+   * read from the clone itself (bulk onboarding reads its `.aiws.yml`) over the given ones; when it throws, nothing is kept.
    */
-  async clone(input: unknown): Promise<Project> {
+  async clone(input: unknown, fieldsOf?: (repositoryPath: string) => Record<string, unknown>): Promise<Project> {
     const value = jsonObject(input), clone = jsonObject(value.clone, 'clone');
     if (value.repositoryPath !== undefined) throw new ControlError('Give either repositoryPath or clone, not both.');
     // The name is checked before the slow clone; everything else is checked by create, which a failure undoes.
@@ -70,13 +71,16 @@ export class ProjectManager {
     const source = cloneSource(clone.url), folder = clone.folder === undefined || clone.folder === '' ? undefined : cloneFolderName(text(clone.folder, 'clone.folder', 100), true);
     const { clone: _clone, ...fields } = value;
     return await this.cloner.clone(source, folder, (repository) => {
-      const project = this.create({ ...fields, repositoryPath: repository.path,
-        ...(fields.mainBranch === undefined && repository.headExists ? { mainBranch: repository.head } : {}),
-        ...(fields.defaultBranch === undefined && repository.head ? { defaultBranch: repository.head } : {}) });
+      const given = fieldsOf ? { ...fields, ...fieldsOf(repository.path) } : fields;
+      const project = this.create({ ...given, repositoryPath: repository.path,
+        ...(given.mainBranch === undefined && repository.headExists ? { mainBranch: repository.head } : {}),
+        ...(given.defaultBranch === undefined && repository.head ? { defaultBranch: repository.head } : {}) });
       this.ctx.event(null, null, 'project.clone', `Cloned ${source.url} into ${repository.path}.`, { projectId: project.id });
       return project;
     });
   }
+  /** Checks project fields (the defaults of a bulk onboarding) without a folder, so a mistake fails before any slow clone. */
+  checkFields(input: Record<string, unknown>): void { this.validate({ name: 'check', ...input, repositoryPath: this.ctx.store.directory, useWorktree: false }); }
   update(projectId: string, input: unknown): Project {
     const project = this.ctx.project(projectId);
     const value = this.validate(jsonObject(input), project);

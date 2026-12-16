@@ -49,6 +49,7 @@ import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { Permissions } from './auth/permissions.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
+import { RepositoryOnboarding } from './service/onboarding.js';
 import { ProviderSessions } from './service/provider-sessions.js';
 import { Questions } from './service/questions.js';
 import { ReadyQueueDispatcher } from './service/ready-queue.js';
@@ -101,6 +102,8 @@ export class ControlService extends EventEmitter {
   readonly liveSessions: LiveSessions;
   readonly historyImporter: HistoryTaskImporter;
   readonly skillDiscovery: SkillDiscovery;
+  /** Bulk repository onboarding and opt-in discovery (service/onboarding.ts). */
+  readonly onboarding: RepositoryOnboarding;
   readonly providerModels: ProviderModels;
   /** Rolling measurements of this service (`GET /api/system/metrics`). */
   readonly metrics = new ServiceMetrics();
@@ -248,6 +251,10 @@ export class ControlService extends EventEmitter {
     this.projects = new ProjectManager(ctx, { codeHosts: this.codeHosts, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.codeHostSync.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
       forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, projectsRoot: () => projectsRoot });
+    this.onboarding = new RepositoryOnboarding(ctx, this.codeHosts, { audit: this.auditLog, clone: (input, fieldsOf) => this.projects.clone(input, fieldsOf), checkFields: (fields) => this.projects.checkFields(fields),
+      repositories: (hostId) => this.codeHostSync.repositories(hostId), connect: (projectId, input) => this.codeHostSync.connectProject(projectId, input),
+      // The team a project with this teamId belongs to (the default team without one): only the teamId is read.
+      teamLimit: (teamId) => this.projectTeam({ teamId } as Project)?.maxConcurrent });
     this.usageTriggers = new UsageTriggers(ctx);
     this.connectionWatch = new ConnectionWatch(ctx, { screen: (runId) => this.output.screen(runId), isSettling: (runId) => this.completion.isSettling(runId), pendingQuestion: (runId) => this.questions.pending(runId),
       usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), finish: (run, status, code, message) => this.completion.finish(run, status, code, message), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message) });
@@ -575,5 +582,6 @@ export class ControlService extends EventEmitter {
     this.connectionWatch.tick(current);
     this.delivery.tick();
     this.codeHostSync.tick(current);
+    this.onboarding.tick(current);
   }
 }

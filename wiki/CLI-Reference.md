@@ -53,6 +53,9 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 | `projects list` / `show <id>` | List or read projects |
 | `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
 | `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
+| `projects onboard [repositories...]` | Bulk onboarding: add many repositories of a code host as projects at once (`owner/name` or HTTPS URLs; `--all`, `--match 'acme/*'`). Defaults: `--defaults-file <json>`, `--max-concurrent`, `--auto-start-work-items`, `--auto-start-label`, `--worker-*`; `--connect`, `--team <team>`, `--concurrency <1-8>`, `--host`, `--wait`. Repositories that already are projects are skipped. See [Add many repositories at once](Core-Concepts#add-many-repositories-at-once) |
+| `projects onboarding [job]` | Onboarding jobs and discovery, or one job with each repository's outcome; `--cancel` stops a job |
+| `projects discover` | Scan the discovery code host now for repositories with a `.aiws.yml` or the topic (`--wait`) |
 | `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent <n\|none>` (this project's [agent limit](Configuration#concurrency-limits)), `--review-slot keep\|release\|inherit` (whether a task waiting in review keeps its execution slot; `inherit` follows the global setting), `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label), `--linked-users-only true\|false` (only [linked](Security#linked-code-host-accounts) people with a role in the project start work, send requests and answer from the code host), `--worker-image`, `--worker-cpu-request`, `--worker-cpu-limit`, `--worker-memory-request`, `--worker-memory-limit`, `--worker-pids-limit`, `--worker-timeout-minutes` (this project's [worker image and resources](Configuration#worker-image-and-resources); `inherit` clears one), `--worker-defaults` (clear them all) |
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
@@ -68,6 +71,9 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 aiws control projects create "My web app" --path D:\GitHub\my-app
 aiws control projects create "App" --clone https://github.com/acme/app.git
 aiws control code-hosts repositories github      # repositories the service can clone, with their URLs
+aiws control projects onboard --host github --match 'acme/*' --max-concurrent 2 --connect --wait   # many repositories at once
+aiws control projects onboard acme/api acme/web --defaults-file defaults.json --team Platform
+aiws control projects onboarding                  # jobs, and the last discovery scan
 aiws control projects update project_ID --use-worktree true --main-branch main
 aiws control projects connect project_ID --number 12
 aiws control projects connect project_ID --create-repository --repository-name my-app
@@ -194,13 +200,15 @@ aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
 aiws control settings set --change-detection webhook   # polling (default), webhook or both; see GitHub Integration → Webhooks
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
 aiws control settings set --audit-retention-days 365   # days the audit log keeps a record; 0 keeps every record
+aiws control settings set --discovery github --discovery-interval 60 --discovery-topic aiws   # opt-in discovery; --discovery off turns it off
+aiws control settings set --discovery-connect true   # connect discovered projects to the code host
 
 aiws control maintenance vacuum  # return the database's free space to the file system now
 
 aiws control code-hosts list         # code hosts plugins provide, their capabilities, on or off
 aiws control code-hosts status       # account and missing access of the first code host (or: status github)
 aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
-aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone)
+aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone and projects onboard)
 aiws control code-hosts polling      # what automatic sync watches: each organization polled, waits, remaining request budget, webhook deliveries
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development

@@ -1,9 +1,20 @@
 import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
-import { addWorkerOptions, booleanOption, limitOption, print, readLocalJson, request, segment, workerOptions } from './client.js';
+import { addWorkerOptions, booleanOption, codeHostId, limitOption, print, readLocalJson, request, segment, workerOptions } from './client.js';
 
 /** A clone may take as long as the service lets Git run (10 minutes), plus the project's creation. */
 const CLONE_TIMEOUT = 11 * 60_000;
+
+/** A scan lists the host's repositories and reads up to 200 .aiws.yml files. */
+const ONBOARDING_SCAN_TIMEOUT = 5 * 60_000;
+/** Polls an onboarding job until every repository is done. */
+async function waitForOnboarding(command: Command, jobId: string): Promise<unknown> {
+  for (;;) {
+    const job = await request(command, `/api/onboarding/${segment(jobId)}`);
+    if (job.status !== 'running') return job;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+}
 
 /** Local projects, provider sessions in their folders, AI planning and optional code host connections. */
 export function registerProjectCommands(control: Command): void {
@@ -19,6 +30,38 @@ export function registerProjectCommands(control: Command): void {
       const fields = { name, description: options.description, ...(options.defaultBranch ? { defaultBranch: options.defaultBranch } : {}) };
       print(options.clone ? await request(command, '/api/projects', 'POST', { ...fields, clone: { url: options.clone, ...(options.folder ? { folder: options.folder } : {}) } }, CLONE_TIMEOUT)
         : await request(command, '/api/projects', 'POST', { defaultBranch: 'main', ...fields, repositoryPath: resolve(options.path) }));
+    });
+  const onboard = projects.command('onboard [repositories...]').description('Add many repositories of a code host as projects at once: each is cloned into the projects root, gets the defaults (and its own .aiws.yml), and repositories that already are projects are skipped.')
+    .option('--host <id>', 'code host (default: the first one)').option('--all', 'every repository the code host lists', false).option('--match <pattern>', 'repositories whose name matches, * matches any text (such as acme/*)')
+    .option('--defaults-file <file>', 'project defaults as a JSON object (worker, maxConcurrent, autoStartWorkItems, autoStartLabel, labels, taskMergeMode, autoMerge, description)')
+    .option('--max-concurrent <count>', 'most agents each project runs at once').option('--auto-start-work-items <boolean>', 'start new work items without the trigger word: true or false').option('--auto-start-label <label>', 'start only new work items with this label')
+    .option('--connect', 'connect each project to the code host (its linked board)', false).option('--team <team>', 'move each project to this team (id or name)').option('--concurrency <count>', 'repositories cloned at once, 1 to 8 (default 3)')
+    .option('--wait', 'wait until every repository is done and print the result', false);
+  addWorkerOptions(onboard, { image: true }).action(async (repositories: string[], options, command) => {
+    const host = await codeHostId(command, options.host);
+    let names = repositories;
+    if (options.all || options.match) {
+      const pattern = options.match ? new RegExp(`^${String(options.match).split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i') : null;
+      const listed = await request(command, `/api/code-hosts/${segment(host)}/repositories`) as Array<{ repository: string; archived?: boolean }>;
+      names = [...names, ...listed.filter((item) => !item.archived && (!pattern || pattern.test(item.repository))).map((item) => item.repository)];
+    }
+    if (!names.length) throw new Error('Name the repositories (owner/name or an HTTPS URL), or use --all or --match.');
+    const autoStartWorkItems = booleanOption(options.autoStartWorkItems, '--auto-start-work-items'), worker = workerOptions(options);
+    const defaults = { ...(options.defaultsFile ? await readLocalJson(options.defaultsFile) as Record<string, unknown> : {}), ...(worker ? { worker } : {}), ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: Number(options.maxConcurrent) }),
+      ...(autoStartWorkItems === undefined ? {} : { autoStartWorkItems }), ...(options.autoStartLabel === undefined ? {} : { autoStartLabel: options.autoStartLabel }) };
+    const job = await request(command, '/api/onboarding', 'POST', { host, repositories: [...new Set(names)], ...(Object.keys(defaults).length ? { defaults } : {}), ...(options.connect ? { connect: true } : {}),
+      ...(options.team ? { team: options.team } : {}), ...(options.concurrency === undefined ? {} : { concurrency: Number(options.concurrency) }) });
+    print(options.wait ? await waitForOnboarding(command, job.id) : job);
+  });
+  projects.command('onboarding [job]').description('Show bulk onboarding jobs and opt-in discovery, or one job with the outcome of each repository.').option('--cancel', 'stop the job: repositories still queued are not added', false)
+    .action(async (job, options, command) => {
+      if (options.cancel && !job) throw new Error('--cancel needs the job id.');
+      print(job ? await request(command, `/api/onboarding/${segment(job)}${options.cancel ? '/cancel' : ''}`, options.cancel ? 'POST' : 'GET', options.cancel ? {} : undefined) : await request(command, '/api/onboarding'));
+    });
+  projects.command('discover').description('Scan the discovery code host now for repositories with a .aiws.yml (or the discovery topic) and add them as projects (settings set --discovery).').option('--wait', 'wait until the found repositories are added', false)
+    .action(async (options, command) => {
+      const result = await request(command, '/api/onboarding/scan', 'POST', {}, ONBOARDING_SCAN_TIMEOUT);
+      print(options.wait && result.job ? { scan: result.scan, job: await waitForOnboarding(command, result.job.id) } : result);
     });
   const update = projects.command('update <id>').description('Change project settings; --worker-* options override the global worker settings for this project.').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'task pull request auto-merge: true or false')
     .addOption(new Option('--use-worktree <boolean>').choices(['true', 'false'])).option('--main-branch <branch>').option('--max-concurrent <count>', 'most agents this project runs at once, or none to remove the limit')

@@ -96,3 +96,11 @@ export function inheritableBooleanOption(value: string | undefined, flag: string
   if (!['true', 'false', 'inherit'].includes(value)) throw new Error(`${flag} must be true, false or inherit.`);
   return value === 'inherit' ? null : value === 'true';
 }
+
+/** The named code host, or the first one the service registered. */
+export async function codeHostId(command: Command, host: string | undefined): Promise<string> {
+  if (host) return host;
+  const [first] = await request(command, '/api/code-hosts') as Array<{ id: string }>;
+  if (!first) throw new Error('No code host is registered.');
+  return first.id;
+}
