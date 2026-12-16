@@ -2,15 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Authentication } from '../../auth/authentication.js';
 import { SignInError } from '../../auth/oidc.js';
 import { readCookie, setCookie } from '../request.js';
-import type { RouteContext, RouteHandler } from './context.js';
+import { route, type Route } from './context.js';
 
 /**
  * Sign-in over HTTP. The browser navigates to /auth/login/<method> and comes back to /auth/callback/<method> (outside
  * /api, because the identity provider's redirect is a cross-site navigation); the UI reads /api/auth/* as JSON.
  */
 
-/** API requests answered before authentication: the sign-in page needs them while nobody is signed in. */
-export const PUBLIC_AUTH_REQUESTS: ReadonlySet<string> = new Set(['GET /api/auth/config', 'GET /api/auth/session', 'POST /api/auth/token']);
 const LOGIN_COOKIE_SECONDS = 10 * 60;
 
 function sessionCookie(auth: Authentication, response: ServerResponse, id: string | null): void {
@@ -46,29 +44,25 @@ export async function authNavigation(auth: Authentication, request: IncomingMess
 }
 
 /** /api/auth/*: the sign-in configuration, the current session, token sign-in and sign-out. */
-export const authRoutes: Record<string, RouteHandler> = {
-  async auth(c: RouteContext) {
-    const auth = c.app.auth;
-    if (c.method === 'GET' && c.id === 'config' && !c.action) return c.send(200, auth.config());
-    if (c.method === 'GET' && c.id === 'session' && !c.action) {
-      const found = auth.session(c.request);
-      // `teams` lets the UI offer team administration; route permissions are checked on the server.
-      const teams = found && c.app.directory ? c.app.directory.teamRoles(found.user) : [];
-      return c.send(200, { ...auth.config(), user: found ? { id: found.user.id, name: found.user.name, ...(found.user.email ? { email: found.user.email } : {}), ...(found.user.login ? { login: found.user.login } : {}), admin: found.user.admin, method: found.session.method, teams } : null,
-        ...(found ? { csrfToken: found.session.csrf, expiresAt: new Date(found.session.expiresAt).toISOString() } : {}) });
-    }
-    if (c.method === 'POST' && c.id === 'token' && !c.action) {
-      const body = await c.body() as { token?: unknown; method?: unknown } | null;
-      const result = await auth.tokenSignIn(body?.token, body?.method, c.request.socket.remoteAddress ?? 'unknown');
-      if ('start' in result) { setCookie(c.response, auth.loginCookie, result.start.state, { secure: auth.secure, maxAgeSeconds: LOGIN_COOKIE_SECONDS }); return c.send(200, { redirect: result.start.location }); }
-      sessionCookie(auth, c.response, result.session);
-      return c.send(200, { signedIn: true });
-    }
-    if (c.method === 'POST' && c.id === 'logout' && !c.action) {
-      await auth.signOut(c.request);
-      sessionCookie(auth, c.response, null);
-      return c.ok();
-    }
-    return false;
-  },
-};
+export const authRoutes: readonly Route[] = [
+  route('GET', 'auth/config', (c) => c.send(200, c.app.auth.config())),
+  route('GET', 'auth/session', (c) => {
+    const auth = c.app.auth, found = auth.session(c.request);
+    // `teams` lets the UI offer team administration; route permissions are checked on the server.
+    const teams = found && c.app.directory ? c.app.directory.teamRoles(found.user) : [];
+    return c.send(200, { ...auth.config(), user: found ? { id: found.user.id, name: found.user.name, ...(found.user.email ? { email: found.user.email } : {}), ...(found.user.login ? { login: found.user.login } : {}), admin: found.user.admin, method: found.session.method, teams } : null,
+      ...(found ? { csrfToken: found.session.csrf, expiresAt: new Date(found.session.expiresAt).toISOString() } : {}) });
+  }),
+  route('POST', 'auth/token', async (c) => {
+    const auth = c.app.auth, body = await c.body() as { token?: unknown; method?: unknown } | null;
+    const result = await auth.tokenSignIn(body?.token, body?.method, c.request.socket.remoteAddress ?? 'unknown');
+    if ('start' in result) { setCookie(c.response, auth.loginCookie, result.start.state, { secure: auth.secure, maxAgeSeconds: LOGIN_COOKIE_SECONDS }); return c.send(200, { redirect: result.start.location }); }
+    sessionCookie(auth, c.response, result.session);
+    return c.send(200, { signedIn: true });
+  }),
+  route('POST', 'auth/logout', async (c) => {
+    await c.app.auth.signOut(c.request);
+    sessionCookie(c.app.auth, c.response, null);
+    return c.ok();
+  }),
+];
