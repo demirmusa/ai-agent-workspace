@@ -43,6 +43,7 @@ export function azureDevOpsCodeHost(client: AzureDevOps, webhookSecret?: string 
       detect: (path) => client.detect(path),
       cloneUrl: (repository) => api.cloneUrl(repository),
       list: () => client.repositories(),
+      file: (repository, path) => client.file(repository, path),
     },
     connections: {
       validate: validateConnection,

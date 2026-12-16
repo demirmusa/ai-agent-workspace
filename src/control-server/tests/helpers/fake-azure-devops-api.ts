@@ -36,6 +36,8 @@ export class FakeAzureDevOps {
   refs: Record<string, string> = {};
   /** Commits a branch is ahead of main, for the diffs API; unset branches are 1 ahead. */
   ahead: Record<string, number> = {};
+  /** Files on the default branch of acme/Shop/app, by path without the leading slash. */
+  files: Record<string, string> = {};
   /** Answer the next request with 429 and this Retry-After. */
   retryAfterOnce: number | undefined;
   /** Entra ID: what the token endpoint accepts, and the access tokens it issued. */
@@ -158,6 +160,13 @@ export class FakeAzureDevOps {
       comment.reactions.push(match![3]!); send(200, { type: match![3] }); return;
     }
     const repo = `/acme/Shop/_apis/git/repositories/app`;
+    if (method === 'GET' && path === '/acme/_apis/git/repositories') { send(200, { value: [...this.repositories.map((entry) => ({ id: entry.id, name: entry.name, project: { id: project.id, name: entry.project, visibility: 'private' } })), { id: '33333333-3333-4333-8333-333333333333', name: 'old', isDisabled: true, project: { id: project.id, name: 'Shop' } }] }); return; }
+    if (method === 'GET' && path === `${repo}/items`) {
+      const file = (q.get('path') ?? '').replace(/^\//, '');
+      if (file === 'docs') { send(200, { path: '/docs', isFolder: true, gitObjectType: 'tree' }); return; }
+      if (this.files[file] === undefined) { send(404, { message: `TF401174: The item '/${file}' could not be found.` }); return; }
+      send(200, { path: `/${file}`, gitObjectType: 'blob', content: this.files[file], contentMetadata: { isBinary: false } }); return;
+    }
     if (method === 'GET' && path === repo) { send(200, { id: repository.id, name: repository.name, project: { id: project.id, name: project.name }, defaultBranch: repository.defaultBranch, webUrl: `${this.url}/acme/Shop/_git/app` }); return; }
     if (method === 'GET' && path === `${repo}/refs`) { const name = `refs/${q.get('filter')}`; send(200, { value: this.refs[name] ? [{ name, objectId: this.refs[name] }] : [] }); return; }
     if (method === 'POST' && path === `${repo}/refs`) { const results = (body as any[]).map((update) => { const ok = this.refs[update.name] === update.oldObjectId; if (ok) delete this.refs[update.name]; return { name: update.name, success: ok }; }); send(200, { value: results }); return; }

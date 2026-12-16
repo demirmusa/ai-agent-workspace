@@ -67,6 +67,10 @@ inherit them; files are preferred. Every secret value (PAT, client secret, Entra
   `GET {org}/{project}/_apis/wit/classificationnodes/Areas?$depth=5` (area paths).
 - `cloneUrl(repo)`: `https://dev.azure.com/{org}/{project}/_git/{repo}` (no user part).
 - `list()`: `GET {org}/_apis/git/repositories` for the configured organization(s) (Cloud 17 picker).
+  Disabled repositories are left out. Azure Repos has no repository topics and lists no last push, so `topics` and
+  `pushedAt` stay empty and opt-in discovery reads `.aiws.yml` at every pass.
+- `file(repository, path)`: `GET {org}/{project}/_apis/git/repositories/{repo}/items?path=/{path}&includeContent=true&$format=json`
+  (the default branch): 404 or a folder → null, binary → 415, larger than 64 KiB → 413.
 
 ### connections
 

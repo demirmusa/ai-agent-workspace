@@ -263,6 +263,19 @@ describe('Azure DevOps comments, users and change detection', () => {
     expect(await host.identity!.status()).toEqual({ authenticated: true, source: 'pat', login: 'aiws-bot@acme.test', scopes: null, missing: [] });
   });
 
+  it('lists the organization\'s repositories and reads a file on the default branch', async () => {
+    const { host, fake, project, service } = await setup();
+    await service.sync(project.id);
+    expect(await host.repositories!.list!()).toEqual([{ repository: 'acme/Shop/app', url: `${fake.url}/acme/Shop/_git/app`, private: true }]);
+    fake.files['.aiws.yml'] = 'agents: 2\n';
+    expect(await host.repositories!.file!('acme/Shop/app', '.aiws.yml')).toBe('agents: 2\n');
+    expect(await host.repositories!.file!('acme/Shop/app', 'missing.yml')).toBeNull();
+    expect(await host.repositories!.file!('acme/Shop/app', 'docs')).toBeNull();
+    await expect(host.repositories!.file!('acme/Shop/app', '../secret')).rejects.toThrow(/Invalid repository file path/);
+    fake.files['big.yml'] = 'x'.repeat(64 * 1024 + 1);
+    await expect(host.repositories!.file!('acme/Shop/app', 'big.yml')).rejects.toMatchObject({ statusCode: 413 });
+  });
+
   it('polls the organization once for the changed work items of every connected board', async () => {
     const { fake, host, project, service, alice } = await setup();
     const current = service.snapshot().projects.find((entry) => entry.id === project.id)! as Project;
@@ -412,7 +425,7 @@ describe('Azure DevOps code host registration', () => {
     const root = tempRoot('builtin');
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service);
     const info = service.snapshot().codeHosts?.find((host) => host.id === 'azure-devops');
-    expect(info).toEqual({ id: 'azure-devops', name: 'Azure DevOps', pluginId: 'aiws.azure-devops', enabled: false, workItemNoun: 'work item', listsRepositories: true,
+    expect(info).toEqual({ id: 'azure-devops', name: 'Azure DevOps', pluginId: 'aiws.azure-devops', enabled: false, workItemNoun: 'work item', listsRepositories: true, readsFiles: true,
       capabilities: ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'users', 'images'] });
     const provider = service.codeHosts.get('azure-devops') as CodeHostProvider;
     expect(provider.repositories!.cloneUrl!('acme/My Shop/app')).toBe('https://dev.azure.com/acme/My%20Shop/_git/app');

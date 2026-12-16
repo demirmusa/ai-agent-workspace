@@ -47,6 +47,13 @@ and readers who can open work items never put work in front of an agent. Change 
 or the project's **start new work items automatically** option, as with GitHub. AIWS links a work item to its task with
 a Hyperlink relation (`https://aiws.invalid/tasks/<task id>`), which survives edits in the Azure DevOps editor.
 
+## Repositories
+
+**Clone from URL** and bulk onboarding list the Git repositories of the organization (`AIWS_AZURE_DEVOPS_ORGANIZATION`
+and the organizations of connected projects); disabled repositories are left out. Opt-in discovery reads `.aiws.yml` on
+the default branch through the Git Items API. Azure Repos reports no last push in its repository list, so discovery
+reads the file at every pass.
+
 ## Connect a project
 
 Open **Project settings → Git → Azure DevOps** (or the new project dialog), press **Detect Git repository**, choose

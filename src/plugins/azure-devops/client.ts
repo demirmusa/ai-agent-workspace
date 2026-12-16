@@ -1,4 +1,4 @@
-import type { CodeHostAuthStatus, CodeHostRepository, CodeHostUser, RepositoryDiscovery } from '../../control-server/code-hosts.js';
+import { MAX_REPOSITORY_FILE, type CodeHostAuthStatus, type CodeHostRepository, type CodeHostUser, type RepositoryDiscovery } from '../../control-server/code-hosts.js';
 import { TASK_STATUSES } from '../../control-server/service/common.js';
 import { ControlError, type ProjectConnection } from '../../control-server/types.js';
 import { AZURE_DEVOPS_HOST, AzureDevOpsApi, DEFAULT_TRUSTED_GROUPS, isName, isOrganization, parseRepository, repositoryOf, segment, type AzureApiOptions, type AzureConnection } from './api.js';
@@ -85,7 +85,22 @@ export class AzureDevOps {
     return validateConnection({ repository: slug, areaPath: options.areaPath === undefined || options.areaPath === '' ? repository.project : options.areaPath, workItemType, ...(options.statuses === undefined ? {} : { statuses: options.statuses }), ...(options.trustedGroups === undefined ? {} : { trustedGroups: options.trustedGroups }) });
   }
 
-  /** Repositories of the organizations AIWS knows, for "clone from URL". */
+  /**
+   * The text of a file on the default branch of a repository (Git Items API), or null when there is none or it is a
+   * folder. Azure Repos lists no last push, so opt-in discovery reads the file at every pass.
+   */
+  async file(slug: string, path: string): Promise<string | null> {
+    const parts = path.split('/');
+    if (!path || parts.some((part) => !part || part === '.' || part === '..')) throw new ControlError('Invalid repository file path.');
+    const { organization, project, name } = repositoryOf(slug);
+    const item = await this.api.optional<{ isFolder?: boolean; gitObjectType?: string; content?: unknown; contentMetadata?: { isBinary?: boolean } }>(organization, `${segment(project)}/_apis/git/repositories/${segment(name)}/items?path=${encodeURIComponent(`/${path}`)}&includeContent=true&$format=json`);
+    if (!item || item.isFolder || (item.gitObjectType && item.gitObjectType !== 'blob') || typeof item.content !== 'string') return null;
+    if (item.contentMetadata?.isBinary) throw new ControlError(`${path} in ${slug} is not a text file.`, 415);
+    if (Buffer.byteLength(item.content, 'utf8') > MAX_REPOSITORY_FILE) throw new ControlError(`${path} in ${slug} is larger than ${MAX_REPOSITORY_FILE / 1024} KiB.`, 413);
+    return item.content;
+  }
+
+  /** Repositories of the organizations AIWS knows, for "clone from URL", bulk onboarding and opt-in discovery. */
   async repositories(): Promise<CodeHostRepository[]> {
     const result: CodeHostRepository[] = [];
     for (const organization of this.organizations()) {
