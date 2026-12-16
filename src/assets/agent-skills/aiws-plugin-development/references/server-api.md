@@ -175,7 +175,8 @@ Repository claims: when several control centers watch the same organization, `cl
 owns a repository. `claim` must be atomic (when two claim at once, exactly one wins; GitHub creates a repository
 variable, which fails when it exists) and return the owner afterwards; `read` runs before every sync, so keep it cheap;
 `release` deletes only a claim that names the given controller. AIWS decides when to claim, release and take over, and
-ignores repositories another control center owns.
+ignores repositories another control center owns. Claims are opt-in per control center (`controllerClaims`,
+`AIWS_CONTROLLER_CLAIMS`); while they are off AIWS calls none of the methods.
 
 The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
 settings); the host's connection form, status rows and texts come from the plugin's browser module with

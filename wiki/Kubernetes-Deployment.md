@@ -112,13 +112,16 @@ helm install aiws-search src/control-server/helm/aiws-control -n aiws-search --c
   -f src/control-server/helm/aiws-control/examples/per-team.yaml --set team=search --set ingress.host=search.aiws.example.com
 ```
 
-Choose this mode when teams must be separated at the cluster level (own credentials, quota and administrators). Every team's controller may see the whole organization; each works only on the repositories it claimed, see [Several controllers](#several-controllers). Set `controllerId` per team (for example `--set controllerId=prod-payments`) so GitHub shows which team owns a repository.
+Choose this mode when teams must be separated at the cluster level (own credentials, quota and administrators). Every team's controller may see the whole organization; each works only on the repositories it claimed, see [Several controllers](#several-controllers): per-team mode turns repository claims on (`controllerClaims`). Set `controllerId` per team (for example `--set controllerId=prod-payments`) so GitHub shows which team owns a repository.
 
 The chart refuses a runs namespace equal to the release namespace, so two releases cannot share one by accident; Helm also refuses to create a runs namespace another release owns.
 
 ## Several controllers
 
-Whatever the mode, two controllers never work on the same repository. When a project connects, its controller records
+With repository claims on, two controllers never work on the same repository. Per-team mode turns them on
+(`AIWS_CONTROLLER_CLAIMS=on`); single-controller mode leaves them to the service setting, off unless a system
+administrator turns them on, and `controllerClaims: on` or `off` sets them in either mode. The code host credential then
+needs write access to repository variables (GitHub: **Variables** read and write). When a project connects, its controller records
 its id (`controllerId`, or one generated at first start and kept on the data volume) on the repository through the code
 host plugin; for GitHub that is the repository variable `AIWS_CONTROLLER`, created atomically, so when two controllers
 connect the same repository at once exactly one wins. A controller ignores repositories another controller claimed: it
@@ -176,6 +179,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 |---|---|---|
 | `mode`, `team` | `single-controller`, empty | Deployment mode; `team` is required in `per-team` |
 | `controllerId` | empty (generated) | This controller's id in repository claims (`AIWS_CONTROLLER_ID`), see [Several controllers](#several-controllers) |
+| `controllerClaims` | empty | Repository claims (`AIWS_CONTROLLER_CLAIMS`): `on`, `off`, or empty for the mode's default (on in per-team mode; in single-controller mode the service setting, off by default) |
 | `image.repository`, `image.tag`, `worker.image` | published images, chart `appVersion` | Service and default worker images |
 | `worker.jobTtlSeconds` | `600` | How long a finished Job the service could not delete stays |
 | `runs.namespace`, `runs.createNamespace`, `runs.podSecurity` | `<namespace>-runs`, `true`, `restricted` | The runs namespace |
@@ -191,7 +195,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
 | `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
-The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID` and the webhook secret file; `env` cannot override them.
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS` and the webhook secret file; `env` cannot override them.
 
 ## Secrets
 

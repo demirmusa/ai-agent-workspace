@@ -54,7 +54,7 @@ The token is resolved in this order and stays on the backend. You never enter a 
 | Token type | Needs |
 |---|---|
 | Classic PAT | `repo` and `project` (`read:project` is enough for read-only queries) |
-| Fine-grained token | Repository **Issues** read/write, **Variables** read/write (the [repository claim](#several-control-centers)), **Projects** read/write for the user or organization, access to the repository |
+| Fine-grained token | Repository **Issues** read/write, **Variables** read/write (only with [repository claims](#several-control-centers) on), **Projects** read/write for the user or organization, access to the repository |
 | GitHub App | See [GitHub App](#github-app) |
 
 Organization SSO and policies still apply. The Docker image has no `gh`; pass the token through the environment there.
@@ -81,7 +81,7 @@ organization: the organization's **Settings → Developer settings → GitHub Ap
   | Issues | Read and write | Issues, comments, reactions, labels and milestones |
   | Pull requests | Read and write | Opening, reading and merging task pull requests |
   | Metadata | Read-only | Required by GitHub |
-  | Variables | Read and write | The `AIWS_CONTROLLER` variable that records which control center owns the repository ([Several control centers](#several-control-centers)) |
+  | Variables | Read and write | Only with repository claims on: the `AIWS_CONTROLLER` variable that records which control center owns the repository ([Several control centers](#several-control-centers)) |
   | Workflows | Read and write | Only if agents change files under `.github/workflows` |
 
 - Organization permissions: **Projects** read and write, for the organization's Projects boards.
@@ -445,8 +445,25 @@ Details: [Git, Worktrees and Merging](Git-Worktrees-and-Merging).
 ## Several control centers
 
 Several control centers (for example one per team, see [Kubernetes Deployment](Kubernetes-Deployment#per-team-mode))
-can watch the same GitHub organization. Each repository is worked on by exactly one of them: the one that **claims** it.
-The others ignore it, so two control centers never take the same issue.
+can watch the same GitHub organization. With **repository claims** on, each repository is worked on by exactly one of
+them: the one that **claims** it. The others ignore it, so two control centers never take the same issue.
+
+**Turning claims on.** Claims are off by default: a control center then reads and writes no claim, sends no extra
+GitHub request, and works on every connected repository, as a single control center (the desktop app) always does. Its
+token needs no permission for repository variables. Turn claims on in every control center that shares repositories
+with another one. Only a system administrator can, and the audit log records it as a settings change:
+
+- **Settings → Git → GitHub → Repository claims (several control centers)**,
+- `aiws control settings set --controller-claims on` (`off` turns them off), or `PATCH /api/settings` with
+  `{"controllerClaims": true}`,
+- or the environment variable `AIWS_CONTROLLER_CLAIMS=on` (or `off`), which sets the setting at every start. The Helm
+  chart sets it to `on` in per-team mode ([Kubernetes Deployment](Kubernetes-Deployment#several-controllers)).
+
+When claims are turned on, the connected projects are claimed in the background at once, and every rule below applies.
+If the token cannot write repository variables, the check fails with a message naming the missing permission (below),
+and the projects start no runs until it is granted. Turning claims off again stops all of it at once; claims this
+control center holds stay on GitHub, so another control center sees them until it takes the repository over or the
+variable is deleted.
 
 **The claim.** Each control center has an id: `AIWS_CONTROLLER_ID` when it is set (letters, digits and `. _ : @ / -`,
 at most 100 characters; the Helm chart sets it from `controllerId`), otherwise one generated at first start
@@ -462,10 +479,11 @@ outlives restarts of both. Reading the claim is a conditional request: an unchan
   connection) is claimed in the background right after it is saved. Until this control center has seen itself hold the
   claim, the project starts no run and posts no comment: a start is refused with the reason ("being checked", "has not
   been checked yet", or the host's error) and a ready task waits in the queue and starts once the claim is recorded.
-- **After an upgrade.** Projects connected by a version without claims are claimed automatically when the service
-  starts (and when the GitHub plugin is turned on); a single control center needs no manual step. A project whose
-  check failed (for example a missing permission, below) stays refused until a **Sync** or
-  `aiws control projects claim project_ID` succeeds.
+- **After an upgrade, or when claims are turned on.** Projects connected without a claim record are claimed
+  automatically when claims are turned on, when the service starts and when the GitHub plugin is turned on; no manual
+  step is needed. A project whose check failed (for example a missing permission, below) stays refused until a
+  **Sync** or `aiws control projects claim project_ID` succeeds. With claims off (the default) an upgrade changes
+  nothing.
 - Every sync and **Download all issues** read the claim first. A project whose repository another control center
   claims does not sync, is left out of the organization poll, ignores webhook deliveries, starts no run and posts no
   comment. The project settings show the owner under **Connection status → Owning control center**, and the journal
@@ -479,8 +497,10 @@ outlives restarts of both. Reading the claim is a conditional request: an unchan
 - `aiws control projects claim project_ID` reads the claim again (and claims a free repository); use it after the
   other control center released a repository, since a refused project is not re-checked on its own.
 
-The token needs to write repository variables: a GitHub App the **Variables** repository permission (read and write),
-a classic token `repo`, a fine-grained token **Variables** read and write. Without it the claim check fails with a
+With claims on, the token needs to write repository variables: a GitHub App the **Variables** repository permission
+(read and write), a classic token `repo`, a fine-grained token **Variables** read and write. A collaborator without
+admin rights on the repository cannot write them either; leave claims off for such a single control center. Without the
+permission the claim check fails with a
 message saying so (in the journal as `github.claim.error` and on every refused start), and the project syncs no
 issues and starts no run until the permission is granted and the project is synced again. An existing app asks the organization
 to approve the new permission: on the app's installation page choose **Review request**.
@@ -489,6 +509,7 @@ to approve the new permission: on the app's installation page choose **Review re
 
 | | One control center | One per team |
 |---|---|---|
+| Repository claims | Off (default), nothing to set | On in every control center (Helm per-team mode does it) |
 | Who works on what | Every connected repository | Only the repositories it claimed |
 | Controller id | Generated, nothing to set | Set `AIWS_CONTROLLER_ID` (or Helm `controllerId`) per team, so the owner is readable on GitHub |
 | GitHub App | One app, installed on the organization | One app, shared: every control center gets the same App ID and private key |
@@ -519,7 +540,7 @@ Limits:
   planned follow-up work.
 - A claim taken over while the previous owner is offline is noticed by that control center at its next sync.
 - A code host other than GitHub that records no claims is not protected, so connect each of its repositories to one
-  control center only.
+  control center only. The same holds for a control center with claims off: it neither claims nor respects claims.
 - Copying a data folder copies the generated id too: set `AIWS_CONTROLLER_ID` on the copy.
 
 ## Not synced, and other limits
@@ -528,7 +549,7 @@ Limits:
 - Deleting a linked task does not delete or close the issue. The issue goes on an ignore list so it is not imported again; changing or re-creating the connection resets that list.
 - Removing the connection keeps local tasks and deletes nothing on GitHub.
 - **Download all issues** in the project settings imports every issue of the repository that an owner, member or collaborator opened as tasks without needing a board, and writes nothing to GitHub.
-- Two control centers never work on the same repository: the one that claimed it does, see [Several control centers](#several-control-centers). Two projects of the same control center connected to one repository are not prevented.
+- With repository claims on, two control centers never work on the same repository: the one that claimed it does, see [Several control centers](#several-control-centers). With claims off (the default) do not connect one repository to two control centers. Two projects of the same control center connected to one repository are not prevented.
 - If the repository also uses the [GitHub Actions Runner](GitHub-Actions-Runner), update it (`aiws sync`, then `aiws up`) before connecting, so the runner skips issues owned by the control center.
 
 ## Related pages
