@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
-import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
+import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import type { RouteContext, RouteHandler } from './context.js';
 
 /** Task and run API: task CRUD, runs and their terminals, history, changes, messages and agent graphs. */
@@ -79,8 +79,9 @@ async function runRoutes(c: RouteContext): Promise<boolean> {
     const run = service.run(id);
     if (!run.inputDirectory || run.terminalMode !== 'pty' || !['running', 'waiting'].includes(run.status)) throw new ControlError('An active terminal is required.', 409);
     const image = await service.attachments.upload(await c.body(MAX_ATTACHMENT_BODY));
-    await service.attachments.materialize(image.url, run.inputDirectory, run.executionMode === 'docker');
-    return c.send(201, { ...image, path: run.executionMode === 'docker' ? `/run/aiws/input/images/${image.id}` : resolve(run.inputDirectory, 'images', image.id) });
+    const paths = service.agentPaths(run);
+    await service.attachments.materialize(image.url, run.inputDirectory, paths);
+    return c.send(201, { ...image, path: agentImagePath(paths, image.id) });
   }
   if (action === 'agents' && c.method === 'GET') {
     const run = service.run(id), project = service.runProject(run);

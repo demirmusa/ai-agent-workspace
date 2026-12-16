@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { findExecutable } from '../shared/core/command.js';
-import { launchPty, type PtyPlacement, type RuntimeHandle } from './runner.js';
+import { launchPty, type PtyPlacement, type RuntimeHandle } from './execution-backends/index.js';
 import { TerminalScreen } from './terminal-screen.js';
 import { effectiveProviderArgs, emptyProviderArgs, withAutoMode } from './provider-args.js';
 import { aiProviders, isAccountId, type ProviderAccountLogin } from './ai-providers/index.js';

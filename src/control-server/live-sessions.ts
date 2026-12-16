@@ -3,6 +3,7 @@ import { lstat, open, opendir, realpath, readFile, readlink } from 'node:fs/prom
 import { basename, join } from 'node:path';
 import { parseJsonOrNull } from '../shared/core/json.js';
 import { aiProviders } from './ai-providers/index.js';
+import { executionBackends } from './execution-backends/index.js';
 import { pathKey } from '../shared/core/paths.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -83,7 +84,7 @@ function ownSessions({ runs, terminals }: LiveContext): Map<string, number> {
   const own = new Map<string, number>();
   for (const run of [...runs, ...terminals.filter((terminal) => terminal.terminalKind === 'agent')]) {
     const sessionId = run.sessionId ?? run.historyResume?.sessionId;
-    if (run.pid && sessionId && !runEnded(run) && run.executionMode === 'native' && aiProviders.isHistoryProvider(run.provider)) own.set(`${run.provider}:${sessionId.toLowerCase()}`, run.pid);
+    if (run.pid && sessionId && !runEnded(run) && executionBackends.capabilities(run.executionMode).host && aiProviders.isHistoryProvider(run.provider)) own.set(`${run.provider}:${sessionId.toLowerCase()}`, run.pid);
   }
   return own;
 }

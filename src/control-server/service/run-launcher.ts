@@ -7,6 +7,7 @@ import { materializeRunSkills } from '../catalog.js';
 import { gitQuery, type GitAuthLookup } from '../git.js';
 import type { SessionHistory } from '../history.js';
 import { providerExecutionInfo } from '../provider-args.js';
+import { executionBackends } from '../execution-backends/index.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
 import { ControlError, type Run, type Task, type TaskSession } from '../types.js';
@@ -94,9 +95,10 @@ export class RunLauncher {
     deps.recheckRemote(task);
     const project = ctx.project(task.projectId);
     if (capacity.project) throw capacity.project;
+    const backend = executionBackends.require(state.settings.executionMode);
     if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
     if (task.historyResume && !mergeRecovery) {
-      if (state.settings.executionMode !== 'native') throw new ControlError('Historical host sessions require native execution mode on the machine owning their provider history.', 409);
+      if (!backend.capabilities.host) throw new ControlError('Historical host sessions require native execution mode on the machine owning their provider history.', 409);
       if (!task.historyResume.recorded) deps.history.assertResume(ctx.taskWorkspace(task), task.historyResume.sourceId, task.historyResume.sessionId);
       if (task.terminalMode === 'stream' && !task.historyResume.initialMessage.trim()) throw new ControlError('Add a new message before resuming this session in stream mode, or use a native terminal.', 409);
     }
@@ -126,18 +128,18 @@ export class RunLauncher {
     if (executionSnapshot.model === undefined) delete task.model; else task.model = executionSnapshot.model;
     delete task.queueReason; delete task.handoffRequest; delete task.freshStart;
     const run: Run = { id: newId('run'), taskId, status: 'running', provider: executionSnapshot.provider, startedAt: now(), finishedAt: null,
-      exitCode: null, executionMode: state.settings.executionMode, pendingCommands: deps.remoteInstructionsEnabled(task) ? [...(task.remoteInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: executionSnapshot.terminalMode ?? 'pty', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
+      exitCode: null, executionMode: backend.id, pendingCommands: deps.remoteInstructionsEnabled(task) ? [...(task.remoteInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: backend.capabilities.pty ? executionSnapshot.terminalMode ?? 'pty' : 'stream', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
       ...(task.workflowProgress?.status === 'running' ? { workflowId: task.workflowProgress.definition.id, stageIndex: task.workflowProgress.stepIndex } : {}) };
     if (task.historyResume && !mergeRecovery) {
       run.historyResume = structuredClone(task.historyResume); run.sessionId = task.historyResume.sessionId;
       // The resumed session belongs to the agent that opened it.
       if (!executionSnapshot.agent && previous?.executionSnapshot?.agent) executionSnapshot.agent = structuredClone(previous.executionSnapshot.agent);
-    } else if (run.provider !== 'command' && aiProviders.get(run.provider)?.assignsSessionId && run.executionMode === 'native') run.sessionId = randomUUID();
+    } else if (run.provider !== 'command' && aiProviders.get(run.provider)?.assignsSessionId && backend.capabilities.host) run.sessionId = randomUUID();
     if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.store.directory, project.mainBranch ?? 'main', deps.gitAuth));
     run.workspacePath = task.worktree?.path ?? project.repositoryPath;
     if (!isolated && !task.worktree && !project.general && (!task.historyResume || task.taskBranch)) this.prepareWorkspace(taskId, () => prepareTaskBranch(project, task, deps.gitAuth));
     this.workspaceRetry.delete(taskId);
-    run.executionInfo = { ...providerExecutionInfo(run.provider, ctx.providerSettings(task.projectId).providerArgs, executionSnapshot.model, executionSnapshot.reasoningEffort), cwd: run.executionMode === 'docker' ? '/workspace' : run.workspacePath };
+    run.executionInfo = { ...providerExecutionInfo(run.provider, ctx.providerSettings(task.projectId).providerArgs, executionSnapshot.model, executionSnapshot.reasoningEffort), cwd: ctx.agentPaths(run).workspace };
     // Non-Git projects can still run agents.
     const worktreePath = project.general ? '' : gitQuery(run.workspacePath, ['rev-parse', '--show-toplevel'], 3000);
     if (worktreePath) { const branch = gitQuery(run.workspacePath, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000); Object.assign(run.executionInfo, { worktreePath, branch, detached: branch === 'HEAD' }); }
@@ -151,8 +153,8 @@ export class RunLauncher {
   /** Starts a provider turn of the run: links dependencies, prepares attached images and the account, writes the prompt and spawns the process. */
   launch(run: Run): void {
     const task = this.ctx.task(run.taskId);
-    // Docker runs would receive host-built native modules, so only native runs reuse the main checkout's install.
-    const worktree = task.worktree && run.workspacePath === task.worktree.path && run.executionMode === 'native' ? task.worktree : undefined;
+    // Agents outside this machine (Docker) would receive host-built native modules, so only host runs reuse the main checkout's install.
+    const worktree = task.worktree && run.workspacePath === task.worktree.path && executionBackends.capabilities(run.executionMode).host ? task.worktree : undefined;
     const linkDependencies = (): void => {
       if (!worktree) return;
       const linked = linkWorktreeDependencies(worktree.repositoryPath, worktree.path);
@@ -169,7 +171,7 @@ export class RunLauncher {
     const refreshed = stale ? (this.ctx.event(run.id, run.taskId, 'workspace', "The main checkout's install lags behind its lockfile; running npm install there so the task can share it."),
       refreshStaleMainInstalls(worktree.repositoryPath, worktree.path).then((lines) => { this.ctx.event(run.id, run.taskId, 'workspace', `${lines.join('; ')}.`); })) : Promise.resolve();
     void Promise.all([
-      images ? this.deps.attachments.materialize(description, run.inputDirectory!, run.executionMode === 'docker').catch(failed('Image preparation')) : undefined,
+      images ? this.deps.attachments.materialize(description, run.inputDirectory!, this.ctx.agentPaths(run)).catch(failed('Image preparation')) : undefined,
       accounts ? accounts.launchEnv(account!).catch(failed('Account preparation')) : undefined,
       refreshed,
     ]).then(([rewritten, accountEnv]) => {
@@ -213,7 +215,7 @@ export class RunLauncher {
     const task = ctx.task(run.taskId); const base = ctx.project(task.projectId), project = { ...base, repositoryPath: run.workspacePath ?? base.repositoryPath };
     const prompt = deps.prompt.build(run, description); run.pendingCommands = []; run.status = 'running'; task.status = 'running'; delete task.deliveryVerifiedAt;
     if (run.inputDirectory) {
-      if (!run.historyResume || prompt.length > DIRECT_PROMPT_LIMIT || run.executionMode === 'docker') writeFileSync(join(run.inputDirectory, 'prompt.md'), prompt, { mode: 0o644 });
+      if (!run.historyResume || prompt.length > DIRECT_PROMPT_LIMIT || !executionBackends.capabilities(run.executionMode).host) writeFileSync(join(run.inputDirectory, 'prompt.md'), prompt, { mode: 0o644 });
       writeFileSync(join(run.inputDirectory, 'agents.json'), JSON.stringify(run.executionSnapshot?.directory ?? [], null, 2), { mode: 0o644 });
     }
     const reader = deps.output.reader(run, task), { url, token: controlToken } = deps.connection();

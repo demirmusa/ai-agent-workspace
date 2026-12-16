@@ -3,6 +3,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { isPathInside } from '../shared/core/paths.js';
 import { AgentGraph } from './agent-graph.js';
 import { aiProviders } from './ai-providers/index.js';
+import { executionBackends, type AgentPaths } from './execution-backends/index.js';
 import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
@@ -213,7 +214,7 @@ export class ControlService extends EventEmitter {
     const state = this.store.state;
     if (options.maxConcurrent !== undefined) state.settings.maxConcurrent = options.maxConcurrent;
     const mode = process.env.AIWS_CONTROL_EXECUTION_MODE;
-    if (mode === 'native' || mode === 'docker') state.settings.executionMode = mode;
+    if (executionBackends.has(mode)) state.settings.executionMode = mode;
     if (process.env.AIWS_CONTROL_DOCKER_IMAGE) state.settings.dockerImage = process.env.AIWS_CONTROL_DOCKER_IMAGE;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
     const interruptedTasks = state.runs.filter((item) => !runEnded(item)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
@@ -289,6 +290,8 @@ export class ControlService extends EventEmitter {
   run(runId: string): Run { return this.ctx.run(runId); }
   /** A finished run may point at a task worktree that was cleaned up after merging; reads then fall back to the project folder. */
   runProject(run: Run): Project { return this.ctx.runProject(run); }
+  /** The run's workspace and files as its agent sees them. */
+  agentPaths(run: Run): AgentPaths { return this.ctx.agentPaths(run); }
   updateSettings(input: unknown): ControlSettings { return this.settings.update(input); }
 
   // Projects

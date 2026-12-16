@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { effectiveProviderSettings } from '../provider-settings.js';
-import type { RuntimeHandle } from '../runner.js';
+import { executionBackends, type AgentPaths, type RuntimeHandle } from '../execution-backends/index.js';
 import type { ControlStore } from '../store.js';
 import type { StateChange } from '../state-changes.js';
 import { ControlError, type ControlSettings, type ControlState, type Project, type Run, type Task, type TaskMessage } from '../types.js';
@@ -44,6 +44,8 @@ export class ControlContext {
   running(task: Task): boolean { return Boolean(task.currentRunId && !runEnded(this.run(task.currentRunId))); }
   /** The folder a run works in. */
   runWorkspace(run: Run): string { return run.workspacePath ?? this.project(this.task(run.taskId).projectId).repositoryPath; }
+  /** The run's workspace and files as its agent sees them in the run's execution backend. */
+  agentPaths(run: Run): AgentPaths { return executionBackends.forRun(run).agentPaths(run, { ...this.project(this.task(run.taskId).projectId), repositoryPath: this.runWorkspace(run) }); }
   /** The task's project, located at the task worktree when it has one. */
   taskWorkspace(task: Task): Project { const project = this.project(task.projectId); return { ...project, repositoryPath: task.worktree?.path ?? project.repositoryPath }; }
   /** A finished run may point at a task worktree that was cleaned up after merging; reads then fall back to the project folder. */

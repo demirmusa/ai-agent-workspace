@@ -1,5 +1,6 @@
 import { compactedContext, handoffBrief, handoffTranscript, validateHandoffMode } from '../agent-handoff.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import type { ControlCatalog } from '../catalog.js';
 import type { HistoryPointer, SessionHistory } from '../history.js';
 import type { GitAuthLookup } from '../git.js';
@@ -151,8 +152,9 @@ export class Conversations {
       const project = ctx.taskWorkspace(task); const source = task.externalHistory ?? task.historyResume;
       const provider = source?.provider ?? previousRun?.provider;
       if (!provider) throw new ControlError('No previous provider session exists.', 409);
-      const native = ctx.state.settings.executionMode === 'native';
-      const resumeSupported = aiProviders.isHistoryProvider(provider) && native;
+      // A resumed session needs this machine's provider history.
+      const host = executionBackends.capabilities(ctx.state.settings.executionMode).host;
+      const resumeSupported = aiProviders.isHistoryProvider(provider) && host;
       if (task.provider !== provider || task.providerOverride && task.providerOverride !== provider || task.agentId && deps.catalog.agent(task.agentId).provider !== provider) throw new ControlError('The selected agent/provider differs from the original conversation. Restore its original provider before continuing.', 409);
       // The latest session recorded for the task is the one to continue; earlier runs are fallbacks.
       const latest = task.sessions?.filter((entry) => entry.provider === provider).at(-1);
@@ -164,7 +166,7 @@ export class Conversations {
       deps.liveSessions.invalidate();
       if (pointer && await deps.liveSessions.activity(project, pointer.session.provider, pointer.session.sessionId) !== null) throw new ControlError('This conversation is open in another native terminal. Watch Live Sessions or send the instruction in that terminal.', 409);
       // Without a readable history file, a session the agent or provider confirmed is resumed by its ID.
-      const recorded = !pointer && native && (!source || sourceRecorded) && provider !== 'command' && latest && latest.source !== 'assigned' && !(previousRun?.historyResume && previousRun.status === 'failed') ? latest : undefined;
+      const recorded = !pointer && host && (!source || sourceRecorded) && provider !== 'command' && latest && latest.source !== 'assigned' && !(previousRun?.historyResume && previousRun.status === 'failed') ? latest : undefined;
       if (!recorded && (!pointer || pointer.session.provider !== provider || source && !sourceRecorded && pointer.session.sessionId !== source.sessionId || previousRun?.historyResume && previousRun.status === 'failed')) {
         if (!message) throw new ControlError('The original provider session could not be verified or its resume failed. Send a message to continue in a new conversation with the saved history.', 409);
         if (value.allowHistoryFallback !== true) throw new ControlError('HISTORY_FALLBACK_CONFIRMATION: The original provider session could not be verified or its resume failed. Start a new conversation with the available chat history?', 409);

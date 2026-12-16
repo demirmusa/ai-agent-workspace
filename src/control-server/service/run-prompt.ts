@@ -1,4 +1,5 @@
 import type { CodeHostProvider } from '../code-hosts.js';
+import { executionBackends } from '../execution-backends/index.js';
 import type { Project, Run, Task } from '../types.js';
 import { terminalTranscript } from './common.js';
 import type { ControlContext } from './context.js';
@@ -29,7 +30,7 @@ export class RunPromptBuilder {
       return `${message}${run.pendingCommands.length ? `\n\n${run.pendingCommands.join('\n\n')}` : ''}\n\n[AIWS] Continuation of the same session. The current run is ${run.id} and task is ${task.id}; ignore earlier run IDs and completion commands. Ask the user: aiws control ask "Your question" --run ${run.id}. ${replyInstruction(run.id)} ${run.terminalMode === 'pty' ? `When done: aiws control complete --run ${run.id} --summary "Changes and tests" (add --failed on failure).` : ''}`.trim();
     }
     const state = this.ctx.state;
-    const skillsRoot = run.executionMode === 'docker' ? '/run/aiws/skills' : run.skillsDirectory;
+    const paths = this.ctx.agentPaths(run), skillsRoot = paths.skills;
     const skillInstructions = snapshot?.skills.map((skill) => `\n## Skill: ${skill.name} (revision ${skill.revision})\nSkill root: ${skillsRoot}/${skill.id}\nRead resources relative to this skill root. SKILL.md: ${skillsRoot}/${skill.id}/SKILL.md\n${skill.content}\nResource files:\n${skill.files.map((file) => `${skillsRoot}/${skill.id}/${file.path}`).join('\n')}`).join('\n') ?? '';
     const systemPrompt = project.systemPrompt?.trim();
     const globalPrompt = state.settings.systemPrompt?.trim();
@@ -51,8 +52,8 @@ export class RunPromptBuilder {
       directory.length ? `Configured agent directory (also in AIWS_AGENT_DIRECTORY_FILE; do not invent agents or credentials): ${JSON.stringify(directory)}` : '',
       workflowDirectory.length ? `Workflows: ${JSON.stringify(workflowDirectory)}` : '',
       deployable ? `If deployment is requested, run aiws control tasks update ${task.id} --requested-actions deploy. Never improvise deployment credentials.` : '',
-      task.worktree && run.executionMode === 'native' ? 'A node_modules folder in this worktree may be a link to the main checkout\'s install, shared by other tasks. Before changing dependencies there, delete that link (not its contents) and install locally.' : '',
-      project.general ? `You work in the AIWS general workspace (${run.executionMode === 'docker' ? '/workspace' : project.repositoryPath}): a plain folder shared by automations, not a Git repository or project. Keep files you need between runs there; do not create branches, commits or pull requests unless the task asks for it.` : '',
+      task.worktree && executionBackends.capabilities(run.executionMode).host ? 'A node_modules folder in this worktree may be a link to the main checkout\'s install, shared by other tasks. Before changing dependencies there, delete that link (not its contents) and install locally.' : '',
+      project.general ? `You work in the AIWS general workspace (${paths.workspace}): a plain folder shared by automations, not a Git repository or project. Keep files you need between runs there; do not create branches, commits or pull requests unless the task asks for it.` : '',
       task.scheduleId ? `This task was started by the ${schedule ? `schedule "${schedule.name}" (${schedule.id})` : `schedule ${task.scheduleId}`} for the occurrence ${task.scheduledFor ?? task.createdAt}${schedule?.timezone ? ` (time zone ${schedule.timezone})` : ''}. It runs unattended: finish without asking unless a decision is essential.` : '',
       this.pluginText(task, run),
     ].filter(Boolean).join('\n');
