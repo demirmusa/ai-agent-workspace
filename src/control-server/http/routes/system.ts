@@ -5,7 +5,7 @@ import { browseDirectories } from '../../directories.js';
 import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import type { RouteContext, RouteHandler } from './context.js';
 
-/** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, GitHub, repository and questions. */
+/** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, code hosts, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
 
 /** /api/providers/:id/accounts: the provider's accounts, installing and uninstalling their account manager, adding the current login, switching the default login and removing one. */
@@ -91,9 +91,11 @@ export const systemRoutes: Record<string, RouteHandler> = {
     if (c.id === 'detect' && c.method === 'POST') return c.send(200, await c.service.detectRepository(await c.body()));
     return false;
   },
-  async github(c) {
-    if (c.id === 'auth' && !c.action && c.method === 'GET') return c.send(200, await c.service.githubAuth());
-    if (c.id === 'authorize' && !c.action && c.method === 'POST') { await c.body(); return c.send(200, await c.service.authorizeGitHub()); }
+  /** Registered code hosts, and the sign-in of one: /api/code-hosts/:host/auth and /authorize. */
+  async 'code-hosts'(c) {
+    if (!c.id && c.method === 'GET') return c.send(200, c.service.codeHosts.info());
+    if (c.id && c.action === 'auth' && !c.parts[4] && c.method === 'GET') return c.send(200, await c.service.codeHostAuth(c.id));
+    if (c.id && c.action === 'authorize' && !c.parts[4] && c.method === 'POST') { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.id)); }
     return false;
   },
   async workspace(c) { return !c.id && c.method === 'GET' && c.send(200, c.service.project('project_general')); },

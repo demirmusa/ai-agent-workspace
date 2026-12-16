@@ -1,16 +1,14 @@
-import { taskTitle } from '../shared/core/task-title.js';
-import { gitAsync } from './git.js';
-import { GitHubUnavailable, githubRepositoryFromRemote, repositoryApi, type GitHubApi } from './github-api.js';
-import { taskMarker } from './github-issues.js';
-import type { GitChange, GitChanges } from './repository-git.js';
-import { commitTaskBranch } from './worktrees.js';
-import { ControlError, type ControlProject, type ControlTask } from './types.js';
+import { taskTitle } from '../../shared/core/task-title.js';
+import { gitAsync } from '../../control-server/git.js';
+import { GitHubUnavailable, githubRepositoryFromRemote, repositoryApi, type GitHubApi } from './api.js';
+import { taskMarker } from './issues.js';
+import type { GitChange, GitChanges } from '../../control-server/repository-git.js';
+import { commitTaskBranch } from '../../control-server/worktrees.js';
+import { PullRequestConflict, type PullRequestMerge } from '../../control-server/code-hosts.js';
+import { ControlError, type ControlProject, type ControlTask } from '../../control-server/types.js';
 
 // Task pull requests: creating them from task branches, reading their files, merging them and deleting merged branches.
-/** The task pull request cannot merge until its branch is reconciled with the base branch. */
-export class PullRequestConflict extends ControlError {}
-export interface PullRequestMerge { number: number; url: string; merged: boolean; message: string; headSha: string; headRef?: string; mergeSha?: string }
-const slugOf = async (api: GitHubApi, project: ControlProject): Promise<string> => project.github?.repository ?? await api.repositorySlug(project.repositoryPath);
+const slugOf = async (api: GitHubApi, project: ControlProject): Promise<string> => project.connection?.repository ?? await api.repositorySlug(project.repositoryPath);
 /** True when the pull request's branch lives in the repository itself (`owner/name`), not in a fork. */
 const fromRepository = (pull: any, slug: string): boolean => pull.head?.repo?.full_name?.toLowerCase() === slug.toLowerCase();
 
@@ -47,7 +45,7 @@ export async function createTaskPullRequest(api: GitHubApi, project: ControlProj
 ${taskMarker(task.id)}` });
   if (!pull) pull = await api.api<any>(`${base}/pulls`, 'POST', {
     title: taskTitle(task), head: tree.branch, base: tree.mainBranch,
-    body: `${task.description}\n\n${task.github?.issueNumber ? `Closes #${task.github.issueNumber}\n\n` : ''}${taskMarker(task.id)}`,
+    body: `${task.description}\n\n${task.workItem?.number ? `Closes #${task.workItem.number}\n\n` : ''}${taskMarker(task.id)}`,
   });
   return { number: pull.number, url: pull.html_url, headSha };
 }
@@ -78,10 +76,10 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   const metadata = await api.api<any>(base);
   if (!metadata.permissions?.push && !metadata.permissions?.maintain && !metadata.permissions?.admin) throw new ControlError('GitHub token does not have verified write permission for this repository.', 403);
   let number = task.pullRequest?.number;
-  if (!number && task.github?.issueNumber) {
+  if (!number && task.workItem?.number) {
     const candidates: number[] = []; let after: string | null = null;
     do {
-      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number isCrossRepository repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.github.issueNumber, after });
+      const data = await api.graphql('query($owner:String!,$repo:String!,$issue:Int!,$after:String){repository(owner:$owner,name:$repo){issue(number:$issue){closedByPullRequestsReferences(first:100,after:$after){nodes{number isCrossRepository repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, issue: task.workItem.number, after });
       const connection = data?.repository?.issue?.closedByPullRequestsReferences;
       // Anyone can open a pull request from a fork that says it closes the issue; it is not a candidate and cannot block the task's own.
       for (const entry of connection?.nodes ?? []) if (!entry.isCrossRepository && entry.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase()) candidates.push(entry.number);
@@ -97,12 +95,12 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   const headSha = String(pull.head.sha);
   if (task.pullRequest?.headSha && task.pullRequest.headSha !== headSha) throw new ControlError('Pull request HEAD changed. Review the new commit before merging.', 409);
   let related = String(pull.body ?? '').includes(taskMarker(task.id));
-  if (!related && task.github?.issueNumber) {
+  if (!related && task.workItem?.number) {
     let after: string | null = null;
     do {
       const data = await api.graphql('query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){closingIssuesReferences(first:100,after:$after){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}', { owner, repo: repoName, number, after });
       const connection = data?.repository?.pullRequest?.closingIssuesReferences;
-      related = !!connection?.nodes?.some((issue: any) => issue.number === task.github!.issueNumber && issue.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase());
+      related = !!connection?.nodes?.some((issue: any) => issue.number === task.workItem!.number && issue.repository?.nameWithOwner?.toLowerCase() === slug.toLowerCase());
       after = !related && connection?.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
     } while (after);
   }

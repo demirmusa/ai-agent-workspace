@@ -1,7 +1,7 @@
-import { escapeRegExp } from '../shared/core/redact.js';
-import { repositoryApi, type GitHubApi } from './github-api.js';
-import { ControlError } from './types.js';
-import type { ImageStore } from './attachments.js';
+import { escapeRegExp } from '../../shared/core/redact.js';
+import { repositoryApi, type GitHubApi } from './api.js';
+import { ControlError } from '../../control-server/types.js';
+import type { ImageStore } from '../../control-server/attachments.js';
 
 // Task images on GitHub: published to an orphan branch so issue bodies can show them, and mapped back to local attachments.
 /** Task images are committed to this orphan-history branch, never to the project's working branches. */

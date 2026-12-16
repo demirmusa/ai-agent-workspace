@@ -1,10 +1,10 @@
-import { repositoryApi, type GitHubApi } from './github-api.js';
-import { milestoneDate, milestoneFields, milestoneKey, sameMilestoneFields } from './milestones.js';
-import type { MilestoneFields, ProjectMilestone } from './types.js';
+import { repositoryApi, type GitHubApi } from './api.js';
+import { milestoneDate, milestoneFields, milestoneKey, sameMilestoneFields } from '../../control-server/milestones.js';
+import type { MilestoneSync } from '../../control-server/code-hosts.js';
+import type { MilestoneFields, ProjectMilestone } from '../../control-server/types.js';
 
 /** Repository milestones and their two-way sync with the project's milestones. */
 interface RemoteMilestone extends MilestoneFields { number: number; url: string; closedAt: string | null }
-export interface MilestoneSync { milestones: ProjectMilestone[]; deleted: number[]; errors: string[] }
 
 function remoteMilestone(value: unknown): RemoteMilestone | null {
   const entry = value as Record<string, unknown> | null;
@@ -41,19 +41,19 @@ export async function syncMilestones(api: GitHubApi, repository: string, milesto
     try { if (remote.some((entry) => entry.number === number)) await api.api(`${path}/milestones/${number}`, 'DELETE'); deleted.push(number); }
     catch (error) { errors.push(`#${number}: ${(error as Error).message}`); }
   }
-  const live = remote.filter((entry) => !deletions.includes(entry.number)), linked = new Set<number>(milestones.flatMap((entry) => entry.github ? [entry.github.number] : []));
+  const live = remote.filter((entry) => !deletions.includes(entry.number)), linked = new Set<number>(milestones.flatMap((entry) => entry.remote ? [entry.remote.number] : []));
   const result: ProjectMilestone[] = [];
   const link = (milestone: ProjectMilestone, match: RemoteMilestone, fields: MilestoneFields): ProjectMilestone => {
     const changed = !sameMilestoneFields(milestone, fields);
     const closedAt = fields.state === 'closed' ? milestone.closedAt ?? match.closedAt ?? now : undefined;
-    const next: ProjectMilestone = { ...milestone, ...fields, ...(changed ? { updatedAt: now } : {}), github: { number: match.number, ...(match.url ? { url: match.url } : {}), baseline: milestoneFields(fields) } };
+    const next: ProjectMilestone = { ...milestone, ...fields, ...(changed ? { updatedAt: now } : {}), remote: { number: match.number, ...(match.url ? { url: match.url } : {}), baseline: milestoneFields(fields) } };
     if (closedAt) next.closedAt = closedAt; else delete next.closedAt;
     return next;
   };
   for (const milestone of milestones) {
-    let match: RemoteMilestone | null | undefined = milestone.github ? live.find((entry) => entry.number === milestone.github!.number) : live.find((entry) => !linked.has(entry.number) && milestoneKey(entry.title) === milestoneKey(milestone.title));
+    let match: RemoteMilestone | null | undefined = milestone.remote ? live.find((entry) => entry.number === milestone.remote!.number) : live.find((entry) => !linked.has(entry.number) && milestoneKey(entry.title) === milestoneKey(milestone.title));
     // A linked milestone missing on GitHub was deleted there.
-    if (milestone.github && !match) continue;
+    if (milestone.remote && !match) continue;
     try {
       if (!match) {
         match = remoteMilestone(await api.api(`${path}/milestones`, 'POST', remoteBody(milestone)));
@@ -61,7 +61,7 @@ export async function syncMilestones(api: GitHubApi, repository: string, milesto
         linked.add(match.number); result.push(link(milestone, match, milestoneFields(milestone))); continue;
       }
       linked.add(match.number);
-      const baseline = milestone.github?.baseline;
+      const baseline = milestone.remote?.baseline;
       const pick = <K extends keyof MilestoneFields>(key: K): MilestoneFields[K] => !baseline || milestone[key] !== baseline[key] ? milestone[key] : match![key];
       const fields: MilestoneFields = { title: pick('title'), description: pick('description'), dueOn: pick('dueOn'), state: pick('state') };
       if (!sameMilestoneFields(fields, match)) await api.api(`${path}/milestones/${match.number}`, 'PATCH', remoteBody(fields));
@@ -71,7 +71,7 @@ export async function syncMilestones(api: GitHubApi, repository: string, milesto
   for (const entry of live) {
     if (linked.has(entry.number)) continue;
     const fields = milestoneFields(entry);
-    result.push({ id: newId(), ...fields, ...(entry.state === 'closed' ? { closedAt: entry.closedAt ?? now } : {}), createdAt: now, updatedAt: now, github: { number: entry.number, ...(entry.url ? { url: entry.url } : {}), baseline: fields } });
+    result.push({ id: newId(), ...fields, ...(entry.state === 'closed' ? { closedAt: entry.closedAt ?? now } : {}), createdAt: now, updatedAt: now, remote: { number: entry.number, ...(entry.url ? { url: entry.url } : {}), baseline: fields } });
   }
   return { milestones: result, deleted, errors };
 }

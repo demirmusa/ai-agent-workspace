@@ -116,8 +116,8 @@ export const projectRoutes: Record<string, RouteHandler> = {
       case 'git': return git(c, id);
       case 'sessions': return sessions(c, id);
       case 'sync': return c.method === 'POST' && c.send(200, await service.sync(id));
-      case 'issues':
-        if (step === 'download' && !c.parts[5] && c.method === 'POST') { await c.body(); return c.send(200, await service.downloadIssues(id)); }
+      case 'work-items':
+        if (step === 'download' && !c.parts[5] && c.method === 'POST') { await c.body(); return c.send(200, await service.downloadWorkItems(id)); }
         return false;
       case 'plan': return c.method === 'POST' && c.send(200, await service.plan(id, await c.body()));
       case 'draft':
@@ -128,8 +128,8 @@ export const projectRoutes: Record<string, RouteHandler> = {
         return !step && c.method === 'POST' && c.send(202, service.organize(id, await c.body()));
       case 'labels':
         if (!step && c.method === 'PUT') return c.send(200, service.setProjectLabels(id, await c.body()));
-        if (step === 'import' && c.method === 'POST') return c.send(200, await service.importGitHubLabels(id, await c.body()));
-        if (step === 'export' && c.method === 'POST') { await c.body(); return c.send(200, await service.exportGitHubLabels(id)); }
+        if (step === 'import' && c.method === 'POST') return c.send(200, await service.importLabels(id, await c.body()));
+        if (step === 'export' && c.method === 'POST') { await c.body(); return c.send(200, await service.exportLabels(id)); }
         return false;
       case 'milestones':
         if (!step && c.method === 'POST') return c.send(201, service.createMilestone(id, await c.body()));

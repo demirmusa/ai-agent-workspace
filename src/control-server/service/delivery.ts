@@ -1,6 +1,5 @@
 import { git, gitAsync, gitQuery, gitResult } from '../git.js';
-import { isTransientRemoteError } from '../github-api.js';
-import { PullRequestConflict, githubRepositoryFromRemote, type ControlGitHub } from '../github.js';
+import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type CodeHostProvider, type CodeHosts } from '../code-hosts.js';
 import { deleteBranchAfterMerge } from '../repository-git.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE, type Project, type Task } from '../types.js';
 import { cleanupTaskWorktree, deleteMergedLocalBranch, deleteMergedRemoteBranches, assertMergedIntoTarget, detectExternalMerge, mergeTaskWorktree, prepareTaskWorktree, WorktreeMergeConflict } from '../worktrees.js';
@@ -11,14 +10,14 @@ import type { ControlContext } from './context.js';
 function mergeRecoveryInstruction(tree: NonNullable<Task['worktree']>, files: string[], diagnostics: string): string {
   return `Finish the requested merge. Work only in the existing task branch ${tree.branch}. Main (${tree.mainBranch}) has been merged into this branch and needs integration. Resolve all conflicts, preserving the intent of both branches. Conflicted files: ${files.join(', ') || '(main advanced during integration)'}. Inspect Git status and the changes, run relevant checks, stage the resolved files and commit the merge. Then merge the latest local ${tree.mainBranch} into this task branch again; if further conflicts occur, resolve, verify and commit them in the same way. Do not abort and stop merely because there is a conflict. Do not edit files in the main workspace and do not switch its branch. Once the task branch is committed and contains the latest ${tree.mainBranch}, perform the final merge yourself: in the main workspace (${tree.repositoryPath}) check that ${tree.mainBranch} is checked out with a clean \`git status --porcelain\`, then run \`git merge --ff-only ${tree.branch}\`. If the fast-forward fails because ${tree.mainBranch} advanced, merge it into the task branch again, resolve, verify, commit and retry. Confirm with \`git merge-base --is-ancestor ${tree.branch} ${tree.mainBranch}\`. Do not delete the task branch or worktree; AIWS cleans them up. Report completion only after ${tree.branch} is merged into ${tree.mainBranch}. AIWS then checks that the merge really happened; if it did not, or ${tree.mainBranch} changed again, the recovery continues in this session.\nGit diagnostics:\n${diagnostics}`;
 }
-/** GitHub reports the task pull request as conflicting; the agent that did the work reconciles the branch and pushes it. */
-function pullRequestConflictInstruction(branch: string, mainBranch: string, url?: string): string {
-  return `The pull request${url ? ` (${url})` : ''} for branch ${branch} has merge conflicts with ${mainBranch} on GitHub, so it cannot be merged. Work only in the existing task branch ${branch}. Run \`git fetch origin\`, then \`git merge origin/${mainBranch}\` into the task branch. Resolve all conflicts, preserving the intent of both branches, run relevant checks, stage the resolved files and commit the merge. Do not abort and stop merely because there is a conflict. Then push ${branch} to origin. Do not edit the main workspace and do not delete the branch. Once the push succeeds, finish and report the task as completed again; AIWS then updates the pull request and runs the merge process.`;
+/** The code host reports the task pull request as conflicting; the agent that did the work reconciles the branch and pushes it. */
+function pullRequestConflictInstruction(host: string, branch: string, mainBranch: string, url?: string): string {
+  return `The pull request${url ? ` (${url})` : ''} for branch ${branch} has merge conflicts with ${mainBranch} on ${host}, so it cannot be merged. Work only in the existing task branch ${branch}. Run \`git fetch origin\`, then \`git merge origin/${mainBranch}\` into the task branch. Resolve all conflicts, preserving the intent of both branches, run relevant checks, stage the resolved files and commit the merge. Do not abort and stop merely because there is a conflict. Then push ${branch} to origin. Do not edit the main workspace and do not delete the branch. Once the push succeeds, finish and report the task as completed again; AIWS then updates the pull request and runs the merge process.`;
 }
 
-/** The pull request is merged on GitHub but the local main could not take it; the agent pulls it in the main workspace. */
-function localMainPullInstruction(repository: string, main: string, diagnostics: string): string {
-  return `The pull request is merged on GitHub, but AIWS could not pull origin/${main} into the local ${main} branch of the main workspace (${repository}), so the task is not finished. In that workspace, bring origin/${main} into local ${main}: run \`git fetch origin\`, then \`git pull --no-rebase origin ${main}\` with ${main} checked out. Keep the user's local commits and uncommitted changes: do not reset, do not discard anything and do not force. Resolve whatever blocks the pull (conflicts, uncommitted changes that overlap, a merge left in progress), preserving the intent of both sides, and put back any changes you set aside. If the workspace was on another branch, return to it afterwards. Do not push. Confirm with \`git merge-base --is-ancestor origin/${main} ${main}\`. Do not delete the task branch or worktree; AIWS cleans them up. AIWS then checks the result; if local ${main} still lacks origin/${main}, the recovery continues in this session.\nGit diagnostics:\n${diagnostics}`;
+/** The pull request is merged on the code host but the local main could not take it; the agent pulls it in the main workspace. */
+function localMainPullInstruction(host: string, repository: string, main: string, diagnostics: string): string {
+  return `The pull request is merged on ${host}, but AIWS could not pull origin/${main} into the local ${main} branch of the main workspace (${repository}), so the task is not finished. In that workspace, bring origin/${main} into local ${main}: run \`git fetch origin\`, then \`git pull --no-rebase origin ${main}\` with ${main} checked out. Keep the user's local commits and uncommitted changes: do not reset, do not discard anything and do not force. Resolve whatever blocks the pull (conflicts, uncommitted changes that overlap, a merge left in progress), preserving the intent of both sides, and put back any changes you set aside. If the workspace was on another branch, return to it afterwards. Do not push. Confirm with \`git merge-base --is-ancestor origin/${main} ${main}\`. Do not delete the task branch or worktree; AIWS cleans them up. AIWS then checks the result; if local ${main} still lacks origin/${main}, the recovery continues in this session.\nGit diagnostics:\n${diagnostics}`;
 }
 /** Any other delivery failure goes back to the session that did the work, with the error, so the agent can fix it. */
 function deliveryFailureInstruction(branch: string | undefined, mainBranch: string, diagnostics: string): string {
@@ -30,10 +29,8 @@ const MAX_DELIVERY_RECOVERIES = 3;
 const MAX_TRANSIENT_RETRIES = 4;
 class LocalMainPullFailure extends ControlError {}
 
-const hasGitHubFetchRemote = (remotes: string): boolean => remotes.split(/\r?\n/).some((line) => { const url = /^\S+\s+(\S+)\s+\(fetch\)$/.exec(line)?.[1]; return !!url && !!githubRepositoryFromRemote(url); });
-
 export interface DeliveryDependencies {
-  github: ControlGitHub;
+  codeHosts: CodeHosts;
   /** Automatic merge applies to the task's completed work. */
   autoMerge(task: Task): boolean;
   /** A session operation (continuation, handoff, transfer) of the task is in progress. */
@@ -50,7 +47,8 @@ export class TaskDelivery {
   private merging = new Set<string>();
   private lastMerge = new Map<string, number>();
   private mergeFailures = new Map<string, { message: string; count: number }>();
-  private githubRemotes = new Map<string, boolean>();
+  /** The code host each repository's remote belongs to, null when none can open pull requests for it. */
+  private remoteHosts = new Map<string, CodeHostProvider | null>();
   private deliveryRecoveries = new Map<string, number>();
   private waitingForLocalMain = new Set<string>();
   constructor(private readonly ctx: ControlContext, private readonly deps: DeliveryDependencies) {}
@@ -61,35 +59,52 @@ export class TaskDelivery {
   usesPullRequests(task: Task): boolean {
     const project = this.ctx.project(task.projectId);
     if ((project.taskMergeMode ?? this.ctx.state.settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE) !== 'pull-request') return false;
-    // A project without a github.com remote is local: its tasks merge locally instead of failing on a pull request.
-    return !!project.github || this.hasGitHubRemote(project.repositoryPath);
+    // A project without a code host remote is local: its tasks merge locally instead of failing on a pull request.
+    return !!this.pullRequestHost(project);
   }
+  /** The code host that delivers the project's pull requests: its connection's, else the one its folder's remote belongs to. */
+  private pullRequestHost(project: Project): CodeHostProvider | undefined {
+    const connected = this.deps.codeHosts.ofProject(project);
+    return connected?.pullRequests ? connected : this.remoteHost(project.repositoryPath) ?? undefined;
+  }
+  /** The host and its pull requests for a delivery that needs them. */
+  private pullRequests(project: Project): { host: CodeHostProvider; pullRequests: NonNullable<CodeHostProvider['pullRequests']> } {
+    const host = this.pullRequestHost(project);
+    if (!host?.pullRequests) throw new ControlError('No code host plugin can open pull requests for this repository. Add a remote of a supported code host, or merge task branches locally.', 409);
+    return { host, pullRequests: host.pullRequests };
+  }
+  /** Journal events of a project's delivery carry its code host's id, such as `github.merge`. */
+  private eventPrefix(project: Project): string { return this.pullRequestHost(project)?.id ?? 'delivery'; }
   /**
-   * Read by the once-a-second task loop, so Git is asked only when the answer is unknown. A GitHub remote once found stays
+   * Read by the once-a-second task loop, so Git is asked only when the answer is unknown. A host remote once found stays
    * known; "none" (a failed Git call counts as none) holds until the next task boundary asks again.
    */
-  private hasGitHubRemote(repositoryPath: string): boolean {
-    const known = this.githubRemotes.get(repositoryPath);
+  private remoteHost(repositoryPath: string): CodeHostProvider | null {
+    const known = this.remoteHosts.get(repositoryPath);
     if (known !== undefined) return known;
-    const found = hasGitHubFetchRemote(gitQuery(repositoryPath, ['remote', '-v']));
-    this.githubRemotes.set(repositoryPath, found);
+    const found = this.hostOfRemotes(gitQuery(repositoryPath, ['remote', '-v']));
+    this.remoteHosts.set(repositoryPath, found);
     return found;
   }
-  /** Called when a task starts or finishes and before a merge: a repository without a GitHub remote may have gained one. */
-  recheckGitHubRemote(task: Task): void {
+  private hostOfRemotes(remotes: string): CodeHostProvider | null {
+    const host = this.deps.codeHosts.fromRemotes(remotes)?.provider;
+    return host?.pullRequests ? host : null;
+  }
+  /** Called when a task starts or finishes and before a merge: a repository without a code host remote may have gained one. */
+  recheckRemote(task: Task): void {
     const path = this.ctx.state.projects.find((project) => project.id === task.projectId)?.repositoryPath;
-    if (path && this.githubRemotes.get(path) === false) this.githubRemotes.delete(path);
+    if (path && this.remoteHosts.get(path) === null) this.remoteHosts.delete(path);
   }
   /** Answers the question once when the service starts, without blocking it. */
-  async warmGitHubRemotes(): Promise<void> {
+  async warmRemotes(): Promise<void> {
     const { projects, settings } = this.ctx.state;
-    await Promise.all(projects.filter((project) => !project.github && !project.general && (project.taskMergeMode ?? settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE) === 'pull-request').map(async (project) => {
-      const found = hasGitHubFetchRemote(await gitAsync(project.repositoryPath, ['remote', '-v']).catch(() => ''));
-      if (!this.githubRemotes.has(project.repositoryPath)) this.githubRemotes.set(project.repositoryPath, found);
+    await Promise.all(projects.filter((project) => !project.connection && !project.general && (project.taskMergeMode ?? settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE) === 'pull-request').map(async (project) => {
+      const found = this.hostOfRemotes(await gitAsync(project.repositoryPath, ['remote', '-v']).catch(() => ''));
+      if (!this.remoteHosts.has(project.repositoryPath)) this.remoteHosts.set(project.repositoryPath, found);
     }));
   }
   hasMergeTarget(task: Task): boolean {
-    return !!(task.worktree || task.taskBranch || task.pullRequest?.number || task.github?.issueNumber);
+    return !!(task.worktree || task.taskBranch || task.pullRequest?.number || task.workItem?.number);
   }
   dependencySatisfied(task: Task): boolean {
     // Done is only reached after the branch is merged into main and its worktree is cleaned up,
@@ -133,7 +148,8 @@ export class TaskDelivery {
   async autoMerge(task: Task, requested = false): Promise<void> {
     if (this.merging.has(task.id) || this.ctx.closing) return; this.merging.add(task.id); this.lastMerge.set(task.id, Date.now());
     const { ctx, deps } = this;
-    this.recheckGitHubRemote(task);
+    this.recheckRemote(task);
+    const events = (() => { try { return this.eventPrefix(ctx.project(task.projectId)); } catch { return 'delivery'; } })();
     try {
       if (requested || deps.autoMerge(task) || task.worktree?.mergeRequested || task.pullRequest?.mergeRequested) { task.status = 'completing'; ctx.changed(); }
       if (task.worktree && !this.usesPullRequests(task)) {
@@ -149,26 +165,26 @@ export class TaskDelivery {
         const external = (() => { try { return detectExternalMerge(task, ctx.project(task.projectId)); } catch { return undefined; } })();
         if (external) {
           await this.finishMergedTask(task, external, task.worktree?.branch ?? task.taskBranch);
-          ctx.event(task.currentRunId, task.id, 'github.merge', `${task.taskBranch} was already merged into the main branch; no pull request is needed.`);
+          ctx.event(task.currentRunId, task.id, `${events}.merge`, `${task.taskBranch} was already merged into the main branch; no pull request is needed.`);
           return;
         }
-        try { this.setPullRequest(task, await deps.github.createTaskPullRequest(ctx.project(task.projectId), task)); ctx.changed(); }
+        try { this.setPullRequest(task, await this.pullRequests(ctx.project(task.projectId)).pullRequests.create(ctx.project(task.projectId), task)); ctx.changed(); }
         catch (error) {
-          if (!(error instanceof ControlError) || !/^GitHub: No commits between /i.test(error.message)) throw error;
+          if (!(error instanceof NoPullRequestChanges)) throw error;
           const project = ctx.project(task.projectId), branch = task.worktree?.branch ?? task.taskBranch!;
           const headSha = git(task.worktree?.repositoryPath ?? project.repositoryPath, 'rev-parse', `refs/heads/${branch}`);
           await this.finishMergedTask(task, headSha, branch);
-          if (task.status === 'done') ctx.event(task.currentRunId, task.id, 'github.merge', `${branch} was already merged into the main branch; no pull request is needed.`);
+          if (task.status === 'done') ctx.event(task.currentRunId, task.id, `${events}.merge`, `${branch} was already merged into the main branch; no pull request is needed.`);
           return;
         }
       }
       const mergeRequested = requested || task.worktree?.mergeRequested || task.pullRequest?.mergeRequested;
       if (mergeRequested && task.pullRequest) task.pullRequest.mergeRequested = true;
       if (!mergeRequested && !deps.autoMerge(task)) return;
-      const result = await deps.github.mergePullRequest(ctx.project(task.projectId), { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
+      const result = await this.pullRequests(ctx.project(task.projectId)).pullRequests.merge(ctx.project(task.projectId), { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
       if (ctx.closing || !ctx.state.tasks.includes(task)) return;
       this.setPullRequest(task, { number: result.number, url: result.url, merged: result.merged, ...(mergeRequested && !result.merged ? { mergeRequested: true } : {}), mergeStatus: result.message, ...(result.headSha ? { headSha: result.headSha } : {}) });
-      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review'; ctx.event(task.currentRunId, task.id, 'github.merge', result.message); ctx.changed();
+      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review'; ctx.event(task.currentRunId, task.id, `${events}.merge`, result.message); ctx.changed();
       this.mergeFailures.delete(task.id);
       if (result.merged) await this.finishMergedTask(task, result.headSha, result.headRef ?? task.taskBranch, result.mergeSha);
     } catch (error) {
@@ -179,27 +195,27 @@ export class TaskDelivery {
           const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
           if (task.worktree) task.worktree.mergeRequested = true;
           if (task.pullRequest) task.pullRequest.mergeRequested = true;
-          task.queuedContinuation = { instruction: pullRequestConflictInstruction(branch, mainBranch, task.pullRequest?.url), confirmationRequired: false, mergeRecovery: true };
+          task.queuedContinuation = { instruction: pullRequestConflictInstruction(this.pullRequestHost(project)?.name ?? 'the code host', branch, mainBranch, task.pullRequest?.url), confirmationRequired: false, mergeRecovery: true };
           task.status = 'ready'; task.updatedAt = now();
           ctx.addMessage(task.id, 'system', 'The pull request has merge conflicts. The agent that did the work is asked to resolve them in the task branch; the pull request is merged afterwards.');
-          ctx.event(task.currentRunId, task.id, 'github.merge.recovery', message); ctx.changed(); return;
+          ctx.event(task.currentRunId, task.id, `${events}.merge.recovery`, message); ctx.changed(); return;
         }
       }
       const retry = requested || !!task.pullRequest?.merged;
       if (error instanceof LocalMainPullFailure && ctx.state.tasks.includes(task)) {
         const project = ctx.project(task.projectId), repository = task.worktree?.repositoryPath ?? project.repositoryPath, main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
-        if (this.recoverWithAgent(task, localMainPullInstruction(repository, main, message), `Local ${main} could not be pulled after the merge. The agent is asked to resolve it; the task finishes once local ${main} contains origin/${main}.`, 'github.merge.recovery', message, true)) return;
+        if (this.recoverWithAgent(task, localMainPullInstruction(this.pullRequestHost(project)?.name ?? 'the code host', repository, main, message), `Local ${main} could not be pulled after the merge. The agent is asked to resolve it; the task finishes once local ${main} contains origin/${main}.`, `${events}.merge.recovery`, message, true)) return;
       } else if (ctx.state.tasks.includes(task)) {
         if (this.retriesRemoteFailure(task, error)) {
           if (retry) this.requestDeliveryRetry(task);
           task.updatedAt = now();
-          if (this.recordMergeFailure(task.id, message) && !ctx.closing) ctx.event(task.currentRunId, task.id, 'github.merge.retry', message);
+          if (this.recordMergeFailure(task.id, message) && !ctx.closing) ctx.event(task.currentRunId, task.id, `${events}.merge.retry`, message);
           ctx.changed(); return;
         }
-        if (this.recoverFailure(task, message, 'github.merge.recovery', retry)) return;
+        if (this.recoverFailure(task, message, `${events}.merge.recovery`, retry)) return;
       }
       task.status = 'failed'; task.updatedAt = now();
-      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, 'github.merge.error', message); ctx.changed(); }
+      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed(); }
     }
     finally { this.merging.delete(task.id); }
   }
@@ -309,11 +325,11 @@ export class TaskDelivery {
       if (!retries && !this.recoverFailure(task, message, 'worktree.cleanup.recovery', true)) task.status = 'failed';
     } finally { this.merging.delete(`cleanup:${task.id}`); ctx.changed(); }
   }
-  /** Both GitHub PR merges and manual branch merges require verified main and completed cleanup. */
+  /** Both pull request merges on the code host and manual branch merges require verified main and completed cleanup. */
   private async finishMergedTask(task: Task, headSha: string, branch?: string, mergeSha?: string): Promise<void> {
     if (await this.verifyPullRequestMain(task, mergeSha ?? headSha) === 'waiting') {
       this.requestDeliveryRetry(task); task.status = 'completing'; task.updatedAt = now();
-      if (!this.waitingForLocalMain.has(task.id)) { this.waitingForLocalMain.add(task.id); this.ctx.event(task.currentRunId, task.id, 'github.merge.waiting', 'An agent is working in the main workspace; the local main branch is pulled when it finishes.'); }
+      if (!this.waitingForLocalMain.has(task.id)) { this.waitingForLocalMain.add(task.id); this.ctx.event(task.currentRunId, task.id, `${this.eventPrefix(this.ctx.project(task.projectId))}.merge.waiting`, 'An agent is working in the main workspace; the local main branch is pulled when it finishes.'); }
       this.ctx.changed(); return;
     }
     this.waitingForLocalMain.delete(task.id);
@@ -332,7 +348,7 @@ export class TaskDelivery {
     if (task.pullRequest) task.pullRequest.mergeRequested = true;
   }
   /**
-   * GitHub holds the merge, so `origin/<main>` must contain it, and a task is finished only once the local main does too.
+   * The code host holds the merge, so `origin/<main>` must contain it, and a task is finished only once the local main does too.
    * Returns 'waiting' while an agent works in the main workspace; throws LocalMainPullFailure when the pull cannot be done.
    */
   async verifyPullRequestMain(task: Task, mergedSha: string): Promise<'waiting' | undefined> {
@@ -340,7 +356,7 @@ export class TaskDelivery {
     const main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
     await gitAsync(repository, ['fetch', 'origin', `refs/heads/${main}:refs/remotes/origin/${main}`], 120_000);
     try { git(repository, 'merge-base', '--is-ancestor', mergedSha, `refs/remotes/origin/${main}`); }
-    catch { throw new ControlError(`Commit ${mergedSha.slice(0, 7)} is not in origin/${main} yet. If it was merged into ${main} locally, push ${main} to origin; if it was squash or rebase merged, retry once GitHub reports the merge commit.`, 409); }
+    catch { throw new ControlError(`Commit ${mergedSha.slice(0, 7)} is not in origin/${main} yet. If it was merged into ${main} locally, push ${main} to origin; if it was squash or rebase merged, retry once ${this.pullRequestHost(project)?.name ?? 'the code host'} reports the merge commit.`, 409); }
     try { return await this.pullLocalMain(task, repository, main); }
     catch (error) { throw new LocalMainPullFailure((error as Error).message, 409); }
   }
@@ -364,7 +380,8 @@ export class TaskDelivery {
   /** Branch deletion failures are delivery failures, so dependents remain blocked. */
   private async cleanupPullRequestBranch(task: Task, branch: string): Promise<void> {
     const project = this.ctx.project(task.projectId);
-    if (await this.deps.github.deleteBranch(project, branch)) this.ctx.event(task.currentRunId, task.id, 'github.branch.deleted', `Deleted merged branch ${branch} on GitHub.`);
+    const { host, pullRequests } = this.pullRequests(project);
+    if (await pullRequests.deleteBranch(project, branch)) this.ctx.event(task.currentRunId, task.id, `${host.id}.branch.deleted`, `Deleted merged branch ${branch} on ${host.name}.`);
     await deleteMergedLocalBranch(project.repositoryPath, branch);
     if (git(project.repositoryPath, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`).split('\n').includes(`refs/heads/${branch}`)) throw new ControlError(`Merged local branch ${branch} could not be removed.`, 409);
     this.ctx.changed();

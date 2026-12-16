@@ -5,12 +5,13 @@ import type { ControlContext } from './context.js';
 
 export interface QuestionDependencies {
   launch(run: Run): void;
-  postIssueComment(project: Project, task: Task, body: string, runId?: string | null): void;
+  /** Posts on the task's work item at its code host (CodeHostSync.postComment). */
+  postComment(project: Project, task: Task, body: string, runId?: string | null): void;
   /** The run is waiting for its provider's usage limit to reset. */
   usageLimitWaiting(runId: string): boolean;
 }
 
-/** A question as an issue comment. A native CLI dialog lists its options, since a reply picks one by number. */
+/** A question as a work item comment. A native CLI dialog lists its options, since a reply picks one by number. */
 function issueComment(question: Question): string {
   const heading = `❓ **AIWS ${question.kind === 'approval' ? 'needs approval' : 'question'}**`, prompt = question.prompt;
   if (question.source !== 'terminal') return `${heading}\n\n${question.text}\n\n_Reply with a comment on this issue to answer._`;
@@ -40,7 +41,7 @@ export class Questions {
     if (run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }
     this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed();
     const project = this.ctx.project(task.projectId);
-    if (project.github && task.github?.issueNumber && !task.externalDependency) this.deps.postIssueComment(project, task, issueComment(question), runId);
+    if (project.connection && task.workItem?.number && !task.externalDependency) this.deps.postComment(project, task, issueComment(question), runId);
     return structuredClone(question);
   }
   answer(questionId: string, input: unknown): Question {

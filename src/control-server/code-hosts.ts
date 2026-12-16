@@ -1,0 +1,237 @@
+import { escapeRegExp } from '../shared/core/redact.js';
+import type { ImageStore } from './attachments.js';
+import { gitAsync } from './git.js';
+import type { GitChanges } from './repository-git.js';
+import { ControlError, type DefaultProvider, type Project, type ProjectConnection, type ProjectLabel, type ProjectMilestone, type Task, type WorkItemLink } from './types.js';
+
+/**
+ * The code host extension point: where a project's repository lives and where its work is tracked (GitHub today,
+ * Azure DevOps and others later). A plugin implements a CodeHostProvider and registers it, an installed plugin with
+ * `context.codeHosts.register(provider)` in its server code, a built-in one through src/plugins. The core (sync, task
+ * links, delivery, comments, triggers, settings, CLI and UI) talks only to this interface and to the provider-neutral
+ * fields `Project.connection` and `Task.workItem`. Every capability is optional; the core asks a provider for the ones
+ * it has. Docs: wiki/Plugins-and-Themes.md and src/assets/agent-skills/aiws-plugin-development.
+ */
+
+/** The capabilities a provider may implement; `CodeHostInfo.capabilities` lists the ones it has. */
+export const CODE_HOST_CAPABILITIES = ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'webhooks', 'users', 'images'] as const;
+export type CodeHostCapability = typeof CODE_HOST_CAPABILITIES[number];
+
+/** The folder has no remote of this host; it can still get one with `repositories.create`. */
+export class MissingRemote extends ControlError {}
+/** The host answered with a server error: nothing is wrong with the request, so the same request can succeed later. */
+export class RemoteUnavailable extends ControlError {}
+/** The task pull request cannot merge until its branch is reconciled with the base branch. */
+export class PullRequestConflict extends ControlError {}
+/** The task branch has no commits the base branch lacks, so there is nothing to open a pull request for. */
+export class NoPullRequestChanges extends ControlError {}
+
+const TRANSIENT_REMOTE_FAILURE = /internal server error|service unavailable|bad gateway|gateway time-?out|(?:returned error:|HTTP(?: error)?) 5\d\d|remote end hung up|early EOF|RPC failed|could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out/i;
+/** An outage or network failure of the remote (Git or the host's API), as opposed to a problem with the work being delivered. */
+export function isTransientRemoteError(error: unknown): boolean {
+  if (error instanceof RemoteUnavailable || error instanceof TypeError || (error as Error)?.name === 'TimeoutError') return true;
+  return TRANSIENT_REMOTE_FAILURE.test((error as Error)?.message ?? '');
+}
+/** The request addressed to the agent in a comment or a new work item, or null when the trigger word is absent. Quoted lines are ignored. */
+export function triggeredRequest(body: string, trigger: string): string | null {
+  const own = body.split(/\r?\n/).filter((line) => !line.trimStart().startsWith('>')).join('\n');
+  const pattern = () => new RegExp(`(^|\\s)${escapeRegExp(trigger)}(?=$|[\\s,.:;!?])`, 'gi');
+  if (!pattern().test(own)) return null;
+  return own.replace(pattern(), '$1').trim();
+}
+
+// ── identity: who AIWS is on the host, and how the user signs it in.
+export interface CodeHostAuthStatus { authenticated: boolean; source: string | null; login?: string; scopes: string[] | null; missing: string[]; message?: string }
+export interface CodeHostAuthorization { launched: boolean; command: string; message: string }
+export interface CodeHostIdentity {
+  status(): Promise<CodeHostAuthStatus>;
+  /** Starts the host's sign-in on this computer, or says which command to run. */
+  authorize?(): Promise<CodeHostAuthorization>;
+  /** Environment variables that may hold the host's credentials; their values never reach the journal, a conversation or the host. */
+  credentialEnv?: readonly string[];
+  /** Credentials Git uses over HTTPS (push, fetch, clone) for a repository of the host; undefined leaves Git's own credential helpers in charge. AIWS does not call it yet. */
+  gitCredentials?(repository: string): Promise<{ username: string; password: string } | undefined>;
+}
+
+// ── repositories: recognising, discovering and creating the host's repositories.
+/** A folder's repository on the host and what it can be connected to; host-specific fields (such as boards) ride along for the host's own UI. */
+export interface RepositoryDiscovery { repository: string | null; defaultBranch?: string; canCreateRepository?: boolean; suggestedName?: string; warning?: string; [field: string]: unknown }
+export interface CreatedRepository { repository: string; url: string; pushed: boolean; warning?: string }
+export interface CodeHostRepositories {
+  /** The repository a Git remote URL names on this host (such as owner/name), or null when the URL belongs elsewhere. */
+  fromRemote(url: string): string | null;
+  /** The repository of a folder's remote and what can be connected to it; throws MissingRemote when the folder has no remote of this host. */
+  detect(path: string): Promise<RepositoryDiscovery>;
+  /** The URL Git clones a repository of the host from. AIWS does not call it yet. */
+  cloneUrl?(repository: string): string;
+}
+
+// ── connections: linking a project to a repository and to where its work items are tracked.
+export interface CodeHostConnections {
+  /** Checks a connection a client sent and returns it with `host` set to this provider. */
+  validate(input: Record<string, unknown>): ProjectConnection;
+  /** Connects the project's folder; `options` are the host's own (board, new repository). A repository it creates on the way is reported to `repositoryCreated` at once. */
+  connect(project: Project, options: Record<string, unknown>, repositoryCreated?: (repository: CreatedRepository) => void): Promise<ProjectConnection>;
+}
+
+// ── workItems: intake and two-way sync of issues (or the host's work items), their status, labels and milestones.
+export interface WorkItemSyncOptions {
+  /** Work items opened since then join the board; addressing the agent (`trigger`) makes them ready. */
+  intakeSince?: string; connectedAt?: string; trigger?: string;
+  /** Work item numbers whose tasks were deleted here; they are never imported again. */
+  ignored?: number[];
+  images?: ImageStore; defaultProvider: DefaultProvider;
+}
+export interface MilestoneSync { milestones: ProjectMilestone[]; deleted: number[]; errors: string[] }
+/** `untrusted`: work items left out because people without write access opened them. */
+export interface WorkItemSyncResult { tasks: Task[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[] }
+export interface WorkItemDownload { repository: string; tasks: Task[]; labels: ProjectLabel[]; untrusted: number }
+export interface RemoteWorkItem { number: number; title: string; body: string; url: string; state: 'open' | 'closed'; nodeId?: string }
+export interface CodeHostWorkItems {
+  /** What the host calls a work item, such as "issue"; used in messages and prompts. */
+  readonly noun: string;
+  /** Two-way sync of the project's tasks (all of them, `tasks`) with the connection; returns them updated plus the ones imported. */
+  sync(project: Project, tasks: Task[], options: WorkItemSyncOptions): Promise<WorkItemSyncResult>;
+  /** Every work item of the project's repository that no task of `tasks` holds yet, as new tasks. Needs no connection and writes nothing to the host. */
+  download(project: Project, tasks: Task[], options: { defaultProvider: DefaultProvider; images?: ImageStore }): Promise<WorkItemDownload>;
+  /** Reads one work item without importing it (blocked-by references to work outside AIWS). */
+  lookup(project: Project, number: number): Promise<RemoteWorkItem>;
+  /** Deletes the work item on the host. */
+  delete?(project: Project, link: WorkItemLink): Promise<void>;
+}
+
+// ── labels: the repository's label catalog.
+export interface CodeHostLabels {
+  list(project: Project): Promise<ProjectLabel[]>;
+  /** Creates missing labels and updates changed ones; labels only on the host stay. */
+  export(project: Project, labels: ProjectLabel[]): Promise<{ created: string[]; updated: string[] }>;
+}
+
+// ── comments: questions, answers and results on work items, and the requests (trigger word) people write there.
+/** `trusted`: the author may direct agents (write access). `own`: AIWS wrote it, so it is never a request. */
+export interface CodeHostComment { id: number; workItem: number; body: string; author: string; trusted: boolean; association?: string; createdAt: string; url: string; own?: boolean }
+export interface CodeHostComments {
+  /** Comments on the repository's work items created at or after `since`, oldest first. */
+  list(project: Project, since: string): Promise<CodeHostComment[]>;
+  /** Posts a comment; local AIWS images in `body` are published to the host first when it can show them. */
+  post(project: Project, workItem: number, body: string, images?: ImageStore): Promise<{ id: number; url: string }>;
+  /** Marks a comment as picked up (`seen`) or refused (`failed`). */
+  react?(project: Project, commentId: number, reaction: 'seen' | 'failed'): Promise<void>;
+}
+
+// ── pullRequests: delivering a task branch through the host.
+export interface PullRequestMerge { number: number; url: string; merged: boolean; message: string; headSha: string; headRef?: string; mergeSha?: string }
+export interface CodeHostPullRequests {
+  /** Commits and pushes the task branch, then opens the task's pull request or adopts the one already open. Throws NoPullRequestChanges when the branch adds nothing. */
+  create(project: Project, task: Task): Promise<NonNullable<Task['pullRequest']>>;
+  /** The files and patches of the task pull request; the host keeps them after branches and worktrees are gone. */
+  changes(project: Project, task: Task): Promise<GitChanges>;
+  /** Merges (or queues the host's auto-merge for) the one pull request verifiably linked to the task. Throws PullRequestConflict on conflicts. */
+  merge(project: Project, task: Task): Promise<PullRequestMerge>;
+  /** Deletes a merged branch on the host, never the default one; false when it no longer exists. */
+  deleteBranch(project: Project, branch: string): Promise<boolean>;
+}
+
+// ── changes: cheap change detection for polling.
+export interface CodeHostChanges {
+  /** A value that changes whenever the connection's work items, board or milestones change on the host; null when it cannot be read. */
+  mark(project: Project): Promise<string | null>;
+}
+
+// ── webhooks and users: declared for webhook intake and sign-in mapping; AIWS does not call them yet.
+export interface CodeHostWebhookRequest { headers: Record<string, string | string[] | undefined>; body: Buffer }
+export interface CodeHostWebhookEvent { kind: 'workItem' | 'comment' | 'pullRequest' | 'repository' | 'other'; repository?: string; workItem?: number }
+export interface CodeHostWebhooks {
+  /** Whether the request carries a valid signature for `secret`. */
+  verify(request: CodeHostWebhookRequest, secret: string): boolean;
+  parse(request: CodeHostWebhookRequest): CodeHostWebhookEvent[];
+}
+export interface CodeHostUser { login: string; name?: string; email?: string; url?: string }
+export interface CodeHostUsers { lookup(login: string): Promise<CodeHostUser | null> }
+
+// ── images: pictures in work item bodies that tasks may download.
+export interface CodeHostImages {
+  /** Whether an image URL belongs to this host and may be downloaded into a task. */
+  allows(url: URL): boolean;
+  /** Request headers (such as authorization) for downloading such an image. */
+  headers?(url: URL): Promise<Record<string, string>>;
+}
+
+export interface CodeHostProvider {
+  /** Stable id stored in `Project.connection.host` and used as the prefix of its journal events, such as "github". */
+  readonly id: string;
+  /** Name shown to people, such as "GitHub". */
+  readonly name: string;
+  identity?: CodeHostIdentity; repositories?: CodeHostRepositories; connections?: CodeHostConnections; workItems?: CodeHostWorkItems;
+  labels?: CodeHostLabels; comments?: CodeHostComments; pullRequests?: CodeHostPullRequests; changes?: CodeHostChanges;
+  webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages;
+}
+/** A registered provider as clients see it (`ControlState.codeHosts`). `enabled` is the owning plugin's switch. */
+export interface CodeHostInfo { id: string; name: string; pluginId: string; enabled: boolean; capabilities: CodeHostCapability[]; workItemNoun?: string }
+
+const CODE_HOST_ID = /^[a-z][a-z0-9-]{1,40}$/;
+const capabilitiesOf = (provider: CodeHostProvider): CodeHostCapability[] => CODE_HOST_CAPABILITIES.filter((capability) => provider[capability] !== undefined && provider[capability] !== null);
+/** Fetch remotes in `git remote -v` output, origin first. */
+function fetchRemotes(text: string): string[] {
+  const remotes = text.split(/\r?\n/).map((line) => /^([^\s]+)\s+([^\s]+)\s+\(fetch\)$/.exec(line)).filter((entry) => entry !== null);
+  return remotes.sort((a, b) => Number(b[1] === 'origin') - Number(a[1] === 'origin')).map((entry) => entry[2]!);
+}
+
+/**
+ * The registered code hosts. Registration always succeeds while the owning plugin's code runs; the plugin's switch
+ * (`enabled`) decides whether its sync work (connections, work items, labels, comments, change detection) may run.
+ * Git work (pull requests, repository detection, sign-in) does not ask the switch: a built-in host keeps delivering
+ * pull requests while its plugin is off, and an installed plugin's host is unregistered when it is turned off.
+ */
+export class CodeHosts {
+  private readonly entries = new Map<string, { provider: CodeHostProvider; pluginId: string }>();
+  constructor(private readonly pluginEnabled: (pluginId: string) => boolean) {}
+
+  /** Adds a provider; returns the function that removes it again. */
+  register(pluginId: string, provider: CodeHostProvider): () => void {
+    if (!provider || typeof provider !== 'object' || typeof provider.id !== 'string' || !CODE_HOST_ID.test(provider.id)) throw new ControlError('A code host needs an id of 2-41 lowercase letters, digits or dashes, such as "github".');
+    if (typeof provider.name !== 'string' || !provider.name.trim()) throw new ControlError(`Code host ${provider.id} needs a name.`);
+    if (this.entries.has(provider.id)) throw new ControlError(`Code host ${provider.id} is already registered by ${this.entries.get(provider.id)!.pluginId}.`, 409);
+    const entry = { provider, pluginId };
+    this.entries.set(provider.id, entry);
+    return () => { if (this.entries.get(provider.id) === entry) this.entries.delete(provider.id); };
+  }
+  get(id: string | undefined | null): CodeHostProvider | undefined { return id ? this.entries.get(id)?.provider : undefined; }
+  list(): CodeHostProvider[] { return [...this.entries.values()].map((entry) => entry.provider); }
+  /** Whether the provider's plugin is turned on, so its sync work may run. */
+  enabled(provider: CodeHostProvider | undefined): boolean {
+    const entry = provider ? this.entries.get(provider.id) : undefined;
+    return !!entry && entry.provider === provider && this.pluginEnabled(entry.pluginId);
+  }
+  /** Refuses sync work while the provider's plugin is off. */
+  requireEnabled(provider: CodeHostProvider): void {
+    if (!this.enabled(provider)) throw new ControlError(`The ${provider.name} plugin is turned off. Turn it on in Settings → Plugins.`, 409);
+  }
+  /** The host the project is connected to. */
+  ofProject(project: Pick<Project, 'connection'> | undefined): CodeHostProvider | undefined { return this.get(project?.connection?.host); }
+  /** The host a connection request names, else the first registered host that can connect projects. */
+  forConnection(host: unknown): CodeHostProvider {
+    const provider = typeof host === 'string' ? this.get(host) : this.list().find((item) => item.connections);
+    if (!provider?.connections) throw new ControlError(typeof host === 'string' ? `Unknown code host ${host}.` : 'No code host plugin can connect projects.', 409);
+    return provider;
+  }
+  /** The host and repository of the first fetch remote (origin first) in `git remote -v` output that a host recognises. */
+  fromRemotes(text: string): { provider: CodeHostProvider; repository: string } | undefined {
+    for (const url of fetchRemotes(text)) for (const provider of this.list()) {
+      const repository = provider.repositories?.fromRemote(url);
+      if (repository) return { provider, repository };
+    }
+    return undefined;
+  }
+  /** The host of a project: its connection's, else the one its folder's remote belongs to. */
+  async ofFolder(project: Pick<Project, 'connection' | 'repositoryPath'>): Promise<CodeHostProvider | undefined> {
+    return this.ofProject(project) ?? this.fromRemotes(await gitAsync(project.repositoryPath, ['remote', '-v'], 10_000).catch(() => ''))?.provider;
+  }
+  /** The host whose images may be downloaded from `url`. */
+  imageHost(url: URL): CodeHostProvider | undefined { return this.list().find((provider) => provider.images?.allows(url)); }
+  /** Environment variables of every host's credentials. */
+  credentialEnv(): string[] { return [...new Set(this.list().flatMap((provider) => provider.identity?.credentialEnv ?? []))]; }
+  info(): CodeHostInfo[] {
+    return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}) }));
+  }
+}

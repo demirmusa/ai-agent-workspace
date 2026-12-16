@@ -39,8 +39,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const token = options.token ?? process.env.AIWS_CONTROL_TOKEN;
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN is required when listening beyond loopback.');
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
-    ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
-    ...(options.githubToken ? {} : process.env.AIWS_GITHUB_TOKEN ? { githubToken: process.env.AIWS_GITHUB_TOKEN } : {}) });
+    ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}) });
   const errorLog = new ErrorLog(service.store.directory);
   try {
     await syncProjectManagerSkill(options.skills?.home);
@@ -51,6 +50,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.usageSource = async () => (await tokenUsage.scan(true)).providers;
   const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.store.state.tasks, runs: () => service.store.state.runs, task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
+    registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
     onChange: (listener) => { service.on('change', listener); return () => { service.off('change', listener); }; } });
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);

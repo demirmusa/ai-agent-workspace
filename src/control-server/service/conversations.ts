@@ -287,7 +287,7 @@ export class Conversations {
     const value = jsonObject(input); const task = ctx.task(taskId); const project = ctx.project(task.projectId);
     deps.assertDeliveryIdle(task);
     if (task.archivedAt) throw new ControlError('Restore the archived task before continuing it.', 409);
-    if (task.externalDependency) throw new ControlError('This record only tracks an external GitHub dependency and cannot run an agent.', 409);
+    if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     const previous = ctx.lastRun(task);
     if (!previous) throw new ControlError('This task has no agent run to hand off.', 409);
     const agentId = value.agentId === undefined || value.agentId === null || value.agentId === '' ? null : text(value.agentId, 'agentId', 200);
