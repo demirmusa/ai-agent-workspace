@@ -1,3 +1,4 @@
+'use strict';
 /* Application-owned copy only. User content and provider output never pass through this catalog. */
 window.AIWSTranslationsEn = {
   "Hazır durumundaki görev, seçili kota yenilenince veya sıfırlanmadan önce otomatik başlar.": "A ready task starts automatically when the selected quota renews or before it resets.",

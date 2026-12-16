@@ -1,4 +1,5 @@
 (function () {
+  'use strict';
   // Each visible console owns a view of the same backend PTY. Never move a live
   // xterm textarea between consoles: removing it from the DOM drops its focus.
   //
