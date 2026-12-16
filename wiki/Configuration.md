@@ -130,6 +130,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 |---|---|---|---|
 | Default provider | `codex` | `--default-provider` | Used by new tasks, GitHub imports, new agents, planning and AI drafts. An explicit provider on a task or agent wins |
 | Concurrent agents | `3` | `--max-concurrent` | Global limit; a project can set its own with `projects update --max-concurrent` |
+| Slot of a task in review | `keep` | `--review-slot` | `release` lets the next task start while a task waits in review; answering the review then waits for a free slot. Projects can inherit or override it. See [Tasks waiting in review](Git-Worktrees-and-Merging#tasks-waiting-in-review) |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
 | Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine) or `docker` (each in a worker container). See [Development](Development#execution-backends) |
 | Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
@@ -156,7 +157,7 @@ Interface language (Turkish or English, default Turkish), light or dark theme, t
 
 ## Project settings
 
-Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit, the handoff method for agents that run out of tokens, labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
+Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit, whether tasks in review keep their slot, the handoff method for agents that run out of tokens, labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
 
 ## Limits worth knowing
 

@@ -2,11 +2,12 @@ import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
 import { validateAutoModeProviders, validateCustomProviders, validateDisabledProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
 import { validateModelAutoMerge } from '../provider-settings.js';
-import { ControlError, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project } from '../types.js';
+import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
 import { jsonObject } from '../validation.js';
 import type { ControlContext } from './context.js';
 
 export const isTaskMergeMode = (value: unknown): value is NonNullable<Project['taskMergeMode']> => value === 'branch' || value === 'pull-request';
+export const isReviewSlotMode = (value: unknown): value is ReviewSlotMode => value === 'keep' || value === 'release';
 
 /** Global control settings, and the tasks a stopped system lets finish their current work. */
 export class SettingsManager {
@@ -28,6 +29,7 @@ export class SettingsManager {
     if (settings.autoSyncSeconds > 0 && settings.autoSyncSeconds < 10) throw new ControlError('Automatic sync must be at least 10 seconds apart.');
     if ('useWorktree' in value || 'mainBranch' in value) throw new ControlError('Worktree settings belong to a project.');
     if (settings.taskMergeMode !== undefined && !isTaskMergeMode(settings.taskMergeMode)) throw new ControlError('Invalid taskMergeMode.');
+    if (settings.reviewSlot !== undefined && !isReviewSlotMode(settings.reviewSlot)) throw new ControlError('reviewSlot must be keep or release.');
     const providerArgs = validateProviderArgs(value.providerArgs, current.providerArgs);
     const disabledProviders = validateDisabledProviders(settings.disabledProviders ?? []);
     const autoModeProviders = validateAutoModeProviders(settings.autoModeProviders ?? []);
@@ -42,7 +44,7 @@ export class SettingsManager {
     if (!Number.isInteger(settings.replayRetentionDays) || settings.replayRetentionDays < 0 || settings.replayRetentionDays > 3650) throw new ControlError('replayRetentionDays must be a whole number of days from 0 to 3650.');
     if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
     else if (settings.systemEnabled) this.drainingTasks.clear();
-    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, executionMode: settings.executionMode, dockerImage: settings.dockerImage, autoSyncSeconds: settings.autoSyncSeconds, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays };
+    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage: settings.dockerImage, autoSyncSeconds: settings.autoSyncSeconds, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays };
     this.refreshInheritedProviders();
     this.ctx.changed(); return structuredClone(this.ctx.state.settings);
   }

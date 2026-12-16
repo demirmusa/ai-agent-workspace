@@ -7,7 +7,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ControlEvent, ControlSettings, ControlState, ProjectLabel, Run, TaskMessage } from './types.js';
 import type { ServiceMetrics } from './metrics.js';
 import { mergeLabels, validateLabel } from './labels.js';
-import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
+import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
 import { replayCut } from './replay-cut.js';
@@ -18,7 +18,7 @@ import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;

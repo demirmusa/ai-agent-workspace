@@ -151,21 +151,25 @@ describe('Control CLI', () => {
     await run('skills', 'import', '/srv/skills/review');
     await run('tasks', 'create', 'project_a', 'Inherited task', '--agent', 'agent_a', '--skills', 'skill_b');
     await run('tasks', 'update', 'task_a', '--agent', 'agent_a', '--provider', 'claude', '--model', 'chosen-model');
-    await run('settings', 'set', '--default-provider', 'claude', '--task-merge-mode', 'pull-request');
+    await run('settings', 'set', '--default-provider', 'claude', '--task-merge-mode', 'pull-request', '--review-slot', 'release');
     await run('projects', 'update', 'project_a', '--use-worktree', 'true', '--main-branch', 'develop');
     await run('projects', 'update', 'project_b', '--use-worktree', 'false');
     await run('projects', 'update', 'project_c', '--auto-start-work-items', 'true', '--auto-start-label', 'ai-ready');
     await run('projects', 'update', 'project_c', '--auto-start-work-items', 'false', '--auto-start-label', 'none');
+    await run('projects', 'update', 'project_c', '--review-slot', 'keep');
+    await run('projects', 'update', 'project_c', '--review-slot', 'inherit');
     expect(calls[0]).toMatchObject({ path: '/api/agents', body: { name: 'Reviewer', provider: 'codex', instructions: '# Review skill\nRead the supporting resources.', context: 'Project background', skillIds: ['skill_a', 'skill_b'] } });
     expect(calls[1]).toMatchObject({ path: '/api/skills', body: { name: 'Review', content: '# Review skill\nRead the supporting resources.' } });
     expect(calls[2]).toMatchObject({ path: '/api/skills/import', body: { directory: '/srv/skills/review' } });
     expect(calls[3]).toMatchObject({ path: '/api/tasks', body: { agentId: 'agent_a', provider: null, model: null, skillIds: ['skill_b'] } });
     expect(calls[4]).toMatchObject({ path: '/api/tasks/task_a', body: { agentId: 'agent_a', provider: 'claude', model: 'chosen-model' } });
-    expect(calls[5]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request' } });
+    expect(calls[5]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request', reviewSlot: 'release' } });
     expect(calls[6]).toEqual({ path: '/api/projects/project_a', body: { useWorktree: true, mainBranch: 'develop' } });
     expect(calls[7]).toEqual({ path: '/api/projects/project_b', body: { useWorktree: false } });
     expect(calls[8]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: true, autoStartLabel: 'ai-ready' } });
     expect(calls[9]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: false, autoStartLabel: null } });
+    expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
+    expect(calls[11]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
   });
   it('sets the replay retention and asks the service to vacuum its database', async () => {
     const calls: Array<{ method: string; path: string; body: unknown }> = [];

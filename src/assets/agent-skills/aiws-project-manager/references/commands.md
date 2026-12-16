@@ -12,6 +12,7 @@ aiws control projects create "Project name" --clone https://host/owner/repositor
 aiws control code-hosts repositories [host]
 aiws control projects update <project-id> --description "Updated description"
 aiws control projects update <project-id> --auto-start-work-items true --auto-start-label ai-ready
+aiws control projects update <project-id> --review-slot release
 aiws control projects branches <project-id>
 aiws control projects draft <project-id> "Prepare a task to fix the login error"
 aiws control projects plan <project-id> "Plan the requested change" --draft

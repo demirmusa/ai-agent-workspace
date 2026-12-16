@@ -110,6 +110,9 @@ export interface RunScript { id: string; name: string; path?: string; npmScript?
 export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'disabledProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
 export type TaskMergeMode = 'branch' | 'pull-request';
 export const DEFAULT_TASK_MERGE_MODE: TaskMergeMode = 'pull-request';
+/** Whether a task waiting in review keeps its execution slot ('keep') or frees it for the next task ('release'). */
+export type ReviewSlotMode = 'keep' | 'release';
+export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
 export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
@@ -121,6 +124,8 @@ export interface Project {
   useWorktree?: boolean; mainBranch?: string;
   /** Most agents this project may run at once; absent means only the global limit applies. */
   maxConcurrent?: number;
+  /** Overrides the global reviewSlot for this project's tasks; absent inherits it. */
+  reviewSlot?: ReviewSlotMode;
   /** Labels tasks of this project can carry; task `tags` hold their names. */
   labels?: ProjectLabel[];
   /** Milestones tasks of this project can belong to; task `milestoneId` holds the id. */
@@ -296,6 +301,8 @@ export interface ControlSettings {
   systemEnabled: boolean;
   defaultProvider: DefaultProvider;
   maxConcurrent: number; executionMode: ExecutionMode; dockerImage: string; autoSyncSeconds: number;
+  /** Whether tasks waiting in review keep their execution slot; absent means DEFAULT_REVIEW_SLOT. Projects may override it. */
+  reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;
   /** Built-in providers turned off in work settings: never the default, never chosen for new tasks or automatic agent selection. */
   disabledProviders: DefaultProvider[];

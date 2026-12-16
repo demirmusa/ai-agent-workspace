@@ -34,7 +34,7 @@ Things worth knowing:
 
 - You do not set a task to `running` by editing it. Active statuses are reached by starting a real run; use the run controls (pause, resume, stop) while it is active.
 - A successful process exit moves the task to **Review**. Exit code 0 does not prove the work is correct, so you move it to **Done** yourself, unless automatic merge is enabled, in which case a successful task goes straight to **Done** (see [Git, Worktrees and Merging](Git-Worktrees-and-Merging)).
-- While a merge or pull request is being finished the task sits in **Done** marked as completing, and still holds its execution slot.
+- While a merge or pull request is being finished the task sits in **Done** marked as completing, and still holds its execution slot. A task waiting in **Review** with a branch to deliver holds its slot too, unless review slots are released (see [Tasks waiting in review](Git-Worktrees-and-Merging#tasks-waiting-in-review)).
 
 ## The Ready queue
 

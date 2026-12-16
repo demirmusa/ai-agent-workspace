@@ -14,7 +14,7 @@ import { repositoryBranches, validateMainBranch } from '../worktrees.js';
 import { isRepository } from '../workspace.js';
 import { GENERAL_WORKSPACE_ID, newId, now, text } from './common.js';
 import type { ControlContext } from './context.js';
-import { isTaskMergeMode } from './settings.js';
+import { isReviewSlotMode, isTaskMergeMode } from './settings.js';
 
 export interface ProjectDependencies {
   /** Labels are read from or written to a project's code host only while its plugin is on. */
@@ -84,6 +84,7 @@ export class ProjectManager {
     if (value.repositoryPath !== project.repositoryPath) this.ctx.background(this.deps.codeHosts.warmGitAuth([value.repositoryPath]));
     Object.assign(project, value, { updatedAt: now() });
     if (value.maxConcurrent === undefined) delete project.maxConcurrent;
+    if (value.reviewSlot === undefined) delete project.reviewSlot;
     if (!value.autoStartWorkItems) delete project.autoStartWorkItems;
     if (value.autoStartLabel === undefined) delete project.autoStartLabel;
     this.deps.refreshInheritedProviders(projectId);
@@ -215,6 +216,8 @@ export class ProjectManager {
     if ((useWorktree || input.mainBranch !== undefined) && !repositoryBranches(repositoryPath).branches.includes(mainBranch)) throw new ControlError('mainBranch must be an existing local branch.', 409);
     const maxConcurrent = input.maxConcurrent === undefined ? previous?.maxConcurrent : input.maxConcurrent === null || input.maxConcurrent === '' ? undefined : input.maxConcurrent;
     if (maxConcurrent !== undefined && (!Number.isInteger(maxConcurrent) || (maxConcurrent as number) < 1 || (maxConcurrent as number) > 50)) throw new ControlError('Project maxConcurrent must be between 1 and 50.');
+    const reviewSlot = input.reviewSlot === undefined ? previous?.reviewSlot : input.reviewSlot === null || input.reviewSlot === '' ? undefined : input.reviewSlot;
+    if (reviewSlot !== undefined && !isReviewSlotMode(reviewSlot)) throw new ControlError('Project reviewSlot must be keep, release or null to use the global setting.');
     const defaultBranch = validateBranch(text(input.defaultBranch, 'defaultBranch', 250, previous?.defaultBranch ?? 'main'));
     const repository = realpathSync.native(resolve(repositoryPath));
     const runScripts = input.runScripts === undefined ? (previous?.runScripts ?? []) : validateRunScripts(input.runScripts, repository, previous?.runScripts);
@@ -222,6 +225,6 @@ export class ProjectManager {
     const agentHandoffMode = input.agentHandoffMode === undefined ? previous?.agentHandoffMode ?? 'fresh' : validateHandoffMode(input.agentHandoffMode);
     const autoStartWorkItems = input.autoStartWorkItems ?? previous?.autoStartWorkItems ?? false; if (typeof autoStartWorkItems !== 'boolean') throw new ControlError('autoStartWorkItems must be a boolean.');
     const autoStartLabel = input.autoStartLabel === undefined ? previous?.autoStartLabel : input.autoStartLabel === null || input.autoStartLabel === '' ? undefined : validateLabel({ name: input.autoStartLabel }).name;
-    return { taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
+    return { taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(reviewSlot === undefined ? {} : { reviewSlot }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
   }
 }

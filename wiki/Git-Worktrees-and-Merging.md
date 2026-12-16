@@ -76,9 +76,21 @@ An agent finishing its work is not the same as the work being delivered. While a
 - verification of local main,
 - cleanup of the worktree and the local and remote branches.
 
-Tasks waiting in review also keep their slot. If a step fails, the task becomes failed and can be completed again after the problem is fixed. Tasks that depend on this one start only after it has been delivered successfully.
+If a step fails, the task becomes failed and can be completed again after the problem is fixed. Tasks that depend on this one start only after it has been delivered successfully.
 
 If you merged the task branch by hand, AIWS verifies that the task's commit is on `origin` and on local main and then treats the task as delivered without a new pull request.
+
+### Tasks waiting in review
+
+By default a task waiting in **Review** with a branch or pull request to deliver also keeps its slot. With automatic merge off, a few pull requests waiting for human review can then block every new task.
+
+To let the queue go on, release the slot of tasks in review: **Slot of a task in review** in **Settings → General**, set to **Released**, or `aiws control settings set --review-slot release`. A project can override it under **Execution → Agents** in its project settings, or with `aiws control projects update <id> --review-slot keep|release|inherit`; `inherit` follows the global setting.
+
+With the slot released:
+
+- A task in review does not count against the global or the project concurrency limit, so the next Ready task starts. With **Concurrent agents** at 1, a second task starts while the first waits in review.
+- Answering the review needs a slot again. A follow-up request (from Agent Console, a code host comment or moving the task back to Ready) and a conflict recovery wait in Ready until a slot is free. Like every continuation, they take the next free slot ahead of other Ready tasks.
+- The merge itself runs no agent and starts at once. While it runs, the task is **Completing** and holds a slot as described above.
 
 ## Conflicts
 

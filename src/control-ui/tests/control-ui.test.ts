@@ -2702,6 +2702,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-tab-git').getAttribute('aria-selected')).toBe('true');expect(window.document.activeElement?.id).toBe('settings-tab-git');expect(element('#settings-panel-git').hidden).toBe(false);expect(element('#settings-panel-general').hidden).toBe(true);
     expect(element('#settings-panel-git').querySelector('input[name="projectAutoMerge"]')).not.toBeNull();expect(element('#settings-panel-git').querySelector('#settings-subpanel-project-git-code-host-github #settings-detect-repository')).not.toBeNull();expect([...element('#settings-panel-git').querySelectorAll('[data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Branch ve birleştirme','Worktree','GitHub']);expect(element('#settings-panel-danger').querySelector('[data-action="delete-project"]')).not.toBeNull();
     input('#field-taskMergeMode','pull-request');
+    const reviewSlot=element<HTMLSelectElement>('#settings-field-reviewSlot');expect(reviewSlot.value).toBe('');expect(reviewSlot.options[0]!.textContent).toBe('Genel ayarı kullan · Korunur');input('#settings-field-reviewSlot','release');
     click('#settings-tab-general');
     const description=element<HTMLTextAreaElement>('#settings-field-description'),name=element<HTMLInputElement>('#settings-field-name');expect(name.value).toBe('Renderer QA');
     description.value='Draft description in progress';description.dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);
@@ -2711,13 +2712,18 @@ describe('control center renderer with the real local API', () => {
     await new Promise(resolve=>setTimeout(resolve,50));
     expect(element<HTMLTextAreaElement>('#settings-field-description')).toBe(description);expect(description.value).toBe('Draft description in progress');expect(name.value).toBe('Renderer QA');expect(element('#project-settings-save-state').textContent).toBe('Kaydedilmemiş değişiklikler');
     name.value='Saved from settings page';submit('#project-settings-form');
-    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({name:'Saved from settings page',description:'Draft description in progress',taskMergeMode:'pull-request'}));
+    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({name:'Saved from settings page',description:'Draft description in progress',taskMergeMode:'pull-request',reviewSlot:'release'}));
     await wait(()=>expect(element('#project-settings-save-state').textContent).toBe('Tüm değişiklikler kaydedildi'));
     expect(element('#breadcrumb-project').textContent).toBe('Saved from settings page');expect(element<HTMLInputElement>('#settings-field-name')).not.toBe(name);expect(element<HTMLInputElement>('#settings-field-name').value).toBe('Saved from settings page');expect(element('#settings-panel-general').hidden).toBe(false);
     server.service.updateProject(project.id,{description:'Clean form follows the server'});
     await wait(()=>expect(element<HTMLTextAreaElement>('#settings-field-description').value).toBe('Clean form follows the server'));
+    // happy-dom reports the option before a selected last option as the value, so the rendered choice is read from the markup.
+    expect(element('#settings-field-reviewSlot option[selected]').getAttribute('value')).toBe('release');
     element<HTMLInputElement>('#settings-field-name').value='';submit('#project-settings-form');
     expect(window.document.activeElement?.id).toBe('settings-field-name');expect(server.service.snapshot().projects[0]?.name).toBe('Saved from settings page');
+    // Choosing the global setting again removes the project's own choice.
+    element<HTMLInputElement>('#settings-field-name').value='Saved from settings page';input('#settings-field-reviewSlot','');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]!.reviewSlot).toBeUndefined());
   });
   it('keeps card titles and descriptions selectable without opening the task, and Alt+drag selects instead of moving', async () => {
     await createProject();await createTask('Copy this task title');click('#close-panel');
@@ -3223,12 +3229,12 @@ describe('control center renderer with the real local API', () => {
     const original = window.document.documentElement.dataset.theme;
     click('#theme-button'); expect(window.document.documentElement.dataset.theme).not.toBe(original);expect(element('#theme-button').getAttribute('aria-label')).toBe(original==='dark'?'Koyu temaya geç':'Açık temaya geç');
     expect(window.localStorage.getItem('aiws.theme')).toBe(window.document.documentElement.dataset.theme);
-    click('#settings-button'); expect(element('#modal').hasAttribute('open')).toBe(false); expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('codex'); edit('#field-defaultProvider', 'claude'); edit('#field-maxConcurrent', '5'); click('#settings-tab-git'); edit('#field-taskMergeMode','pull-request'); click('#settings-tab-voice'); expect(element<HTMLSelectElement>('#field-voiceProvider').value).toBe('claude'); expect([...element<HTMLSelectElement>('#field-voiceProvider').options].map(option => option.value)).toEqual(['codex', 'claude']); edit('#field-voiceProvider', 'codex'); expect(element('#settings-tab-voice').classList.contains('has-changes')).toBe(true); expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('claude'); click('#settings-tab-git'); edit('#field-autoSyncSeconds', '0'); submit('#settings-form');
+    click('#settings-button'); expect(element('#modal').hasAttribute('open')).toBe(false); expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('codex'); edit('#field-defaultProvider', 'claude'); edit('#field-maxConcurrent', '5'); expect(element<HTMLSelectElement>('#field-reviewSlot').value).toBe('keep'); edit('#field-reviewSlot', 'release'); click('#settings-tab-git'); edit('#field-taskMergeMode','pull-request'); click('#settings-tab-voice'); expect(element<HTMLSelectElement>('#field-voiceProvider').value).toBe('claude'); expect([...element<HTMLSelectElement>('#field-voiceProvider').options].map(option => option.value)).toEqual(['codex', 'claude']); edit('#field-voiceProvider', 'codex'); expect(element('#settings-tab-voice').classList.contains('has-changes')).toBe(true); expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('claude'); click('#settings-tab-git'); edit('#field-autoSyncSeconds', '0'); submit('#settings-form');
     await wait(() => expect(server.service.snapshot().settings.maxConcurrent).toBe(5));
-    expect(server.service.snapshot().settings).toMatchObject({ defaultProvider: 'claude', voiceProvider: 'codex', autoSyncSeconds: 0, taskMergeMode:'pull-request' });
+    expect(server.service.snapshot().settings).toMatchObject({ defaultProvider: 'claude', voiceProvider: 'codex', autoSyncSeconds: 0, taskMergeMode:'pull-request', reviewSlot:'release' });
     expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('codex');
     expect(element<HTMLImageElement>('#voice-panel .voice-provider .provider-icon img').getAttribute('src')).toBe('/icons/codex.svg');
-    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
+    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');expect(element<HTMLSelectElement>('#field-reviewSlot').value).toBe('release');
     // The execution modes are the service's registered execution backends.
     click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','Bu sistem (native)'],['docker','Docker container']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
     await createProject();
