@@ -1,9 +1,9 @@
 import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
 import type { SessionHistory } from '../history.js';
-import { readTranscriptUsage } from '../run-usage.js';
+import { addTokens, readTranscriptUsage } from '../run-usage.js';
 import type { RunTokens } from '../run-tokens.js';
-import { ControlError, type Run, type RunUsage, type Task, type TokenCounts } from '../types.js';
+import { ControlError, type Run, type RunUsage, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { accumulateTime, delay, now, runEnded, text } from './common.js';
@@ -13,7 +13,6 @@ import type { RunSignals } from './run-controls.js';
 import { providerAnswer } from './stream-lines.js';
 import { serviceTiming } from './timing.js';
 
-const TOKEN_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
 
 export interface RunCompletionDependencies {
   history: SessionHistory;
@@ -172,7 +171,7 @@ export class RunCompletion {
     const streamed = this.deps.takeUsage(run.id);
     if (streamed) {
       const before = run.usage;
-      run.usage = !before ? streamed : { ...Object.fromEntries(TOKEN_KEYS.map((key) => [key, before[key] + streamed[key]])) as unknown as TokenCounts,
+      run.usage = !before ? streamed : { ...addTokens(before, streamed),
         costUsd: before.costUsd === null && streamed.costUsd === null ? null : (before.costUsd ?? 0) + (streamed.costUsd ?? 0), recordedAt: streamed.recordedAt };
       return;
     }
