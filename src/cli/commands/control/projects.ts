@@ -1,6 +1,6 @@
 import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
-import { addWorkerOptions, booleanOption, print, readLocalJson, request, segment, workerOptions } from './client.js';
+import { addWorkerOptions, booleanOption, limitOption, print, readLocalJson, request, segment, workerOptions } from './client.js';
 
 /** A clone may take as long as the service lets Git run (10 minutes), plus the project's creation. */
 const CLONE_TIMEOUT = 11 * 60_000;
@@ -28,7 +28,7 @@ export function registerProjectCommands(control: Command): void {
   addWorkerOptions(update, { image: true, inherit: true }).action(async (id, options, command) => {
       const autoMerge = booleanOption(options.autoMerge, '--auto-merge'), autoStartWorkItems = booleanOption(options.autoStartWorkItems, '--auto-start-work-items');
       const worker = options.workerDefaults ? null : workerOptions(options), fields = Object.fromEntries(Object.entries(options).filter(([key]) => !key.startsWith('worker')));
-      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { ...fields, ...(worker === undefined ? {} : { worker }), ...(options.useWorktree === undefined ? {} : { useWorktree: options.useWorktree === 'true' }), ...(autoMerge === undefined ? {} : { autoMerge }), ...(autoStartWorkItems === undefined ? {} : { autoStartWorkItems }), ...(options.autoStartLabel === undefined ? {} : { autoStartLabel: options.autoStartLabel === 'none' ? null : options.autoStartLabel }), ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: options.maxConcurrent === 'none' ? null : Number(options.maxConcurrent) }), ...(options.reviewSlot === undefined ? {} : { reviewSlot: options.reviewSlot === 'inherit' ? null : options.reviewSlot }), ...(options.path ? { repositoryPath: resolve(options.path) } : {}) }));
+      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { ...fields, ...(worker === undefined ? {} : { worker }), ...(options.useWorktree === undefined ? {} : { useWorktree: options.useWorktree === 'true' }), ...(autoMerge === undefined ? {} : { autoMerge }), ...(autoStartWorkItems === undefined ? {} : { autoStartWorkItems }), ...(options.autoStartLabel === undefined ? {} : { autoStartLabel: options.autoStartLabel === 'none' ? null : options.autoStartLabel }), ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: limitOption(options.maxConcurrent) }), ...(options.reviewSlot === undefined ? {} : { reviewSlot: options.reviewSlot === 'inherit' ? null : options.reviewSlot }), ...(options.path ? { repositoryPath: resolve(options.path) } : {}) }));
     });
   projects.command('branches <id>').description('List local Git branches for a project.').action(async (id, _options, command) => { const project = await request(command, `/api/projects/${segment(id)}`); print(await request(command, '/api/repository/branches', 'POST', { path: project.repositoryPath })); });
   projects.command('delete <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'DELETE')));
