@@ -2,6 +2,7 @@ import { compactedContext, handoffBrief, handoffTranscript, validateHandoffMode 
 import { aiProviders } from '../ai-providers/index.js';
 import type { ControlCatalog } from '../catalog.js';
 import type { HistoryPointer, SessionHistory } from '../history.js';
+import type { GitAuthLookup } from '../git.js';
 import { compactConversation } from '../history-compact.js';
 import { transferTranscript } from '../history-transfer.js';
 import type { LiveSessions } from '../live-sessions.js';
@@ -39,6 +40,8 @@ export interface ConversationDependencies {
   assertDeliveryIdle(task: Task): void;
   /** Why the task cannot take an execution slot now. */
   capacityError(task: Task): ControlError | undefined;
+  /** The code host's credentials for fetching the base branch when a cleaned worktree is restored (CodeHosts.cachedGitAuth). */
+  gitAuth: GitAuthLookup;
   /** Types the message into a running project terminal of one of these provider sessions; false when none is open. */
   typeIntoSessionTerminal(projectId: string, sessionIds: readonly string[], message: string): boolean;
 }
@@ -144,7 +147,7 @@ export class Conversations {
       // A completed run may still be finishing its answer; a new instruction takes over now.
       if (previousRun && deps.isSettling(previousRun.id)) await deps.release(previousRun);
       if (previousRun && ctx.handles.has(previousRun.id)) throw new ControlError('The previous provider process is still stopping. Wait for it to exit before continuing.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.store.directory, task.worktree.mainBranch);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
       const project = ctx.taskWorkspace(task); const source = task.externalHistory ?? task.historyResume;
       const provider = source?.provider ?? previousRun?.provider;
       if (!provider) throw new ControlError('No previous provider session exists.', 409);
@@ -185,7 +188,7 @@ export class Conversations {
       const result = ctx.addMessage(taskId, author, message, ctx.run(run.id)); ctx.changed(); return structuredClone(result);
     } catch (error) {
       if (ctx.state.tasks.includes(task) && task.currentRunId === previousRun?.id && task.queuedContinuation === queuedContinuation) {
-        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task);
+        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
         // Callers recognise the queued continuation by identity.
         if (queuedContinuation) task.queuedContinuation = queuedContinuation;
@@ -322,7 +325,7 @@ export class Conversations {
       // The new agent works in the same workspace; wait for the old process to release it.
       for (let waited = 0; ctx.handles.has(previous.id) && waited < 15_000; waited += 100) await delay(100);
       if (ctx.handles.has(previous.id)) throw new ControlError('The previous provider process is still stopping. Retry shortly.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
       const workspacePath = task.worktree?.path ?? previous.workspacePath ?? project.repositoryPath;
       const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch;
       const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.state.messages.filter((message) => message.taskId === taskId) });
@@ -342,7 +345,7 @@ export class Conversations {
       ctx.changed(); return { task: structuredClone(task), run: structuredClone(stored) };
     } catch (error) {
       if (ctx.state.tasks.includes(task) && task.currentRunId === previous.id) {
-        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task);
+        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
       }
       ctx.changed(); throw error;

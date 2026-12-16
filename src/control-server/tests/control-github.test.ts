@@ -174,7 +174,8 @@ describe('Task pull requests', () => {
     try {
       git('init', '-q', '-b', 'task'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work');
       const original = gitModule.gitAsync;
-      const spy = vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => args[0] === 'remote' ? Promise.resolve('https://github.com/owner/repo.git') : args[0] === 'push' ? Promise.resolve('') : original(cwd, args, ...rest));
+      const spy = vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => args[0] === 'remote' ? Promise.resolve('https://github.com/owner/repo.git') : original(cwd, args, ...rest));
+      const push = vi.spyOn(gitModule, 'remoteGit').mockResolvedValue('');
       const calls: Array<{ path: string; method: string; body: any }> = [];
       const request = (async (url: string | URL | Request, options?: RequestInit) => {
         const path = String(url).replace('https://api.github.com/', ''), method = options?.method ?? 'GET', body = options?.body ? JSON.parse(String(options.body)) : undefined;
@@ -184,7 +185,7 @@ describe('Task pull requests', () => {
       }) as typeof fetch;
       const current = { ...task, worktree: { path: root, branch: 'task', mainBranch: 'main' } } as any;
       const result = await new ControlGitHub('test-token', request).createTaskPullRequest(project, current);
-      spy.mockRestore();
+      spy.mockRestore(); push.mockRestore();
       return { result, calls };
     } finally { rmSync(root, { recursive: true, force: true }); }
   }

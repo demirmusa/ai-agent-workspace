@@ -1,4 +1,8 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { redactSecrets } from '../shared/core/redact.js';
 import { redactUrlCredentials } from '../shared/core/url-credentials.js';
 import { ControlError } from './types.js';
 
@@ -6,16 +10,81 @@ import { ControlError } from './types.js';
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** Windows rejects paths over 260 characters ("Filename too long") when Git checks out or removes deep worktree files. */
 const LONG_PATHS = ['-c', 'core.longpaths=true'];
-const diagnostics = (...output: Array<string | Buffer | undefined>): string => redactUrlCredentials(output.map((value) => value?.toString().trim()).filter(Boolean).join('\n'));
-/** Git never waits on a terminal or credential-manager prompt; a command that needs credentials fails instead. */
-const noPromptEnv = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+
+// ── Credentials for network Git (fetch, pull, push, clone over HTTPS).
+/** A user name and password (usually a token) a code host gives Git; `expiresAt` (ISO time) when it stops working. */
+export interface GitCredentials { username: string; password: string; expiresAt?: string }
+/** Credentials for one network Git command: Git's prompts are answered only for `url` (scheme://host[:port]). */
+export interface GitAuth { url: string; username: string; password: string }
+/** Finds the credentials for a remote URL (CodeHosts.gitAuth); undefined leaves Git's own credential helpers in charge. */
+export type GitAuthResolver = (url: string) => Promise<GitAuth | undefined>;
+/** The same for synchronous Git (CodeHosts.cachedGitAuth): only what is already known, without waiting. */
+export type GitAuthLookup = (url: string) => GitAuth | undefined;
+
+const HTTP_REMOTE = /^(https?):\/\/([^/?#\s]+)(?:[/?#]|$)/i;
+const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i;
+/**
+ * The part of a remote URL credentials are answered for (scheme://host[:port], as Git names it in its prompts), or
+ * undefined when no credentials may go there: only HTTPS (plain HTTP only to this computer), and never to a URL that
+ * names its own user.
+ */
+export function gitAuthUrl(remote: string): string | undefined {
+  const match = HTTP_REMOTE.exec(remote.trim());
+  if (!match || match[2]!.includes('@') || (match[1]!.toLowerCase() === 'http' && !LOOPBACK.test(match[2]!))) return undefined;
+  return `${match[1]}://${match[2]}`;
+}
+/** The GitAuth of `credentials` for a remote URL, when credentials may go there (gitAuthUrl). */
+export function gitAuthFor(remote: string, credentials: GitCredentials | undefined): GitAuth | undefined {
+  const url = credentials ? gitAuthUrl(remote) : undefined;
+  return url ? { url, username: credentials!.username, password: credentials!.password } : undefined;
+}
+
+/**
+ * The askpass helper Git runs for each prompt (GIT_ASKPASS). It holds no secret: the credentials live only in the
+ * environment of the one Git command AIWS starts with them, so the helper gives nothing to any other process, and it
+ * answers only prompts for that command's URL, so a redirect or a rewritten URL to another server gets nothing.
+ * Git for Windows runs it with its own sh.
+ */
+const ASKPASS_SCRIPT = `#!/bin/sh
+# AIWS Git askpass (src/control-server/git.ts). It holds no secret and answers only the Git command AIWS started.
+[ -n "$AIWS_GIT_ASKPASS_URL" ] && [ -n "$AIWS_GIT_ASKPASS_PASSWORD" ] || exit 1
+case "$1" in
+  "Username for '$AIWS_GIT_ASKPASS_URL'"*|"Username for '$AIWS_GIT_ASKPASS_URL/"*) printf '%s\\n' "$AIWS_GIT_ASKPASS_USERNAME" ;;
+  "Password for '$AIWS_GIT_ASKPASS_USER_URL'"*|"Password for '$AIWS_GIT_ASKPASS_USER_URL/"*) printf '%s\\n' "$AIWS_GIT_ASKPASS_PASSWORD" ;;
+  *) exit 1 ;;
+esac
+`;
+let askpassFile: string | undefined;
+/** The helper's file, written once per process into a private temporary folder (again if a temp cleaner removed it). */
+function askpassHelper(): string {
+  if (askpassFile && existsSync(askpassFile)) return askpassFile;
+  if (!askpassFile) process.once('exit', () => { if (askpassFile) rmSync(dirname(askpassFile), { recursive: true, force: true }); });
+  const file = join(mkdtempSync(join(tmpdir(), 'aiws-git-')), 'askpass.sh');
+  writeFileSync(file, ASKPASS_SCRIPT, { mode: 0o700 });
+  return askpassFile = file;
+}
+/** Git never waits on a terminal or credential-manager prompt; a command that needs credentials it was not given fails instead. */
+function commandEnv(auth?: GitAuth): NodeJS.ProcessEnv {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  if (!auth) return env;
+  const [scheme, authority] = auth.url.split('://');
+  return { ...env, GIT_ASKPASS: askpassHelper(), AIWS_GIT_ASKPASS_URL: auth.url, AIWS_GIT_ASKPASS_USER_URL: `${scheme}://${auth.username}@${authority}`, AIWS_GIT_ASKPASS_USERNAME: auth.username, AIWS_GIT_ASKPASS_PASSWORD: auth.password };
+}
+/** With credentials, Git's own credential helpers are off for the command, so they neither answer first nor store the token. */
+const commandArgs = (args: string[], auth?: GitAuth): string[] => [...LONG_PATHS, ...(auth ? ['-c', 'credential.helper='] : []), ...args];
+/** Git's output for an error, without credentials: neither ones embedded in URLs nor the ones the command was given. */
+const clean = (text: string, auth?: GitAuth): string => auth ? redactSecrets(redactUrlCredentials(text), [auth.password]) : redactUrlCredentials(text);
+const diagnostics = (auth: GitAuth | undefined, ...output: Array<string | Buffer | undefined>): string => clean(output.map((value) => value?.toString().trim()).filter(Boolean).join('\n'), auth);
+/** The credential helper the user configured for a URL, if any; credentials are given only where there is none, so a desktop keeps using its own. */
+const ownHelperQuery = (url: string): string[] => ['config', '--get-urlmatch', 'credential.helper', url];
 
 /** Synchronous Git for quick local commands; a failure becomes a ControlError carrying Git's own output. */
-export function git(cwd: string, ...args: string[]): string {
-  try { return execFileSync('git', [...LONG_PATHS, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'], env: noPromptEnv() }).trim(); }
+export function git(cwd: string, ...args: string[]): string { return gitSync(cwd, args); }
+function gitSync(cwd: string, args: string[], auth?: GitAuth): string {
+  try { return execFileSync('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'], env: commandEnv(auth) }).trim(); }
   catch (error) {
     const failure = error as Error & { stdout?: Buffer | string; stderr?: Buffer | string };
-    throw new ControlError(`Git: ${diagnostics(failure.stdout, failure.stderr) || redactUrlCredentials(failure.message)}`, 409);
+    throw new ControlError(`Git: ${diagnostics(auth, failure.stdout, failure.stderr) || clean(failure.message, auth)}`, 409);
   }
 }
 
@@ -23,44 +92,75 @@ export function git(cwd: string, ...args: string[]): string {
  * The ref a new task branch starts from: `branch` after pulling its latest state from origin. The local branch is
  * fast-forwarded when that is safe (clean checkout, or not checked out); otherwise the fetched remote ref is returned,
  * so the task still starts from the newest commit and the user's local changes are never touched. Offline or without
- * origin it quietly falls back to what exists locally; null when neither ref exists.
+ * origin it quietly falls back to what exists locally; null when neither ref exists. `auth` gives the fetch the code
+ * host's credentials for origin.
  */
-export function latestBaseRef(repository: string, branch: string): string | null {
+export function latestBaseRef(repository: string, branch: string, auth?: GitAuthLookup): string | null {
   const local = `refs/heads/${branch}`, remote = `refs/remotes/origin/${branch}`;
   const sha = (ref: string) => gitQuery(repository, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-  if (gitQuery(repository, ['remote', 'get-url', 'origin'])) { try { git(repository, 'fetch', 'origin', `refs/heads/${branch}:${remote}`); } catch { /* Offline or unauthenticated. */ } }
+  const origin = gitQuery(repository, ['remote', 'get-url', 'origin']);
+  if (origin) {
+    const credentials = auth?.(origin);
+    try { gitSync(repository, ['fetch', 'origin', `refs/heads/${branch}:${remote}`], credentials && !gitQuery(repository, ownHelperQuery(origin)) ? credentials : undefined); } catch { /* Offline or unauthenticated. */ }
+  }
   if (!sha(remote)) return sha(local) ? local : null;
   if (!sha(local)) return remote;
   if (sha(local) === sha(remote)) return local;
   try { git(repository, 'merge-base', '--is-ancestor', local, remote); } catch { return local; }
   try {
     if (gitQuery(repository, ['symbolic-ref', '--short', 'HEAD']) === branch) { if (gitQuery(repository, ['status', '--porcelain'])) return remote; git(repository, 'merge', '--ff-only', remote); }
-    else git(repository, 'fetch', 'origin', `refs/heads/${branch}:${local}`);
+    // Fast-forward only, from the ref just fetched: no second network round trip.
+    else git(repository, 'fetch', '.', `${remote}:${local}`);
     return local;
   } catch { return remote; }
 }
 
 /** Output of a read-only Git query, or '' when it fails (not a repository, unknown ref, Git missing). */
 export function gitQuery(cwd: string, args: string[], timeout = 5000): string {
-  try { return execFileSync('git', [...LONG_PATHS, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'], env: noPromptEnv() }).trim(); }
+  try { return execFileSync('git', commandArgs(args), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'], env: commandEnv() }).trim(); }
   catch { return ''; }
 }
 
-/** Asynchronous Git with its exit code, so callers can treat a non-zero exit as an answer rather than a failure. */
-export function gitResult(cwd: string, args: string[], timeout = 30_000): Promise<{ code: number; stdout: string; stderr: string }> {
+/**
+ * Asynchronous Git with its exit code, so callers can treat a non-zero exit as an answer rather than a failure. With
+ * `auth` Git authenticates through the askpass helper; the output never contains the password.
+ */
+export function gitResult(cwd: string, args: string[], timeout = 30_000, auth?: GitAuth): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done, reject) => {
-    execFile('git', [...LONG_PATHS, ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, env: noPromptEnv() }, (error, stdout, stderr) => {
-      if (error && typeof (error as NodeJS.ErrnoException).code !== 'number') { reject(new ControlError(`Git: ${diagnostics(stderr) || redactUrlCredentials(error.message)}`, 409)); return; }
-      done({ code: error ? Number((error as NodeJS.ErrnoException).code) : 0, stdout: stdout.toString(), stderr: stderr.toString() });
+    execFile('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, env: commandEnv(auth) }, (error, stdout, stderr) => {
+      if (error && typeof (error as NodeJS.ErrnoException).code !== 'number') { reject(new ControlError(`Git: ${diagnostics(auth, stderr) || clean(error.message, auth)}`, 409)); return; }
+      // Output of an authenticated command loses the password; other output stays as Git wrote it (remote URLs are parsed).
+      const own = (text: string | Buffer) => auth ? clean(text.toString(), auth) : text.toString();
+      done({ code: error ? Number((error as NodeJS.ErrnoException).code) : 0, stdout: own(stdout), stderr: own(stderr) });
     });
   });
 }
 
 /** Asynchronous Git that never stalls the service event loop; a non-zero exit becomes a ControlError. */
-export async function gitAsync(cwd: string, args: string[], timeout?: number): Promise<string> {
-  const result = await gitResult(cwd, args, timeout);
-  if (result.code) throw new ControlError(`Git: ${diagnostics(result.stdout, result.stderr) || `git ${args[0]} failed`}`, 409);
+export async function gitAsync(cwd: string, args: string[], timeout?: number, auth?: GitAuth): Promise<string> {
+  const result = await gitResult(cwd, args, timeout, auth);
+  if (result.code) throw new ControlError(`Git: ${diagnostics(auth, result.stdout, result.stderr) || `git ${args[0]} failed`}`, 409);
   return result.stdout.trim();
+}
+
+/** The credentials `resolve` finds for a remote URL, unless Git has a credential helper of its own for it. */
+async function remoteAuth(cwd: string, url: string, resolve: GitAuthResolver | undefined): Promise<GitAuth | undefined> {
+  const auth = url && resolve ? await resolve(url) : undefined;
+  return auth && !(await gitResult(cwd, ownHelperQuery(url))).stdout.trim() ? auth : undefined;
+}
+/**
+ * A Git command that talks to `remote` (fetch, pull, push), authenticated with the credentials `resolve` finds for the
+ * remote's URL (its push URL for a push). Without them, or where Git has a credential helper of its own for the URL
+ * (a desktop), Git authenticates as it always does.
+ */
+export async function remoteGit(cwd: string, remote: string, args: string[], resolve: GitAuthResolver | undefined, timeout?: number): Promise<string> {
+  const url = resolve ? await gitAsync(cwd, ['remote', 'get-url', ...(args[0] === 'push' ? ['--push'] : []), remote]).catch(() => '') : '';
+  return gitAsync(cwd, args, timeout, await remoteAuth(cwd, url, resolve));
+}
+/** Clones `url` into `target` (a folder that does not exist yet), authenticated like remoteGit. */
+export async function gitClone(url: string, target: string, resolve: GitAuthResolver | undefined, timeout = 600_000): Promise<void> {
+  const cwd = dirname(target);
+  await gitAsync(cwd, ['clone', '--', url, target], timeout, await remoteAuth(cwd, url, resolve));
 }
 
 /** Git accepts the name for a branch, and it cannot be mistaken for an option or a reflog selector. */

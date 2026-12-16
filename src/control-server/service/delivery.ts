@@ -1,4 +1,4 @@
-import { git, gitAsync, gitQuery, gitResult } from '../git.js';
+import { git, gitAsync, gitQuery, gitResult, remoteGit } from '../git.js';
 import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type CodeHostProvider, type CodeHosts } from '../code-hosts.js';
 import { deleteBranchAfterMerge } from '../repository-git.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE, type Project, type Task } from '../types.js';
@@ -293,7 +293,7 @@ export class TaskDelivery {
     const task = ctx.task(created.id);
     try {
       task.baseBranch = branch;
-      const tree = task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, mainBranch);
+      const tree = task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, mainBranch, this.deps.codeHosts.cachedGitAuth);
       tree.sourceBranch = branch;
       let diagnostics = '';
       try { git(tree.path, 'merge', '--no-edit', `refs/heads/${mainBranch}`); }
@@ -316,9 +316,9 @@ export class TaskDelivery {
     task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed();
     try {
       cleanupTaskWorktree(task, ctx.store.directory);
-      const warnings = await deleteMergedRemoteBranches(tree);
+      const warnings = await deleteMergedRemoteBranches(tree, this.deps.codeHosts.gitAuth);
       if (task.pullRequest?.merged) await this.cleanupPullRequestBranch(task, tree.branch);
-      if (tree.sourceBranch) warnings.push(...await deleteBranchAfterMerge(tree.repositoryPath, tree.mainBranch, tree.sourceBranch));
+      if (tree.sourceBranch) warnings.push(...await deleteBranchAfterMerge(tree.repositoryPath, tree.mainBranch, tree.sourceBranch, this.deps.codeHosts.gitAuth));
       if (warnings.length) throw new ControlError(warnings.join('\n'), 409);
       // Recheck main after network operations, before releasing dependencies or capacity.
       assertMergedIntoTarget(task);
@@ -364,7 +364,7 @@ export class TaskDelivery {
   async verifyPullRequestMain(task: Task, mergedSha: string): Promise<'waiting' | undefined> {
     const { ctx } = this, project = ctx.project(task.projectId), repository = task.worktree?.repositoryPath ?? project.repositoryPath;
     const main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
-    await gitAsync(repository, ['fetch', 'origin', `refs/heads/${main}:refs/remotes/origin/${main}`], 120_000);
+    await remoteGit(repository, 'origin', ['fetch', 'origin', `refs/heads/${main}:refs/remotes/origin/${main}`], this.deps.codeHosts.gitAuth, 120_000);
     try { git(repository, 'merge-base', '--is-ancestor', mergedSha, `refs/remotes/origin/${main}`); }
     catch { throw new ControlError(`Commit ${mergedSha.slice(0, 7)} is not in origin/${main} yet. If it was merged into ${main} locally, push ${main} to origin; if it was squash or rebase merged, retry once ${this.deliveryHost(project)?.name ?? 'the code host'} reports the merge commit.`, 409); }
     try { return await this.pullLocalMain(task, repository, main); }

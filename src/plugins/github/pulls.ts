@@ -1,5 +1,5 @@
 import { taskTitle } from '../../shared/core/task-title.js';
-import { gitAsync } from '../../control-server/git.js';
+import { gitAsync, remoteGit } from '../../control-server/git.js';
 import { GitHubUnavailable, githubRepositoryFromRemote, repositoryApi, type GitHubApi } from './api.js';
 import { taskMarker } from './issues.js';
 import type { GitChange, GitChanges } from '../../control-server/repository-git.js';
@@ -32,7 +32,7 @@ export async function createTaskPullRequest(api: GitHubApi, project: ControlProj
   if (remote?.toLowerCase() !== slug.toLowerCase()) throw new ControlError('Origin must point to the project GitHub repository.', 409);
   commitTaskBranch(task, tree.path, tree.branch);
   const headSha = await gitAsync(tree.path, ['rev-parse', 'HEAD']);
-  await gitAsync(tree.path, ['push', 'origin', `refs/heads/${tree.branch}:refs/heads/${tree.branch}`], 120_000);
+  await remoteGit(tree.path, 'origin', ['push', 'origin', `refs/heads/${tree.branch}:refs/heads/${tree.branch}`], api.gitAuth, 120_000);
   const query = new URLSearchParams({ state: 'all', head: `${slug.split('/')[0]}:${tree.branch}`, base: tree.mainBranch, per_page: '100' });
   const listed = await api.api<any[]>(`${base}/pulls?${query}`);
   // Only a pull request whose branch lives in this repository is the task's; one from a fork is never adopted, however it is named or marked.

@@ -1,6 +1,6 @@
 import { escapeRegExp } from '../shared/core/redact.js';
 import type { ImageStore } from './attachments.js';
-import { gitAsync } from './git.js';
+import { gitAsync, gitAuthFor, gitAuthUrl, type GitAuth, type GitCredentials } from './git.js';
 import type { GitChanges } from './repository-git.js';
 import { ControlError, type DefaultProvider, type Project, type ProjectConnection, type ProjectLabel, type ProjectMilestone, type Task, type WorkItemLink } from './types.js';
 
@@ -49,8 +49,13 @@ export interface CodeHostIdentity {
   authorize?(): Promise<CodeHostAuthorization>;
   /** Environment variables that may hold the host's credentials; their values never reach the journal, a conversation or the host. */
   credentialEnv?: readonly string[];
-  /** Credentials Git uses over HTTPS (push, fetch, clone) for a repository of the host; undefined leaves Git's own credential helpers in charge. AIWS does not call it yet. */
-  gitCredentials?(repository: string): Promise<{ username: string; password: string } | undefined>;
+  /**
+   * Credentials Git uses over HTTPS (fetch, pull, push, clone) for a repository of the host, such as a token. Asked before
+   * each network Git command to a remote of the host, and given to that one command through its askpass helper: never to
+   * Git's config, the remote URL, the command line or a log. Define it only while the host has credentials for Git; an
+   * answer of undefined, or a credential helper the user configured for the URL, leaves Git's own helpers in charge.
+   */
+  gitCredentials?(repository: string): Promise<GitCredentials | undefined>;
 }
 
 // ── repositories: recognising, discovering and creating the host's repositories.
@@ -188,6 +193,10 @@ export interface CodeHostInfo { id: string; name: string; pluginId: string; enab
 
 const CODE_HOST_ID = /^[a-z][a-z0-9-]{1,40}$/;
 const capabilitiesOf = (provider: CodeHostProvider): CodeHostCapability[] => CODE_HOST_CAPABILITIES.filter((capability) => provider[capability] !== undefined && provider[capability] !== null);
+/** Resolved Git credentials are asked for again after this long; synchronous Git meanwhile uses the last answer. */
+const GIT_CREDENTIALS_REFRESH = 5 * 60_000;
+/** Credentials that stop working within a minute are not handed out again. */
+const expiring = (credentials: GitCredentials | undefined): boolean => !!credentials?.expiresAt && Date.parse(credentials.expiresAt) - Date.now() < 60_000;
 /** Fetch remotes in `git remote -v` output, origin first. */
 function fetchRemotes(text: string): string[] {
   const remotes = text.split(/\r?\n/).map((line) => /^([^\s]+)\s+([^\s]+)\s+\(fetch\)$/.exec(line)).filter((entry) => entry !== null);
@@ -202,6 +211,9 @@ function fetchRemotes(text: string): string[] {
  */
 export class CodeHosts {
   private readonly entries = new Map<string, { provider: CodeHostProvider; pluginId: string }>();
+  /** The Git credentials last resolved per host and repository, for synchronous Git (cachedGitAuth). */
+  private readonly gitCredentials = new Map<string, { credentials: GitCredentials | undefined; checkedAt: number }>();
+  private readonly refreshing = new Set<string>();
   constructor(private readonly pluginEnabled: (pluginId: string) => boolean) {}
 
   /** Adds a provider; returns the function that removes it again. */
@@ -211,7 +223,11 @@ export class CodeHosts {
     if (this.entries.has(provider.id)) throw new ControlError(`Code host ${provider.id} is already registered by ${this.entries.get(provider.id)!.pluginId}.`, 409);
     const entry = { provider, pluginId };
     this.entries.set(provider.id, entry);
-    return () => { if (this.entries.get(provider.id) === entry) this.entries.delete(provider.id); };
+    return () => {
+      if (this.entries.get(provider.id) !== entry) return;
+      this.entries.delete(provider.id);
+      for (const key of this.gitCredentials.keys()) if (key.startsWith(`${provider.id}\n`)) this.gitCredentials.delete(key);
+    };
   }
   get(id: string | undefined | null): CodeHostProvider | undefined { return id ? this.entries.get(id)?.provider : undefined; }
   list(): CodeHostProvider[] { return [...this.entries.values()].map((entry) => entry.provider); }
@@ -237,13 +253,53 @@ export class CodeHosts {
     if (!provider?.connections) throw new ControlError(typeof host === 'string' ? `Unknown code host ${host}.` : 'No code host plugin can connect projects.', 409);
     return provider;
   }
-  /** The host and repository of the first fetch remote (origin first) in `git remote -v` output that a host recognises. */
-  fromRemotes(text: string): { provider: CodeHostProvider; repository: string } | undefined {
-    for (const url of fetchRemotes(text)) for (const provider of this.list()) {
+  /** The host a Git remote URL belongs to and the repository it names there. */
+  ofRemote(url: string): { provider: CodeHostProvider; repository: string } | undefined {
+    for (const provider of this.list()) {
       const repository = provider.repositories?.fromRemote(url);
       if (repository) return { provider, repository };
     }
     return undefined;
+  }
+  /** The host and repository of the first fetch remote (origin first) in `git remote -v` output that a host recognises. */
+  fromRemotes(text: string): { provider: CodeHostProvider; repository: string } | undefined {
+    for (const url of fetchRemotes(text)) { const found = this.ofRemote(url); if (found) return found; }
+    return undefined;
+  }
+  /**
+   * Credentials for a network Git command to `url` (git.ts remoteGit, gitClone), from the host the URL belongs to;
+   * undefined leaves Git's own credential helpers in charge.
+   */
+  readonly gitAuth = async (url: string): Promise<GitAuth | undefined> => {
+    const found = this.ofRemote(url), identity = found?.provider.identity;
+    if (!found || !identity?.gitCredentials || !gitAuthUrl(url)) return undefined;
+    let credentials: GitCredentials | undefined;
+    try { credentials = await identity.gitCredentials(found.repository); }
+    catch (error) { throw new ControlError(`${found.provider.name} could not give Git its credentials: ${(error as Error).message}`, 502); }
+    if (this.get(found.provider.id) === found.provider) this.gitCredentials.set(`${found.provider.id}\n${found.repository}`, { credentials, checkedAt: Date.now() });
+    return gitAuthFor(url, credentials);
+  };
+  /**
+   * What gitAuth last found for `url`, for synchronous Git (the base branch fetch when a task starts). An old answer is
+   * renewed in the background while it is still used; credentials about to expire are not given out.
+   */
+  readonly cachedGitAuth = (url: string): GitAuth | undefined => {
+    const found = this.ofRemote(url);
+    if (!found?.provider.identity?.gitCredentials || !gitAuthUrl(url)) return undefined;
+    const key = `${found.provider.id}\n${found.repository}`, entry = this.gitCredentials.get(key);
+    if ((!entry || expiring(entry.credentials) || Date.now() - entry.checkedAt > GIT_CREDENTIALS_REFRESH) && !this.refreshing.has(key)) {
+      this.refreshing.add(key);
+      void this.gitAuth(url).catch(() => undefined).finally(() => this.refreshing.delete(key));
+    }
+    return entry && !expiring(entry.credentials) ? gitAuthFor(url, entry.credentials) : undefined;
+  };
+  /** Resolves the Git credentials of the repositories' origins ahead, so synchronous Git has them from the start. */
+  async warmGitAuth(repositoryPaths: string[]): Promise<void> {
+    if (!this.list().some((provider) => provider.identity?.gitCredentials)) return;
+    await Promise.all(repositoryPaths.map(async (path) => {
+      const url = await gitAsync(path, ['remote', 'get-url', 'origin'], 10_000).catch(() => '');
+      if (url) await this.gitAuth(url).catch(() => undefined);
+    }));
   }
   /** The host of a project: its connection's, else the one its folder's remote belongs to. */
   async ofFolder(project: Pick<Project, 'connection' | 'repositoryPath'>): Promise<CodeHostProvider | undefined> {

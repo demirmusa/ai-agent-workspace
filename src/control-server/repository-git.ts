@@ -4,9 +4,9 @@ import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
 import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName } from './worktrees.js';
-import { gitAsync as git, gitResult as run } from './git.js';
+import { gitAsync as git, gitResult as run, remoteGit, type GitAuthResolver } from './git.js';
 
-/** Git for the footer panel. Every command is asynchronous; network commands never prompt for credentials. */
+/** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
 const NETWORK_TIMEOUT = 180_000;
 /** Git processes one overview may run at once; a repository with hundreds of branches or worktrees must not start hundreds. */
 const GIT_FAN_OUT = 8;
@@ -233,24 +233,28 @@ export async function taskChanges(project: Project, task: Task): Promise<GitChan
   return { root: null, branch, base, ...(await diffChanges(repository, base, `refs/heads/${branch}`)) };
 }
 
-export async function gitFetch(project: Project): Promise<string> {
+/** Fetches every remote, each with the credentials of its own code host; like `fetch --all`, one failing remote does not stop the others. */
+export async function gitFetch(project: Project, auth?: GitAuthResolver): Promise<string> {
   const remotes = (await git(project.repositoryPath, ['remote'])).split('\n').filter(Boolean);
   if (!remotes.length) throw new ControlError('The repository has no remote to fetch from.', 409);
-  await git(project.repositoryPath, ['fetch', '--all', '--prune'], NETWORK_TIMEOUT);
+  const failures: string[] = [];
+  for (const remote of remotes) await remoteGit(project.repositoryPath, remote, ['fetch', '--prune', remote], auth, NETWORK_TIMEOUT).catch((error: Error) => { failures.push(error.message); });
+  if (failures.length) throw new ControlError(failures.join('\n'), 409);
   return `Fetched ${remotes.join(', ')}.`;
 }
 /** Pulls only fast-forward the checked-out branch, so a pull never leaves the main workspace mid-merge. */
-export async function gitPull(project: Project): Promise<string> {
+export async function gitPull(project: Project, auth?: GitAuthResolver): Promise<string> {
   const repository = project.repositoryPath;
   let branch: string;
   try { branch = await git(repository, ['symbolic-ref', '--quiet', '--short', 'HEAD']); } catch { throw new ControlError('The repository has a detached HEAD. Check out a branch before pulling.', 409); }
   const upstream = await run(repository, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
   if (upstream.code) throw new ControlError(`Branch ${branch} has no upstream branch to pull from.`, 409);
-  const output = await git(repository, ['pull', '--ff-only', '--no-rebase'], NETWORK_TIMEOUT);
+  const remote = await run(repository, ['config', '--get', `branch.${branch}.remote`]);
+  const output = await remoteGit(repository, remote.stdout.trim() || 'origin', ['pull', '--ff-only', '--no-rebase'], auth, NETWORK_TIMEOUT);
   return output.split('\n').at(-1) || `Pulled ${upstream.stdout.trim()} into ${branch}.`;
 }
 /** Pushes a branch (the checked-out one by default); a branch without upstream is published to the first remote. */
-export async function gitPush(project: Project, input: { branch?: unknown }): Promise<string> {
+export async function gitPush(project: Project, input: { branch?: unknown }, auth?: GitAuthResolver): Promise<string> {
   const repository = project.repositoryPath;
   let branch: string;
   if (input.branch !== undefined) branch = validateBranchName(input.branch);
@@ -260,7 +264,7 @@ export async function gitPush(project: Project, input: { branch?: unknown }): Pr
   if (!remotes.length) throw new ControlError('The repository has no remote to push to.', 409);
   const configured = await run(repository, ['config', '--get', `branch.${branch}.remote`]);
   const remote = configured.code ? (remotes.includes('origin') ? 'origin' : remotes[0]!) : configured.stdout.trim();
-  await git(repository, ['push', ...(configured.code ? ['--set-upstream'] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], NETWORK_TIMEOUT);
+  await remoteGit(repository, remote, ['push', ...(configured.code ? ['--set-upstream'] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], auth, NETWORK_TIMEOUT);
   return `Pushed ${branch} to ${remote}.`;
 }
 
@@ -292,7 +296,7 @@ export async function predictConflicts(repository: string, mainBranch: string, b
  * worktree that has main checked out, or a temporary one; conflicts abort the merge
  * so main is never left half-merged.
  */
-export async function mergePlainBranch(repository: string, directory: string, mainBranch: string, branch: string, keep = false): Promise<GitMergeResult> {
+export async function mergePlainBranch(repository: string, directory: string, mainBranch: string, branch: string, keep = false, auth?: GitAuthResolver): Promise<GitMergeResult> {
   validateMainBranch(mainBranch); validateBranchName(branch);
   if (branch === mainBranch) throw new ControlError('The main branch cannot be merged into itself.', 409);
   await git(repository, ['rev-parse', '--verify', `refs/heads/${mainBranch}`]); await git(repository, ['rev-parse', '--verify', `refs/heads/${branch}`]);
@@ -317,14 +321,14 @@ export async function mergePlainBranch(repository: string, directory: string, ma
       sha = await git(target, ['rev-parse', 'HEAD']);
     } finally { if (temporary) await run(repository, ['worktree', 'remove', '--force', target]); }
   }
-  return { status: 'merged', branch, sha, warnings: keep ? [] : await deleteBranchAfterMerge(repository, mainBranch, branch) };
+  return { status: 'merged', branch, sha, warnings: keep ? [] : await deleteBranchAfterMerge(repository, mainBranch, branch, auth) };
 }
 
 /**
  * Remove a branch that main already contains: its clean worktree, the local branch
  * and pushed copies. Anything with unmerged or uncommitted work is kept and reported.
  */
-export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string): Promise<string[]> {
+export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string, auth?: GitAuthResolver): Promise<string[]> {
   const warnings: string[] = [];
   if ((await run(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code) return warnings;
   if ((await run(repository, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${mainBranch}`])).code) return [`Branch ${branch} has commits that are not in ${mainBranch}; it was kept.`];
@@ -345,7 +349,7 @@ export async function deleteBranchAfterMerge(repository: string, mainBranch: str
     warnings.push(...await removeWorktree(repository, tree.path));
   }
   await git(repository, ['branch', '-D', '--', branch]);
-  warnings.push(...await deleteRemoteBranches(repository, branch, mainBranch));
+  warnings.push(...await deleteRemoteBranches(repository, branch, mainBranch, auth));
   return warnings;
 }
 

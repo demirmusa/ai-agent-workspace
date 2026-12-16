@@ -1,4 +1,4 @@
-import { git, gitAsync, isBranchName, latestBaseRef } from './git.js';
+import { git, gitAsync, isBranchName, latestBaseRef, type GitAuthLookup } from './git.js';
 import { ControlError, type Project, type Task } from './types.js';
 
 export function isRepository(path: string): boolean {
@@ -21,7 +21,7 @@ export async function projectBranches(project: Project): Promise<{ defaultBranch
   return { defaultBranch, branches: [...new Set(branches)].sort() };
 }
 /** Branch in the existing workspace; uncommitted changes travel with the checkout and Git refuses only when they conflict. */
-export function prepareTaskBranch(project: Project, task: Task): void {
+export function prepareTaskBranch(project: Project, task: Task, auth?: GitAuthLookup): void {
   const path = project.repositoryPath;
   if (!isRepository(path)) return;
   const branch = task.taskBranch ?? `aiws/${task.id}`;
@@ -35,7 +35,7 @@ export function prepareTaskBranch(project: Project, task: Task): void {
     const exists = git(path, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`) === `refs/heads/${branch}`;
     if (task.taskBranch && exists) git(path, 'switch', branch);
     else {
-      const ref = latestBaseRef(path, base);
+      const ref = latestBaseRef(path, base, auth);
       if (!ref) throw new ControlError(`Git: base branch ${base} was not found locally or on origin.`, 409);
       git(path, 'switch', '-c', branch, ref);
       task.baseBranch = base; task.taskBranch = branch;

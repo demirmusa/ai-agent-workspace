@@ -1,6 +1,6 @@
 import { ghAuthToken } from '../../shared/github/gh-token.js';
 import { MissingRemote, RemoteUnavailable, type CodeHostAuthStatus } from '../../control-server/code-hosts.js';
-import { gitAsync } from '../../control-server/git.js';
+import { gitAsync, gitAuthFor, type GitAuthResolver, type GitCredentials } from '../../control-server/git.js';
 import { ControlError, type ProjectConnection, type TaskStatus } from '../../control-server/types.js';
 
 /** GitHub REST/GraphQL transport: credential discovery, authenticated requests and error mapping. */
@@ -46,7 +46,17 @@ export function githubRepositoryFromRemote(remote: string): string | null {
 
 export class GitHubApi {
   protected source: GitHubAuthStatus['source'];
-  constructor(private token?: string, private readonly request: typeof fetch = fetch) { this.source = token ? 'service' : null; }
+  /** The token configured for the service (AIWS_GITHUB_TOKEN); `token` may later hold one read from the environment or gh. */
+  private readonly serviceToken: string | undefined;
+  constructor(private token?: string, private readonly request: typeof fetch = fetch) { this.source = token ? 'service' : null; this.serviceToken = token || undefined; }
+
+  /**
+   * Credentials for Git over HTTPS to github.com: the token configured for the service. Without it (a desktop with gh or
+   * its own credential helper) Git authenticates as it always has.
+   */
+  gitCredentials(): GitCredentials | undefined { return this.serviceToken ? { username: 'x-access-token', password: this.serviceToken } : undefined; }
+  /** gitCredentials for a github.com remote URL, for the Git commands the plugin runs itself (git.ts remoteGit). */
+  readonly gitAuth: GitAuthResolver = async (url) => githubRepositoryFromRemote(url) ? gitAuthFor(url, this.gitCredentials()) : undefined;
 
   private async credential(): Promise<string> {
     if (!this.token) {

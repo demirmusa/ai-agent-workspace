@@ -47,7 +47,9 @@ export class ProjectManager {
   }
   create(input: unknown): Project {
     const project = { id: newId('project'), ...this.validate(jsonObject(input)), createdAt: now(), updatedAt: now() };
-    this.ctx.state.projects.push(project); this.ctx.changed(); return structuredClone(project);
+    this.ctx.state.projects.push(project); this.ctx.changed();
+    this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
+    return structuredClone(project);
   }
   update(projectId: string, input: unknown): Project {
     const project = this.ctx.project(projectId);
@@ -55,6 +57,7 @@ export class ProjectManager {
     if (value.repositoryPath !== project.repositoryPath && this.ctx.state.tasks.some((task) => task.projectId === projectId && this.ctx.running(task))) throw new ControlError('Stop project runs before changing its repository path.', 409);
     const disconnected = JSON.stringify(project.connection) !== JSON.stringify(value.connection);
     if (disconnected && this.deps.syncing(projectId)) throw new ControlError('Wait for synchronization before changing the code host connection.', 409);
+    if (value.repositoryPath !== project.repositoryPath) this.ctx.background(this.deps.codeHosts.warmGitAuth([value.repositoryPath]));
     Object.assign(project, value, { updatedAt: now() });
     if (value.maxConcurrent === undefined) delete project.maxConcurrent;
     this.deps.refreshInheritedProviders(projectId);
