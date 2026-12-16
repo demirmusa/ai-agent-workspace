@@ -47,7 +47,8 @@ const cellStyle = (screen: Terminal, cell: IBufferCell) => {
 };
 /**
  * The final screen the Agent Console shows for a replay that ends at stream offset `end` (control-ui/terminal.js: the
- * size recorded at the replay's start, then each recorded resize inside it): each row's text and each cell's style (cellStyle).
+ * size recorded at the replay's start, then each recorded resize inside it): the active screen, the cursor, each row's
+ * text and each cell's style (cellStyle).
  */
 const consoleScreen = async (replay: string, end: number, item: Run) => {
   const resizes = (item.terminalResizes?.length ?? 0) > 1 ? item.terminalResizes! : [], start = end - replay.length;
@@ -63,7 +64,7 @@ const consoleScreen = async (replay: string, end: number, item: Run) => {
     styles.push(Array.from({ length: screen.cols }, (_, x) => cellStyle(screen, line.getCell(x)!)).join(' '));
   }
   screen.dispose();
-  return { buffer: buffer.type, text, styles };
+  return { buffer: buffer.type, cursor: [buffer.cursorX, buffer.cursorY], text, styles };
 };
 /**
  * A full-screen agent CLI as Claude Code or Codex draws one: on the alternate screen, a colored frame, an input box and a
@@ -102,18 +103,21 @@ const inlineAgent = (lines: number) => {
   return text;
 };
 /**
- * An agent CLI that opens a hyperlink and sets the text style `style`, draws `frames` frames that keep both (a cut falls
- * among them) and a line that stays on the screen, then closes the link and draws a few more frames without a reset.
+ * An agent CLI started from a shell that printed a hyperlink: on the alternate screen it draws a hyperlink that stays on
+ * the screen, sets `modes`, then opens a hyperlink and sets the text style `style`, draws `frames` frames that keep both
+ * (a cut falls among them) and a line that stays on the screen, closes the link, draws a few more frames without a reset
+ * and, with `exit`, goes back to the shell's screen.
  */
-const linkedAgent = (frames: number, style: string) => {
+const linkedAgent = (frames: number, style: string, modes = '', exit = false) => {
   const frame = (index: number) => `\u001b[${2 + (index % 20)};1H\u001b[1mstep\u001b[22m ${index}\u001b[K`;
-  let text = '\u001b[?1049h\u001b[H';
+  let text = '\u001b]8;;https://example.invalid/shell\u001b\\$ shell link\u001b]8;;\u001b\\\r\n\u001b[?1049h\u001b[H';
+  text += `\u001b[27;1H\u001b[32m\u001b]8;id=top;https://example.invalid/top\u001b\\top link\u001b]8;;\u001b\\\u001b[0m${modes}`;
   for (let index = 0; index < 2_000; index++) text += frame(index);
   text += `\u001b]8;id=docs;https://example.invalid/docs\u001b\\\u001b[${style}m`;
   for (let index = 0; index < frames; index++) text += frame(2_000 + index);
   text += '\u001b[25;1Hsee the docs\u001b]8;;\u001b\\';
   for (let index = 0; index < 40; index++) text += frame(2_000 + frames + index);
-  return text;
+  return exit ? `${text}\u001b[?1049l` : text;
 };
 /** Turns a database this version wrote into one an older version left: no compressed replays, no backup marker, no incremental vacuum. */
 const makeOlder = (path: string) => {
@@ -288,15 +292,18 @@ describe('terminal replay storage', () => {
     expect(await consoleScreen(kept, replay.length, resized)).toEqual(whole);
   });
 
-  it('keeps the text style the dropped part left set, and a hyperlink it left open neither underlines the rest nor gets lost', async () => {
+  it('keeps the hyperlinks on both screens and the text style the dropped part left set, and a link left open neither underlines the rest nor gets lost', async () => {
     const item = { ...run('run_link', 'task_a', 0), cols: 100, rows: 30 };
     // The link's own dashed underline must not turn into a lasting underline; one the replay set keeps its curly style.
-    for (const style of ['2;3;7;9;53;38;5;3;44;58;5;9', '4:3;38;2;10;20;30;58;2;200;0;0']) {
-      const replay = linkedAgent(10_000, style), kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, item), whole = await consoleScreen(replay, replay.length, item);
+    // Links drawn before the cut keep their link and dashed underline, also with origin and insert mode set at the cut.
+    const cases: Array<[string, string, boolean]> = [['2;3;7;9;53;38;5;3;44;58;5;9', '', false], ['4:3;38;2;10;20;30;58;2;200;0;0', '', false], ['1', '\u001b[1;28r\u001b[?6h\u001b[4h', false], ['3', '', true]];
+    for (const [style, modes, exit] of cases) {
+      const replay = linkedAgent(10_000, style, modes, exit), kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, item), whole = await consoleScreen(replay, replay.length, item);
       expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
       // The link is open at the cut: it opened before the kept part, which closes it.
       expect(replay.length - kept.length).toBeGreaterThan(replay.indexOf('\u001b]8;id=docs;')); expect(kept).toContain('\u001b]8;;\u001b\\');
-      expect(whole.text[24]).toBe('see the docs');
+      if (exit) { expect(whole.text[0]).toBe('$ shell link'); expect(whole.styles[0]).toContain('https://example.invalid/shell'); }
+      else { expect(whole.text).toContain('see the docs'); expect(whole.text[26]).toBe('top link'); expect(whole.styles[26]).toContain('https://example.invalid/top'); }
       expect(await consoleScreen(kept, replay.length, item)).toEqual(whole);
     }
   });

@@ -1,4 +1,4 @@
-import type { IBuffer, IBufferLine, Terminal } from '@xterm/headless';
+import type { IBuffer, IBufferCell, IBufferLine, Terminal } from '@xterm/headless';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import { terminalSize, type Run } from './types.js';
 
@@ -111,12 +111,15 @@ function visibleCells(terminal: Terminal): Terminal {
 
 /** xterm.js's color modes (the bits of IAttributeData.getFgColorMode()): the 16-color palette, the 256-color palette, RGB. */
 const PALETTE_16 = 0x1000000, PALETTE_256 = 0x2000000, RGB = 0x3000000, COLOR_MODE = 0x3000000;
-/** xterm.js's text style for the next printed character (its internal IAttributeData), as far as the restored pen needs it. */
-interface Pen {
+/** xterm.js's internal text style of a cell or of the pen (IAttributeData), as far as redrawing it needs. */
+interface Attributes {
   getFgColorMode(): number; getFgColor(): number; getBgColorMode(): number; getBgColor(): number; getUnderlineStyle(): number; hasExtendedAttrs(): number;
   isBold(): number; isDim(): number; isItalic(): number; isBlink(): number; isInverse(): number; isInvisible(): number; isStrikethrough(): number; isOverline(): number;
-  extended: { underlineStyle: number; underlineColor: number; urlId: number; clone(): Pen['extended'] };
+  extended: { underlineStyle: number; underlineColor: number; urlId: number; clone(): Attributes['extended'] };
 }
+/** The internals of a headless terminal that hold the pen and the hyperlinks; SerializeAddon reads the pen the same way. */
+type TerminalCore = { _inputHandler?: { _curAttrData?: Attributes }; _oscLinkService?: { getLinkData(id: number): { id?: string; uri: string } | undefined } };
+const terminalCore = (terminal: Terminal): TerminalCore | undefined => (terminal as unknown as { _core?: TerminalCore })._core;
 /**
  * SGR parameters that select a color in `mode` (as getFgColorMode() reports it) with the 256-color/RGB parameter
  * `extended` (38, 48 or 58), keeping the palette the replay chose: `basic` gives the parameters of the 16-color palette.
@@ -128,25 +131,59 @@ function colorParameters(mode: number, color: number, extended: number, basic?: 
   return [];
 }
 /**
- * The text style and hyperlink the kept part of a cut replay goes on printing with: a reset, then the style the dropped
- * part left set, then the hyperlink it left open. SerializeAddon restores the style too, but it takes the underline from
- * isUnderline(), which is also true while a hyperlink is open; the kept part closing the link does not end that
- * underline, so everything drawn after the cut would stay underlined. Here the underline is the replay's own (SGR 4).
+ * The SGR sequence that sets the text style `attributes` from a reset: every flag, both colors and the underline with its
+ * color. The underline is the replay's own (SGR 4): while a hyperlink is open xterm.js also reports a dashed underline,
+ * which belongs to the link (see hyperlink) and would otherwise outlast it.
  */
-function penState(terminal: Terminal): string {
-  const core = (terminal as unknown as { _core?: { _inputHandler?: { _curAttrData?: Pen }; _oscLinkService?: { getLinkData(id: number): { id?: string; uri: string } | undefined } } })._core;
-  const pen = core?._inputHandler?._curAttrData;
-  if (!pen) return '\u001b[0m';
-  // While a hyperlink is open the extended attributes report a dashed underline for it; without the link they report the replay's own.
-  let underline = pen.getUnderlineStyle();
-  const link = pen.hasExtendedAttrs() && pen.extended.urlId ? core?._oscLinkService?.getLinkData(pen.extended.urlId) : undefined;
-  if (underline && pen.hasExtendedAttrs() && pen.extended.urlId) { const own = pen.extended.clone(); own.urlId = 0; underline = own.underlineStyle; }
-  const flags: Array<[number, number]> = [[pen.isBold(), 1], [pen.isDim(), 2], [pen.isItalic(), 3], [pen.isBlink(), 5], [pen.isInverse(), 7], [pen.isInvisible(), 8], [pen.isStrikethrough(), 9], [pen.isOverline(), 53]];
+function textStyle(attributes: Attributes): string {
+  const linked = attributes.hasExtendedAttrs() && attributes.extended.urlId;
+  let underline = attributes.getUnderlineStyle();
+  if (underline && linked) { const own = attributes.extended.clone(); own.urlId = 0; underline = own.underlineStyle; }
+  const flags: Array<[number, number]> = [[attributes.isBold(), 1], [attributes.isDim(), 2], [attributes.isItalic(), 3], [attributes.isBlink(), 5], [attributes.isInverse(), 7], [attributes.isInvisible(), 8], [attributes.isStrikethrough(), 9], [attributes.isOverline(), 53]];
   const parameters: Array<number | string> = [0, ...flags.filter(([set]) => set).map(([, parameter]) => parameter)];
   if (underline) parameters.push(underline === 1 ? 4 : `4:${underline}`);
-  const underlineColor = pen.hasExtendedAttrs() ? pen.extended.underlineColor : 0;
-  parameters.push(...colorParameters(pen.getFgColorMode(), pen.getFgColor(), 38, [30, 90]), ...colorParameters(pen.getBgColorMode(), pen.getBgColor(), 48, [40, 100]), ...colorParameters(underlineColor & COLOR_MODE, underlineColor & 0xffffff, 58));
-  return `\u001b[${parameters.join(';')}m${link ? `\u001b]8;${link.id ? `id=${link.id}` : ''};${link.uri}\u001b\\` : ''}`;
+  const underlineColor = attributes.hasExtendedAttrs() ? attributes.extended.underlineColor : 0;
+  parameters.push(...colorParameters(attributes.getFgColorMode(), attributes.getFgColor(), 38, [30, 90]), ...colorParameters(attributes.getBgColorMode(), attributes.getBgColor(), 48, [40, 100]), ...colorParameters(underlineColor & COLOR_MODE, underlineColor & 0xffffff, 58));
+  return `\u001b[${parameters.join(';')}m`;
+}
+/** The OSC 8 sequence that opens the hyperlink `attributes` belong to, '' for none. */
+function hyperlink(core: TerminalCore | undefined, attributes: Attributes): string {
+  const link = attributes.hasExtendedAttrs() && attributes.extended.urlId ? core?._oscLinkService?.getLinkData(attributes.extended.urlId) : undefined;
+  return link ? `\u001b]8;${link.id ? `id=${link.id}` : ''};${link.uri}\u001b\\` : '';
+}
+/**
+ * The cells of the screen `buffer` shows that are part of a hyperlink, drawn again with their link and style over the
+ * screen SerializeAddon wrote: the addon writes no hyperlinks, and draws a link's dashed underline as a solid one. The
+ * cursor is left where it was, and so are the modes that change where and how text is printed (origin, insert) when
+ * `modes` says the addon has set them already.
+ */
+function linkedCells(terminal: Terminal, buffer: IBuffer, modes: boolean): string {
+  const core = terminalCore(terminal);
+  let text = '', open = '', style = '', next = -1;
+  for (let y = 0; y < terminal.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y);
+    for (let x = 0; line && x < terminal.cols; x++) {
+      // getCell() hands out xterm.js's internal cell data, which has the internal attributes too.
+      const cell = line.getCell(x) as unknown as (Attributes & IBufferCell) | undefined, link = cell && cell.getWidth() && cell.getChars() ? hyperlink(core, cell) : '';
+      if (!cell || !link) continue;
+      if (y * terminal.cols + x !== next) text += `\u001b[${y + 1};${x + 1}H`;
+      const cellStyle = textStyle(cell);
+      if (cellStyle !== style) text += style = cellStyle;
+      if (link !== open) text += open = link;
+      text += cell.getChars(); next = y * terminal.cols + x + cell.getWidth();
+    }
+  }
+  if (!text) return '';
+  const { originMode, insertMode } = modes ? terminal.modes : { originMode: false, insertMode: false };
+  return `\u001b7${originMode ? '\u001b[?6l' : ''}${insertMode ? '\u001b[4l' : ''}${text}\u001b]8;;\u001b\\${insertMode ? '\u001b[4h' : ''}${originMode ? '\u001b[?6h' : ''}\u001b8`;
+}
+/**
+ * The text style and hyperlink the kept part of a cut replay goes on printing with: the style the dropped part left set
+ * (see textStyle) and the hyperlink it left open. SerializeAddon restores the style too, but with a link's underline.
+ */
+function penState(terminal: Terminal): string {
+  const core = terminalCore(terminal), pen = core?._inputHandler?._curAttrData;
+  return pen ? textStyle(pen) + hyperlink(core, pen) : '\u001b[0m';
 }
 
 /** The emulator and its serializer, loaded when a replay is first cut: the CLI and a service that cuts nothing never load them. */
@@ -186,16 +223,18 @@ class ReplayScreen {
   }
   /**
    * The screen drawn so far as text that draws it again in a new terminal: the visible rows of the normal and the
-   * alternate screen with their colors, which one is active, the cursor and the modes (SerializeAddon), then the scroll
-   * region and a hidden cursor, which the addon leaves out, and last the text style and hyperlink the kept part goes on
-   * printing with (see penState). `scrollback` rows above the normal screen come first.
+   * alternate screen with their colors, which one is active, the cursor and the modes (SerializeAddon), the hyperlinks on
+   * both screens (see linkedCells), then the scroll region and a hidden cursor, which the addon leaves out, and last the
+   * text style and hyperlink the kept part goes on printing with (see penState). `scrollback` rows above the normal
+   * screen come first.
    */
   snapshot(scrollback: number): string {
     let text = this.serializer.serialize({ scrollback });
     // The addon switches to the alternate screen with the normal screen's last colors still set, but draws the alternate
     // screen as if from the default colors; the switch would also clear the alternate screen in them. Cells hold no ESC.
     const alternate = text.indexOf('\u001b[?1049h');
-    if (alternate >= 0) text = `${text.slice(0, alternate)}\u001b[0m${text.slice(alternate)}`;
+    if (alternate >= 0) text = `${text.slice(0, alternate)}${linkedCells(this.terminal, this.terminal.buffer.normal, false)}\u001b[0m${text.slice(alternate)}`;
+    text += linkedCells(this.terminal, this.terminal.buffer.active, true);
     // The addon itself reads the current colors from the same internals; without them the region is not restored.
     const core = (this.terminal as unknown as { _core?: { buffer?: { scrollTop?: unknown; scrollBottom?: unknown }; coreService?: { isCursorHidden?: unknown } } })._core;
     const top = core?.buffer?.scrollTop, bottom = core?.buffer?.scrollBottom, cursor = this.terminal.buffer.active, origin = this.terminal.modes.originMode;
