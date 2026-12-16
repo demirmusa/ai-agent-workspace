@@ -14,7 +14,7 @@ src/
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
     docker/         server/worker Dockerfile and Compose
-  control-ui/       Browser/Electron UI, build-free classic scripts
+  control-ui/       Browser/Electron UI, classic scripts (no build step to edit; bundled for production)
     index.html      load order of every script and stylesheet
     styles.css      theme tokens only
     styles/         one stylesheet per component
@@ -38,7 +38,7 @@ Node.js 22.13 or newer is required.
 ```bash
 cd src
 npm install
-npm run build          # clean + tsc
+npm run build          # clean + tsc + UI bundle
 npm link               # puts aiws on PATH
 npm run desktop        # build and open the Electron app
 npm run control        # serve the built API + UI on http://127.0.0.1:4317
@@ -46,7 +46,20 @@ npm run control        # serve the built API + UI on http://127.0.0.1:4317
 
 On Windows, `.\run.ps1` from the repository root does install, link, build and start in one step (`-NoDesktop` skips the app).
 
-The UI has no build step: edit a file in `src/control-ui` and reload the window. Server and CLI changes need `npm run build`.
+The UI needs no build step while you edit it: change a file in `src/control-ui` and reload the window. Server and CLI changes need `npm run build`.
+
+### UI bundle
+
+`index.html` loads about 115 stylesheets and 210 classic scripts. For production, `npm run build` ends with `scripts/build-ui.ts`, which reads `index.html` and writes `src/dist/ui-bundle`:
+
+- `ui.js`: the local scripts in `index.html` order, each minified with esbuild and joined into one strict classic script. They stay classic scripts, not modules, so their top-level declarations still share one global scope. A top-level name declared in two files fails the build.
+- `ui.css`: the local stylesheets in `index.html` order, minified and joined.
+- `ui.js.map`, `ui.css.map`: index source maps with one section per file, so DevTools shows and steps through the original files.
+- `manifest.json`: the files of each bundle and a content hash of each file.
+
+Vendor files (`/vendor/`: xterm, Monaco, EasyMDE, DOMPurify), plugin files and plugin themes stay separate. A vendor file, an inline style or a tag with other attributes ends a run of local files, so a page that interleaves them gets more than one bundle (`ui-2.js`), each where its first file was. Only `index.html` lists the files; the build, the server and the UI tests all read it through `control-server/http/ui-bundle.ts`.
+
+The service (`npm run control`, the desktop app, the Docker image) serves `/bundle/` from `dist/ui-bundle` and rewrites the page to name the bundle only while its manifest matches the page and every bundled file's content: an edited file, or a file added to or moved in `index.html`, makes the next page load name the separate files again until the next build. So editing stays build-free, and a stale bundle is never served. `AIWS_UI_BUNDLE=off` serves the separate files even when the bundle is current. `startControlServer` with its own `staticDir`, as the tests use it, serves a bundle only when it is also given `uiBundleDir`.
 
 ## Tests
 
@@ -65,6 +78,13 @@ UI tests (`src/control-ui/tests`) are slow. Run only the tests related to your c
 npx vitest run control-ui/tests -t "<test name>"
 ```
 
+The UI tests run the separate files. To run the same tests against the production bundle, build first and point `AIWS_UI_TEST_BUNDLE` at it; a bundle older than the files fails the run:
+
+```bash
+npm run build
+AIWS_UI_TEST_BUNDLE=dist/ui-bundle npx vitest run control-ui/tests/control-ui.test.ts -t "<test name>"
+```
+
 Checks that need a logged-in provider or Docker are separate and are not part of `npm test`: `test:provider`, `test:pty`, `test:planning`, `test:draft`, `test:history`, `test:subagents`, `test:docker`. They can consume real quota.
 
 ## Rules for changes
@@ -79,7 +99,7 @@ The full rules are in [`AGENTS.md`](https://github.com/demirmusa/ai-agent-worksp
 | One stylesheet per component | Change a component's rule in its own file under `styles/`; do not override it from another file |
 | One look per component | All windows open with `showModal` (`app/modal.js`) and the `.app-modal` frame. Menus and popovers carry the `popup-menu` class and use `AIWSUI.menuNavigate` for keyboard navigation |
 | No duplicated front-end helpers | `esc`, `copyText` and menu navigation live in `ui-common.js` (`window.AIWSUI`). Translations go through `i18n.js` and `translations-en.js`. `AIWSI18n.template` does not escape: pass every value that enters HTML through `esc` |
-| Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice |
+| Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`, the only list of them; the production bundle joins them in that order. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice. Every script is strict code (`'use strict'` at its top or its wrapper's), because the bundle is one strict script |
 | Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
 | Do not fix by layering | Change the original rule or behavior instead of appending an override, and delete what became dead |
 
@@ -90,7 +110,7 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 | Area | Folder | Entry point |
 |---|---|---|
 | Control server | `src/control-server` | `startControlServer()` in `server.ts`; `http/` only wires requests to the `ControlService` facade (`service.ts`), which delegates to `service/*` |
-| UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js` |
+| UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js`; production serves them as one bundle (see [UI bundle](#ui-bundle)) |
 | Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it |
 | CLI | `src/cli` | `index.ts` and `program.ts`; `commands/control` is the HTTP client behind `aiws control` |
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
@@ -168,6 +188,10 @@ Every performance change measures this scenario before and after, on the same ma
 
 Compare the new snapshot with the one taken before the change with `--compare`.
 
+### Startup
+
+The page sets the performance mark `aiws:first-state` when the first state has arrived and rendered (the `firstState` promise in `app/live-state.js`). DevTools shows it in the Performance panel's Timings track, and `performance.getEntriesByName('aiws:first-state')[0].startTime` is the time from navigation start to the first rendered state. Startup changes are measured as the median of 5 cold starts of the desktop app (quit and start again), read from that mark.
+
 ## Packaging
 
 The publishable package is prepared from `src`:
@@ -178,7 +202,7 @@ npm pack --dry-run
 npm pack
 ```
 
-`prepack` copies the root `README.md`, `LICENSE` and `examples/` into `src`, builds and runs the tests; `postpack` removes the copies.
+`prepack` copies the root `README.md`, `LICENSE` and `examples/` into `src`, builds (which writes the UI bundle into `dist/ui-bundle`, part of the package) and runs the tests; `postpack` removes the copies.
 
 Docker images are built from the repository root:
 
