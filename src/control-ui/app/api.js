@@ -1,7 +1,12 @@
 'use strict';
 // HTTP requests to the control server and the state refresh.
 // The access token lives only in this tab's session storage and travels in the Authorization header, never in a URL.
+// On a multi-user service the browser's HttpOnly session cookie signs requests in instead, and every state-changing
+// request carries the session's CSRF token.
 let token = sessionStorage.getItem('aiws.token') || '';
+let authSessionLoad = null;
+/** The service's sign-in mode and, when someone is signed in, the user and the session's CSRF token; read once per page. */
+function authSession() { return authSessionLoad ??= request('/auth/session', 'GET', undefined, {}).catch(() => ({ mode: 'local', methods: [], user: null })); }
 // Terminal keystrokes and resizes pass `quiet`: they stream continuously and are not user actions to wait for.
 async function api(path, method = 'GET', body, options = {}) {
   const tracked=method!=='GET'&&!options.quiet;
@@ -14,9 +19,10 @@ async function api(path, method = 'GET', body, options = {}) {
   }finally{if(tracked)trackChange(-1);}
 }
 async function request(path, method, body, options) {
-  const response = await fetch(`/api${path}`, {method, ...(options.signal?{signal:options.signal}:{}), headers:{...(body !== undefined ? {'Content-Type':'application/json'} : {}),...(token ? {Authorization:`Bearer ${token}`} : {})}, ...(body !== undefined ? {body:JSON.stringify(body)} : {})});
+  const csrf = method !== 'GET' && !token ? (await authSession()).csrfToken : undefined;
+  const response = await fetch(`/api${path}`, {method, ...(options.signal?{signal:options.signal}:{}), headers:{...(body !== undefined ? {'Content-Type':'application/json'} : {}),...(token ? {Authorization:`Bearer ${token}`} : {}),...(csrf ? {'X-AIWS-CSRF':csrf} : {})}, ...(body !== undefined ? {body:JSON.stringify(body)} : {})});
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) { if(response.status === 401) showTokenDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
+  if (!response.ok) { if(response.status === 401) void showSignInDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
   return data;
 }
 // With a live stream the journal (events/messages) arrives as deltas; a refresh

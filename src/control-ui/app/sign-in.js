@@ -1,0 +1,58 @@
+'use strict';
+// Signing in to the control server: the access token dialog of a service with a control token, the sign-in dialog of a
+// multi-user service (identity provider, code host, first-run and break-glass tokens), the account menu and signing out.
+const signInErrors={expired:'Oturum açma süresi doldu ya da başka bir sekmede başladı. Yeniden dene.',denied:'Kimlik sağlayıcı oturum açmayı sonlandırdı.','not-allowed':'Bu hesabın bu sunucuda oturum açmasına izin verilmiyor.',unavailable:'Kimlik sağlayıcıya şu an ulaşılamıyor.',invalid:'Oturum açma doğrulanamadı. Yeniden dene.'};
+/** Why a sign-in that came back to the app failed (`?sign-in-error=<reason>`); read once and removed from the address. */
+function takeSignInError(){
+  const url=new URL(location.href),reason=url.searchParams.get('sign-in-error');if(!reason)return '';
+  url.searchParams.delete('sign-in-error');history.replaceState(history.state,'',`${url.pathname}${url.search}${url.hash}`);
+  return globalThis.AIWSI18n.text(signInErrors[reason]||signInErrors.invalid);
+}
+let signInDialogOpening=false;
+/** Opens on a 401: the access token dialog, or on a multi-user service its sign-in choices. */
+async function showSignInDialog(){
+  if($('#field-token')||$('#sign-in-methods')||signInDialogOpening)return;
+  signInDialogOpening=true;
+  let config;try{config=await authSession();}finally{signInDialogOpening=false;}
+  if($('#field-token')||$('#sign-in-methods'))return;
+  if(config.mode==='sign-in')showSignInChoices(config);else showAccessTokenDialog();
+}
+function showAccessTokenDialog(){showModal(globalThis.AIWSI18n.text('Kontrol merkezine bağlan'),globalThis.AIWSI18n.template`<form><p class="form-hint">Bu sunucu erişim anahtarı istiyor. Anahtar yalnız bu sekmenin oturumunda saklanır.</p>${field(globalThis.AIWSI18n.text('Erişim anahtarı'),'token','','password','required autofocus autocomplete="off"')}${formFooter(globalThis.AIWSI18n.text('Bağlan'))}</form>`,async data=>{const previous=token;token=String(data.get('token')).trim();try{await api('/state');}catch(cause){token=previous;throw cause;} sessionStorage.setItem('aiws.token',token); stream();});}
+/** Each method is a link to /auth/login/<method>, a top-level navigation to the identity provider; a token signs in through /auth/token. */
+function showSignInChoices(config){
+  const t=globalThis.AIWSI18n,message=takeSignInError(),available=config.methods.filter(method=>method.available);
+  // A token kept from a single-user session would be sent instead of the session cookie.
+  token='';sessionStorage.removeItem('aiws.token');
+  const label=method=>esc(t.format('{name} ile oturum aç',{name:method.name}));
+  const methods=config.methods.map(method=>method.available?`<a class="button primary sign-in-method" href="/auth/login/${encodeURIComponent(method.id)}" data-sign-in-method="${esc(method.id)}">${label(method)}</a>`:`<button type="button" class="button sign-in-method" disabled title="${esc(t.text('Bu oturum açma yöntemi şu an kullanılamıyor.'))}">${label(method)}</button>`).join('');
+  const tokenHint=config.bootstrap?t.text('İlk yönetici, sunucunun oluşturduğu ilk kurulum anahtarıyla oturum açar.'):t.text('Kimlik sağlayıcıya ulaşılamadığında acil durum anahtarı kısa bir yönetici oturumu açar.');
+  const methodChoice=config.bootstrap&&available.length>1?`<div class="form-field"><label for="field-sign-in-method">${esc(t.text('Oturum açma yöntemi'))}</label><select id="field-sign-in-method" name="method">${available.map(method=>`<option value="${esc(method.id)}">${esc(method.name)}</option>`).join('')}</select></div>`:'';
+  const tokenForm=config.bootstrap||config.breakGlass?`<details class="sign-in-token"${config.bootstrap?' open':''}><summary>${esc(t.text('Anahtarla oturum aç'))}</summary><p class="form-hint">${esc(tokenHint)}</p>${field(esc(t.text('Anahtar')),'token','','password','required autocomplete="off"')}${methodChoice}</details>${formFooter(esc(t.text('Anahtarla devam et')))}`:'';
+  showModal(t.text('Oturum aç'),`<form>${message?`<p class="form-hint sign-in-error" role="alert">${esc(message)}</p>`:''}<p class="form-hint">${esc(t.text('Bu kontrol merkezini birden çok kişi kullanıyor. Devam etmek için oturum aç.'))}</p><div id="sign-in-methods" class="sign-in-methods">${methods||`<p class="form-hint">${esc(t.text('Kullanılabilir oturum açma yöntemi yok.'))}</p>`}</div>${tokenForm}</form>`,tokenForm?async data=>{
+    const result=await api('/auth/token','POST',{token:String(data.get('token')||'').trim(),...(data.get('method')?{method:String(data.get('method'))}:{})});
+    if(result.redirect)location.assign(result.redirect);else location.reload();
+    // The page leaves; the dialog stays as it is until then.
+    await new Promise(()=>{});
+  }:undefined);
+}
+
+// The account menu: who is signed in, and signing out. Shown only on a multi-user service.
+function accountInitials(name){return String(name||'?').trim().split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()||'?';}
+function renderAccount(session){
+  const user=session?.user,box=$('#account');box.hidden=!user;if(!user)return;
+  const t=globalThis.AIWSI18n,label=t.format('Hesap: {name}',{name:user.name});
+  $('#account-initials').textContent=accountInitials(user.name);$('#account-button').setAttribute('aria-label',label);$('#account-button').title=label;
+  $('#account-name').textContent=user.name;$('#account-detail').textContent=[user.email||user.login,user.admin?t.text('Yönetici'):''].filter(Boolean).join(' · ');
+}
+function openAccountMenu(){const menu=$('#account-menu');menu.hidden=false;$('#account-button').setAttribute('aria-expanded','true');$('[role=menuitem]',menu)?.focus({preventScroll:true});}
+function closeAccountMenu(returnFocus=false){$('#account-menu').hidden=true;const button=$('#account-button');button.setAttribute('aria-expanded','false');if(returnFocus)button.focus({preventScroll:true});}
+async function signOut(){
+  closeAccountMenu();
+  try{await api('/auth/logout','POST');}catch(cause){error(cause.message);return;}
+  location.reload();
+}
+$('#account-button').addEventListener('click',()=>{if($('#account-menu').hidden)openAccountMenu();else closeAccountMenu();});
+$('#account').addEventListener('keydown',event=>{if($('#account-menu').hidden)return;if(event.key==='Escape'){event.stopPropagation();closeAccountMenu(true);return;}window.AIWSUI.menuNavigate(event,$('#account-menu'));});
+document.addEventListener('click',event=>{if(!$('#account-menu').hidden&&!$('#account').contains(event.target))closeAccountMenu();});
+$('#sign-out').addEventListener('click',()=>void signOut());
+void authSession().then(renderAccount);

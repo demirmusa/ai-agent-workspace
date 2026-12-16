@@ -1585,13 +1585,47 @@ describe('control center renderer with the real local API', () => {
     click('#create-project');assertModalShell();expect(element('#modal input[name="projectAutoMerge"]').closest('.modal-body')).not.toBeNull();click('#close-modal');await createProject();
     click('#project-tab-settings');click('#settings-tab-danger');click('[data-action="delete-project"]');assertModalShell();expect(window.document.activeElement?.textContent).toBe('Vazgeç');click('#close-modal');click('#project-tab-board');
     click('#create-task');assertModalShell();expect(element('#modal').getAttribute('data-size')).toBe('wide');click('#close-modal');await createTask('Modal task');click('.panel-actions [data-action="delete-task"]');assertModalShell();click('#close-modal');click('#close-panel');
-    window.eval('showTokenDialog()');assertModalShell();expect(window.document.activeElement?.id).toBe('field-token');click('#close-modal');
+    window.eval('showAccessTokenDialog()');assertModalShell();expect(window.document.activeElement?.id).toBe('field-token');click('#close-modal');
     const agent=server.service.catalog.createAgent({name:'Modal agent',provider:'codex'}),skill=server.service.catalog.createSkill({name:'Modal skill',content:'# Skill instructions',files:[]});const workflow=server.service.workflows.create({name:'Modal workflow',steps:[{id:'first',name:'Implement',agentId:agent.id,instructions:'Do the task',condition:'always'}]});
     click('#agents-nav');click('#create-task');assertModalShell();click('#close-modal');await wait(()=>expect(window.document.querySelector('[data-edit-agent="'+agent.id+'"]')).not.toBeNull());click('[data-edit-agent="'+agent.id+'"]');assertModalShell();click('[data-delete-agent]');assertModalShell();click('#close-modal');
     click('[data-agent-library="templates"]');await wait(()=>expect(window.document.querySelector('[data-preview-template]')).not.toBeNull());element('[data-preview-template]').focus();click('[data-preview-template]');assertModalShell();expect(element('.modal-footer').textContent).toContain('Kapat');click('#clone-agent-template');assertModalShell();expect(window.document.activeElement?.id).toBe('field-name');click('#close-modal');
     click('#skills-nav');click('#create-task');assertModalShell();input('#field-content','# Long editor\n'+('Useful instructions\n'.repeat(1000)));expect(element('#field-content').closest('.modal-body')).not.toBeNull();click('#close-modal');click('[data-edit-skill="'+skill.id+'"]');assertModalShell();click('[data-delete-skill]');assertModalShell();click('#close-modal');click('[data-action="import-skill-folder"]');assertModalShell();click('#close-modal');
     click('#workflows-nav');click('#create-task');assertModalShell();click('#close-modal');click('[data-edit-workflow="'+workflow.id+'"]');assertModalShell();click('[data-delete-workflow]');assertModalShell();click('#close-modal');
     const css=await uiStyleSource();expect(css).toContain('.app-modal .modal-body{flex:1;min-height:0;overflow-y:auto');expect(css).toContain('.app-modal .modal-footer{display:flex;flex:none');expect(css).toContain('.app-modal[data-size=wide]');
+  });
+  it('shows a multi-user service\'s sign-in choices and the account menu, and signs out with the session\'s CSRF token', async () => {
+    // A single-user service keeps the access token dialog.
+    expect(await window.eval('authSession()')).toMatchObject({ mode: 'local', user: null }); expect(element('#account').hidden).toBe(true);
+    window.history.replaceState(null, '', '/?sign-in-error=not-allowed');
+    window.eval(`showSignInChoices(${JSON.stringify({ mode: 'sign-in', methods: [{ id: 'oidc', name: 'Okta', available: true }, { id: 'github', name: 'GitHub', available: false }], bootstrap: false, breakGlass: true })})`);
+    assertModalShell(); expect(element('#modal-title').textContent).toBe('Oturum aç');
+    expect(element('#modal .sign-in-error').textContent).toBe('Bu hesabın bu sunucuda oturum açmasına izin verilmiyor.'); expect(window.location.search).toBe('');
+    const link = element('[data-sign-in-method="oidc"]'); expect(link.getAttribute('href')).toBe('/auth/login/oidc'); expect(link.textContent).toBe('Okta ile oturum aç');
+    expect(element('#sign-in-methods button[disabled]').textContent).toBe('GitHub ile oturum aç'); expect(element('.sign-in-token').hasAttribute('open')).toBe(false);
+    const base = window.fetch, sent: { path: string; init?: RequestInit }[] = [];
+    window.fetch = (async (path: string, init?: RequestInit) => {
+      sent.push({ path: String(path), ...(init ? { init } : {}) });
+      if (String(path) === '/api/auth/token') return new window.Response(JSON.stringify({ error: 'The token is not valid.' }), { status: 401 });
+      if (String(path) === '/api/auth/logout') return new window.Response('{"ok":true}', { status: 200 });
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      input('#field-token', 'wrong-token'); submit('#modal form');
+      await wait(() => expect(element('#modal .form-error').textContent).toBe('The token is not valid.'));
+      expect(JSON.parse(String(sent.find((request) => request.path === '/api/auth/token')!.init!.body))).toEqual({ token: 'wrong-token' });
+      click('#close-modal');
+      window.eval(`renderAccount(${JSON.stringify({ user: { name: 'Ada Lovelace', email: 'ada@example.com', admin: true } })})`);
+      expect(element('#account').hidden).toBe(false); expect(element('#account-initials').textContent).toBe('AL'); expect(element('#account-button').getAttribute('aria-label')).toBe('Hesap: Ada Lovelace');
+      click('#account-button'); expect(element('#account-menu').hidden).toBe(false); expect(window.document.activeElement?.id).toBe('sign-out');
+      expect(element('#account-name').textContent).toBe('Ada Lovelace'); expect(element('#account-detail').textContent).toBe('ada@example.com · Yönetici');
+      window.eval(`authSessionLoad=Promise.resolve({mode:'sign-in',methods:[],user:{name:'Ada Lovelace'},csrfToken:'csrf-of-the-session'})`);
+      const reload = vi.fn(); Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
+      click('#sign-out');
+      await wait(() => expect(reload).toHaveBeenCalled());
+      const logout = sent.find((request) => request.path === '/api/auth/logout')!;
+      expect(logout.init?.method).toBe('POST'); expect((logout.init?.headers as Record<string, string>)['X-AIWS-CSRF']).toBe('csrf-of-the-session');
+      expect(element('#account-menu').hidden).toBe(true);
+    } finally { window.fetch = base; }
   });
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const done=server.service.createTask({projectId:project.id,title:'Finished work',status:'done'});

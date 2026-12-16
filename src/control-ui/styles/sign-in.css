@@ -1,0 +1,7 @@
+/* The sign-in dialog of a multi-user service: one button per sign-in method, then the token form for the first administrator and break-glass access. */
+.sign-in-methods{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+.sign-in-methods .sign-in-method{justify-content:center;text-decoration:none}
+.sign-in-token{margin-top:4px}
+.sign-in-token summary{color:var(--muted);font-size:12.5px;cursor:pointer}
+.sign-in-token[open] summary{margin-bottom:8px}
+.sign-in-error{color:var(--danger)}
