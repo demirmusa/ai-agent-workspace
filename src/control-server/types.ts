@@ -262,6 +262,8 @@ export interface Run {
   /** This run continues the task after another agent's run was handed off. */
   handoff?: { fromRunId: string; fromProvider: Provider; fromAgentName: string; mode: AgentHandoffMode; reason?: string; summaryModel?: string };
 }
+/** A run's PTY size: the size it was last resized to, or the size every terminal starts with. */
+export const terminalSize = (run: Pick<Run, 'cols' | 'rows'>): { cols: number; rows: number } => ({ cols: run.cols ?? 100, rows: run.rows ?? 30 });
 /** A native CLI dialog read from the terminal screen: what it asks, about which command, and its choices. */
 export interface TerminalPrompt {
   title?: string; question: string; context: string[]; command?: string;

@@ -7,7 +7,7 @@ import { launchPty, type PtyPlacement, type RuntimeHandle } from './runner.js';
 import { TerminalScreen } from './terminal-screen.js';
 import { effectiveProviderArgs, emptyProviderArgs, withAutoMode } from './provider-args.js';
 import { aiProviders, isAccountId, type ProviderAccountLogin } from './ai-providers/index.js';
-import { ControlError, type ControlSettings, type Project, type ProjectTerminal, type ProviderArgs, type Run } from './types.js';
+import { ControlError, terminalSize, type ControlSettings, type Project, type ProjectTerminal, type ProviderArgs, type Run } from './types.js';
 import { appendReplay } from './store.js';
 export type { ProjectTerminal } from './types.js';
 import { resolveScriptPath, scriptLine } from './run-scripts.js';
@@ -76,7 +76,7 @@ export class ProjectTerminals {
   }
   terminal(projectId: string, id: string): { output: string; end: number; cols: number; rows: number; status: Run['status'] } {
     const { run } = this.get(projectId, id), output = this.store.terminalOutput(run);
-    return { output, end: run.terminalLength ?? output.length, cols: run.cols ?? 100, rows: run.rows ?? 30, status: run.status };
+    return { output, end: run.terminalLength ?? output.length, ...terminalSize(run), status: run.status };
   }
   private append(run: Run, data: string): void {
     this.publish(run.id, this.store.appendTerminal(run, data), data);
@@ -277,8 +277,8 @@ export class ProjectTerminals {
   }
   /** Where a shell opened again by restore() carries on, read from what the previous one wrote: the directory of its last prompt that still exists, and on Windows the cursor, since ConPTY would otherwise clear the screen. */
   private async continuation({ run }: Entry): Promise<PtyPlacement> {
-    const screen = new TerminalScreen(run.rows ?? 30);
-    screen.resize(run.cols ?? 100, run.rows ?? 30);
+    const { cols, rows } = terminalSize(run), screen = new TerminalScreen(rows);
+    screen.resize(cols, rows);
     screen.write(this.store.terminalOutput(run));
     const prompts = screen.logicalText(true).flatMap((line) => POWERSHELL_PROMPT.exec(line)?.[1] ?? []);
     const cwd = prompts.at(-1), exists = cwd && await stat(cwd).then((item) => item.isDirectory(), () => false);
