@@ -203,6 +203,23 @@ describe('terminal replay storage', () => {
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(after.slice(-TERMINAL_REPLAY_LIMIT));
   });
 
+  it('saves only the last replay of a flood between two saves, without a gap after the chunks saved before it', () => {
+    let store = open(directory());
+    store.state.terminals.push(terminal('shell_a', null));
+    // Whole lines: a stream that ends inside a surrogate pair cannot be stored as text.
+    const before = output(300_000, 'before').replace(/[^\n]*$/, ''), flood = output(5_000_000, 'flood').replace(/[^\n]*$/, '');
+    store.appendTerminal(store.state.terminals[0]!, before); store.save();
+    for (let start = 0; start < flood.length; start += 64_000) store.appendTerminal(store.state.terminals[0]!, flood.slice(start, start + 64_000));
+    store.save();
+    const chunks = rows(store, 'terminal_chunks', 'shell_a') as Array<{ offset: number; data: string }>;
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.data.length).toBeLessThanOrEqual(TERMINAL_REPLAY_LIMIT * 1.25);
+    expect(chunks[0]!.offset + chunks[0]!.data.length).toBe(before.length + flood.length);
+    store = reopen(store);
+    expect(store.terminalOutput(store.state.terminals[0]!)).toBe((before + flood).slice(-TERMINAL_REPLAY_LIMIT));
+    expect(store.state.terminals[0]!.terminalLength).toBe(before.length + flood.length);
+  });
+
   it('keeps only the end of an old task run replay, keeps project terminals and recent runs whole, and keeps everything with retention 0', async () => {
     let store = open(directory());
     const now = Date.now(), long = output(300_000, 'old');
