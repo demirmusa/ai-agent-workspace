@@ -229,6 +229,8 @@ export class ControlService extends EventEmitter {
     void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));
     warmPowerShellHost(); this.broadcaster.markPublished();
     this.timer = setInterval(() => { this.tick(); }, 1_000); this.timer.unref();
+    // Compacts finished replays, applies their retention and returns free space while the service is idle.
+    this.store.startMaintenance();
   }
 
   static get terminalSubmitDelayMs(): number { return serviceTiming.terminalSubmitDelayMs; }

@@ -104,12 +104,18 @@ describe('SQLite control store', () => {
     expect(statistics.fileBytes).toBeGreaterThan(0);
     expect(statistics.freeBytes).toBe(statistics.freelistCount * statistics.pageSize);
     expect(statistics.pageCount).toBeGreaterThan(0);
-    expect(statistics.tables.map((table) => table.name)).toEqual(['events', 'messages', 'meta', 'records', 'terminal_chunks']);
+    expect(statistics.tables.map((table) => table.name)).toEqual(['events', 'messages', 'meta', 'records', 'terminal_chunks', 'terminal_replays']);
     expect(statistics.tables.find((table) => table.name === 'terminal_chunks')).toMatchObject({ rows: 5, bytes: expect.any(Number) });
     expect(statistics.tables.find((table) => table.name === 'events')!.indexBytes).toBeGreaterThan(0);
     expect(Object.fromEntries(statistics.collections.map((collection) => [collection.name, collection.rows]))).toEqual({ runs: 2, tasks: 1, terminals: 1 });
     expect(statistics.collections.every((collection) => collection.bytes > 0)).toBe(true);
+    expect(statistics.autoVacuum).toBe('incremental');
     // Bytes count UTF-8: 'héllo world' is 12 bytes in 11 characters.
-    expect(statistics.replays).toEqual({ count: 4, runs: 2, terminals: 1, orphaned: 1, chunks: 5, bytes: 12 + 1 + 5 + 6, largest: { id: 'run_a', owner: 'runs', chunks: 2, bytes: 12 } });
+    expect(statistics.replays).toEqual({ count: 4, runs: 2, terminals: 1, orphaned: 1, chunks: 5, compressed: 0, bytes: 12 + 1 + 5 + 6, largest: { id: 'run_a', owner: 'runs', chunks: 2, bytes: 12 } });
+    // Compacted replays count as stored bytes of their compressed row; the chunks without a run are gone.
+    store.maintain(25, Date.now() + 120_000);
+    const compacted = databaseStatistics(store.path).replays;
+    expect(compacted).toMatchObject({ count: 3, runs: 2, terminals: 1, orphaned: 0, chunks: 0, compressed: 3, largest: { id: 'run_a', owner: 'runs', chunks: 0 } });
+    expect(compacted.bytes).toBeGreaterThan(0);
   });
 });

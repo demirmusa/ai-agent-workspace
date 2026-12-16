@@ -51,8 +51,12 @@ export const systemRoutes: Record<string, RouteHandler> = {
     if (c.method === 'DELETE') { c.service.taskDraft.clear(); return c.ok(); }
     return false;
   },
-  /** Read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. */
-  async system(c) { return c.id === 'metrics' && !c.action && c.method === 'GET' && c.send(200, c.service.metricsReport()); },
+  /** metrics: read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. vacuum: returns the database's free space to the file system now. */
+  async system(c) {
+    if (c.id === 'metrics' && !c.action && c.method === 'GET') return c.send(200, c.service.metricsReport());
+    if (c.id === 'vacuum' && !c.action && c.method === 'POST') { await c.body(); return c.send(200, await c.service.store.vacuum()); }
+    return false;
+  },
   async state(c) { return !c.id && c.method === 'GET' && c.send(200, { ...c.service.publicState(c.query.get('journal') !== '0'), revision: c.service.stateRevision() }); },
   async settings(c) {
     if (c.id) return false;

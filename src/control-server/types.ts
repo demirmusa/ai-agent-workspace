@@ -304,6 +304,8 @@ export interface ControlSettings {
   usageFooter?: UsageFooterSettings;
   /** Terminals draw with xterm's WebGL renderer (GPU) while shown; false keeps every terminal on the DOM renderer. */
   terminalGpu: boolean;
+  /** Days after which a finished task run keeps only the end of its terminal replay (RETAINED_REPLAY_LIMIT in store.ts); 0 keeps replays whole. */
+  replayRetentionDays: number;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }
