@@ -87,6 +87,21 @@ describe('shared PTY host', () => {
     expect([a, b, c].some((item) => item.lost)).toBe(false);
   }, 60_000);
 
+  it('passes on all of a flooding PTY\'s output in order while another PTY keeps answering', async () => {
+    const root = temp(), script = join(root, 'program.cjs'), flood = join(root, 'flood.cjs'); writeFileSync(script, PROGRAM);
+    // Far more than one output message may hold, written as fast as the PTY takes it.
+    writeFileSync(flood, String.raw`let n=0;const lines=()=>{let text='';for(let i=0;i<2000&&n<120000;i++)text+='L'+(++n)+'\r\n';return text};
+const write=()=>{while(n<120000){if(!process.stdout.write(lines()))return process.stdout.once('drain',write)}process.stdout.write('FLOOD-DONE\r\n')};write();setInterval(()=>{},1000);`);
+    const hosts = new PtyHosts(), b = open(hosts, script, ['B'], root), a = open(hosts, flood, ['A'], root);
+    await waitFor(() => plain(b.output), (value) => value.includes('B-READY'));
+    let answers = 0;
+    while (!a.output.includes('FLOOD-DONE')) { b.link.send({ type: 'input', data: '?' }); await waitFor(() => plain(b.output).split('B-SIZE').length - 1, (count) => count > answers, 10_000); answers++; await sleep(20); }
+    const numbers = plain(a.output).split(/\r?\n/).map((line) => /^L(\d+)$/.exec(line.trim())?.[1]).filter(Boolean).map(Number);
+    expect(numbers).toHaveLength(120000); expect(numbers.every((value, index) => value === index + 1)).toBe(true);
+    a.link.send({ type: 'stop' }); b.link.send({ type: 'stop' });
+    await waitFor(() => Boolean(a.exited && b.exited), Boolean);
+  }, 60_000);
+
   it('fails the PTYs of a host that cannot start instead of starting it again', async () => {
     const root = temp(), script = join(root, 'program.cjs'); writeFileSync(script, PROGRAM);
     vi.stubEnv('AIWS_NODE_BINARY', join(root, process.platform === 'win32' ? 'missing-node.exe' : 'missing-node'));

@@ -14,12 +14,18 @@
 import { spawn as spawnPty, type IPty } from 'node-pty';
 import { containInJob, killWindowsProcessTree, releaseJob, windowsLauncher } from './windows-launch.js';
 
-/** Output of one PTY goes out at most once per interval: the first chunk after a quiet period at once, so an echo is not delayed, and what follows within the interval in one message. */
-const OUTPUT_INTERVAL_MS = 10, OUTPUT_LIMIT = 256 * 1024;
+/**
+ * Output of one PTY goes out at most once per interval: the first chunk after a quiet period at once, so an echo is not
+ * delayed, and what follows within the interval in one message; once OUTPUT_BATCH has collected it goes without waiting
+ * for the interval. Every PTY shares one channel, so a PTY has at most one output message in it at a time: a flood (a
+ * large `cat`) cannot queue up ahead of another terminal's echo. Its output collects meanwhile, and past OUTPUT_LIMIT
+ * the PTY is not read until its message is written, which holds its program.
+ */
+const OUTPUT_INTERVAL_MS = 10, OUTPUT_BATCH = 64 * 1024, OUTPUT_LIMIT = 256 * 1024;
 /** How long a POSIX process group has after SIGTERM before SIGKILL, and how long the host waits for kills before it exits. */
 const TERMINATE_GRACE_MS = 3_000, EXIT_GRACE_MS = 4_000;
 
-interface Session { id: string; terminal: IPty; startedAt: number; ended: boolean; killing?: Promise<void>; cursor: { row: number; col: number } | undefined; output: string; timer?: NodeJS.Timeout | undefined }
+interface Session { id: string; terminal: IPty; startedAt: number; ended: boolean; killing?: Promise<void>; cursor: { row: number; col: number } | undefined; output: string; timer?: NodeJS.Timeout | undefined; writing: boolean; held: boolean }
 type Message = Record<string, any> & { type: string; id: string };
 
 const sessions = new Map<string, Session>(), kills = new Set<Promise<void>>();
@@ -31,16 +37,25 @@ const job = process.platform === 'win32' ? containInJob(process.pid) : Promise.r
 let jobHandle = 0, jobError = '';
 void job.then((result) => { if (result && 'handle' in result) jobHandle = result.handle; else if (result) jobError = result.error; });
 
-function flush(session: Session): void {
-  if (!session.output) return;
-  send({ type: 'output', id: session.id, data: session.output }); session.output = '';
-}
 function output(session: Session, data: string): void {
   session.output += data;
-  if (session.timer) { if (session.output.length >= OUTPUT_LIMIT) flush(session); return; }
-  flush(session);
-  const tick = (): void => { session.timer = undefined; if (!session.output) return; flush(session); session.timer = setTimeout(tick, OUTPUT_INTERVAL_MS); };
-  session.timer = setTimeout(tick, OUTPUT_INTERVAL_MS);
+  if (session.output.length >= OUTPUT_LIMIT && !session.held) { session.held = true; session.terminal.pause(); }
+  pump(session);
+}
+/** Sends a PTY's output unless its previous message is still being written, or its interval has not passed and little collected. */
+function pump(session: Session): void {
+  if (session.writing || !session.output || !process.connected || session.timer && session.output.length < OUTPUT_BATCH) return;
+  const data = session.output; session.output = ''; session.writing = true;
+  clearTimeout(session.timer); session.timer = setTimeout(() => { session.timer = undefined; pump(session); }, OUTPUT_INTERVAL_MS);
+  process.send!({ type: 'output', id: session.id, data }, () => {
+    session.writing = false; pump(session);
+    if (session.held && session.output.length < OUTPUT_LIMIT) { session.held = false; if (!session.ended) session.terminal.resume(); }
+  });
+}
+/** What an ended PTY still has goes out before its exit, behind any message of it on the way. */
+function flush(session: Session): void {
+  clearTimeout(session.timer); session.timer = undefined;
+  if (session.output) send({ type: 'output', id: session.id, data: session.output }); session.output = '';
 }
 
 /** Ends a PTY's process with everything it started. */
@@ -70,7 +85,7 @@ function start(message: Message): void {
   // The bundled ConPTY (not the system's) honours ClearPseudoConsole, which the console's clear button relies on. The
   // service always sends the size (terminalSize in types.ts); this host imports nothing from the server.
   const terminal = spawnPty(command.executable, command.args, { name: 'xterm-256color', cols: message.cols as number, rows: message.rows as number, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
-  const session: Session = { id, terminal, startedAt: Date.now(), ended: false, cursor, output: '' };
+  const session: Session = { id, terminal, startedAt: Date.now(), ended: false, cursor, output: '', writing: false, held: false };
   sessions.set(id, session);
   terminal.onData((data) => {
     if (session.cursor && data.includes('\x1b[6n')) { terminal.write(`\x1b[${session.cursor.row};${session.cursor.col}R`); session.cursor = undefined; data = data.replace('\x1b[6n', ''); }
@@ -78,7 +93,7 @@ function start(message: Message): void {
   });
   terminal.onExit(({ exitCode }) => {
     if (session.ended) return; session.ended = true;
-    clearTimeout(session.timer); flush(session); sessions.delete(id);
+    flush(session); sessions.delete(id);
     send({ type: 'exit', id, code: exitCode });
   });
   send({ type: 'ready', id, pid: terminal.pid, contained: jobHandle > 0, ...(jobError ? { warning: jobError } : {}) });
