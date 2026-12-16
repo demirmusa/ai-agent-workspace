@@ -96,7 +96,7 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
 | Runner runtime | `src/runtime`, `src/templates`, `src/assets` | `aiws init` and `aiws up` |
 
-State lives in SQLite (`store.ts`) plus `settings.json`; agent processes are started by `runner.ts` through a PTY helper process, directly as a stream, or as a Docker worker. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+State lives in SQLite (`store.ts`) plus `settings.json`; a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts` through a PTY helper process, directly as a stream, or as a Docker worker. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
 
 ## Adding a voice provider
 
