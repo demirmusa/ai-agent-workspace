@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { randomSecret } from '../shared/core/hash.js';
 import { executionBackends } from './execution-backends/index.js';
 import type { ExecutionMode, Run } from './types.js';
+import { matchPath, patternParts } from './http/route-pattern.js';
 
 /**
  * Tokens for workers: a worker that runs outside the service's own account (every backend except native) receives a
@@ -18,9 +19,9 @@ export const RUN_TOKEN_PATTERN = /aiws_run_[A-Za-z0-9_-]{43}/g;
 export const RUN_TOKEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
- * One API request a grant allows. `path` is matched segment by segment after /api/; `:run` must be the grant's run,
- * `:task` one of its tasks and `:question` a question its run asked. With `fields` the JSON body must be an object of
- * only these keys; a list restricts the key to those values.
+ * One API request a grant allows. `path` is a route pattern after /api/ (http/route-pattern.ts) and must be one of the
+ * control API's routes; `:run` must be the grant's run, `:task` one of its tasks and `:question` a question its run asked.
+ * With `fields` the JSON body must be an object of only these keys; a list restricts the key to those values.
  */
 export interface TokenRoute { method: 'GET' | 'POST' | 'PATCH'; path: string; fields?: Readonly<Record<string, true | readonly unknown[]>> }
 
@@ -110,9 +111,9 @@ export async function tokenAllows(grant: TokenGrant, request: TokenRequest): Pro
   const [api, ...parts] = request.parts;
   if (api !== 'api') return false;
   for (const route of grant.routes) {
-    const pattern = route.path.split('/');
-    if (route.method !== request.method || pattern.length !== parts.length) continue;
-    if (!pattern.every((segment, index) => segmentAllowed(segment, parts[index]!, grant, request))) continue;
+    if (route.method !== request.method) continue;
+    const values = matchPath(patternParts(route.path), parts);
+    if (!values || !Object.entries(values).every(([name, value]) => valueAllowed(name, value, grant, request))) continue;
     if (!route.fields) return true;
     const body = await request.body();
     if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
@@ -123,9 +124,9 @@ export async function tokenAllows(grant: TokenGrant, request: TokenRequest): Pro
   }
   return false;
 }
-function segmentAllowed(segment: string, value: string, grant: TokenGrant, request: TokenRequest): boolean {
-  if (segment === ':run') return grant.runId !== undefined && value === grant.runId;
-  if (segment === ':task') return grant.taskIds.has(value);
-  if (segment === ':question') return grant.runId !== undefined && request.questionRun(value) === grant.runId;
-  return segment === value;
+function valueAllowed(name: string, value: string, grant: TokenGrant, request: TokenRequest): boolean {
+  if (name === 'run') return grant.runId !== undefined && value === grant.runId;
+  if (name === 'task') return grant.taskIds.has(value);
+  if (name === 'question') return grant.runId !== undefined && request.questionRun(value) === grant.runId;
+  return false;
 }
