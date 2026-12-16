@@ -1,0 +1,71 @@
+# Checks the Helm chart in src/control-server/helm/aiws-control: helm lint, helm template of both deployment modes
+# validated against the Kubernetes API schemas (kubeconform), and the chart tests that compare the rendered manifests
+# with the service's settings, the published images and the documented Role. See wiki/Kubernetes-Deployment.md.
+name: Helm chart
+
+on:
+  push:
+    branches: [main, dev]
+    paths: &chart-paths
+      - src/control-server/helm/**
+      - src/control-server/tests/control-helm-chart.test.ts
+      - src/control-server/execution-backends/kubernetes.ts
+      - src/package.json
+      - wiki/Configuration.md
+      - .github/workflows/helm-chart.yml
+      - .github/workflows/container-images.yml
+  pull_request:
+    paths: *chart-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-chart-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHART: src/control-server/helm/aiws-control
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  kubeconform.tar.gz" | sha256sum --check
+          tar -xzf kubeconform.tar.gz kubeconform
+          sudo install kubeconform /usr/local/bin/kubeconform
+
+      - name: helm lint
+        run: |
+          helm lint --strict "$CHART"
+          for values in "$CHART"/examples/*.yaml; do helm lint --strict "$CHART" --values "$values"; done
+
+      - name: helm template, both modes, validated with kubeconform
+        run: |
+          helm template aiws-control "$CHART" --namespace aiws | kubeconform -strict -summary
+          helm template aiws-control "$CHART" --namespace aiws --values "$CHART/examples/single-controller.yaml" | kubeconform -strict -summary
+          helm template aiws-payments "$CHART" --namespace aiws-payments --values "$CHART/examples/per-team.yaml" | kubeconform -strict -summary
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/package-lock.json
+
+      - name: Chart tests
+        working-directory: src
+        run: |
+          npm ci --ignore-scripts
+          npx vitest run control-server/tests/control-helm-chart.test.ts
