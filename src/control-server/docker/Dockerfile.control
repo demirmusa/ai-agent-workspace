@@ -37,8 +37,9 @@ EXPOSE 4317
 VOLUME ["/data"]
 # umask 0002: what the service creates (clones, task worktrees, Git folders) stays writable for its root group, which
 # Docker workers are added to (execution-backends/docker.ts). AIWS_GIT_USER_NAME and AIWS_GIT_USER_EMAIL replace the
-# system identity above when the service starts.
-CMD ["sh", "-c", "umask 0002; [ -z \"$AIWS_GIT_USER_NAME\" ] || git config --system user.name \"$AIWS_GIT_USER_NAME\"; [ -z \"$AIWS_GIT_USER_EMAIL\" ] || git config --system user.email \"$AIWS_GIT_USER_EMAIL\"; exec node dist/cli/index.js control serve"]
+# system identity above when the service starts; a service that runs as another user (the Helm chart runs it as 1000)
+# cannot write the system file and writes them to its global file in HOME, which still ranks below a repository's own.
+CMD ["sh", "-c", "umask 0002; scope=--system; [ \"$(id -u)\" = 0 ] || scope=--global; [ -z \"$AIWS_GIT_USER_NAME\" ] || git config $scope user.name \"$AIWS_GIT_USER_NAME\"; [ -z \"$AIWS_GIT_USER_EMAIL\" ] || git config $scope user.email \"$AIWS_GIT_USER_EMAIL\"; exec node dist/cli/index.js control serve"]
 
 # Optional sibling workers carry the same task/question CLI as the server.
 FROM server AS worker
