@@ -206,6 +206,10 @@ if (process.argv.includes('--install-shortcuts')) {
   const profile = desktopProfileDir();
   prepareProfile(profile, app.getPath('userData'));
   app.setPath('userData', profile);
+  // After a key press Chromium holds a page's network results back until its next frame, so every terminal echo waited
+  // up to a frame (8 ms on average) for nothing: the echo is the answer to that key. See "Terminal input latency" in
+  // wiki/Development.md.
+  app.commandLine.appendSwitch('disable-features', 'DeferRendererTasksAfterInput');
 
   if (!app.requestSingleInstanceLock()) {
     // Leave at once: quit() would still start the GPU process, which opens the running instance's GPU cache.
