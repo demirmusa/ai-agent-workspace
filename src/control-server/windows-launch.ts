@@ -1,5 +1,14 @@
 import { execFile, spawn, spawnSync, type ExecFileException } from 'node:child_process';
 
+/**
+ * Spawn `detached` for a helper that must outlive, or stay outside, the process that starts it. On Windows Node puts a
+ * process into a kill-on-close job of its own once it starts a child that is not detached, and puts every such child in
+ * it too: the child dies the moment its parent does, and a job made for the parent afterwards nests under that one, so
+ * its processes die with the parent as well. A detached child stays out of it. Elsewhere this is false: detached would
+ * start a new session there.
+ */
+export const DETACHED_ON_WINDOWS = process.platform === 'win32';
+
 export interface PowerShellHost { executable: string; standardArguments: boolean }
 let cachedHost: PowerShellHost | undefined;
 function hostFrom(status: number | null, stdout: string): PowerShellHost {
@@ -65,11 +74,23 @@ if (-not $native::AssignProcessToJobObject($job, $process)) { Fail 'assign' }
 const RELEASE = `${JOB_API}$job = [IntPtr]::Zero; if (-not $native::DuplicateHandle($process, [IntPtr][long]$env:AIWS_JOB_HANDLE, $native::GetCurrentProcess(), [ref]$job, 0, $false, 2)) { Fail 'duplicate' }
 if (-not (Limit $job ${BREAKAWAY_OK})) { Fail 'limit' }
 [Console]::Out.WriteLine('ok')`;
+/**
+ * Runs PowerShell for a job script and passes on its output. The process to contain must not start a child that is not
+ * detached before it is in its job (DETACHED_ON_WINDOWS), and PowerShell does nothing without a console, which a detached
+ * process lacks: so this short Node process is started detached and starts PowerShell itself.
+ */
+const JOB_RELAY = String.raw`require('node:child_process').execFile('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',process.env.AIWS_JOB_SCRIPT],{windowsHide:true,timeout:20000,encoding:'utf8'},(error,stdout,stderr)=>{process.stdout.write(stdout||'');process.stderr.write(stderr||(error?error.message:''))})`;
 function jobScript(script: string, pid: number, handle = 0): Promise<string> {
   // PowerShell 7's module path in the environment can break Windows PowerShell's own modules.
-  const env: NodeJS.ProcessEnv = { ...process.env, AIWS_JOB_PROCESS: String(pid), AIWS_JOB_HANDLE: String(handle) }; delete env.PSModulePath;
-  return new Promise((resolve) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { env, windowsHide: true, timeout: 20_000, encoding: 'utf8' },
-    (error, stdout, stderr) => resolve(/^(ok.*|error .*)$/m.exec(stdout)?.[1] ?? `error ${(stderr || error?.message || 'no answer').trim().split(/\r?\n/)[0]}`)));
+  const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1', AIWS_JOB_SCRIPT: script, AIWS_JOB_PROCESS: String(pid), AIWS_JOB_HANDLE: String(handle) }; delete env.PSModulePath;
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['-e', JOB_RELAY], { env, windowsHide: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (text: string) => { stdout += text; }); child.stderr.setEncoding('utf8').on('data', (text: string) => { stderr += text; });
+    const timer = setTimeout(() => child.kill(), 25_000);
+    child.once('error', (error) => { clearTimeout(timer); resolve(`error ${error.message}`); });
+    child.once('close', () => { clearTimeout(timer); resolve(/^(ok.*|error .*)$/m.exec(stdout)?.[1] ?? `error ${(stderr || 'no answer').trim().split(/\r?\n/)[0]}`); });
+  });
 }
 /**
  * Puts process `pid` into a new job object that kills every process in it when the job's last handle closes, and leaves

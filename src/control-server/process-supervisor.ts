@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { DETACHED_ON_WINDOWS } from './windows-launch.js';
 
 /** Names the watchdog: its inline source, and so its command line, carries this name (perf:snapshot looks for it). */
 export const WATCHDOG_MARKER = 'AIWS_WATCHDOG';
@@ -59,7 +60,8 @@ export class ProcessSupervisor {
   }
 
   private start(): void {
-    const watchdog = spawn(process.execPath, ['-e', watchdogSource], { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    // Detached on Windows (DETACHED_ON_WINDOWS): otherwise it would die with the service before it could act.
+    const watchdog = spawn(process.execPath, ['-e', watchdogSource], { windowsHide: true, detached: DETACHED_ON_WINDOWS, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
     this.watchdog = watchdog; const started = Date.now();
     watchdog.on('error', () => { if (this.watchdog === watchdog) this.watchdog = undefined; });
     // A watchdog that died on its own is replaced, with everything still registered; one that cannot even start is

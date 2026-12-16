@@ -102,6 +102,19 @@ const write=()=>{while(n<120000){if(!process.stdout.write(lines()))return proces
     await waitFor(() => Boolean(a.exited && b.exited), Boolean);
   }, 60_000);
 
+  it('leaves running what a terminal left behind when the host lets go of its last terminal', async () => {
+    // Starts a program outside its own process tree (a browser a sign-in opens, say) and exits.
+    const root = temp(), script = join(root, 'leave.cjs'), file = join(root, 'left.pid');
+    writeFileSync(script, String.raw`const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore',windowsHide:true});child.unref();require('node:fs').writeFileSync(process.argv[2],String(child.pid));`);
+    const opened = open(new PtyHosts(), script, [file], root), host = opened.link.hostPid!;
+    await waitFor(() => opened.exited, Boolean);
+    const left = readPid(file); children.push({ kill: () => { try { process.kill(left); } catch { /* Gone. */ } } } as ChildProcess);
+    // The host releases its job object (Windows) before it exits, so the program outlives it.
+    await waitFor(() => alive(host), (value) => !value, 15_000);
+    await sleep(500);
+    expect(alive(left)).toBe(true);
+  }, 30_000);
+
   it('fails the PTYs of a host that cannot start instead of starting it again', async () => {
     const root = temp(), script = join(root, 'program.cjs'); writeFileSync(script, PROGRAM);
     vi.stubEnv('AIWS_NODE_BINARY', join(root, process.platform === 'win32' ? 'missing-node.exe' : 'missing-node'));
@@ -135,9 +148,10 @@ const write=()=>{while(n<120000){if(!process.stdout.write(lines()))return proces
 
   it('ends every process of every terminal when the service is killed', async () => {
     const root = temp(), script = join(root, 'spawner.cjs'), service = join(root, 'service.cjs'), file = join(root, 'pids.json'); writeFileSync(script, SPAWNER);
-    // A stand-in for the service, speaking the host's protocol; killed like `taskkill /F` (TerminateProcess) or SIGKILL.
+    // A stand-in for the service, speaking the host's protocol and starting the host as PtyHosts does (detached on Windows,
+    // so the stand-in's own Node job does not end it); killed like `taskkill /F` (TerminateProcess) or SIGKILL.
     writeFileSync(service, String.raw`const {spawn}=require('node:child_process'),fs=require('node:fs');const [helper,program,file]=process.argv.slice(2);
-const host=spawn(process.execPath,[helper],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+const host=spawn(process.execPath,[helper],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},stdio:['ignore','ignore','ignore','ipc'],windowsHide:true,detached:process.platform==='win32'});
 host.on('message',message=>{if(message.type==='ready')fs.writeFileSync(file+'.host',String(host.pid))});
 host.send({type:'start',id:'pty_1',executable:process.execPath,args:[program,file],env:process.env,cwd:process.cwd(),cols:80,rows:24});setInterval(()=>{},1000);`);
     const child = spawn(process.execPath, [service, process.env.AIWS_CONTROL_PTY_HELPER!, script, file], { cwd: root, stdio: 'ignore', windowsHide: true }); children.push(child);

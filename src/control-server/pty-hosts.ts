@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { superviseProcess, type Supervision } from './process-supervisor.js';
 import { ControlError } from './types.js';
-import { killWindowsProcessTree } from './windows-launch.js';
+import { DETACHED_ON_WINDOWS, killWindowsProcessTree } from './windows-launch.js';
 
 /** The PTY host (pty-host.ts), next to this module. */
 export const PTY_HOST_SCRIPT = 'pty-host.js';
@@ -78,7 +78,9 @@ export class PtyHosts extends EventEmitter {
     const key = `${binary}\n${script}`;
     if (this.current && this.current.key === key && this.current.child.connected) return this.current;
     // The host runs from a folder no project uses, so it never keeps one busy; each PTY gets its own working directory.
-    const child = spawn(binary, [script], { cwd: homedir(), env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    // It stays out of the service's own job (DETACHED_ON_WINDOWS): its job object, not the service's, decides when the
+    // terminals' processes end, and it ends them itself when the service goes away.
+    const child = spawn(binary, [script], { cwd: homedir(), env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, detached: DETACHED_ON_WINDOWS, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     const host: Host = { child, key, sessions: new Map(), contained: false, warned: false, stderr: '', dead: false };
     // A host of an older configuration keeps its PTYs until they end.
     if (this.current && this.current.key !== key && !this.current.sessions.size) this.retire(this.current);
