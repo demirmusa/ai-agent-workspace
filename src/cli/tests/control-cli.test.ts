@@ -208,6 +208,7 @@ describe('Control CLI', () => {
       { path: '/api/projects/project_a', body: { name: 'Python', worker: { image: 'ghcr.io/acme/python:3.13', memoryLimit: null, pidsLimit: 2048 } } },
       { path: '/api/projects/project_a', body: { worker: null } },
     ]);
+  });
   it('reads and exports the audit log with filters, names itself as the CLI and sets the audit retention', async () => {
     const calls: Array<{ method: string; path: string; client: unknown }> = [];
     const server = createServer((request, response) => {

@@ -104,7 +104,7 @@ describe('SQLite control store', () => {
     expect(statistics.fileBytes).toBeGreaterThan(0);
     expect(statistics.freeBytes).toBe(statistics.freelistCount * statistics.pageSize);
     expect(statistics.pageCount).toBeGreaterThan(0);
-    expect(statistics.tables.map((table) => table.name)).toEqual(['events', 'messages', 'meta', 'records', 'terminal_chunks', 'terminal_replays']);
+    expect(statistics.tables.map((table) => table.name)).toEqual(['audit', 'events', 'messages', 'meta', 'records', 'terminal_chunks', 'terminal_replays']);
     expect(statistics.tables.find((table) => table.name === 'terminal_chunks')).toMatchObject({ rows: 5, bytes: expect.any(Number) });
     expect(statistics.tables.find((table) => table.name === 'events')!.indexBytes).toBeGreaterThan(0);
     expect(Object.fromEntries(statistics.collections.map((collection) => [collection.name, collection.rows]))).toEqual({ runs: 2, tasks: 1, terminals: 1 });
