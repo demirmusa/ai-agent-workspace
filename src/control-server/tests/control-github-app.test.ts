@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GITHUB_APP_ENV, GitHubApp, JWT_CLOCK_SKEW, TOKEN_REFRESH_MARGIN, githubAppSettings, parseInstallations, type GitHubAppSettings } from '../../plugins/github/app.js';
+import { GITHUB_APP_ENV, GitHubApp, INSTALLATIONS_BACKOFF, JWT_CLOCK_SKEW, TOKEN_REFRESH_MARGIN, githubAppSettings, parseInstallations, type GitHubAppSettings } from '../../plugins/github/app.js';
 import { pathScope } from '../../plugins/github/api.js';
 import { ControlGitHub, githubCodeHost } from '../../plugins/github/index.js';
 import { CodeHosts } from '../code-hosts.js';
@@ -30,7 +30,7 @@ interface Recorded { method: string; path: string; authorization: string; body: 
  * A loopback stand-in for api.github.com: it checks the app's JWT with the public key, mints numbered installation tokens
  * (`ghs_<installation>_<n>`), answers the REST and GraphQL calls the tests make and records who made each.
  */
-async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Array<{ id: number; login: string; type?: string }>; lifetime?: number; refuse?: Set<string>; now?: () => number } = {}) {
+async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Array<{ id: number; login: string; type?: string }>; lifetime?: number; refuse?: Set<string>; now?: () => number; listFails?: () => boolean } = {}) {
   const clock = options.now ?? (() => Date.now());
   const publicKey = options.publicKey ?? PUBLIC;
   const installations = options.installations ?? [{ id: 11, login: 'acme', type: 'Organization' }, { id: 22, login: 'octo', type: 'User' }];
@@ -52,6 +52,7 @@ async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Arra
     if (path === 'app' || path.startsWith('app/')) {
       if (!jwtValid(authorization)) { send(401, { message: 'A JSON web token could not be decoded' }); return; }
       if (path === 'app') { send(200, { slug: 'aiws-test', name: 'AIWS Test' }); return; }
+      if (path.startsWith('app/installations?') && options.listFails?.()) { send(503, { message: 'Service Unavailable' }); return; }
       if (path.startsWith('app/installations?')) { send(200, installations.map(({ id, login, type }) => ({ id, account: { login, type: type ?? 'Organization' }, repository_selection: 'all' }))); return; }
       const mint = /^app\/installations\/(\d+)\/access_tokens$/.exec(path);
       if (mint && request.method === 'POST' && installations.some((entry) => entry.id === Number(mint[1]))) {
@@ -80,7 +81,7 @@ async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Arra
   /** fetch that sends what the client addresses to api.github.com to this server instead. */
   const request = ((input: string | URL | Request, init?: RequestInit) => fetch(String(input).replace('https://api.github.com', url), init)) as typeof fetch;
   const used = (pattern: RegExp) => requests.filter((entry) => pattern.test(entry.path)).map((entry) => entry.authorization.replace(/^Bearer /, ''));
-  return { request, requests, minted, used, mints: () => requests.filter((entry) => /access_tokens$/.test(entry.path)).length };
+  return { request, requests, minted, used, mints: () => requests.filter((entry) => /access_tokens$/.test(entry.path)).length, lists: () => requests.filter((entry) => entry.path.startsWith('app/installations?')).length };
 }
 
 describe('GitHub App JWT', () => {
@@ -169,7 +170,8 @@ describe('GitHub App installation tokens', () => {
     now += 2 * 60_000;
     expect((await app.token('acme'))!.token).toBe('ghs_11_2_secretpart');
     expect(fake.mints()).toBe(2);
-    expect(app.secrets()).toEqual(['ghs_11_2_secretpart']);
+    // The replaced token still works at GitHub until it expires, so it stays redacted until then.
+    expect(app.secrets()).toEqual(['ghs_11_2_secretpart', 'ghs_11_1_secretpart']);
     expect(await app.token('nobody')).toBeUndefined();
 
     // A token GitHub refuses (401) is dropped, so the next call gets a new one.
@@ -179,6 +181,74 @@ describe('GitHub App installation tokens', () => {
     await expect(github.lookupIssue({ connection: { host: 'github', repository: 'acme/app' } } as unknown as ControlProject, 5)).rejects.toThrow('Bad credentials');
     await github.lookupIssue({ connection: { host: 'github', repository: 'acme/app' } } as unknown as ControlProject, 5);
     expect(strict.used(/^repos\/acme\/app\/issues\/5$/)).toEqual(['ghs_11_1_secretpart', 'ghs_11_1_secretpart', 'ghs_11_2_secretpart']);
+  });
+
+  it('stay redacted after they are replaced or refused, until they expire', async () => {
+    let now = Date.now();
+    const fake = await fakeGitHub({ now: () => now }), app = new GitHubApp(settings(), fake.request, () => now);
+    const first = (await app.token('acme'))!;
+    now += 60 * 60_000 - TOKEN_REFRESH_MARGIN + 1000;
+    const second = (await app.token('acme'))!;
+    expect(second.token).not.toBe(first.token);
+    expect(app.secrets()).toEqual([second.token, first.token]);
+    // A token forgotten after a 401 also stays in the set; a new one is minted next.
+    app.forget(11);
+    const third = (await app.token('acme'))!;
+    expect(app.secrets()).toEqual([third.token, first.token, second.token]);
+    // Past the first token's expiry it leaves the set; the others are still valid.
+    now = Date.parse(first.expiresAt) + 1;
+    expect(app.secrets()).toEqual([third.token, second.token]);
+    // The journal redacts a replaced token through CodeHosts like the current one.
+    const journal = new Journal({} as ControlStore, () => undefined, () => [], () => app.secrets());
+    expect(journal.redact(`push failed: ${second.token}`)).toBe('push failed: [redacted]');
+  });
+
+  it('keep the last installation list while GitHub cannot list it, back off, and fail closed only where the app is known to act', async () => {
+    let now = Date.now(), failing = false;
+    const fake = await fakeGitHub({ now: () => now, listFails: () => failing });
+    // The client's app gets the test clock.
+    const github = new ControlGitHub(PERSONAL, fake.request, settings()), app = new GitHubApp(settings(), fake.request, () => now);
+    (github as unknown as { app: GitHubApp }).app = app;
+    const project = (repository: string) => ({ connection: { host: 'github', repository } }) as unknown as ControlProject;
+    await github.lookupIssue(project('acme/app'), 1);
+    expect(fake.lists()).toBe(1);
+    // The list is old and GitHub fails to give a new one: installed accounts keep the app, others the personal token.
+    now += 11 * 60_000; failing = true;
+    await github.lookupIssue(project('acme/app'), 2);
+    await github.lookupIssue(project('elsewhere/lib'), 3);
+    expect(fake.used(/^repos\/acme\/app\/issues\/2$/)[0]).toMatch(/^ghs_11_/);
+    expect(fake.used(/^repos\/elsewhere\/lib\/issues\/3$/)).toEqual([PERSONAL]);
+    // No new attempt before the back-off ends, then one, then a doubled wait.
+    const attempts = fake.lists();
+    await github.lookupIssue(project('elsewhere/lib'), 4);
+    expect(fake.lists()).toBe(attempts);
+    now += INSTALLATIONS_BACKOFF + 1;
+    await app.installation('elsewhere');
+    expect(fake.lists()).toBe(attempts + 1);
+    now += INSTALLATIONS_BACKOFF + 1;
+    await app.installation('elsewhere');
+    expect(fake.lists()).toBe(attempts + 1);
+    // Once GitHub lists again, the list is read afresh.
+    failing = false; now += 2 * INSTALLATIONS_BACKOFF;
+    await app.installation('elsewhere');
+    expect(fake.lists()).toBe(attempts + 2);
+
+    // With no list read yet nothing is known: every call fails closed, without a request per call.
+    failing = true;
+    const cold = await fakeGitHub({ listFails: () => failing }), coldGitHub = new ControlGitHub(PERSONAL, cold.request, settings());
+    await expect(coldGitHub.lookupIssue(project('elsewhere/lib'), 5)).rejects.toThrow('GitHub is unavailable (503)');
+    await expect(coldGitHub.gitCredentials('acme/app')).rejects.toThrow('GitHub is unavailable (503)');
+    expect(cold.lists()).toBe(1);
+
+    // An account AIWS_GITHUB_APP_INSTALLATIONS names (without an ID) that the last list lacks fails closed too.
+    failing = false;
+    const listed = await fakeGitHub({ now: () => now, listFails: () => failing, installations: [{ id: 22, login: 'octo' }] });
+    const named = new GitHubApp(settings({ installations: parseInstallations('acme, octo') }), listed.request, () => now);
+    expect(await named.installation('octo')).toBe(22);
+    now += 11 * 60_000; failing = true;
+    expect(await named.installation('octo')).toBe(22);
+    await expect(named.installation('acme')).rejects.toThrow('GitHub is unavailable (503)');
+    expect(await named.installation('stranger')).toBeUndefined();
   });
 
   it('are refused for a JWT signed with another key, with a message that points at the configuration', async () => {
