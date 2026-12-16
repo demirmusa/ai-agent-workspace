@@ -332,8 +332,13 @@ describe('Onboarding through the API and the CLI', () => {
         await expect(run('projects', 'onboard', 'acme/web', '--host', 'forge', '--team', 'Platform')).rejects.toThrow(/Teams exist only with sign-in/);
         expect((await run('settings', 'set', '--discovery', 'forge', '--discovery-interval', '15')).repositoryDiscovery).toEqual({ host: 'forge', intervalMinutes: 15 });
         expect((await run('settings', 'set', '--discovery-topic', 'aiws')).repositoryDiscovery).toEqual({ host: 'forge', intervalMinutes: 15, topic: 'aiws' });
+        // Changing the settings scans at once on the service's tick; a manual scan then finds the repository already queued.
         const discovered = await run('projects', 'discover', '--wait');
-        expect(discovered.job).toMatchObject({ source: 'discovery', status: 'done', items: [{ repository: 'acme/web', status: 'created' }] });
+        if (discovered.job) expect(discovered.job).toMatchObject({ source: 'discovery', status: 'done' });
+        await vi.waitFor(async () => {
+          const jobs = (await run('projects', 'onboarding')).jobs.filter((job: OnboardingJob) => job.source === 'discovery');
+          expect(jobs.flatMap((job: OnboardingJob) => job.items)).toEqual([expect.objectContaining({ repository: 'acme/web', status: 'created' })]);
+        }, { timeout: 30_000, interval: 200 });
         expect((await run('settings', 'set', '--discovery', 'off')).repositoryDiscovery).toBeUndefined();
         // The request is audited by its route rule, each project by the onboarding itself.
         const audit = running.service.auditLog.query({ categories: ['project'] }).items.map((record) => record.type);
