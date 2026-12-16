@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, rm, utimes } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, writeFile, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startControlServer } from '../server.js';
 import { TokenUsageMonitor, usageTimestamp, usageWindow } from '../token-usage.js';
+import { codexRolloutLimits } from '../ai-providers/codex.js';
 
 describe('token usage monitor', () => {
   let home: string;
@@ -40,6 +41,61 @@ describe('token usage monitor', () => {
     const request = vi.fn(); const data = await monitor(request).scan(true);
     expect(data.providers.find((p: { key: string }) => p.key === 'claude')!).toMatchObject({ source: 'local', active: true, short: { usedPercent: 25 }, weekly: { usedPercent: 70 } });
     expect(data.providers.find((p: { key: string }) => p.key === 'codex')!).toMatchObject({ source: 'local', short: { usedPercent: 42 }, weekly: { usedPercent: 40 } }); expect(request).not.toHaveBeenCalled();
+  });
+  describe('Codex rollouts read between scans', () => {
+    const day = (daysAgo: number) => { const date = new Date(now - daysAgo * 86400000); return join(home, '.codex', 'sessions', String(date.getFullYear()), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')); };
+    const event = (offset: number, percent: number) => JSON.stringify({ timestamp: stamp(offset), payload: { rate_limits: { primary: { used_percent: percent, resets_at: (now+3600000)/1000, window_minutes: 300 }, secondary: { used_percent: 40, resets_at: (now+86400000)/1000 } } } });
+    const other = (offset: number) => JSON.stringify({ timestamp: stamp(offset), type: 'event_msg', payload: { type: 'agent_message', message: 'x'.repeat(200) } });
+    const codex = async () => (await monitor().scan(false, ['claude', 'agy', 'copilot'])).providers.find((p: { key: string }) => p.key === 'codex')!;
+    beforeEach(async () => { await mkdir(day(0), { recursive: true }); await mkdir(day(1), { recursive: true }); });
+
+    it('keeps the newest event across files while files grow, break off mid-line, rotate and shrink', async () => {
+      await writeFile(join(day(0), 'a.jsonl'), `${event(-9000, 10)}\n${other(-8000)}\n`);
+      await writeFile(join(day(0), 'b.jsonl'), `${other(-7000)}\n${event(-3000, 42)}\n{"rate_limits":broken}\n`);
+      await writeFile(join(day(1), 'c.jsonl'), `${event(-2000, 55)}\n${other(-1500)}\n`);
+      expect(await codex()).toMatchObject({ source: 'local', short: { usedPercent: 55 }, weekly: { usedPercent: 40 } });
+      // Appended events win; a malformed or half-written last line is ignored until it is complete.
+      await appendFile(join(day(0), 'b.jsonl'), `${event(-1000, 60)}\n{"rate_limits":\n`);
+      expect(await codex()).toMatchObject({ short: { usedPercent: 60 } });
+      const next = event(-500, 70);
+      await appendFile(join(day(0), 'b.jsonl'), next.slice(0, 40));
+      expect(await codex()).toMatchObject({ short: { usedPercent: 60 } });
+      await appendFile(join(day(0), 'b.jsonl'), `${next.slice(40)}\n${other(-400)}\n`);
+      expect(await codex()).toMatchObject({ short: { usedPercent: 70 } });
+      // A truncated file is read again: its old newest event no longer counts.
+      await writeFile(join(day(0), 'b.jsonl'), `${event(-5000, 15)}\n`);
+      expect(await codex()).toMatchObject({ short: { usedPercent: 55 } });
+      // A rotated file drops out; a rewritten file of the same size is read again.
+      await rm(join(day(1), 'c.jsonl'));
+      expect(await codex()).toMatchObject({ short: { usedPercent: 15 } });
+      await writeFile(join(day(0), 'b.jsonl'), `${event(-5000, 16)}\n`); await utimes(join(day(0), 'b.jsonl'), new Date(now + 9000), new Date(now + 9000));
+      expect(await codex()).toMatchObject({ short: { usedPercent: 16 } });
+    });
+
+    it('reads nothing when no rollout changed and only the new lines of one that grew', async () => {
+      const filler = (bytes: number) => `${other(-600)}\n`.repeat(Math.ceil(bytes / (other(-600).length + 1)));
+      await writeFile(join(day(0), 'small.jsonl'), `${event(-9000, 10)}\n`);
+      await writeFile(join(day(0), 'large.jsonl'), `${filler(3 * 1024 * 1024)}${event(-2000, 20)}\n${filler(100 * 1024)}`);
+      const read = async () => { const before = codexRolloutLimits.bytesRead; const card = await codex(); return { percent: card.short.usedPercent, bytes: codexRolloutLimits.bytesRead - before }; };
+      // The first read of a large rollout stops at the 64 KB block holding its newest event instead of reading 2 MB.
+      const first = await read(); expect(first.percent).toBe(20); expect(first.bytes).toBeLessThanOrEqual(256 * 1024);
+      expect(await read()).toEqual({ percent: 20, bytes: 0 });
+      const added = `${filler(10 * 1024)}`; await appendFile(join(day(0), 'large.jsonl'), added);
+      expect(await read()).toEqual({ percent: 20, bytes: Buffer.byteLength(added) });
+      const newer = `${event(-1000, 30)}\n${other(-900)}\n`; await appendFile(join(day(0), 'large.jsonl'), newer);
+      expect(await read()).toEqual({ percent: 30, bytes: Buffer.byteLength(newer) });
+      expect(await read()).toEqual({ percent: 30, bytes: 0 });
+    });
+
+    it('ignores rollouts without rate limits and events further back than the last 2 MB', async () => {
+      await writeFile(join(day(0), 'quiet.jsonl'), `${other(-1000)}\n${other(-900)}\n`);
+      expect(await codex()).toMatchObject({ source: 'unavailable', short: { usedPercent: null } });
+      const filler = `${other(-800)}\n`.repeat(Math.ceil(2.1 * 1024 * 1024 / (other(-800).length + 1)));
+      await writeFile(join(day(0), 'old.jsonl'), `${event(-800, 33)}\n${filler}`);
+      expect(await codex()).toMatchObject({ source: 'unavailable' });
+      await appendFile(join(day(0), 'old.jsonl'), `${event(-700, 34)}\n`);
+      expect(await codex()).toMatchObject({ source: 'local', short: { usedPercent: 34 } });
+    });
   });
   it('classifies Codex windows by length when a plan reports only a weekly or monthly primary window', async () => {
     const date = new Date(now); const directory = join(home, '.codex', 'sessions', String(date.getFullYear()), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0'));

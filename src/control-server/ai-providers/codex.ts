@@ -1,4 +1,4 @@
-import { open, readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ControlError, type Task } from '../types.js';
 import { AIProvider } from './base.js';
@@ -9,35 +9,34 @@ import { fileLabel, filePath, textLength, type ContextPart, type ContextReading 
 import type { ContextKind } from '../types.js';
 import { countFiles, hasOption, parseProviderArguments, uniqueModels } from './support.js';
 import type { LaunchContext, ModelContext, ModelListing, ParsedArgument, ProviderInvocation, StreamEventInfo } from './types.js';
-import { readJson, requestUsage, usageTimestamp, usageWindow, type RecordData, type UsageContext, type UsageSource, type UsageWindows } from './usage.js';
+import { JsonlTails, readJson, requestUsage, usageTimestamp, usageWindow, type RecordData, type TailFile, type UsageContext, type UsageSource, type UsageWindows } from './usage.js';
 import { VOICE_SAMPLE_RATE, type VoiceSource } from './voice.js';
 
 const permissionConfig = /^(?:sandbox_mode|sandbox_workspace_write(?:\.|=)|approval_policy|approvals_reviewer)\b/;
 const sandboxConfig = /^(?:sandbox_mode|sandbox_workspace_write\.network_access)=/;
 const shellConfig = ['-c', 'sandbox_workspace_write.network_access=true', '-c', 'shell_environment_policy.inherit=all'];
 
+/** The newest rate-limit event of each rollout file; in memory only. Exported for tests and measurements. */
+export const codexRolloutLimits = new JsonlTails<{ value: RecordData; timestamp: number }>((line) => {
+  if (!line.includes('"rate_limits"')) return undefined;
+  try { const event = JSON.parse(line); const limits = event.payload?.rate_limits; const timestamp = usageTimestamp(event.timestamp);
+    return limits?.primary && timestamp !== null ? { value: limits, timestamp } : undefined;
+  } catch { return undefined; /* Partial or malformed JSONL record must not hide older valid records. */ }
+});
+
 /** Newest rate-limit event in today's and yesterday's session logs. */
 async function localRateLimits(context: UsageContext): Promise<{ value: RecordData; timestamp: number | null }> {
-  const files: { path: string; mtime: number }[] = [];
+  const files: TailFile[] = [];
   for (const daysAgo of [0, 1]) {
     const day = new Date(context.now() - daysAgo * 86400000);
     const directory = join(context.dir, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
     try { for (const file of await readdir(directory)) if (file.endsWith('.jsonl')) {
-      const path = join(directory, file); try { files.push({ path, mtime: (await stat(path)).mtimeMs }); } catch { /* Rotated file. */ }
+      const path = join(directory, file); try { const { size, mtimeMs } = await stat(path); files.push({ path, size, mtimeMs }); } catch { /* Rotated file. */ }
     } } catch { /* Provider not installed. */ }
   }
   let latest = { value: {} as RecordData, timestamp: null as number | null };
-  for (const file of files.sort((a, b) => b.mtime - a.mtime).slice(0, 10)) {
-    try {
-      const handle = await open(file.path, 'r'); let text: string;
-      try { const size = (await handle.stat()).size; const buffer = Buffer.alloc(Math.min(size, 2 * 1024 * 1024)); const result = await handle.read(buffer, 0, buffer.length, Math.max(0, size - buffer.length)); text = buffer.subarray(0, result.bytesRead).toString('utf8'); } finally { await handle.close(); }
-      for (const line of text.split(/\r?\n/).reverse()) {
-        if (!line.includes('"rate_limits"')) continue;
-        try { const event = JSON.parse(line); const limits = event.payload?.rate_limits; const timestamp = usageTimestamp(event.timestamp);
-          if (limits?.primary && timestamp !== null && (latest.timestamp === null || timestamp > latest.timestamp)) latest = { value: limits, timestamp };
-        } catch { /* Partial or malformed JSONL record must not hide older valid records. */ }
-      }
-    } catch { /* Concurrent rotation. */ }
+  for (const event of await codexRolloutLimits.newest(context.dir, files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 10))) {
+    if (event && (latest.timestamp === null || event.timestamp > latest.timestamp)) latest = event;
   }
   return latest;
 }
