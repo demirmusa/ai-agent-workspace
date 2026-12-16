@@ -2,12 +2,22 @@
 // Lookups derived from the state: projects, tasks, runs, providers and agents.
 // The general workspace opens like a project, but is listed under Agents instead of among the projects.
 const project = () => state.projects.find(item => item.id === projectId) || (projectId && state.generalWorkspace?.id === projectId ? state.generalWorkspace : undefined);
-/** Code hosts come from plugins (state.codeHosts); their sync, work items and project connections show only while a plugin that connects projects is on. */
-const codeHostEnabled = () => !state.codeHosts || state.codeHosts.some(host => host.enabled && host.capabilities.includes('connections'));
+/** Code hosts come from plugins (state.codeHosts): the ones that connect projects and whose plugin is on, in registration order. */
+const connectionHosts = () => (state.codeHosts || []).filter(host => host.enabled && host.capabilities.includes('connections'));
+/** Their sync, work items and project connections show only while a plugin that connects projects is on. */
+const codeHostEnabled = () => !state.codeHosts || connectionHosts().length > 0;
 /** A project's code host connection as the interface may use it: none while the plugin of its host is off. */
 const projectConnection = item => { const host = state.codeHosts?.find(entry => entry.id === item?.connection?.host); return item?.connection && (!state.codeHosts || host?.enabled) ? item.connection : undefined; };
-/** The code host a project is connected to, or else the first one that can connect projects. */
-const connectionHostId = item => item?.connection?.host || state.codeHosts?.find(host => host.capabilities.includes('connections'))?.id || '';
+/** The code host a project works with: the host of its connection, else the first enabled host that connects projects. */
+const projectCodeHost = item => state.codeHosts?.find(host => host.id === projectConnection(item)?.host) || connectionHosts()[0];
+/** The host name texts show: a connected project's host, else every enabled host that connects projects ("GitHub", "GitHub / Forge"). */
+const codeHostName = item => { const id = projectConnection(item)?.host; return id ? projectCodeHost(item)?.name || id : connectionHosts().map(host => host.name).join(' / '); };
+/** What the project's host calls a work item, such as "issue". */
+const workItemNoun = item => projectCodeHost(item)?.workItemNoun || globalThis.AIWSI18n.text('iş kaydı');
+/** What a linked work item is called in a project, such as "GitHub issue". */
+const remoteWorkItemLabel = item => [projectCodeHost(item)?.name, workItemNoun(item)].filter(Boolean).join(' ');
+/** The hosts that open pull requests ("GitHub"): the ones that are on, else all, since pull request delivery does not depend on the plugin switch. */
+const pullRequestHostName = () => { const hosts = (state.codeHosts || []).filter(host => host.capabilities.includes('pullRequests')), on = hosts.filter(host => host.enabled); return (on.length ? on : hosts).map(host => host.name).join(' / ') || globalThis.AIWSI18n.text('kod barındırıcı'); };
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;
 const projectName = item => item?.general ? globalThis.AIWSI18n.text(item.name) : item?.name || '';
 const task = () => state.tasks.find(item => item.id === selectedTaskId);

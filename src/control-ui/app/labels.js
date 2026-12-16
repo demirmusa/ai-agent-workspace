@@ -1,5 +1,5 @@
 'use strict';
-// Project labels: GitHub-style chips coloured by the label, with text that stays readable on it.
+// Project labels: chips coloured by the label, with text that stays readable on it.
 const projectLabels=projectId=>state.projects.find(project=>project.id===projectId)?.labels||[];
 const findLabel=(labels,name)=>labels.find(label=>label.name.toLowerCase()===String(name).toLowerCase());
 function labelChip(labels,name,extra=''){

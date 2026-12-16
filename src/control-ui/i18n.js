@@ -26,6 +26,9 @@
     if (!templateCache.has(parts)) templateCache.set(parts, parts.map(text));
     return templateCache.get(parts).reduce((result, part, index) => result + part + (index < values.length ? String(values[index]) : ''), '');
   };
+  /** text() of a whole sentence with {name} slots, then the values put in, so word order stays right in each language
+   * ('{host} eşitlemesi tamamlandı' → 'GitHub sync complete'). Like template(), it escapes nothing. */
+  const format = (source, values = {}) => text(source).replace(/\{(\w+)\}/g, (slot, name) => Object.hasOwn(values, name) ? String(values[name]) : slot);
   // Called once, before the application renders any user or provider content.
   function localizeShell() {
     document.documentElement.lang = language;
@@ -53,6 +56,6 @@
       global.location.reload();
     });
   }
-  global.AIWSI18n = Object.freeze({ language, locale: language === 'en' ? 'en-US' : 'tr-TR', text, template });
+  global.AIWSI18n = Object.freeze({ language, locale: language === 'en' ? 'en-US' : 'tr-TR', text, template, format });
   localizeShell();
 })(window);

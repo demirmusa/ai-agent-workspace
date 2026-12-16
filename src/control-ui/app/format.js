@@ -25,5 +25,5 @@ function clockDuration(seconds){return seconds>=3600?`${Math.floor(seconds/3600)
 function shortId(id) { return String(id).replace(/^[a-z]+[_-]/i,'').slice(0,6).toUpperCase(); }
 /** The key of a local task: AIWS- and its short id. */
 const localTaskKey=id=>`AIWS-${shortId(id)}`;
-/** The key a task is known by: its GitHub issue number, else its local key. */
+/** The key a task is known by: its work item number on the code host, else its local key. */
 const taskKey=item=>item.workItem?.number?`#${item.workItem.number}`:localTaskKey(item.id);

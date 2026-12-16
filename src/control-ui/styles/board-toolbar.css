@@ -1,4 +1,4 @@
-/* The board toolbar: view tabs row, archive toggle, search box, agent filter and GitHub sync status, with their narrow layouts. */
+/* The board toolbar: view tabs row, archive toggle, search box, agent filter and code host sync status, with their narrow layouts. */
 .board-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 24px 0;flex-wrap:wrap}
 .board-filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 @media(max-width:1050px){
