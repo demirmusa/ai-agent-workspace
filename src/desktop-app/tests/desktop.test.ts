@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   ipc: new Map<string, (...args: any[]) => Promise<unknown>>(),
   windows: [] as any[],
   start: vi.fn(), close: vi.fn(), quit: vi.fn(), exit: vi.fn(), locked: { value: false }, external: vi.fn(), showError: vi.fn(), pickDirectory: vi.fn(),
-  notifications: [] as any[], trays: [] as any[], paths: new Map<string, string>(), login: { openAtLogin: false } as { openAtLogin: boolean },
+  notifications: [] as any[], trays: [] as any[], switches: [] as Array<[string, string | undefined]>, paths: new Map<string, string>(), login: { openAtLogin: false } as { openAtLogin: boolean },
 }));
 vi.mock('../service-host.js', () => ({ DESKTOP_SERVICE_PORT: 47317, startOwnedService: mocks.start }));
 vi.mock('electron', () => ({
@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
     exit: mocks.exit,
     getPath: (name: string) => mocks.paths.get(name) ?? '',
     setPath: (name: string, value: string) => mocks.paths.set(name, value),
+    commandLine: { appendSwitch: (name: string, value?: string) => mocks.switches.push([name, value]) },
     whenReady: () => Promise.resolve(),
     on: (name: string, handler: (...args: any[]) => void) => mocks.events.set(name, handler),
     quit: mocks.quit,
@@ -74,7 +75,7 @@ describe('Electron control center boundary', () => {
   beforeEach(async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), 'aiws-desktop-test-'));
     vi.stubEnv('AIWS_CONTROL_DATA_DIR', dataDirectory);
-    vi.resetModules(); mocks.events.clear(); mocks.ipc.clear(); mocks.windows.length = 0; mocks.notifications.length = 0; mocks.trays.length = 0; mocks.paths.clear(); mocks.locked.value = false; mocks.exit.mockReset(); mocks.login.openAtLogin = false;
+    vi.resetModules(); mocks.events.clear(); mocks.ipc.clear(); mocks.windows.length = 0; mocks.notifications.length = 0; mocks.trays.length = 0; mocks.switches.length = 0; mocks.paths.clear(); mocks.locked.value = false; mocks.exit.mockReset(); mocks.login.openAtLogin = false;
     mocks.start.mockResolvedValue({ url: 'http://127.0.0.1:4319', close: mocks.close });
     mocks.close.mockResolvedValue(undefined); vi.stubEnv('AIWS_CONTROL_URL', '');
     mocks.pickDirectory.mockReset(); mocks.pickDirectory.mockResolvedValue({ canceled: true, filePaths: [] });
@@ -87,6 +88,8 @@ describe('Electron control center boundary', () => {
     expect(window.options.webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false });
     expect(isAbsolute(window.options.webPreferences.preload)).toBe(true); expect(window.options.webPreferences.preload).toMatch(/preload\.cjs$/);
     expect(mocks.start).toHaveBeenCalledWith({ host: '127.0.0.1', port: 47317 });
+    // A page's network results arrive right after a key press, not after its next frame (the terminal's echo).
+    expect(mocks.switches).toContainEqual(['disable-features', 'DeferRendererTasksAfterInput']);
     const sameOrigin = { preventDefault: vi.fn() };
     window.webContents.listeners.get('will-navigate')(sameOrigin, 'http://127.0.0.1:4319/app');
     expect(sameOrigin.preventDefault).not.toHaveBeenCalled();

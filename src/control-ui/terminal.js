@@ -14,9 +14,56 @@
   const INPUT_BATCH = 32768;
   // Output held for a hidden terminal; beyond this the terminal reloads its replay when it is shown again.
   const HELD_LIMIT = 4_000_000;
+  // xterm parses everything it has been given in slices of up to 12 ms, and no other terminal's key or echo is handled
+  // meanwhile. A flood (a large `cat`) is therefore handed over in pieces of this size, one per task, which parse in
+  // a few milliseconds each; smaller output goes straight in. See "Terminal input latency" in wiki/Development.md.
+  const WRITE_PIECE = 32768;
+  // The next task, without the 4 ms that nested timers wait.
+  const nextTask = (() => {
+    const Channel = window.MessageChannel || globalThis.MessageChannel;
+    if (!Channel) return task => setTimeout(task, 0);
+    const channel = new Channel(), tasks = [];
+    channel.port1.onmessage = () => tasks.shift()?.();
+    return task => { tasks.push(task); channel.port2.postMessage(null); };
+  })();
   function receive(runId, offset, data) {
     for (const view of views) if (view.runId === runId) view.receive(offset, data);
   }
+  // Input latency, a debug measurement that is off by default. While it records, every key that types into a terminal
+  // is timed from its keydown to the moment xterm has written the first live output that follows it (the echo, in a
+  // shell) and to the start of the next frame. `AIWSTerminal.latency.start()` begins, `stop()` ends and returns the
+  // samples with p50, p95 and max per run. See "Terminal input latency" in wiki/Development.md.
+  const latency = (() => {
+    let runs = null;
+    const percentile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+    const stats = values => {
+      const sorted = [...values].sort((a, b) => a - b), round = value => Math.round(value * 10) / 10;
+      return sorted.length ? { n: sorted.length, p50: round(percentile(sorted, 0.5)), p95: round(percentile(sorted, 0.95)), max: round(sorted.at(-1)) } : { n: 0 };
+    };
+    const add = (runId, field, value) => {
+      if (!runs) return;
+      if (!runs.has(runId)) runs.set(runId, { written: [], frame: [] });
+      runs.get(runId)[field].push(value);
+    };
+    return {
+      get recording() { return runs !== null; },
+      start() { runs = new Map(); },
+      stop() {
+        const result = {};
+        for (const [runId, samples] of runs || []) result[runId] = { written: stats(samples.written), frame: stats(samples.frame), samples };
+        runs = null;
+        return result;
+      },
+      /** The write callback that answers the keys typed since the last live output; `keys` are keydown time stamps. */
+      answer(runId, keys) {
+        return () => {
+          const written = performance.now();
+          for (const key of keys) add(runId, 'written', written - key);
+          requestAnimationFrame(frame => { for (const key of keys) add(runId, 'frame', frame - key); });
+        };
+      },
+    };
+  })();
   // GPU rendering. xterm's WebGL renderer draws a busy TUI (spinners, status lines, diffs) far cheaper than its DOM
   // renderer, but a page gets only about 16 live WebGL contexts. This is their one owner: only shown terminals hold a
   // context, at most GPU_LIMIT at a time, a hidden or destroyed terminal gives its context back at once, and every other
@@ -105,6 +152,8 @@
     let current = run, replay = '', revision = 0, destroyed = false, frame = null, fitTimer = null, resizeTimer = null;
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
     let inputQueue = Promise.resolve(), typed = '', typedQueued = false, lastSent = '';
+    // Input latency (see `latency`): the last keydown, and the keys sent since the last live output.
+    let keyDown = null, keys = [];
     // A terminal is shown while no ancestor is [hidden] (no layout read) and the resize observer last saw it with a size.
     // The GPU also waits for the first size report (measured): a console created in a hidden place must not take a context.
     let sized = true, measured = !window.ResizeObserver, held = [], heldSize = 0, heldReload = false;
@@ -172,6 +221,7 @@
     const send = data => {
       if (!interactive() || destroyed) return;
       if (sizeOwners.get(current.id) !== api) claimSize();
+      if (keyDown !== null) { if (latency.recording) keys.push(keyDown); keyDown = null; }
       lastSent = data;
       typed += data;
       if (typedQueued) return;
@@ -229,6 +279,7 @@
       // With no selection Ctrl+C still reaches the PTY as an interrupt; Ctrl+V
       // would otherwise be sent as a literal ^V and the paste event never fires.
       terminal.attachCustomKeyEventHandler?.(event => {
+        if (event.type === 'keydown' && latency.recording) keyDown = event.timeStamp;
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return true;
         const key = event.key.toLowerCase();
         if (key === 'v') return false;
@@ -276,10 +327,20 @@
       if (!pre) { pre = host.ownerDocument.createElement('pre'); pre.className = 'terminal-fallback'; element.append(pre); }
       pre.textContent = replay || globalThis.AIWSI18n.text(loading ? 'Terminal yükleniyor…' : 'Henüz terminal çıktısı yok.');
     };
-    const write = data => {
+    // Output not yet handed to xterm (see WRITE_PIECE), oldest first, and whether a piece of it is being parsed.
+    let pieces = [], feeding = false;
+    const feed = () => {
+      const item = pieces[0];
+      if (!item || destroyed) { feeding = false; return; }
+      const piece = item.data.slice(0, WRITE_PIECE); item.data = item.data.slice(WRITE_PIECE);
+      if (!item.data) pieces.shift();
+      feeding = true;
+      terminal.write(piece, () => { if (!item.data) item.written?.(); nextTask(feed); });
+    };
+    const write = (data, written) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(() => terminal.write(data), data.length);
+      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) terminal.write(data, written); else { pieces.push({ data, written }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -304,21 +365,23 @@
       }, output.length);
     };
     const reset = (output, endOffset, resizes) => {
-      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false;
+      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
       if (revision && terminal) xterm(() => terminal.reset?.());
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
       write(output); if (!terminal) renderFallback();
     };
+    // Live output; the first after typed keys answers them for the latency measurement.
+    const writeLive = data => write(data, keys.length ? latency.answer(current.id, keys.splice(0)) : undefined);
     const receive = (offset, data) => {
       if (destroyed || !data) return;
-      if (!Number.isFinite(offset)) { position += data.length; write(data); return; }
+      if (!Number.isFinite(offset)) { position += data.length; writeLive(data); return; }
       if (loading) { queued.push([offset, data]); return; }
       const finish = offset + data.length;
       if (finish <= position) return; // Already part of the replay.
       if (offset > position) { reload(); return; } // A chunk was missed: start over from the replay.
       const fresh = data.slice(position - offset);
-      position = finish; write(fresh);
+      position = finish; writeLive(fresh);
     };
     const reload = () => {
       if (!load || destroyed) return;
@@ -377,5 +440,5 @@
   }
   /** The live terminal view that a focused element belongs to and accepts input, if any. */
   const inputOf = element => [...views].find(view => view.element.contains(element) && view.interactive()) || null;
-  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT };
+  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
 })();

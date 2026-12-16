@@ -445,9 +445,13 @@ export class ControlStore {
     const offset = appendReplay(run, this.terminalOutput(run), data);
     // The row and the state view carry the stream length; the run is a task run or a project terminal.
     this.changes.mark({ runs: [run], terminals: [run] });
-    const pending = this.terminalPending.get(run.id);
+    let pending = this.terminalPending.get(run.id);
     if (pending && pending.offset + pending.data.length === offset) pending.data += data;
-    else this.terminalPending.set(run.id, { offset, data });
+    else this.terminalPending.set(run.id, pending = { offset, data });
+    // The save keeps only the last replay's worth of a run (writeTerminal), so a flood (a large `cat`) waits for it as
+    // its tail alone: writing a second's worth of output whole blocked the service for most of a second. The cut is at
+    // least a quarter replay, so writeTerminal also trims every older chunk and no gap is left in the stored stream.
+    if (pending.data.length > TERMINAL_REPLAY_LIMIT * 1.25) { const cut = pending.data.length - TERMINAL_REPLAY_LIMIT; pending.offset += cut; pending.data = pending.data.slice(cut); }
     this.schedule(1000);
     return offset;
   }
