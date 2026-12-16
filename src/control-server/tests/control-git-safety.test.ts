@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git as gitSync, gitAsync, gitQuery, gitResult, latestBaseRef, remoteGit } from '../git.js';
-import { gitConfigReads } from '../git-safety.js';
+import { gitConfigReads, gitSafetySync } from '../git-safety.js';
 import { listProjectFiles } from '../project-files.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { startGitHttpServer, type GitHttpServer } from './helpers/git-http-server.js';
@@ -182,6 +182,19 @@ describe('the service\'s Git in a repository an agent wrote to', () => {
       await gitAsync(local, ['add', 'd.txt']);
       expect(ran()).toContain('user-clean'); expect(ran()).not.toContain('repository-clean');
     } finally { plain(local, 'config', '--global', '--unset', 'filter.shared.clean'); }
+  });
+
+  it('marks only the repository it runs in as a safe directory, never every one', () => {
+    const { local } = setup();
+    const safe = (cwd: string) => {
+      const env = gitSafetySync(cwd, ['status'], process.env, () => 'askpass');
+      return Object.keys(env.env).filter((name) => name.startsWith('GIT_CONFIG_KEY_') && env.env[name] === 'safe.directory').map((name) => env.env[name.replace('KEY', 'VALUE')]);
+    };
+    expect(safe(local)).toEqual([slash(realpathSync.native(local))]);
+    // A folder below the top level, or one that is no repository, gets none: Git would look further up for the repository.
+    mkdirSync(join(local, 'sub'));
+    expect(safe(join(local, 'sub'))).toEqual([]);
+    expect(safe(tmpdir())).toEqual([]);
   });
 
   it('refuses a repository whose own configuration has a key with no harmless value', async () => {

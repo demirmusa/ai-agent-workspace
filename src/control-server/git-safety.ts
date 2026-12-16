@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ControlError } from './types.js';
@@ -22,6 +22,7 @@ import { ControlError } from './types.js';
  * - Keys with no harmless value (core.worktree; for network commands TLS trust anchors and an SSH command Git would
  *   prefer to GIT_SSH; for other commands a remote's upload-pack in a partial clone) make the command fail with an error
  *   that names them.
+ * - A root service may run Git in a project folder another user owns (a Linux host): the folder gets `safe.directory`.
  */
 
 /** One entry as `git config --list --show-scope --show-origin -z` prints it. */
@@ -90,7 +91,7 @@ function parse(output: string): Entry[] {
 }
 
 /** What one reading of a folder's configuration decided. */
-interface Snapshot { at: number; stamp: string | undefined; watched: string[]; trusted: Entry[]; untrusted: Entry[] }
+interface Snapshot { at: number; stamp: string | undefined; watched: string[]; trusted: Entry[]; untrusted: Entry[]; safe: Array<[string, string]> }
 const snapshots = new Map<string, Snapshot>();
 
 /** The repository files whose change can change the configuration Git reads in `cwd`; undefined when the folder is no repository top level (then nothing is cached). */
@@ -117,6 +118,12 @@ const stampOf = (files: string[]): string => files.map((file) => {
   try { const stats = statSync(file); return stats.isDirectory() ? `dir:${stats.ino}` : `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}:${stats.ino}`; } catch { return '-'; }
 }).join('|');
 
+/** `safe.directory` for the repository whose top level is `cwd`: a root service may run Git in a project folder another user owns (a Linux host). Never `*`. */
+function safeDirectory(cwd: string, files: string[] | undefined): Array<[string, string]> {
+  if (!files) return [];
+  try { return [['safe.directory', realpathSync.native(cwd).replace(/\\/g, '/')]]; } catch { return []; }
+}
+
 /** GIT_CONFIG_COUNT/KEY/VALUE entries after the ones the environment already has; values need no quoting this way. */
 function configEnv(pairs: Array<[string, string]>, base: NodeJS.ProcessEnv): Record<string, string> {
   const start = Number(base.GIT_CONFIG_COUNT) || 0, env: Record<string, string> = { GIT_CONFIG_COUNT: String(start + pairs.length) };
@@ -132,14 +139,14 @@ function scanFailed(error: unknown): never {
   const failure = error as Error & { stderr?: string | Buffer };
   throw new ControlError(`Git: ${failure.stderr?.toString().trim() || failure.message}`, 409);
 }
-function remember(key: string, files: string[] | undefined, before: string | undefined, entries: Entry[], base: NodeJS.ProcessEnv): Snapshot {
+function remember(key: string, files: string[] | undefined, before: string | undefined, entries: Entry[], base: NodeJS.ProcessEnv, safe: Array<[string, string]>): Snapshot {
   const trusted = entries.filter((entry) => TRUSTED_SCOPES.has(entry.scope)), untrusted = entries.filter((entry) => !TRUSTED_SCOPES.has(entry.scope));
   // Cached only when the repository's files did not change during the reading and no repository include could change
   // behind them; then until any file the reading came from (the user's included) changes.
   const origins = entries.filter((entry) => entry.origin.startsWith('file:')).map((entry) => resolve(key, entry.origin.slice(5)));
   const watched = [...new Set([...files ?? [], ...origins, ...globalFiles(base)])];
   const stamp = files && before === stampOf(files) && !untrusted.some((entry) => INCLUDE.test(entry.key)) ? stampOf(watched) : undefined;
-  const snapshot: Snapshot = { at: Date.now(), stamp, watched, trusted, untrusted };
+  const snapshot: Snapshot = { at: Date.now(), stamp, watched, trusted, untrusted, safe };
   if (stamp) snapshots.set(key, snapshot); else snapshots.delete(key);
   return snapshot;
 }
@@ -158,20 +165,22 @@ function globalFiles(base: NodeJS.ProcessEnv): string[] {
 function snapshotSync(cwd: string, base: NodeJS.ProcessEnv): Snapshot {
   const key = resolve(cwd), files = configFiles(key), hit = cached(key, files);
   if (hit.snapshot) return hit.snapshot;
+  const safe = safeDirectory(key, files);
   reads++;
   let output: string;
-  try { output = execFileSync('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: base }); }
+  try { output = execFileSync('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: { ...base, ...configEnv(safe, base) } }); }
   catch (error) { scanFailed(error); }
-  return remember(key, files, hit.stamp, parse(output), base);
+  return remember(key, files, hit.stamp, parse(output), base, safe);
 }
 function snapshotAsync(cwd: string, base: NodeJS.ProcessEnv): Promise<Snapshot> {
   const key = resolve(cwd), files = configFiles(key), hit = cached(key, files);
   if (hit.snapshot) return Promise.resolve(hit.snapshot);
+  const safe = safeDirectory(key, files);
   reads++;
   return new Promise((done, fail) => {
-    execFile('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, env: base }, (error, stdout, stderr) => {
+    execFile('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, env: { ...base, ...configEnv(safe, base) } }, (error, stdout, stderr) => {
       if (error) { try { scanFailed(Object.assign(error, { stderr })); } catch (failure) { fail(failure); } return; }
-      done(remember(key, files, hit.stamp, parse(stdout), base));
+      done(remember(key, files, hit.stamp, parse(stdout), base, safe));
     });
   });
 }
@@ -217,7 +226,7 @@ function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, ask
     if (refused) throw new ControlError(`Git: the repository's own configuration sets ${entry.key} (${entry.origin.replace(/^file:/, '')}), which AIWS does not run Git with. Remove it, or set it in your global Git configuration instead.`, 409);
   }
   const pairs: Array<[string, string]> = [
-    ['core.hooksPath', hooksFolder()], ...ALWAYS,
+    ['core.hooksPath', hooksFolder()], ...ALWAYS, ...snapshot.safe,
     ...PINNED.map(([key, fallback]): [string, string] => [key, userValue(key) ?? fallback]),
   ];
   // The repository's credential helpers are dropped (an empty helper resets the list); the user's own follow in order.
