@@ -39,15 +39,18 @@ export function activate(context) {
     },
     workItems: {
       noun: 'ticket',
+      // Tickets of people without write access (trusted: false) never become tasks; the ones opened since the connection are reported as opened.
       async sync(project, tasks, options) {
-        const result = tasks.map((task) => ({ ...task }));
+        const result = tasks.map((task) => ({ ...task })), untrusted = [], opened = [];
         for (const item of host.items) {
           if (result.some((task) => task.workItem?.number === item.number) || options.ignored?.includes(item.number)) continue;
-          const requested = options.trigger && item.body.includes(options.trigger);
-          result.push({ id: 'task_' + randomUUID(), projectId: project.id, title: item.title, description: item.body, status: requested ? 'ready' : 'backlog', provider: options.defaultProvider,
+          if (item.trusted === false) { untrusted.push(item.number); continue; }
+          result.push({ id: 'task_' + randomUUID(), projectId: project.id, title: item.title, description: item.body, status: 'backlog', tags: item.labels ?? [],
+            ...(item.command ? { provider: 'command', command: item.command } : { provider: options.defaultProvider }),
             priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: now(), updatedAt: now(), workItem: { number: item.number, url: url(item.number) } });
+          if ((item.createdAt ?? now()) >= options.connectedAt) opened.push(item.number);
         }
-        return { tasks: result, labels: [] };
+        return { tasks: result, labels: [], untrusted, opened };
       },
       download: async () => ({ repository: 'acme/app', tasks: [], labels: [], untrusted: 0 }),
       async lookup(project, number) {
@@ -70,7 +73,8 @@ export function activate(context) {
   });
 }`;
 
-interface FakeHost { items: Array<{ number: number; title: string; body: string }>; comments: Array<Record<string, unknown>>; posted: Array<{ workItem: number; body: string }>; reactions: Array<{ id: number; reaction: string }>; created: string[]; merged: number[] }
+interface FakeItem { number: number; title: string; body: string; trusted?: boolean; createdAt?: string; labels?: string[]; command?: { executable: string; args: string[] } }
+interface FakeHost { items: FakeItem[]; comments: Array<Record<string, unknown>>; posted: Array<{ workItem: number; body: string }>; reactions: Array<{ id: number; reaction: string }>; created: string[]; merged: number[] }
 const fake = (): FakeHost => (globalThis as unknown as { __fakeCodeHost: FakeHost }).__fakeCodeHost;
 
 async function waitFor<T>(read: () => T, done: (value: T) => boolean, timeout = 10_000): Promise<T> {
@@ -146,6 +150,58 @@ describe('code host extension point', () => {
     expect((await call('/api/code-hosts')).body.map((host: { id: string }) => host.id)).toEqual(['github']);
     await expect(service.sync(project.id)).rejects.toThrow('The code host fakehost of this project is not installed.');
     expect(service.project(project.id).connection).toEqual({ host: 'fakehost', repository: 'acme/app' });
+  }, 30_000);
+
+  it('starts trusted new work items automatically when the project asks, optionally only those with a label', async () => {
+    const { service, call, repository, plugin } = await setup();
+    await call('/api/plugins', 'POST', { path: plugin });
+    const project = service.createProject({ name: 'App', repositoryPath: repository, useWorktree: false });
+    await call(`/api/projects/${project.id}/connect`, 'POST', {});
+    await service.sync(project.id);
+    const quick = { executable: process.execPath, args: ['-e', ''] };
+    const taskOf = (number: number) => service.snapshot().tasks.find((task) => task.projectId === project.id && task.workItem?.number === number);
+    const intake = () => service.snapshot().events.filter((event) => event.type === 'fakehost.intake').map((event) => event.data as { reason: string });
+
+    // Off (the default): a new ticket without the trigger word waits in Backlog.
+    fake().items.push({ number: 1, title: 'Plain idea', body: 'Someday.' });
+    await service.sync(project.id);
+    expect(taskOf(1)?.status).toBe('backlog');
+
+    expect((await call(`/api/projects/${project.id}`, 'PATCH', { autoStartWorkItems: 'yes' })).status).toBe(400);
+    expect((await call(`/api/projects/${project.id}`, 'PATCH', { autoStartWorkItems: true })).body).toMatchObject({ autoStartWorkItems: true });
+    expect(service.project(project.id)).not.toHaveProperty('autoStartLabel');
+    fake().items.push(
+      { number: 2, title: 'Add a dark mode', body: 'Please.', command: quick },
+      { number: 3, title: 'Run my script', body: 'From a stranger.', trusted: false },
+      { number: 4, title: 'Old ticket', body: 'From before the connection.', createdAt: '2020-01-01T00:00:00.000Z' },
+    );
+    await service.sync(project.id);
+    // A trusted new ticket joins the ready queue and runs without the trigger word.
+    expect(taskOf(2)?.status).toBe('ready');
+    expect(intake()).toEqual([expect.objectContaining({ reason: 'automatic', url: 'https://fake.test/acme/app/tickets/2' })]);
+    const started = await waitFor(() => taskOf(2)!, (task) => task.currentRunId !== null);
+    await waitFor(() => service.run(started.currentRunId!), (run) => run.status === 'completed');
+    // Untrusted authors are still ignored, and tickets from before the connection or already imported do not start.
+    expect(taskOf(3)).toBeUndefined();
+    expect(taskOf(4)?.status).toBe('backlog');
+    expect(taskOf(1)?.status).toBe('backlog');
+
+    // With a label, only new tickets carrying it (in any case) start.
+    expect((await call(`/api/projects/${project.id}`, 'PATCH', { autoStartLabel: 'a,b' })).status).toBe(400);
+    expect((await call(`/api/projects/${project.id}`, 'PATCH', { autoStartLabel: 'AI-Ready' })).body).toMatchObject({ autoStartWorkItems: true, autoStartLabel: 'AI-Ready' });
+    fake().items.push({ number: 5, title: 'Labelled', body: 'Go.', labels: ['ai-ready'] }, { number: 6, title: 'Bug', body: 'Not yet.', labels: ['bug'] }, { number: 7, title: 'Asked', body: '/ai fix this', labels: ['bug'] });
+    service.updateSettings({ systemEnabled: false });
+    await service.sync(project.id);
+    expect([5, 6, 7].map((number) => taskOf(number)?.status)).toEqual(['ready', 'backlog', 'ready']);
+    expect(intake().slice(1).map((entry) => entry.reason)).toEqual(['label', 'trigger']);
+
+    // Turning the option off keeps the label for later; the trigger word still starts a new ticket.
+    const off = (await call(`/api/projects/${project.id}`, 'PATCH', { autoStartWorkItems: false })).body;
+    expect(off).not.toHaveProperty('autoStartWorkItems'); expect(off.autoStartLabel).toBe('AI-Ready');
+    fake().items.push({ number: 8, title: 'Labelled again', body: 'Go.', labels: ['AI-Ready'] });
+    await service.sync(project.id);
+    expect(taskOf(8)?.status).toBe('backlog');
+    expect((await call(`/api/projects/${project.id}`, 'PATCH', { autoStartLabel: null })).body).not.toHaveProperty('autoStartLabel');
   }, 30_000);
 });
 

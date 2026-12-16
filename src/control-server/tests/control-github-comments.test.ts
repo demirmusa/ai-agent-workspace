@@ -162,7 +162,7 @@ describe('GitHub issue conversation', () => {
     expect(queries[0].query).toContain('organization(login:$owner){projectV2(number:$number){updatedAt}}');
   });
 
-  it('adds trusted new issues to the board and makes trigger issues ready', async () => {
+  it('adds trusted new issues to the board and reports the ones opened since the connection', async () => {
     const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
     const mutations: any[] = [];
     const issue = (number: number, body: string, association = 'OWNER', created = '2026-10-17T10:00:00Z') => ({ number, node_id: `I_${number}`, title: `Issue ${number}`, body, html_url: `https://github.com/owner/repo/issues/${number}`, created_at: created, author_association: association });
@@ -171,7 +171,11 @@ describe('GitHub issue conversation', () => {
       let value: any = { number: 1, node_id: 'x', html_url: '', title: '', body: '', state: 'open' };
       if (path === 'graphql') {
         if (body.query.includes('fields(first:100')) value = { data: { user: { projectV2: { id: 'PVT', fields: { nodes: [{ id: 'field', name: 'Status', options: [{ id: 'todo', name: 'Todo' }, { id: 'ready', name: 'Ready' }, { id: 'done', name: 'Done' }] }], pageInfo: { hasNextPage: false } } } } } };
-        else if (body.query.includes('items(first:100')) value = { data: { node: { items: { nodes: [], pageInfo: { hasNextPage: false } } } } };
+        else if (body.query.includes('items(first:100')) {
+          // Board items: one opened after the connection (an auto-add workflow put it there), one from before, one by a stranger.
+          const item = (number: number, created: string, association = 'OWNER') => ({ id: `PVTI_B${number}`, fieldValueByName: null, content: { ...issue(number, 'On the board', association, created), id: `I_${number}`, url: `https://github.com/owner/repo/issues/${number}`, state: 'OPEN', authorAssociation: association, createdAt: created, repository: { nameWithOwner: 'owner/repo' }, labels: { nodes: [] }, milestone: null } });
+          value = { data: { node: { items: { nodes: [item(20, '2026-10-17T11:00:00Z'), item(21, '2026-10-01T00:00:00Z'), item(22, '2026-10-17T11:00:00Z', 'NONE')], pageInfo: { hasNextPage: false } } } } };
+        }
         else { mutations.push(body); value = { data: { addProjectV2ItemById: { item: { id: `PVTI_${body.variables.content}` } }, updateProjectV2ItemFieldValue: { projectV2Item: { id: 'x' } } } }; }
       } else if (path.startsWith('repos/owner/repo/issues?state=open')) {
         expect(path).toContain('since=2026-10-17T09%3A00%3A00Z');
@@ -179,10 +183,13 @@ describe('GitHub issue conversation', () => {
       }
       return new Response(JSON.stringify(value), { status: 200 });
     }) as typeof fetch;
-    const result = await new ControlGitHub('token', request).sync(project, [], 'codex', { intakeSince: '2026-10-17T09:00:00Z', connectedAt: '2026-10-17T09:00:00Z', trigger: '/ai' });
-    expect(result.tasks.map((task) => [task.workItem?.number, task.status])).toEqual([[8, 'ready'], [9, 'backlog']]);
+    const result = await new ControlGitHub('token', request).sync(project, [], 'codex', { intakeSince: '2026-10-17T09:00:00Z', connectedAt: '2026-10-17T09:00:00.000Z' });
+    // The service decides which new issues start (trigger word, the project's option), so they all arrive in Backlog.
+    expect(result.tasks.map((task) => [task.workItem?.number, task.status])).toEqual([[20, 'backlog'], [21, 'backlog'], [8, 'backlog'], [9, 'backlog']]);
+    expect(result.opened).toEqual([20, 8, 9]);
+    expect(result.untrusted).toEqual([22]);
     expect(mutations.filter((entry) => entry.query.includes('addProjectV2ItemById')).map((entry) => entry.variables.content)).toEqual(['I_8', 'I_9']);
-    expect(mutations.find((entry) => entry.query.includes('updateProjectV2ItemFieldValue') && entry.variables.item === 'PVTI_I_8')?.variables.option).toBe('ready');
+    expect(mutations.some((entry) => entry.query.includes('updateProjectV2ItemFieldValue'))).toBe(false);
   });
 
   it('reads comments and reports OAuth scopes', async () => {

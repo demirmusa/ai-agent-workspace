@@ -60,6 +60,8 @@ export class ProjectManager {
     if (value.repositoryPath !== project.repositoryPath) this.ctx.background(this.deps.codeHosts.warmGitAuth([value.repositoryPath]));
     Object.assign(project, value, { updatedAt: now() });
     if (value.maxConcurrent === undefined) delete project.maxConcurrent;
+    if (!value.autoStartWorkItems) delete project.autoStartWorkItems;
+    if (value.autoStartLabel === undefined) delete project.autoStartLabel;
     this.deps.refreshInheritedProviders(projectId);
     if (disconnected) {
       for (const task of this.ctx.state.tasks.filter((item) => item.projectId === projectId)) delete task.workItem;
@@ -194,6 +196,8 @@ export class ProjectManager {
     const runScripts = input.runScripts === undefined ? (previous?.runScripts ?? []) : validateRunScripts(input.runScripts, repository, previous?.runScripts);
     const labels = input.labels === undefined ? previous?.labels ?? [] : validateLabels(input.labels);
     const agentHandoffMode = input.agentHandoffMode === undefined ? previous?.agentHandoffMode ?? 'fresh' : validateHandoffMode(input.agentHandoffMode);
-    return { taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
+    const autoStartWorkItems = input.autoStartWorkItems ?? previous?.autoStartWorkItems ?? false; if (typeof autoStartWorkItems !== 'boolean') throw new ControlError('autoStartWorkItems must be a boolean.');
+    const autoStartLabel = input.autoStartLabel === undefined ? previous?.autoStartLabel : input.autoStartLabel === null || input.autoStartLabel === '' ? undefined : validateLabel({ name: input.autoStartLabel }).name;
+    return { taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
   }
 }

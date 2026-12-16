@@ -83,15 +83,20 @@ export interface CodeHostConnections {
 
 // ── workItems: intake and two-way sync of issues (or the host's work items), their status, labels and milestones.
 export interface WorkItemSyncOptions {
-  /** Work items opened since then join the board; addressing the agent (`trigger`) makes them ready. */
-  intakeSince?: string; connectedAt?: string; trigger?: string;
+  /** Work items opened since `intakeSince` (and not before `connectedAt`, when the project was connected) join the board. */
+  intakeSince?: string; connectedAt?: string;
   /** Work item numbers whose tasks were deleted here; they are never imported again. */
   ignored?: number[];
   images?: ImageStore; defaultProvider: DefaultProvider;
 }
 export interface MilestoneSync { milestones: ProjectMilestone[]; deleted: number[]; errors: string[] }
-/** `untrusted`: work items left out because people without write access opened them. */
-export interface WorkItemSyncResult { tasks: Task[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[] }
+/**
+ * `untrusted`: work items left out because people without write access opened them; such work items never become tasks.
+ * `opened`: the work items this sync imported as new tasks that were opened at or after `connectedAt`. The core decides
+ * whether they start (the trigger word, the project's "start new work items automatically" option); items it does not list,
+ * such as ones from before the connection, never start by themselves.
+ */
+export interface WorkItemSyncResult { tasks: Task[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[]; opened?: number[] }
 export interface WorkItemDownload { repository: string; tasks: Task[]; labels: ProjectLabel[]; untrusted: number }
 export interface RemoteWorkItem { number: number; title: string; body: string; url: string; state: 'open' | 'closed'; nodeId?: string }
 export interface CodeHostWorkItems {

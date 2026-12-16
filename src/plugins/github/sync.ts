@@ -4,7 +4,7 @@ import { githubConnection, isRepositorySlug, type GitHubApi } from './api.js';
 import type { GitHubImages } from './images.js';
 import { syncMilestones } from './milestones.js';
 import { remoteLabels, repositoryIssues, taskMarker, trustedAuthor, withoutTaskMarker, type lookupIssue } from './issues.js';
-import { triggeredRequest, type MilestoneSync } from '../../control-server/code-hosts.js';
+import type { MilestoneSync } from '../../control-server/code-hosts.js';
 import { TASK_STATUS_OPTIONS } from './projects.js';
 import { labelKey, sameLabels } from '../../control-server/labels.js';
 import type { ImageStore } from '../../control-server/attachments.js';
@@ -12,15 +12,15 @@ import { ControlError, type ControlProject, type ControlTask, type DefaultProvid
 import { newId } from '../../control-server/service/common.js';
 
 // Two-way task sync with a GitHub Projects board: GitHub remains authoritative for remote edits; locally modified fields win simultaneous conflicts.
-export interface SyncOptions { intakeSince?: string; connectedAt?: string; trigger?: string; ignored?: number[]; images?: ImageStore }
+export interface SyncOptions { intakeSince?: string; connectedAt?: string; ignored?: number[]; images?: ImageStore }
 /** What the sync needs besides the API: issue lookup (so callers can observe it) and image publishing. */
 export interface SyncHost extends GitHubApi { lookupIssue(project: ControlProject, number: number): ReturnType<typeof lookupIssue> }
-/** `trusted`: the issue was opened by an owner, member or collaborator, so its title and body may enter a task. */
-type Remote = { id: string; number: number; title: string; body: string; url: string; state: string; itemId: string; status: string | null; labels: string[]; milestone: number | null; trusted: boolean };
+/** `trusted`: the issue was opened by an owner, member or collaborator, so its title and body may enter a task. `createdAt`: when the issue was opened. */
+type Remote = { id: string; number: number; title: string; body: string; url: string; state: string; itemId: string; status: string | null; labels: string[]; milestone: number | null; trusted: boolean; createdAt?: string };
 type Field = { id: string; name: string; options: Array<{ id: string; name: string }> };
 
-/** `untrusted`: board issues left out because they were opened by people without write access. */
-export interface SyncResult { project: ControlProject; tasks: ControlTask[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[] }
+/** `untrusted`: board issues left out because they were opened by people without write access. `opened`: imported issues opened since the connection. */
+export interface SyncResult { project: ControlProject; tasks: ControlTask[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[]; opened?: number[] }
 /**
  * One cheap query whose answer changes whenever the board (item fields, order, additions), an issue (edits, labels,
  * comments, new issues) or a milestone changes on GitHub, so polling can skip the full sync while nothing moved.
@@ -76,15 +76,14 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
   const issueLabels = (values: unknown): string[] => remoteLabels(values).map((label) => { if (!seenLabels.has(labelKey(label.name))) seenLabels.set(labelKey(label.name), label); return label.name; });
   cursor = null;
   do {
-    const data = await github.graphql('query($id:ID!,$after:String,$status:String!){node(id:$id){... on ProjectV2{items(first:100,after:$after){nodes{id fieldValueByName(name:$status){... on ProjectV2ItemFieldSingleSelectValue{name}} content{... on Issue{id number title body url state authorAssociation repository{nameWithOwner} labels(first:100){nodes{name color description}} milestone{number}}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after: cursor, status: field.name });
+    const data = await github.graphql('query($id:ID!,$after:String,$status:String!){node(id:$id){... on ProjectV2{items(first:100,after:$after){nodes{id fieldValueByName(name:$status){... on ProjectV2ItemFieldSingleSelectValue{name}} content{... on Issue{id number title body url state createdAt authorAssociation repository{nameWithOwner} labels(first:100){nodes{name color description}} milestone{number}}}} pageInfo{hasNextPage endCursor}}}}}', { id: projectId, after: cursor, status: field.name });
     const items = data?.node?.items;
     if (!items) throw new ControlError('GitHub Project kartları okunamadı.', 502);
     for (const item of items.nodes) if (item?.content?.repository?.nameWithOwner?.toLowerCase() === connection.repository.toLowerCase()) remotes.push({ ...item.content, itemId: item.id, status: item.fieldValueByName?.name ?? null, labels: issueLabels(item.content.labels?.nodes), milestone: issueMilestone(item.content.milestone), trusted: trustedAuthor(item.content.authorAssociation) });
     cursor = items.pageInfo.hasNextPage ? items.pageInfo.endCursor : null;
   } while (cursor);
-  const forced = new Map<number, TaskStatus>();
   if (options.intakeSince) {
-    // Issues opened on GitHub (for example from a phone) join the board; addressing the agent makes them Ready.
+    // Issues opened on GitHub (for example from a phone) join the board; the service decides whether they start.
     const connectedAt = options.connectedAt ?? options.intakeSince;
     for (let page = 1; page <= 10; page++) {
       const batch = await github.api<any[]>(`repos/${connection.repository}/issues?state=open&since=${encodeURIComponent(options.intakeSince)}&sort=created&direction=asc&per_page=100&page=${page}`);
@@ -93,13 +92,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
         if (issue.pull_request || String(issue.created_at) < connectedAt || !trustedAuthor(issue.author_association) || String(issue.body ?? '').includes('<!-- aiws-task:')) continue;
         if (remotes.some((remote) => remote.number === issue.number) || tasks.some((task) => task.workItem?.number === issue.number) || options.ignored?.includes(issue.number)) continue;
         const itemId = await addItem(issue.node_id);
-        let status: string | null = null;
-        if (options.trigger && triggeredRequest(`${issue.title}\n${issue.body ?? ''}`, options.trigger) !== null) {
-          const option = optionFor('ready');
-          if (option) { await setStatus(itemId, option.id); status = option.name; }
-          forced.set(issue.number, 'ready');
-        }
-        remotes.push({ id: issue.node_id, number: issue.number, title: issue.title, body: issue.body ?? '', url: issue.html_url, state: 'OPEN', itemId, status, labels: issueLabels(issue.labels), milestone: issueMilestone(issue.milestone), trusted: true });
+        remotes.push({ id: issue.node_id, number: issue.number, title: issue.title, body: issue.body ?? '', url: issue.html_url, state: 'OPEN', itemId, status: null, labels: issueLabels(issue.labels), milestone: issueMilestone(issue.milestone), trusted: true, createdAt: String(issue.created_at) });
       }
       if (batch.length < 100) break;
     }
@@ -165,12 +158,14 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
     if (milestoneSynced) { const id = milestoneId(milestone); if (id) synced.milestoneId = id; else delete synced.milestoneId; }
     result.push(synced);
   }
-  const untrusted: number[] = [];
+  const untrusted: number[] = [], opened: number[] = [];
   for (const remote of remotes) {
     if (result.some((task) => task.workItem?.number === remote.number)) continue;
     // A board can add issues by itself (auto-add workflows), and a public repository takes issues from anyone: such an issue never becomes a task.
     if (!remote.trusted) { untrusted.push(remote.number); continue; }
-    const status = forced.get(remote.number) ?? statusFor(remote);
+    const status = statusFor(remote);
+    // Issues opened since the connection (added by the intake above or by the board's own workflows) may start; older ones never do.
+    if (options.connectedAt && remote.createdAt && Date.parse(remote.createdAt) >= Date.parse(options.connectedAt)) opened.push(remote.number);
     const remoteDescription = withoutTaskMarker(remote.body ?? '');
     const description = await images.toLocal(connection.repository, remoteDescription, options.images);
     const id = randomUUID();
@@ -178,5 +173,5 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
     const imported = milestoneId(remote.milestone);
     result.push({ id, projectId: project.id, title: remote.title, description, status, provider: defaultProvider, priority: 0, tags: remote.labels, ...(imported ? { milestoneId: imported } : {}), dependsOn: [], autoStart: false, currentRunId: null, createdAt: now, updatedAt: now, workItem: { number: remote.number, url: remote.url, remoteId: remote.id, boardItemId: remote.itemId, updatedAt: now, lastSyncedAt: now, baseline: { title: remote.title, description, status, labels: remote.labels, milestone: remote.milestone } } });
   }
-  return { project, tasks: result, labels: [...seenLabels.values()], milestones, untrusted };
+  return { project, tasks: result, labels: [...seenLabels.values()], milestones, untrusted, opened };
 }
