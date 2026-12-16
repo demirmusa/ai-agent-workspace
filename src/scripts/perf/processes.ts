@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { pathKey } from '../../shared/core/paths.js';
-import { PTY_HOST_SCRIPT, WATCHDOG_TARGET_VARIABLE } from '../../control-server/runner.js';
+import { WATCHDOG_MARKER } from '../../control-server/process-supervisor.js';
+import { PTY_HOST_SCRIPT } from '../../control-server/runner.js';
 import { LAUNCHER_ARGS_VARIABLE } from '../../control-server/windows-launch.js';
 
 /** The processes of one AIWS installation, grouped by what they do for it. */
@@ -110,7 +111,7 @@ function roleOf(item: ProcessInfo, root: ProcessInfo, service: ProcessInfo | und
   if (type === 'gpu-process') return 'electron-gpu';
   if (type) return 'electron-utility';
   if (item.command.includes(PTY_HOST_SCRIPT)) return 'pty-host';
-  if (item.command.includes(WATCHDOG_TARGET_VARIABLE)) return 'watchdog';
+  if (item.command.includes(WATCHDOG_MARKER)) return 'watchdog';
   // PowerShell the service runs itself (session discovery, process sweeps) or that launches an agent CLI for a PTY.
   if (POWERSHELL.test(item.name) && (item.ppid === service?.pid || item.command.includes(LAUNCHER_ARGS_VARIABLE))) return 'powershell-helper';
   if (parentRole === 'pty-host' && CONPTY.test(item.name)) return 'conpty';

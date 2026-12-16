@@ -7,40 +7,10 @@ import { ControlError, terminalSize } from './types.js';
 import { effectiveProviderArgs } from './provider-args.js';
 import { aiProviders, DIRECT_PROMPT_LIMIT, type LaunchContext, type ProviderInvocation } from './ai-providers/index.js';
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
+import { superviseProcess } from './process-supervisor.js';
 
 /** The helper process that hosts one PTY (pty-host.ts), next to this module. */
 export const PTY_HOST_SCRIPT = 'pty-host.js';
-/** Names the process a watchdog supervises; its inline source, and so its command line, carries this name. */
-export const WATCHDOG_TARGET_VARIABLE = 'AIWS_WATCH_PID';
-
-// This independent process stays outside the provider's process group. A crashed
-// control service therefore cannot leave even a SIGSTOP-ed provider orphaned.
-const watchdogSource = String.raw`
-const {spawn}=require('node:child_process');
-const target=Number(process.env.${WATCHDOG_TARGET_VARIABLE});
-const container=process.env.AIWS_WATCH_CONTAINER;
-process.on('message', message=>{if(message==='done')process.exit(0)});
-process.on('disconnect',()=>{
-  if(container){const child=spawn('docker',['rm','--force',container],{stdio:'ignore',windowsHide:true});child.on('close',()=>process.exit(0));child.on('error',()=>process.exit(1));return}
-  if(process.platform==='win32'){const child=spawn('taskkill.exe',['/PID',String(target),'/T','/F'],{stdio:'ignore',windowsHide:true});child.on('close',()=>process.exit(0));child.on('error',()=>process.exit(1));return}
-  try{process.kill(-target,'SIGCONT');process.kill(-target,'SIGTERM')}catch{process.exit(0)}
-  setTimeout(()=>{try{process.kill(-target,'SIGKILL')}catch{}process.exit(0)},3000);
-});
-`;
-
-export function superviseProcess(pid: number, containerName = ''): ChildProcess {
-  const watchdog = spawn(process.execPath, ['-e', watchdogSource], {
-    windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', [WATCHDOG_TARGET_VARIABLE]: String(pid), AIWS_WATCH_CONTAINER: containerName },
-  });
-  watchdog.on('error', () => { /* The normal runtime lifecycle still supervises graceful shutdown. */ });
-  watchdog.unref(); watchdog.channel?.unref(); return watchdog;
-}
-/** Tells a watchdog that its process ended or that the service stopped it, so the watchdog exits without killing anything. */
-export function releaseWatchdog(watchdog: ChildProcess | undefined): void {
-  if (watchdog?.connected) watchdog.send('done', () => { try { watchdog.disconnect(); } catch { /* Already disconnected. */ } });
-}
-
 export interface RuntimeCallbacks {
   output(stream: 'stdout' | 'stderr' | 'terminal', text: string): void;
   close(code: number, error?: string): void;
@@ -177,7 +147,7 @@ export function launchRuntime(project: Project, task: Task, run: Run, prompt: st
   const startedAt = Date.now();
   const child = spawnPortable(executable, args, { cwd: project.repositoryPath, env, windowsHide: true,
     detached: platform() !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
-  const watchdog = child.pid ? superviseProcess(child.pid, run.executionMode === 'docker' ? containerName : '') : undefined;
+  const supervision = child.pid ? superviseProcess(child.pid, run.executionMode === 'docker' ? containerName : '') : undefined;
   let closed = false;
   let killTimer: NodeJS.Timeout | undefined;
   child.stdout?.setEncoding('utf8'); child.stderr?.setEncoding('utf8');
@@ -187,7 +157,7 @@ export function launchRuntime(project: Project, task: Task, run: Run, prompt: st
   child.stdin?.end(input);
   const finish = (code: number, error?: string): void => {
     if (closed) return; closed = true; if (killTimer) clearTimeout(killTimer);
-    releaseWatchdog(watchdog);
+    supervision?.release();
     callbacks.close(code, error);
   };
   child.once('error', (error) => finish(127, error.message));
@@ -227,11 +197,11 @@ export interface PtyPlacement { cwd?: string; cursor?: { row: number; col: numbe
 export function launchPty(project: Project, run: Run, executable: string, args: string[], env: NodeJS.ProcessEnv, callbacks: RuntimeCallbacks, placement: PtyPlacement = {}): RuntimeHandle {
   const helper = process.env.AIWS_CONTROL_PTY_HELPER ?? join(dirname(fileURLToPath(import.meta.url)), PTY_HOST_SCRIPT);
   const child = spawn(process.env.AIWS_NODE_BINARY ?? 'node', [helper], { cwd: project.repositoryPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  const watchdog = child.pid ? superviseProcess(child.pid, run.executionMode === 'docker' ? `aiws-control-${run.id}` : '') : undefined;
+  const supervision = child.pid ? superviseProcess(child.pid, run.executionMode === 'docker' ? `aiws-control-${run.id}` : '') : undefined;
   let resolveExit: (() => void) | undefined;
   const exited = new Promise<void>((resolve) => { resolveExit = resolve; });
   let closed = false; let pauseResolve: ((mode: 'suspended' | 'checkpoint') => void) | undefined;
-  const finish = (code: number, message?: string): void => { if (closed) return; closed = true; releaseWatchdog(watchdog); callbacks.close(code, message); };
+  const finish = (code: number, message?: string): void => { if (closed) return; closed = true; supervision?.release(); callbacks.close(code, message); };
   child.on('error', (error) => { resolveExit?.(); finish(127, error.message); }); child.once('exit', (code) => { resolveExit?.(); finish(code ?? 1); });
   child.stderr?.on('data', (data: Buffer) => callbacks.output('stderr', data.toString()));
   child.on('message', (raw: unknown) => {

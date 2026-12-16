@@ -7,7 +7,7 @@ import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlStore } from '../store.js';
 import type { ControlState, Run } from '../types.js';
-import { superviseProcess } from '../runner.js';
+import { ProcessSupervisor } from '../process-supervisor.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { RESTART_CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { RunLauncher } from '../service/run-launcher.js';
@@ -273,14 +273,32 @@ describe('local control center', () => {
     expect(service.snapshot().events.some((event) => event.type === 'paused' && event.message.includes(process.platform === 'win32' ? 'checkpoint' : 'suspended'))).toBe(true);
   }, 30_000);
 
-  it('cleans up a provider process when its service IPC connection disappears', async () => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
-    const watcher = superviseProcess(child.pid!);
+  it('cleans up the provider processes still registered with the single watchdog when its service IPC connection disappears', async () => {
+    const start = () => spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
+    const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const [first, second, released] = [start(), start(), start()];
+    const supervisor = new ProcessSupervisor();
+    supervisor.supervise(first.pid!); const watchdog = supervisor.process!;
+    supervisor.supervise(second.pid!); supervisor.supervise(released.pid!).release();
+    // One watchdog watches every registered process.
+    expect(supervisor.process).toBe(watchdog);
     try {
       // IPC disconnect is the signal Node delivers when the owning service crashes.
-      watcher.disconnect();
-      await waitFor(() => { try { process.kill(child.pid!, 0); return false; } catch { return true; } }, Boolean, 10_000);
-    } finally { child.kill('SIGKILL'); watcher.kill(); }
+      await new Promise((resolve) => setTimeout(resolve, 300)); watchdog.disconnect();
+      await waitFor(() => alive(first.pid!) || alive(second.pid!), (value) => !value, 10_000);
+      expect(alive(released.pid!)).toBe(true);
+    } finally { for (const child of [first, second, released]) child.kill('SIGKILL'); watchdog.kill(); }
+  }, 15_000);
+
+  it('lets the watchdog leave when the last registration is released, and starts a new one for the next', async () => {
+    const supervisor = new ProcessSupervisor(), child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
+    try {
+      const supervision = supervisor.supervise(child.pid!), watchdog = supervisor.process!;
+      const left = new Promise((resolve) => watchdog.once('exit', resolve));
+      supervision.release(); expect(supervisor.process).toBeUndefined();
+      await left; expect(child.exitCode).toBeNull(); expect(() => process.kill(child.pid!, 0)).not.toThrow();
+      supervisor.supervise(child.pid!).release();
+    } finally { child.kill('SIGKILL'); }
   }, 15_000);
 
   it('deletes the linked GitHub issue with the task only when asked, and keeps the task when GitHub refuses', async () => {
