@@ -3,8 +3,9 @@ import { aiProviders } from '../ai-providers/index.js';
 import { ControlError, type Run } from '../types.js';
 import { launchPty, launchStream, spawnPortable, type ContainerControl } from './processes.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, RuntimeCallbacks, RuntimeHandle } from './types.js';
+import { WORKER_LIMITS, WORKER_PATHS, workerAgentPaths } from './worker.js';
 
-const WORKSPACE = '/workspace', INPUT = '/run/aiws/input', SKILLS = '/run/aiws/skills', GIT = '/run/aiws/git';
+const { workspace: WORKSPACE, input: INPUT, skills: SKILLS } = WORKER_PATHS, GIT = '/run/aiws/git';
 
 async function dockerControl(args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
@@ -44,9 +45,7 @@ export class DockerBackend implements ExecutionBackend {
   readonly name = 'Docker container';
   readonly label = 'Docker container';
   readonly capabilities: ExecutionCapabilities = { host: false, pause: true, pty: true };
-  agentPaths(): AgentPaths {
-    return { workspace: WORKSPACE, input: INPUT, skills: SKILLS, join: posix.join };
-  }
+  agentPaths(): AgentPaths { return workerAgentPaths(); }
   assertRunFiles(dataDirectory: boolean): void {
     // The data volume holds only the run files of the service's data directory.
     if (process.env.AIWS_CONTROL_SKILLS_VOLUME && !dataDirectory) throw new ControlError('Docker planning skills require the control data directory.');
@@ -58,7 +57,7 @@ export class DockerBackend implements ExecutionBackend {
       if (path && /[,"\r\n]/.test(path)) throw new ControlError(`Docker execution cannot mount a path that contains a comma, quote or line break: ${path}`);
     }
     const args = ['run', '--rm', '--init', '--name', containerName(run), '--cap-drop=ALL', '--security-opt', 'no-new-privileges',
-      '--pids-limit', '512', '--memory', '4g', '--cpus', '2', '--group-add', '0',
+      '--pids-limit', String(WORKER_LIMITS.pids), '--memory', `${WORKER_LIMITS.memoryGiB}g`, '--cpus', String(WORKER_LIMITS.cpus), '--group-add', '0',
       '--mount', `type=bind,src=${project.repositoryPath},dst=${WORKSPACE}${options.readOnly ? ',readonly' : ''}`, '--workdir', WORKSPACE,
       ...(task.worktree?.gitCommonDirectory && task.worktree.gitDirectory ? worktreeGit(task.worktree.gitCommonDirectory, task.worktree.gitDirectory) : []),
       ...(run.skillsDirectory ? ['--mount', volume
