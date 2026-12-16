@@ -78,15 +78,17 @@ export class CodeHostSync {
   async detectRepository(input: unknown): Promise<unknown> {
     const value = jsonObject(input), path = text(value.path, 'path', 4096); if (!isAbsolute(path)) throw new ControlError('Path must be absolute.');
     const host = typeof value.host === 'string' ? this.hosts.get(value.host)
-      : this.hosts.fromRemotes(await gitAsync(path, ['remote', '-v'], 10_000).catch(() => ''))?.provider ?? this.hosts.list().find((item) => item.repositories);
+      : this.hosts.fromRemotes(await gitAsync(path, ['remote', '-v'], 10_000).catch(() => ''))?.provider ?? this.hosts.preferred('repositories');
     if (!host?.repositories) return { repository: null, canCreateRepository: false, suggestedName: basename(path), warning: 'No code host plugin can read this repository.' };
     try { return { ...await host.repositories.detect(path), host: host.id }; }
     catch (error) { if (error instanceof MissingRemote) return { repository: null, host: host.id, canCreateRepository: !!host.connections, suggestedName: basename(path), warning: error.message }; throw error; }
   }
   async connectProject(projectId: string, input: unknown): Promise<Project> {
-    const { host: hostId, importLabels, exportLabels, ...options } = jsonObject(input), host = this.hosts.forConnection(hostId);
+    const { host: hostId, importLabels, exportLabels, ...options } = jsonObject(input), project = this.ctx.project(projectId);
+    // Without a named host, the one the folder's remote belongs to connects it.
+    const remote = hostId === undefined ? await this.hosts.ofFolder({ connection: null, repositoryPath: project.repositoryPath }) : undefined;
+    const host = remote?.connections ? remote : this.hosts.forConnection(hostId);
     this.hosts.requireEnabled(host);
-    const project = this.ctx.project(projectId);
     if (project.general) throw new ControlError(`The general workspace cannot connect to ${host.name}.`, 409);
     if ((importLabels !== undefined && typeof importLabels !== 'boolean') || (exportLabels !== undefined && typeof exportLabels !== 'boolean')) throw new ControlError('importLabels and exportLabels must be boolean.');
     const connection = await host.connections!.connect(structuredClone(project), options, (created) => this.ctx.event(null, null, `${host.id}.repository`, `Created ${host.name} repository ${created.repository}.${created.warning ? ` ${created.warning}` : ''}`, { projectId, url: created.url, pushed: created.pushed }));
@@ -175,7 +177,7 @@ export class CodeHostSync {
    */
   async downloadWorkItems(projectId: string): Promise<{ imported: number; repository: string }> {
     const { ctx } = this, state = ctx.state, project = ctx.project(projectId);
-    const host = (project.general ? this.hosts.ofProject(project) : await this.hosts.ofFolder(project)) ?? this.hosts.list().find((item) => item.workItems);
+    const host = (project.general ? this.hosts.ofProject(project) : await this.hosts.ofFolder(project)) ?? this.hosts.preferred('workItems');
     if (!host?.workItems) throw new ControlError('No code host plugin can import work items.', 409);
     this.hosts.requireEnabled(host);
     if (project.general) throw new ControlError(`The general workspace has no ${host.name} repository.`, 409);

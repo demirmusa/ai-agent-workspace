@@ -211,9 +211,14 @@ export class CodeHosts {
   }
   /** The host the project is connected to. */
   ofProject(project: Pick<Project, 'connection'> | undefined): CodeHostProvider | undefined { return this.get(project?.connection?.host); }
-  /** The host a connection request names, else the first registered host that can connect projects. */
+  /** The first registered host with the capability whose plugin is on, else the first with it at all. */
+  preferred(capability: CodeHostCapability): CodeHostProvider | undefined {
+    const able = this.list().filter((item) => item[capability] !== undefined);
+    return able.find((item) => this.enabled(item)) ?? able[0];
+  }
+  /** The host a connection request names, else the preferred host that can connect projects. */
   forConnection(host: unknown): CodeHostProvider {
-    const provider = typeof host === 'string' ? this.get(host) : this.list().find((item) => item.connections);
+    const provider = typeof host === 'string' ? this.get(host) : this.preferred('connections');
     if (!provider?.connections) throw new ControlError(typeof host === 'string' ? `Unknown code host ${host}.` : 'No code host plugin can connect projects.', 409);
     return provider;
   }
