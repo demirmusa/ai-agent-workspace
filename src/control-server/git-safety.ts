@@ -19,9 +19,15 @@ import { ControlError } from './types.js';
  *   repository's own configuration (local or worktree scope, includes followed) sets get the user's value for the same
  *   key or a harmless one. These are found by reading the configuration first, cached until one of the repository's
  *   configuration files changes.
- * - Keys with no harmless value (core.worktree; for network commands TLS trust anchors and an SSH command Git would
- *   prefer to GIT_SSH; for other commands a remote's upload-pack in a partial clone) make the command fail with an error
- *   that names them.
+ * - Keys with no harmless value (core.worktree; an include, whose condition such as `gitdir:` or `onbranch:` can hold
+ *   in a child Git where it did not hold when the configuration was read; for network commands TLS trust anchors and an
+ *   SSH command Git would prefer to GIT_SSH; for other commands a remote's upload-pack in a partial clone) make the
+ *   command fail with an error that names them.
+ * - Git runs no child Git in a context this module did not read: `worktree add` runs without its checkout (git.ts checks
+ *   the new worktree out in a second, guarded command) and `worktree remove` only with --force (Git's own clean check
+ *   would run in the other worktree, under its gitdir and config.worktree). An upload/receive-pack Git starts on this
+ *   computer (a remote that is a path or file: URL, also `.`) runs in another repository and without this environment,
+ *   so it gets the always-held settings on its command line, and a push there never updates a checked-out branch's files.
  * - A root service may run Git in a project folder another user owns (a Linux host): the folder gets `safe.directory`.
  */
 
@@ -56,13 +62,14 @@ const ALWAYS: Array<[string, string]> = [
   ['submodule.recurse', 'false'], ['fetch.recurseSubmodules', 'false'], ['push.recurseSubmodules', 'no'],
 ];
 /** Repository-level keys with no harmless value; `network` ones only matter to commands that talk to a remote. */
+const INCLUDE = /^include(?:if\..+)?\.path$/i;
 const REFUSED: Array<{ pattern: RegExp; network?: boolean }> = [
   { pattern: /^core\.worktree$/i },
+  { pattern: INCLUDE },
   { pattern: /^http\.(?:.+\.)?ssl(?:cainfo|capath)$/i, network: true },
 ];
 const NETWORK_COMMANDS = new Set(['fetch', 'pull', 'push', 'clone', 'ls-remote', 'lfs']);
 const CREDENTIAL_HELPER = /^credential\.(?:.+\.)?helper$/i;
-const INCLUDE = /^include(?:if\..+)?\.path$/i;
 /** A cached reading is used at most this long, so a change to the user's own configuration is seen. */
 const SNAPSHOT_MAX_AGE = 30_000;
 
@@ -162,27 +169,32 @@ function globalFiles(base: NodeJS.ProcessEnv): string[] {
   const home = base.HOME || homedir();
   return [join(base.XDG_CONFIG_HOME || join(home, '.config'), 'git', 'config'), join(home, '.gitconfig')];
 }
+/** A Git command that only reads the configuration (the scan, a remote's URL), run with the folder's safe.directory; a failure becomes a ControlError. */
+function readSync(cwd: string, args: string[], base: NodeJS.ProcessEnv, safe: Array<[string, string]>): string {
+  try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: { ...base, ...configEnv(safe, base) } }); }
+  catch (error) { scanFailed(error); }
+}
+function readAsync(cwd: string, args: string[], base: NodeJS.ProcessEnv, safe: Array<[string, string]>): Promise<string> {
+  return new Promise((done, fail) => {
+    execFile('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, env: { ...base, ...configEnv(safe, base) } }, (error, stdout, stderr) => {
+      if (error) { try { scanFailed(Object.assign(error, { stderr })); } catch (failure) { fail(failure); } return; }
+      done(stdout);
+    });
+  });
+}
 function snapshotSync(cwd: string, base: NodeJS.ProcessEnv): Snapshot {
   const key = resolve(cwd), files = configFiles(key), hit = cached(key, files);
   if (hit.snapshot) return hit.snapshot;
   const safe = safeDirectory(key, files);
   reads++;
-  let output: string;
-  try { output = execFileSync('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], env: { ...base, ...configEnv(safe, base) } }); }
-  catch (error) { scanFailed(error); }
-  return remember(key, files, hit.stamp, parse(output), base, safe);
+  return remember(key, files, hit.stamp, parse(readSync(cwd, SCAN, base, safe)), base, safe);
 }
-function snapshotAsync(cwd: string, base: NodeJS.ProcessEnv): Promise<Snapshot> {
+async function snapshotAsync(cwd: string, base: NodeJS.ProcessEnv): Promise<Snapshot> {
   const key = resolve(cwd), files = configFiles(key), hit = cached(key, files);
-  if (hit.snapshot) return Promise.resolve(hit.snapshot);
+  if (hit.snapshot) return hit.snapshot;
   const safe = safeDirectory(key, files);
   reads++;
-  return new Promise((done, fail) => {
-    execFile('git', SCAN, { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, env: { ...base, ...configEnv(safe, base) } }, (error, stdout, stderr) => {
-      if (error) { try { scanFailed(Object.assign(error, { stderr })); } catch (failure) { fail(failure); } return; }
-      done(remember(key, files, hit.stamp, parse(stdout), base, safe));
-    });
-  });
+  return remember(key, files, hit.stamp, parse(await readAsync(cwd, SCAN, base, safe)), base, safe);
 }
 
 /** The subcommand of a Git argument list (after global options such as `-c key=value`) and its index. */
@@ -191,14 +203,61 @@ function subcommand(args: string[]): { name: string | undefined; index: number }
   while (index < args.length && args[index]!.startsWith('-')) index += args[index] === '-c' || args[index] === '-C' ? 2 : 1;
   return { name: args[index], index };
 }
-/** Options a subcommand gets: a diff runs no external diff or textconv program; a transport runs Git's own upload/receive-pack (the first configured one would win over any later setting). */
-function commandOptions(name: string | undefined, args: string[], index: number, userValue: (key: string) => string | undefined): string[] {
+const FETCHING = new Set(['fetch', 'pull', 'ls-remote']);
+/** The remote (name, URL or path) a fetch, pull, ls-remote or push names: its first argument that is no option. */
+const remoteArgument = (args: string[], index: number): string | undefined => args.slice(index + 1).find((arg) => !arg.startsWith('-'));
+/** A remote name whose configuration may be looked up. */
+const REMOTE_NAME = /^\w[\w.-]*$/;
+/**
+ * The Git command that asks for the URLs a fetch, pull, ls-remote or push talks to, as Git resolves them
+ * (`url.<base>.insteadOf` and `pushInsteadOf` applied); undefined for other commands.
+ */
+function urlQuery(name: string | undefined, remote: string | undefined): string[] | undefined {
+  if (name === 'push') return remote ? ['remote', 'get-url', '--push', '--all', remote] : undefined;
+  if (FETCHING.has(name ?? '')) return ['ls-remote', '--get-url', ...(remote ? [remote] : [])];
+  return undefined;
+}
+/**
+ * Whether Git starts the upload/receive-pack of `url` on this computer, as Git decides (connect.c, transport.c): a
+ * path (also `.` and a Windows drive path) or a file: URL. SSH and git:// send the command to the server, HTTP(S) and
+ * other remote helpers do not use it.
+ */
+function startsPackHere(url: string): boolean {
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(url)?.[1];
+  if (scheme) return scheme.toLowerCase() === 'file';
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(url)) return false;
+  if (process.platform === 'win32' && /^[A-Za-z]:[\\/]/.test(url)) return true;
+  const colon = url.indexOf(':'), slash = url.indexOf('/');
+  return colon < 0 || (slash >= 0 && slash < colon);
+}
+/** A shell word (Git runs a local upload/receive-pack through the shell). */
+const shellWord = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+/**
+ * Options a subcommand gets: a diff runs no external diff or textconv program; a transport runs Git's own
+ * upload/receive-pack (the first configured one would win over any later setting), unless the user configured one for
+ * the remote. Where Git starts it on this computer (`local`), it runs in the other repository without this
+ * environment (Git clears the configuration variables there), so the settings travel on its command line, and it never
+ * updates a checked-out branch's files there (which would run that repository's filters).
+ */
+function commandOptions(name: string | undefined, args: string[], index: number, userValue: (key: string) => string | undefined, local: boolean, settings: Array<[string, string]>): string[] {
   if (name === 'diff') return ['--no-ext-diff', '--no-textconv'];
-  const remote = args.slice(index + 1).find((arg) => !arg.startsWith('-'));
-  const own = (suffix: string, fallback: string) => (remote && /^\w[\w.-]*$/.test(remote) ? userValue(`remote.${remote}.${suffix}`) : undefined) ?? fallback;
-  if (name === 'fetch' || name === 'pull' || name === 'ls-remote') return [`--upload-pack=${own('uploadpack', 'git-upload-pack')}`];
-  if (name === 'push') return [`--receive-pack=${own('receivepack', 'git-receive-pack')}`];
+  const remote = remoteArgument(args, index);
+  const pack = (suffix: string, program: string) => (remote && REMOTE_NAME.test(remote) ? userValue(`remote.${remote}.${suffix}`) : undefined)
+    ?? (local ? ['git', ...[...settings, ['core.alternateRefsCommand', ''], ['receive.denyCurrentBranch', 'refuse']].flatMap(([key, value]) => ['-c', shellWord(`${key}=${value}`)]), program].join(' ') : `git-${program}`);
+  if (FETCHING.has(name ?? '')) return [`--upload-pack=${pack('uploadpack', 'upload-pack')}`];
+  if (name === 'push') return [`--receive-pack=${pack('receivepack', 'receive-pack')}`];
   return [];
+}
+/**
+ * Commands after which Git runs a child Git in another worktree's context (its gitdir, branch and config.worktree),
+ * which this module did not read: git.ts runs them differently (gitWorktreeAdd; a removal after its own check).
+ */
+function childInOtherWorktree(name: string | undefined, args: string[], index: number): string | undefined {
+  if (name !== 'worktree') return undefined;
+  const action = args[index + 1], options = args.slice(index + 2, args.includes('--') ? args.indexOf('--') : undefined);
+  if (action === 'add' && !options.includes('--no-checkout')) return 'Git: worktree add runs without its checkout here (gitWorktreeAdd in git.ts checks the new worktree out in a guarded command).';
+  if (action === 'remove' && !options.some((option) => option === '--force' || option === '-f')) return 'Git: a worktree is removed with --force here, after the service checked it itself: Git\'s own check runs in that worktree\'s context, which AIWS did not read.';
+  return undefined;
 }
 
 /** How one service Git command runs: its arguments and the environment added to `base`. */
@@ -208,8 +267,10 @@ export interface GitSafety { args: string[]; env: Record<string, string> }
  * configuration sets a key that has no harmless value. `askpass` is the helper Git asks for credentials when the user
  * configured no askpass program of their own.
  */
-function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, askpass: () => string): GitSafety {
+function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, askpass: () => string, urls: string[] | undefined): GitSafety {
   const { name: command, index } = subcommand(args);
+  const unread = childInOtherWorktree(command, args, index);
+  if (unread) throw new Error(unread);
   const network = NETWORK_COMMANDS.has(command ?? '');
   const userValue = (key: string): string | undefined => {
     const lower = key.toLowerCase();
@@ -225,10 +286,12 @@ function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, ask
       || (!network && lazyFetch && /^remote\..+\.uploadpack$/i.test(entry.key));
     if (refused) throw new ControlError(`Git: the repository's own configuration sets ${entry.key} (${entry.origin.replace(/^file:/, '')}), which AIWS does not run Git with. Remove it, or set it in your global Git configuration instead.`, 409);
   }
-  const pairs: Array<[string, string]> = [
+  // The settings that hold whatever any configuration says; a local upload/receive-pack gets them on its command line.
+  const fixed: Array<[string, string]> = [
     ['core.hooksPath', hooksFolder()], ...ALWAYS, ...snapshot.safe,
     ...PINNED.map(([key, fallback]): [string, string] => [key, userValue(key) ?? fallback]),
   ];
+  const pairs = [...fixed];
   // The repository's credential helpers are dropped (an empty helper resets the list); the user's own follow in order.
   pairs.push(['credential.helper', ''], ...snapshot.trusted.filter((entry) => CREDENTIAL_HELPER.test(entry.key)).map((entry): [string, string] => [entry.key, entry.value]));
   const seen = new Set<string>();
@@ -237,7 +300,8 @@ function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, ask
     if (rule && !seen.has(entry.key)) { seen.add(entry.key); pairs.push([entry.key, userValue(entry.key) ?? rule[1]]); }
   }
   return {
-    args: [...args.slice(0, index + 1), ...commandOptions(command, args, index, userValue), ...args.slice(index + 1)],
+    // A URL that cannot be resolved counts as local: the settings then travel on the command line.
+    args: [...args.slice(0, index + 1), ...commandOptions(command, args, index, userValue, !urls?.length || urls.some(startsPackHere), fixed), ...args.slice(index + 1)],
     env: {
       ...configEnv(pairs, base),
       // Environment variables outrank the configuration: no editor is opened, git:// takes no proxy command.
@@ -248,9 +312,16 @@ function decide(snapshot: Snapshot, args: string[], base: NodeJS.ProcessEnv, ask
   };
 }
 
+/** The URLs `urlQuery` printed; when it failed (a remote Git does not know, given as a URL or path), the remote argument itself. */
+const urlsOf = (output: string | undefined, remote: string | undefined): string[] => output?.split('\n').map((line) => line.trim()).filter(Boolean) ?? (remote ? [remote] : []);
 export function gitSafetySync(cwd: string, args: string[], base: NodeJS.ProcessEnv, askpass: () => string): GitSafety {
-  return decide(snapshotSync(cwd, base), args, base, askpass);
+  const snapshot = snapshotSync(cwd, base), { name, index } = subcommand(args), remote = remoteArgument(args, index), query = urlQuery(name, remote);
+  let urls: string[] | undefined;
+  if (query) { let output: string | undefined; try { output = readSync(cwd, query, base, snapshot.safe); } catch { /* Not a configured remote. */ } urls = urlsOf(output, remote); }
+  return decide(snapshot, args, base, askpass, urls);
 }
 export async function gitSafety(cwd: string, args: string[], base: NodeJS.ProcessEnv, askpass: () => string): Promise<GitSafety> {
-  return decide(await snapshotAsync(cwd, base), args, base, askpass);
+  const snapshot = await snapshotAsync(cwd, base), { name, index } = subcommand(args), remote = remoteArgument(args, index), query = urlQuery(name, remote);
+  const urls = query ? urlsOf(await readAsync(cwd, query, base, snapshot.safe).catch(() => undefined), remote) : undefined;
+  return decide(snapshot, args, base, askpass, urls);
 }

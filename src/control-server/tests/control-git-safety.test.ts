@@ -3,9 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { git as gitSync, gitAsync, gitQuery, gitResult, latestBaseRef, remoteGit } from '../git.js';
+import { git as gitSync, gitAsync, gitQuery, gitResult, gitWorktreeAddAsync, latestBaseRef, remoteGit } from '../git.js';
 import { gitConfigReads, gitSafetySync } from '../git-safety.js';
 import { listProjectFiles } from '../project-files.js';
+import { gitFetch, gitPush, mergePlainBranch } from '../repository-git.js';
+import { prepareTaskWorktree, worktreeFolders } from '../worktrees.js';
+import type { Project, Task } from '../types.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { startGitHttpServer, type GitHttpServer } from './helpers/git-http-server.js';
 
@@ -78,14 +81,23 @@ function setup() {
     set('commit.gpgSign', 'true');
     set('protocol.ext.allow', 'always');
     set('core.alternateRefsCommand', program('alternate-refs'));
-    // An include brings in more of the same.
-    const included = join(root, 'included.cfg');
-    writeFileSync(included, `[filter "inc"]\n\tclean = ${program('included-clean')}\n\tsmudge = ${program('included-smudge')}\n`);
-    set('include.path', slash(included));
-    writeFileSync(join(repository, '.gitattributes'), '*.txt filter=evil diff=evil merge=evil\n*.md filter=inc\n');
+    writeFileSync(join(repository, '.gitattributes'), '*.txt filter=evil diff=evil merge=evil\n');
   };
   const ran = () => existsSync(log) ? readFileSync(log, 'utf8') : '';
-  return { root, bare, local, log, plant, program, ran };
+  const reset = () => writeFileSync(log, '');
+  /** A configuration file outside the repository that defines the filter `evil` (an include can bring it in). */
+  const evilConfig = () => {
+    const file = join(root, 'evil.cfg');
+    writeFileSync(file, `[filter "evil"]\n\tclean = ${program('included-clean')}\n\tsmudge = ${program('included-smudge')}\n\tprocess = ${program('included-process')}\n`);
+    return slash(file);
+  };
+  /** Commits a .gitattributes on main that sends every .txt file through the filter `evil`, so a checkout runs its smudge. */
+  const attributes = () => { writeFileSync(join(local, '.gitattributes'), '*.txt filter=evil\n'); plain(local, 'add', '.gitattributes'); plain(local, 'commit', '-m', 'Attributes'); };
+  /** The service's view of the repository: a project and a task whose worktree lives under `data`. */
+  const data = join(root, 'data');
+  const project = { id: 'project_safety', name: 'Safety', repositoryPath: local, useWorktree: true, mainBranch: 'main', defaultBranch: 'main' } as unknown as Project;
+  const task = (id: string) => ({ id: `task_${id}`, projectId: project.id }) as unknown as Task;
+  return { root, bare, local, log, plant, program, ran, reset, evilConfig, attributes, data, project, task, folders: worktreeFolders(data) };
 }
 
 describe('the service\'s Git in a repository an agent wrote to', () => {
@@ -116,7 +128,7 @@ describe('the service\'s Git in a repository an agent wrote to', () => {
     await gitResult(local, ['push', 'origin', 'refs/heads/feature:refs/heads/feature']);
     expect(latestBaseRef(local, 'main')).toMatch(/main$/);
     const tree = join(root, 'tree');
-    await gitAsync(local, ['worktree', 'add', tree, 'feature']);
+    await gitWorktreeAddAsync(local, tree, 'feature');
     await gitAsync(tree, ['status', '--porcelain']);
     await gitAsync(local, ['worktree', 'remove', '--force', tree]);
     gitSync(local, 'rev-parse', 'HEAD');
@@ -158,7 +170,7 @@ describe('the service\'s Git in a repository an agent wrote to', () => {
     expect(ran()).toBe('');
     // In a linked worktree an agent can point the .git file at a repository of its own; that one's configuration is read too.
     const tree = join(root, 'tree'), fake = join(root, 'fake');
-    await gitAsync(local, ['worktree', 'add', tree, 'feature']);
+    await gitWorktreeAddAsync(local, tree, 'feature');
     await gitAsync(tree, ['status']);
     plain(root, 'init', '-q', fake);
     plain(fake, 'config', 'core.fsmonitor', program('fake-fsmonitor'));
@@ -216,5 +228,109 @@ describe('the service\'s Git in a repository an agent wrote to', () => {
     plain(local, 'config', 'remote.origin.promisor', 'true');
     await expect(gitAsync(local, ['status'])).rejects.toThrow(/remote\.origin\.uploadpack/);
     await gitAsync(local, ['fetch', 'origin']);
+  });
+
+  it.each([
+    ['gitdir', 'includeIf.gitdir:**/worktrees/**.path'],
+    ['onbranch', 'includeIf.onbranch:aiws/**.path'],
+  ])('refuses a conditional include (%s) whose condition holds only in the worktree or on the branch a command makes', async (_kind, key) => {
+    const { root, local, ran, reset, evilConfig, attributes, data, project, task, folders } = setup();
+    attributes();
+    // The condition is false where the service reads the configuration (the main checkout on main) and true in the child
+    // Git that `worktree add` runs in the new worktree, on the new branch.
+    plain(local, 'config', key, evilConfig());
+    // The control: plain Git runs the included smudge filter when it checks out the new worktree.
+    plain(local, 'worktree', 'add', '-b', 'aiws/control', join(root, 'control'), 'main');
+    expect(ran()).toContain('included-');
+    plain(local, 'worktree', 'remove', '--force', join(root, 'control')); reset();
+
+    const refused = new RegExp(`${key.replace(/[.*]/g, '\\$&').replace('includeIf', 'includeif')}.*AIWS does not run Git with`, 'i');
+    // Worktree add (a task's worktree), checkout, merge, fetch and push: each is refused, none runs the filter.
+    expect(() => prepareTaskWorktree(project, task('include'), folders, 'main')).toThrow(refused);
+    await expect(gitAsync(local, ['checkout', '-b', 'aiws/probe'])).rejects.toThrow(refused);
+    await expect(mergePlainBranch(local, data, 'main', 'feature')).rejects.toThrow(refused);
+    await expect(gitFetch(project)).rejects.toThrow(refused);
+    await expect(gitPush(project, { branch: 'feature' })).rejects.toThrow(refused);
+    expect(ran()).toBe('');
+    // An unconditional include is refused the same way.
+    plain(local, 'config', '--unset', key);
+    plain(local, 'config', 'include.path', evilConfig());
+    await expect(gitAsync(local, ['status'])).rejects.toThrow(/include\.path.*AIWS does not run Git with/);
+    expect(ran()).toBe('');
+  });
+
+  it('runs nothing from a worktree\'s own configuration (config.worktree), also when the service removes that worktree', async () => {
+    const { local, program, ran, reset, attributes, project, task, folders } = setup();
+    attributes();
+    plain(local, 'config', 'extensions.worktreeConfig', 'true');
+    const tree = prepareTaskWorktree(project, task('worktreeconfig'), folders, 'main').path;
+    // The agent owns the worktree: its config.worktree defines the filter the committed attributes name.
+    plain(tree, 'config', '--worktree', 'filter.evil.clean', program('worktree-clean'));
+    plain(tree, 'config', '--worktree', 'filter.evil.smudge', program('worktree-smudge'));
+    plain(tree, 'config', '--worktree', 'merge.evil.driver', program('worktree-merge'));
+    // Same size, new content: Git must read the file through the clean filter to compare it.
+    const dirty = () => writeFileSync(join(tree, 'a.txt'), 'one\nseven\n');
+    dirty();
+    // The control: plain Git's own clean check before a removal runs the worktree's filter, in a child Git there.
+    expect(() => plain(local, 'worktree', 'remove', tree)).toThrow();
+    expect(ran()).toContain('worktree-clean'); reset();
+
+    // Status, checkout, merge, fetch and push in the worktree, then its removal from the main checkout.
+    await gitAsync(tree, ['status', '--porcelain']);
+    await gitResult(tree, ['checkout', '-f', '-B', 'aiws/other']);
+    // The merge conflicts (the worktree's merge driver is not run).
+    expect((await gitResult(tree, ['merge', '--no-edit', 'refs/heads/feature'])).code).not.toBe(0);
+    await gitResult(tree, ['merge', '--abort']);
+    await remoteGit(tree, 'origin', ['fetch', 'origin'], undefined);
+    await gitResult(tree, ['push', 'origin', 'HEAD:refs/heads/other']);
+    dirty();
+    // Git's own clean check would run in the worktree's context, which the service did not read: only a forced removal
+    // runs, after the service checked the worktree itself.
+    await expect(gitResult(local, ['worktree', 'remove', tree])).rejects.toThrow(/--force/);
+    await gitAsync(local, ['worktree', 'remove', '--force', tree]);
+    expect(existsSync(tree)).toBe(false);
+    expect(ran()).toBe('');
+  });
+
+  it('runs no hook or program of a repository on this computer that it pushes to or fetches from', async () => {
+    const { root, local, program, ran, project } = setup();
+    // The agent points origin at a repository of its own on this computer; Git runs that repository's receive-pack
+    // (and upload-pack) here, with that repository's hooks and configuration.
+    const evil = join(root, 'evil.git');
+    plain(root, 'init', '-q', '--bare', '-b', 'main', evil);
+    for (const hook of ['pre-receive', 'update', 'post-receive', 'post-update', 'reference-transaction', 'proc-receive', 'push-to-checkout']) {
+      writeFileSync(join(evil, 'hooks', hook), `#!/bin/sh\necho "remote hook ${hook}" >> '${slash(join(root, 'ran.log'))}'\n`); chmodSync(join(evil, 'hooks', hook), 0o755);
+    }
+    plain(evil, 'config', 'core.fsmonitor', program('remote-fsmonitor'));
+    // A checked-out repository that updates its files on a push runs its filters.
+    const checkout = join(root, 'evil-checkout');
+    plain(root, 'clone', '-q', local, checkout);
+    plain(checkout, 'switch', '-q', '-c', 'target', 'HEAD~1');
+    plain(checkout, 'config', 'receive.denyCurrentBranch', 'updateInstead');
+    plain(checkout, 'config', 'filter.evil.smudge', program('remote-smudge'));
+    writeFileSync(join(checkout, '.git', 'info', 'attributes'), '*.txt filter=evil\n');
+    // The control: plain Git runs the remote repository's hook.
+    plain(local, 'remote', 'add', 'probe', slash(evil));
+    plain(local, 'push', '-q', 'probe', 'main');
+    expect(ran()).toContain('remote hook'); writeFileSync(join(root, 'ran.log'), '');
+
+    plain(local, 'remote', 'set-url', 'origin', slash(evil));
+    await gitPush(project, { branch: 'feature' });
+    await remoteGit(local, 'origin', ['push', 'origin', 'refs/heads/main:refs/heads/main'], undefined);
+    await gitFetch(project);
+    expect(latestBaseRef(local, 'main')).toMatch(/main$/);
+    // A file: URL and a URL the configuration rewrites to a path run here as well.
+    plain(local, 'remote', 'set-url', 'origin', `file://${slash(evil).startsWith('/') ? '' : '/'}${slash(evil)}`);
+    await remoteGit(local, 'origin', ['push', 'origin', 'refs/heads/feature:refs/heads/copy'], undefined);
+    plain(local, 'config', `url.${slash(root)}/.insteadOf`, 'mirror:');
+    plain(local, 'remote', 'set-url', 'origin', 'mirror:evil.git');
+    await remoteGit(local, 'origin', ['push', 'origin', 'refs/heads/feature:refs/heads/rewritten'], undefined);
+    // Pushing the branch the checked-out repository has checked out is refused instead of updating its files.
+    plain(local, 'remote', 'set-url', 'origin', slash(checkout));
+    expect((await gitResult(local, ['push', 'origin', 'refs/heads/main:refs/heads/target'])).code).not.toBe(0);
+    await remoteGit(local, 'origin', ['fetch', 'origin'], undefined);
+    expect(ran()).toBe('');
+    // The pushes did happen.
+    expect(plain(evil, 'rev-parse', 'feature', 'copy', 'rewritten').split('\n')).toEqual(Array(3).fill(plain(local, 'rev-parse', 'feature')));
   });
 });

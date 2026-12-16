@@ -4,7 +4,7 @@ import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
 import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type WorktreeFolders } from './worktrees.js';
-import { gitAsync as git, gitResult as run, remoteGit, type GitAuthResolver } from './git.js';
+import { gitAsync as git, gitResult as run, gitWorktreeAddAsync, remoteGit, type GitAuthResolver } from './git.js';
 
 /** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
 const NETWORK_TIMEOUT = 180_000;
@@ -308,7 +308,7 @@ export async function mergePlainBranch(repository: string, directory: string, ma
     const entries = await worktreeEntries(repository);
     let target = entries.find(entry => entry.branch === mainBranch)?.path;
     const temporary = !target;
-    if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, `branch-${Date.now().toString(36)}`); await git(repository, ['worktree', 'add', target, mainBranch]); }
+    if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, `branch-${Date.now().toString(36)}`); await gitWorktreeAddAsync(repository, target, mainBranch); }
     try {
       if (await git(target, ['status', '--porcelain', '--untracked-files=no'])) throw new ControlError('Main branch workspace has uncommitted changes. Commit or move them before merging.', 409);
       const result = await run(target, ['merge', '--no-edit', `refs/heads/${branch}`]);

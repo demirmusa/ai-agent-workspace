@@ -130,6 +130,26 @@ export function latestBaseRef(repository: string, branch: string, auth?: GitAuth
   } catch { return remote; }
 }
 
+/**
+ * Adds a worktree at `path` on `start` (a new branch `newBranch` there when given) in two steps: Git registers it without
+ * a checkout, then the checkout runs as its own command inside the new worktree, so git-safety.ts reads the configuration
+ * Git applies there (the worktree's gitdir and branch decide conditional settings). A failed checkout removes the
+ * worktree again, as Git does.
+ */
+export function gitWorktreeAdd(repository: string, path: string, start: string, newBranch?: string): void {
+  git(repository, ...worktreeAddArgs(path, start, newBranch));
+  try { git(path, ...WORKTREE_CHECKOUT); }
+  catch (error) { try { git(repository, 'worktree', 'remove', '--force', '--force', '--', path); } catch { /* The checkout's error is the one reported. */ } throw error; }
+}
+export async function gitWorktreeAddAsync(repository: string, path: string, start: string, newBranch?: string): Promise<void> {
+  await gitAsync(repository, worktreeAddArgs(path, start, newBranch));
+  try { await gitAsync(path, WORKTREE_CHECKOUT); }
+  catch (error) { await gitResult(repository, ['worktree', 'remove', '--force', '--force', '--', path]).catch(() => undefined); throw error; }
+}
+const worktreeAddArgs = (path: string, start: string, newBranch: string | undefined): string[] => ['worktree', 'add', '--no-checkout', ...(newBranch ? ['-b', newBranch] : []), '--', path, start];
+/** What `git worktree add` itself runs in the new worktree to check it out. */
+const WORKTREE_CHECKOUT = ['reset', '--hard', '--quiet', '--no-recurse-submodules'];
+
 /** Output of a read-only Git query, or '' when it fails (not a repository, unknown ref, Git missing). */
 export function gitQuery(cwd: string, args: string[], timeout = 5000): string {
   try { const run = commandSync(cwd, args); return execFileSync('git', run.args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'], env: run.env }).trim(); }
