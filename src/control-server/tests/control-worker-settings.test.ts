@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { prepareRuntime } from '../runner.js';
 import { withRunTimeout } from '../execution-backends/docker.js';
-import { cpuMillicores, DEFAULT_WORKER_RESOURCES, memoryBytes, resolveWorker, validateProjectWorker, validateWorkerResources, workerChangeNeedsSystem } from '../execution-backends/worker.js';
+import { cpuMillicores, DEFAULT_WORKER_RESOURCES, memoryBytes, resolveWorker, validateProjectWorker, validateWorkerImages, validateWorkerResources, workerChangeNeedsSystem, workerImageAllowed } from '../execution-backends/worker.js';
 import type { RuntimeCallbacks } from '../execution-backends/index.js';
 import type { Run } from '../types.js';
 
@@ -50,6 +50,8 @@ describe('worker quantities', () => {
     ] as const) expect(() => validateWorkerResources(input), JSON.stringify(input)).toThrow(message);
     expect(() => validateProjectWorker({ image: 'not an image' }, undefined)).toThrow('worker.image must be an image reference');
     expect(() => validateProjectWorker({ image: '-rm' }, undefined)).toThrow('worker.image must be');
+    for (const image of ['ghcr.io/acme/../evil:1', 'ghcr.io//acme/py:1', 'ghcr.io/acme/./py:1', 'ghcr.io/acme/py/.', 'ghcr.io/acme/py:1..2']) expect(() => validateProjectWorker({ image }, undefined), image).toThrow('worker.image must be an image reference');
+    for (const entry of ['ghcr.io/acme/../*', 'ghcr.io//*', 'ghcr.io/acme/./*']) expect(() => validateWorkerImages([entry]), entry).toThrow('is not an image reference or a prefix ending in *');
     expect(() => validateProjectWorker({ cpuRequest: '2', cpuLimit: '1' }, undefined)).toThrow('worker.cpuRequest cannot be more than worker.cpuLimit');
     expect(validateWorkerResources({ cpuLimit: 4, memoryLimit: ' 8Gi ' })).toEqual({ ...DEFAULT_WORKER_RESOURCES, cpuLimit: '4', memoryLimit: '8Gi' });
   });
@@ -79,6 +81,10 @@ describe('worker quantities', () => {
     expect(workerChangeNeedsSystem({ image: 'registry.acme.test/team-a/go:1' }, undefined, settings)).toBe(false);
     expect(workerChangeNeedsSystem({ image: 'registry.acme.test/team-ab/go:1' }, undefined, settings)).toBe(true);
     expect(workerChangeNeedsSystem({ image: 'ghcr.io/acme/py:latest' }, undefined, settings)).toBe(true);
+    // A prefix cannot be left with `..` or `//`.
+    for (const image of ['registry.acme.test/team-a/../evil:1', 'registry.acme.test/team-a//evil:1', 'registry.acme.test/team-a/./evil:1']) {
+      expect(workerImageAllowed(image, settings), image).toBe(false); expect(workerChangeNeedsSystem({ image }, undefined, settings), image).toBe(true);
+    }
   });
 });
 

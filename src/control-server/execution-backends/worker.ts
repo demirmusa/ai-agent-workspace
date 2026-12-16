@@ -30,7 +30,8 @@ const MiB = 1024 ** 2, GiB = 1024 ** 3, TiB = 1024 ** 4;
 export const WORKER_BOUNDS = Object.freeze({ cpuMillicores: [10, 128_000], memoryBytes: [64 * MiB, TiB], pidsLimit: [64, 65_536], timeoutMinutes: [1, 7 * 24 * 60] } as const);
 /** The resource settings, in the order the API, the CLI and the interface list them. */
 export const WORKER_RESOURCE_FIELDS = Object.freeze(Object.keys(DEFAULT_WORKER_RESOURCES) as (keyof WorkerResources)[]);
-const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
+/** An image reference; `//`, `..` and a `.` path segment are refused, so nothing can step out of an allow-listed prefix. */
+const IMAGE = /^(?!.*(?:\/\/|\.\.|\/\.(?:\/|$)))[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 /** Most entries of the image allow-list. */
 const IMAGE_LIST_LIMIT = 100;
 
@@ -124,7 +125,7 @@ export function validateWorkerImages(input: unknown): string[] {
 }
 /** Whether team administrators may choose `image` for a project without a system administrator. */
 export function workerImageAllowed(image: string, settings: Pick<ControlSettings, 'dockerImage' | 'workerImages'>): boolean {
-  return image === settings.dockerImage || (settings.workerImages ?? []).some((entry) => entry.endsWith('*') ? image.startsWith(entry.slice(0, -1)) : image === entry);
+  return image === settings.dockerImage || IMAGE.test(image) && (settings.workerImages ?? []).some((entry) => entry.endsWith('*') ? image.startsWith(entry.slice(0, -1)) : image === entry);
 }
 /**
  * Whether a project change (the request body's `worker`) needs a system administrator: it picks a new image that is
