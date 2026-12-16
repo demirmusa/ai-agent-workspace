@@ -10,6 +10,8 @@ import type { ControlContext } from './context.js';
 /** The environment variable that names this controller; without it the service generates an id once and keeps it in its data. */
 export const CONTROLLER_ID_ENV = 'AIWS_CONTROLLER_ID';
 const CONTROLLER_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}$/;
+/** The environment variable that turns repository claims on or off (`on`/`off`) at every start, over the `controllerClaims` setting. */
+export const CONTROLLER_CLAIMS_ENV = 'AIWS_CONTROLLER_CLAIMS';
 /** Store meta keys: the generated controller id, and the claims last seen per project and repository. */
 const CONTROLLER_META = 'controller-id';
 const META_KEY = 'code-host-claims';
@@ -31,6 +33,14 @@ export function controllerId(store: Pick<ControlStore, 'getMeta' | 'setMeta'>, e
   const generated = `${name}-${randomBytes(4).toString('hex')}`;
   store.setMeta(CONTROLLER_META, generated);
   return generated;
+}
+
+/** The `controllerClaims` setting AIWS_CONTROLLER_CLAIMS asks for; undefined when it is not set. */
+export function controllerClaimsFromEnv(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
+  const value = env[CONTROLLER_CLAIMS_ENV]?.trim().toLowerCase();
+  if (!value) return undefined;
+  if (value === 'on' || value === 'off') return value === 'on';
+  throw new ControlError(`${CONTROLLER_CLAIMS_ENV} must be on or off.`);
 }
 
 /** Another controller claims the project's repository; this one does no work for it. */
@@ -55,6 +65,10 @@ const key = (projectId: string, repository: string): string => `${projectId}\n${
  * launcher). Until this controller has seen itself hold the claim, the project starts no runs and posts no comments
  * either (`refusal`); connecting, saving a connection, startup and every sync check it. Removing the connection or the
  * project releases the claim. Hosts without `claims` are not checked.
+ *
+ * Claims are opt-in (`controllerClaims`, AIWS_CONTROLLER_CLAIMS): while they are off this controller reads and writes no
+ * claim, refuses nothing and works on every connected repository, as a single controller does. Turning them on checks the
+ * connected projects in the background (`checkUnclaimed`).
  */
 export class RepositoryClaims {
   readonly controller: string;
@@ -65,13 +79,21 @@ export class RepositoryClaims {
   /** `owned`: a check or takeover (`check`) made a project's repository this controller's, so the project synchronizes at once. */
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly owned: (projectId: string) => void = () => {}, env: NodeJS.ProcessEnv = process.env) {
     this.controller = controllerId(ctx.store, env);
+    const configured = controllerClaimsFromEnv(env);
+    if (configured !== undefined) ctx.state.settings.controllerClaims = configured;
     let stored: unknown = {};
     try { stored = JSON.parse(ctx.store.getMeta(META_KEY) ?? '{}'); } catch { /* A damaged record is read again from the host at the next sync. */ }
     this.records = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, ClaimRecord> : {};
   }
 
-  /** Another controller that claims the project's repository, as last read; undefined when this one does, none does or it is not known yet. */
+  /** Whether this controller records and respects repository claims (the `controllerClaims` setting); off by default. */
+  get on(): boolean { return this.ctx.state.settings.controllerClaims === true; }
+  /** Refuses an action that needs claims (`projects claim`, a takeover) while they are off. */
+  requireOn(): void { if (!this.on) throw new ControlError(`Repository claims are off on this controller. A system administrator turns them on with the controllerClaims setting or ${CONTROLLER_CLAIMS_ENV}=on.`, 409); }
+
+  /** Another controller that claims the project's repository, as last read; undefined when this one does, none does, it is not known yet or claims are off. */
   holder(project: Pick<Project, 'id' | 'connection'> | undefined): string | undefined {
+    if (!this.on) return undefined;
     const repository = project?.connection?.repository, owner = repository ? this.records[key(project.id, repository)]?.owner : undefined;
     return owner && owner !== this.controller ? owner : undefined;
   }
@@ -81,7 +103,7 @@ export class RepositoryClaims {
    * create, a project connected before claims existed, a check that failed). `checkInBackground` and every sync read it.
    */
   refusal(project: Pick<Project, 'id' | 'connection'> | undefined): string | undefined {
-    const repository = project?.connection?.repository, host = this.hosts.ofProject(project);
+    const repository = project?.connection?.repository, host = this.on ? this.hosts.ofProject(project) : undefined;
     if (!repository || !host?.claims) return undefined;
     const id = key(project!.id, repository), record = this.records[id];
     if (record?.owner === this.controller) return undefined;
@@ -96,12 +118,12 @@ export class RepositoryClaims {
   /**
    * Checks in the background the claims this controller has not yet seen itself hold: projects connected by PATCH or
    * create (`changed`), and at startup or when a code host registers those connected before claims existed or whose
-   * last check failed, so an upgraded single controller claims its repositories without a manual step. A repository
+   * last check failed, and when claims are turned on, so connected projects are claimed without a manual step. A repository
    * another controller holds is not read again here: a sync, `projects claim` or a takeover does that.
    */
   checkUnclaimed(): void { for (const project of this.ctx.state.projects) this.checkInBackground(project); }
   private checkInBackground(project: Project): void {
-    const repository = project.connection?.repository, host = this.hosts.ofProject(project);
+    const repository = project.connection?.repository, host = this.on ? this.hosts.ofProject(project) : undefined;
     if (!repository || !host?.claims || !this.hosts.enabled(host) || this.ctx.closing) return;
     const id = key(project.id, repository), owner = this.records[id]?.owner;
     if (owner || this.checking.has(id)) return;
@@ -115,10 +137,10 @@ export class RepositoryClaims {
   /**
    * Makes sure this controller holds the claim of the project's repository on its host: reads it, claims it when no
    * controller does (or replaces it with `takeOver`), and throws RepositoryClaimed when another controller holds it.
-   * Returns true when this call recorded a new claim.
+   * Returns true when this call recorded a new claim. Does nothing while claims are off.
    */
   async ensure(project: Project, host: CodeHostProvider, options: { takeOver?: boolean } = {}): Promise<boolean> {
-    const claims = host.claims, repository = project.connection?.repository;
+    const claims = this.on ? host.claims : undefined, repository = project.connection?.repository;
     if (!claims || !repository || project.connection!.host !== host.id) return false;
     const id = key(project.id, repository), before = this.records[id]?.owner;
     let owner: string | null, claimed = false;
@@ -154,6 +176,7 @@ export class RepositoryClaims {
     if (takeOver !== undefined && typeof takeOver !== 'boolean') throw new ControlError('takeOver must be boolean.');
     if (!project.connection || !host) throw new ControlError('Project is not connected to a code host.', 409);
     if (!host.claims) throw new ControlError(`${host.name} does not record which controller owns a repository.`, 409);
+    this.requireOn();
     this.hosts.requireEnabled(host);
     const before = this.status(project)?.owner;
     await this.ensure(project, host, { takeOver: takeOver === true });
@@ -164,6 +187,7 @@ export class RepositoryClaims {
   /**
    * The project's connection changed (`before` null: a project created with one; `after` null: it was removed or the
    * project deleted): the claim of a repository it no longer uses is released, and a new one is checked in the background.
+   * While claims are off nothing is read or released; the record of the old repository is dropped.
    */
   changed(before: Project | null, after: Project | null): void {
     if (after) this.checkInBackground(after);
@@ -174,16 +198,16 @@ export class RepositoryClaims {
     delete this.records[id]; this.save();
     const host = this.hosts.get(old.host);
     // Only a claim this controller was seen to hold is released; the host releases it only while it still names this controller.
-    if (record.owner !== this.controller || !host?.claims) return;
+    if (record.owner !== this.controller || !host?.claims || !this.on) return;
     this.ctx.background(host.claims.release(structuredClone(before), this.controller).then(
       () => { if (!this.ctx.closing) this.ctx.event(null, null, `${host.id}.claim.released`, `Released ${old.repository}: this controller (${this.controller}) no longer works on it.`, { projectId: before.id, repository: old.repository }); },
       (error) => { if (!this.ctx.closing) this.ctx.event(null, null, `${host.id}.claim.error`, `Releasing ${old.repository} failed: ${(error as Error).message}`, { projectId: before.id, repository: old.repository }); }));
   }
 
-  /** Every connected project's claim as last read, and this controller's id. */
+  /** Every connected project's claim as last read (none while claims are off), and this controller's id. */
   view(): CodeHostClaimsView {
     const projects: Record<string, ProjectClaimStatus> = {};
-    for (const project of this.ctx.state.projects) { const status = this.status(project); if (status) projects[project.id] = status; }
+    if (this.on) for (const project of this.ctx.state.projects) { const status = this.status(project); if (status) projects[project.id] = status; }
     return { controller: this.controller, projects };
   }
   private status(project: Project): ProjectClaimStatus | undefined {

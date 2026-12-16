@@ -5,7 +5,6 @@ import { join, delimiter } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { TASK_PRIORITY, type Task } from '../types.js';
-import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 
 const servers: RunningControlServer[] = []; const roots: string[] = [];
 async function setup() {
@@ -82,7 +81,7 @@ describe('task intake, dependency search and deletion', () => {
   });
 
   it('looks up remote issues without side effects and imports only read-only blockers on a valid explicit Save', async () => {
-    const { server, project, request } = await setup(); const service = server.service; claimGitHubRepositoriesInMemory();
+    const { server, project, request } = await setup(); const service = server.service;
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const lookup = vi.spyOn(ControlGitHub.prototype, 'lookupIssue').mockResolvedValue({ number: 77, title: 'Existing external issue', body: 'Owned by another workflow', url: 'https://github.com/owner/repo/issues/77', state: 'open', nodeId: 'I_77' });
     const before = service.snapshot().tasks.length;

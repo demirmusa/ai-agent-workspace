@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import type { CodeHostChangeQuery, CodeHostProvider } from '../code-hosts.js';
-import { CONTROLLER_ID_ENV, controllerId } from '../service/code-host-claims.js';
+import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV, controllerClaimsFromEnv, controllerId } from '../service/code-host-claims.js';
 import { ROUTE_PERMISSIONS } from '../http/routes/permissions.js';
 import type { ProjectRule } from '../auth/permissions.js';
 import type { Project } from '../types.js';
@@ -16,6 +16,7 @@ import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 const roots: string[] = [], services: ControlService[] = [], servers: RunningControlServer[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   await Promise.all(services.splice(0).map((service) => service.close()));
   vi.restoreAllMocks();
@@ -67,15 +68,15 @@ function fakeOrganization() {
   return { claims, calls, host };
 }
 
-/** A controller (its own service and data folder) watching the organization. */
-function controller(organization: ReturnType<typeof fakeOrganization>, name: string, dataDir?: string) {
+/** A controller (its own service and data folder) watching the organization; repository claims are on unless `claims` is false. */
+function controller(organization: ReturnType<typeof fakeOrganization>, name: string, dataDir?: string, claims = true) {
   const root = mkdtempSync(join(tmpdir(), `aiws-claims-${name}-`)); roots.push(root);
   const service = new ControlService({ dataDir: dataDir ?? join(root, 'data') }); services.push(service);
   clearInterval((service as any).timer);
   service.pluginEnabled = () => true;
   const host = organization.host(name);
   service.codeHosts.register('test.fakehost', host.provider);
-  service.updateSettings({ autoSyncSeconds: 30 });
+  service.updateSettings({ autoSyncSeconds: 30, ...(claims ? { controllerClaims: true } : {}) });
   const sync = (service as any).codeHostSync, feed = sync.changes;
   const settle = async () => { for (let idle = 0; idle < 3;) { await new Promise((resolve) => setTimeout(resolve, 10)); idle = sync.syncingProjects.size === 0 && feed.automatic === 0 && ![...feed.scopes.values()].some((entry: any) => entry.polling) && feed.probing.size === 0 ? idle + 1 : 0; } await (service as any).ctx.settle(1_000); };
   const tick = async () => { sync.tick(Date.now()); await settle(); };
@@ -306,10 +307,69 @@ describe('repository claims between controllers', () => {
     const project = before.createProject({ useWorktree: false, name: 'Legacy', repositoryPath: workspace, connection: { host: 'github', repository: 'owner/legacy', owner: 'owner', number: 1 } });
     await before.close();
     const claims = claimGitHubRepositoriesInMemory();
+    // Turned on by the environment, as the Helm chart's per-team mode does.
+    vi.stubEnv(CONTROLLER_CLAIMS_ENV, 'on');
     const server = await startControlServer({ port: 0, dataDir, token: 'claims-test-token' }); servers.push(server);
     for (let wait = 0; wait < 100 && !server.service.publicState(false).projectClaims?.[project.id]?.own; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(server.service.publicState(false).projectClaims?.[project.id]).toMatchObject({ own: true });
     expect(claims.get('owner/legacy')).toBe(server.service.publicState(false).controllerId);
+  });
+
+  it('reads and writes no claim while claims are off (the default), and checks the connected projects when they are turned on', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a', undefined, false), b = controller(organization, 'b', undefined, false);
+    expect(a.service.snapshot().settings.controllerClaims).toBeUndefined();
+    a.service.updateSettings({ systemEnabled: true }); b.service.updateSettings({ systemEnabled: true });
+    // Off: connecting, saving, syncing and starting work as before claims existed, without one claim request.
+    const connected = await a.service.connectProject(a.project('app').id, {}), saved = a.saved('lib');
+    await a.settle();
+    expect(startTask(a.service, saved.id)).toThrow('base branch main was not found');
+    expect(a.sync.workHost(a.service.store.state.projects.find((item) => item.id === saved.id))).toBe(a.host.provider);
+    await a.service.sync(connected.id);
+    expect(a.host.synced).toEqual(['acme/app']);
+    // A second controller with claims off connects the same repository: nothing keeps it out.
+    await expect(b.service.connectProject(b.project('app').id, {})).resolves.toMatchObject({ connection: { repository: 'acme/app' } });
+    a.service.updateProject(saved.id, { connection: null }); await a.settle();
+    expect(organization.calls).toEqual([]);
+    expect(organization.claims.size).toBe(0);
+    expect(a.service.snapshot().projectClaims).toEqual({});
+    // Actions that only make sense with claims say how to turn them on.
+    await expect(a.service.claimRepository(connected.id, {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`controllerClaims setting or ${CONTROLLER_CLAIMS_ENV}=on`) });
+    await expect(a.service.connectProject(a.project('other').id, { takeOver: true })).rejects.toThrow('Repository claims are off');
+    expect(() => a.service.updateSettings({ controllerClaims: 'yes' })).toThrow('controllerClaims must be a boolean');
+    // Turned on: the connected projects are checked in the background without a manual step.
+    expect(a.service.updateSettings({ controllerClaims: true }).controllerClaims).toBe(true);
+    expect(startTask(a.service, connected.id)).toThrow('The claim of acme/app is being checked');
+    await a.settle();
+    expect(organization.claims.get('acme/app')).toBe(a.id);
+    expect(a.service.snapshot().projectClaims?.[connected.id]).toMatchObject({ owner: a.id, own: true });
+    // The other controller, once it turns claims on too, finds the repository owned and stops working on it.
+    b.service.updateSettings({ controllerClaims: true });
+    await b.settle();
+    const other = b.service.store.state.projects.find((item) => item.connection?.repository === 'acme/app')!;
+    expect(startTask(b.service, other.id)).toThrow(`acme/app is claimed by another controller (${a.id})`);
+    expect(b.sync.activeHost(other)).toBeUndefined();
+    // Turned off again: no claim is read and nothing is refused.
+    b.service.updateSettings({ controllerClaims: false });
+    expect(b.service.snapshot().settings.controllerClaims).toBeUndefined();
+    organization.calls.length = 0;
+    await b.service.sync(other.id);
+    expect(organization.calls).toEqual([]);
+    expect(b.sync.activeHost(other)).toBe(b.host.provider);
+  });
+
+  it('takes the claims switch from AIWS_CONTROLLER_CLAIMS at every start', async () => {
+    expect([controllerClaimsFromEnv({}), controllerClaimsFromEnv({ [CONTROLLER_CLAIMS_ENV]: ' ON ' }), controllerClaimsFromEnv({ [CONTROLLER_CLAIMS_ENV]: 'off' })]).toEqual([undefined, true, false]);
+    expect(() => controllerClaimsFromEnv({ [CONTROLLER_CLAIMS_ENV]: 'yes' })).toThrow(`${CONTROLLER_CLAIMS_ENV} must be on or off.`);
+    const organization = fakeOrganization(), dataDir = join(mkdtempSync(join(tmpdir(), 'aiws-claims-env-')), 'data'); roots.push(dirname(dataDir));
+    const first = controller(organization, 'e', dataDir, false);
+    await first.service.close(); services.splice(services.indexOf(first.service), 1);
+    vi.stubEnv(CONTROLLER_CLAIMS_ENV, 'on');
+    const on = controller(organization, 'e', dataDir, false);
+    expect(on.sync.claims.on).toBe(true);
+    await on.service.close(); services.splice(services.indexOf(on.service), 1);
+    // The environment wins over the saved setting at every start.
+    vi.stubEnv(CONTROLLER_CLAIMS_ENV, 'off');
+    expect(controller(organization, 'e', dataDir, false).sync.claims.on).toBe(false);
   });
 
   it('takes the controller id from AIWS_CONTROLLER_ID, else generates one and keeps it', () => {

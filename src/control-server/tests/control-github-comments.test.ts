@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
-import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub, COMMENT_MARKER, type IssueComment } from '../../plugins/github/client.js';
 import { githubCodeHost } from '../../plugins/github/index.js';
 import { triggeredRequest } from '../code-hosts.js';
@@ -20,7 +19,6 @@ async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeo
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-github-comments-')); roots.push(root); const workspace = join(root, 'workspace'); mkdirSync(workspace);
   const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
-  claimGitHubRepositoriesInMemory();
   const project = service.createProject({ useWorktree: false, name: 'Phone', repositoryPath: workspace, connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
   vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
   const posted: Array<{ issue: number; body: string }> = [];
@@ -131,7 +129,6 @@ describe('GitHub issue conversation', () => {
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
     vi.spyOn(ControlGitHub.prototype, 'pollChanges').mockResolvedValue({ changes: [], cursor: 'cursor' });
-    claimGitHubRepositoriesInMemory();
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 30 });
     service.createProject({ name: 'Local', repositoryPath: join(root, 'local') });
     (service as any).tick();
@@ -296,9 +293,6 @@ describe('GitHub issue conversation', () => {
     const removed = vi.spyOn(ControlGitHub.prototype, 'deleteBranch').mockResolvedValue(true);
     const task = service.createTask({ projectId: project.id, title: 'PR task', autoMerge: true, provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
     service.task(task.id).workItem = { number: 5 };
-    // The project was connected when it was created: no run starts until the background check recorded the claim.
-    expect(() => service.startTask(task.id)).toThrow(/is being checked/);
-    await waitFor(() => service.publicState(false).projectClaims?.[project.id]?.own, Boolean);
     service.startTask(task.id);
     await waitFor(() => removed.mock.calls, (calls) => calls.length === 1);
     expect(removed.mock.calls[0]![1]).toBe('feature/phone');

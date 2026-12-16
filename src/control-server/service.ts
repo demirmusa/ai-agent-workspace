@@ -370,7 +370,12 @@ export class ControlService extends EventEmitter {
   runProject(run: Run): Project { return this.ctx.runProject(run); }
   /** The run's workspace and files as its agent sees them. */
   agentPaths(run: Run): AgentPaths { return this.ctx.agentPaths(run); }
-  updateSettings(input: unknown): ControlSettings { return this.settings.update(input); }
+  /** Changes the service settings; turning repository claims on checks the connected projects' claims in the background. */
+  updateSettings(input: unknown): ControlSettings {
+    const claimsBefore = this.codeHostSync.claims.on, settings = this.settings.update(input);
+    if (!claimsBefore && this.codeHostSync.claims.on) this.codeHostSync.claims.checkUnclaimed();
+    return settings;
+  }
 
   // Projects
   createProject(input: unknown): Project { return this.projects.create(input); }

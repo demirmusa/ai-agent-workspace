@@ -106,8 +106,9 @@ export class CodeHostSync {
     this.hosts.requireEnabled(host);
     if (project.general) throw new ControlError(`The general workspace cannot connect to ${host.name}.`, 409);
     if ((importLabels !== undefined && typeof importLabels !== 'boolean') || (exportLabels !== undefined && typeof exportLabels !== 'boolean') || (takeOver !== undefined && typeof takeOver !== 'boolean')) throw new ControlError('importLabels, exportLabels and takeOver must be boolean.');
+    if (takeOver === true) this.claims.requireOn();
     // The repository the folder's remote names is claimed before anything changes on the host, so a repository another controller claims is refused untouched.
-    const remoteRepository = host.claims ? this.hosts.fromRemotes(await gitAsync(project.repositoryPath, ['remote', '-v'], 10_000).catch(() => '')) : undefined;
+    const remoteRepository = host.claims && this.claims.on ? this.hosts.fromRemotes(await gitAsync(project.repositoryPath, ['remote', '-v'], 10_000).catch(() => '')) : undefined;
     const candidate = remoteRepository?.provider === host ? { ...structuredClone(project), connection: { host: host.id, repository: remoteRepository.repository } } : undefined;
     const claimedNow = candidate ? await this.claims.ensure(candidate, host, { takeOver: takeOver === true }) : false;
     // A claim made only for this connection is given back when the connection fails or names another repository.

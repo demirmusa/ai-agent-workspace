@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
-import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { milestoneDate, validateMilestoneFields } from '../milestones.js';
 import type { Project, ProjectMilestone, Task } from '../types.js';
@@ -77,7 +76,6 @@ describe('project milestones', () => {
 
   it('keeps local edits made while a sync ran and deletes linked milestones on GitHub at the next sync', async () => {
     const { service, project } = await setup();
-    claimGitHubRepositoriesInMemory();
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = milestoneOf(service.createMilestone(project.id, { title: 'Local' }), 'Local');
     const task = service.createTask({ projectId: project.id, title: 'Task' });

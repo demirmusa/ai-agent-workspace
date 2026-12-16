@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
-import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 
 const roots: string[] = [], services: ControlService[] = [];
@@ -63,7 +62,6 @@ describe('downloading GitHub issues', () => {
 
   it('uses the connected repository', async () => {
     const { service, project } = await setup();
-    claimGitHubRepositoriesInMemory();
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/linked', owner: 'owner', number: 1 } });
     const slug = vi.spyOn(ControlGitHub.prototype, 'repositorySlug');
     const issues = vi.spyOn(ControlGitHub.prototype, 'issues').mockResolvedValue([issue(7)]);

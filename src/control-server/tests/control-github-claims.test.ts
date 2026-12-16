@@ -16,6 +16,20 @@ afterEach(async () => {
 });
 const start = async () => { const fake = await new FakeGitHubApi().start(); fakes.push(fake); return fake; };
 const variable = (fake: FakeGitHubApi, repository: string) => fake.variables.get(`${repository}\n${CLAIM_VARIABLE}`)?.value;
+/** A service of its own whose GitHub plugin talks to the fake API, with a project connected to acme/app; claims on unless `claims` is false. */
+const service = async (fake: FakeGitHubApi, name: string, claims = true) => {
+  const root = mkdtempSync(join(tmpdir(), `aiws-github-claims-${name}-`)); roots.push(root);
+  const control = new ControlService({ dataDir: join(root, 'data') }); services.push(control);
+  clearInterval((control as any).timer);
+  control.pluginEnabled = () => true;
+  (control.codeHosts as any).entries.delete('github');
+  control.codeHosts.register('aiws.github', githubCodeHost(new ControlGitHub(`token-${name}`, fake.request)));
+  control.updateSettings({ autoSyncSeconds: 0, ...(claims ? { controllerClaims: true } : {}) });
+  mkdirSync(join(root, 'app'));
+  const project = control.createProject({ useWorktree: false, name: 'App', repositoryPath: join(root, 'app'), connection: { host: 'github', repository: 'acme/app', owner: 'acme', ownerType: 'organization', number: 1 } });
+  return { control, project, id: control.snapshot().controllerId! };
+};
+const variableRequests = (fake: FakeGitHubApi) => fake.requests.filter((request) => request.path.includes('/actions/variables'));
 
 describe('GitHub repository claims', () => {
   it('claims through the AIWS_CONTROLLER repository variable: one winner, takeover, release only by its holder', async () => {
@@ -55,21 +69,9 @@ describe('GitHub repository claims', () => {
 
   it('records the claim of a connected repository on the first sync and keeps two services off one repository', async () => {
     const fake = await start();
-    const service = async (name: string) => {
-      const root = mkdtempSync(join(tmpdir(), `aiws-github-claims-${name}-`)); roots.push(root);
-      const control = new ControlService({ dataDir: join(root, 'data') }); services.push(control);
-      clearInterval((control as any).timer);
-      control.pluginEnabled = () => true;
-      (control.codeHosts as any).entries.delete('github');
-      control.codeHosts.register('aiws.github', githubCodeHost(new ControlGitHub(`token-${name}`, fake.request)));
-      control.updateSettings({ autoSyncSeconds: 0 });
-      mkdirSync(join(root, 'app'));
-      const project = control.createProject({ useWorktree: false, name: 'App', repositoryPath: join(root, 'app'), connection: { host: 'github', repository: 'acme/app', owner: 'acme', ownerType: 'organization', number: 1 } });
-      return { control, project, id: control.snapshot().controllerId! };
-    };
     const board = fake.board('acme', 1);
     fake.openIssue('acme/app', 'First', { board, status: 'Backlog' });
-    const a = await service('a'), b = await service('b');
+    const a = await service(fake, 'a'), b = await service(fake, 'b');
     await a.control.sync(a.project.id);
     expect(variable(fake, 'acme/app')).toBe(a.id);
     expect(a.control.snapshot().tasks.map((task) => task.title)).toEqual(['First']);
@@ -85,5 +87,28 @@ describe('GitHub repository claims', () => {
     await b.control.sync(b.project.id);
     expect(variable(fake, 'acme/app')).toBe(b.id);
     expect(b.control.snapshot().tasks.map((task) => task.title)).toEqual(['First']);
+  });
+
+  it('sends no request to the repository variables while claims are off, and claims when they are turned on', async () => {
+    const fake = await start(), board = fake.board('acme', 1);
+    fake.openIssue('acme/app', 'First', { board, status: 'Backlog' });
+    const a = await service(fake, 'a', false), b = await service(fake, 'b', false);
+    a.control.updateSettings({ systemEnabled: true });
+    // A single controller as before claims existed: sync and run start need no Variables permission.
+    await a.control.sync(a.project.id); await b.control.sync(b.project.id);
+    expect(a.control.snapshot().tasks.map((task) => task.title)).toEqual(['First']);
+    const sync = (a.control as any).codeHostSync, project = () => a.control.store.state.projects.find((item) => item.id === a.project.id);
+    expect(sync.claims.refusal(project())).toBeUndefined();
+    expect(sync.workHost(project())).toBeDefined();
+    a.control.updateProject(a.project.id, { connection: { ...a.project.connection!, number: 1 } });
+    await (a.control as any).ctx.settle(5_000);
+    expect(variableRequests(fake)).toEqual([]);
+    // Turned on, the connected project is claimed in the background; the other service then is refused.
+    a.control.updateSettings({ controllerClaims: true });
+    await (a.control as any).ctx.settle(5_000);
+    expect(variable(fake, 'acme/app')).toBe(a.id);
+    b.control.updateSettings({ controllerClaims: true });
+    await (b.control as any).ctx.settle(5_000);
+    await expect(b.control.sync(b.project.id)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`claimed by another controller (${a.id})`) });
   });
 });

@@ -371,6 +371,11 @@ export interface ControlSettings {
   replayRetentionDays: number;
   /** Days the audit log keeps a record (audit-log.ts); 0 keeps every record. */
   auditRetentionDays: number;
+  /**
+   * Opt-in repository claims between controllers (service/code-host-claims.ts): a controller works only on repositories
+   * it claims on the code host. Absent or false: no claim is read or written. AIWS_CONTROLLER_CLAIMS sets it at every start.
+   */
+  controllerClaims?: boolean;
   /** Opt-in discovery (service/onboarding.ts): repositories of this code host with a `.aiws.yml` or the topic become projects; absent turns it off. */
   repositoryDiscovery?: RepositoryDiscoverySettings;
 }

@@ -8,7 +8,6 @@ import { ControlStore } from '../store.js';
 import { canonicalTags, defaultLabelColor, mergeLabels, validateLabels } from '../labels.js';
 import { ProviderModels } from '../provider-models.js';
 import type { Project, Task } from '../types.js';
-import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
@@ -59,7 +58,7 @@ describe('project labels', () => {
   });
 
   it('imports and exports GitHub labels and imports them while connecting', async () => {
-    const { service, project } = await setup(); claimGitHubRepositoriesInMemory();
+    const { service, project } = await setup();
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     service.setProjectLabels(project.id, { labels: [{ name: 'bug', color: '000000', description: '' }, { name: 'local', color: '0e8a16', description: 'Only here' }] });
     vi.spyOn(ControlGitHub.prototype, 'labels').mockResolvedValue([{ name: 'Bug', color: 'd73a4a', description: 'Something is wrong' }, { name: 'help wanted', color: '008672', description: '' }]);
