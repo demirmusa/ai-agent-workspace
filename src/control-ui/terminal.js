@@ -68,7 +68,8 @@
   // renderer, but a page gets only about 16 live WebGL contexts. This is their one owner: only shown terminals hold a
   // context, at most GPU_LIMIT at a time, a hidden or destroyed terminal gives its context back at once, and every other
   // terminal draws with the DOM renderer. A terminal whose WebGL renderer could not start or lost its context stays on
-  // the DOM renderer for good, so a failing GPU is never retried in a loop.
+  // the DOM renderer for good, so a failing GPU is never retried in a loop. The two renderers measure the cells a little
+  // differently, so a terminal is fitted again whenever its renderer changes (else its last column could end under the scrollbar).
   const GPU_LIMIT = 12;
   const gpu = (() => {
     const members = new Map(), holding = new Set();
@@ -79,6 +80,7 @@
       if (!addon) return;
       member.addon = null; member.canvases = []; holding.delete(member);
       try { addon.dispose(); } catch { /* The terminal goes on with the DOM renderer. */ }
+      member.view.resize();
       // A disposed renderer leaves its context to the garbage collector, and until then the context still counts
       // against the page's limit; losing it now frees the slot. The addon's 2D layer canvases answer null here.
       for (const canvas of canvases) canvas.getContext?.('webgl2')?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
@@ -97,6 +99,7 @@
       }
       member.addon = addon; holding.add(member);
       member.canvases = [...member.element.querySelectorAll('canvas')].filter(canvas => !before.has(canvas));
+      member.view.resize();
       addon.onContextLoss?.(() => { member.failed = true; release(member); fill(); });
     };
     // Shown terminals waiting for a context get the free ones, oldest terminal first.
@@ -113,7 +116,7 @@
     const refresh = member => { try { member?.addon?.clearTextureAtlas?.(); } catch { /* The next frame redraws anyway. */ } };
     return {
       /** Registers a terminal view; `shown()` tells whether it is on screen now. */
-      add(view, terminal, element, shown) { const member = { terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
+      add(view, terminal, element, shown) { const member = { view, terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
       remove(view) { const member = members.get(view); if (!member) return; members.delete(view); if (member.addon) { release(member); fill(); } },
       /** Re-evaluates a view after it was shown or hidden. */
       sync(view) { const member = members.get(view); if (member) sync(member); },
@@ -138,7 +141,8 @@
   function themeOptions(host) {
     const style = window.getComputedStyle?.(host);
     const color = name => style?.getPropertyValue(`--terminal${name}`)?.trim() || undefined;
-    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection') };
+    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection'),
+      scrollbarSliderBackground: color('-scrollbar'), scrollbarSliderHoverBackground: color('-scrollbar-hover'), scrollbarSliderActiveBackground: color('-scrollbar-active') };
     for (const name of ANSI_COLORS) {
       theme[name] = color(`-ansi-${name}`);
       theme[`bright${name[0].toUpperCase()}${name.slice(1)}`] = color(`-ansi-bright-${name}`);
@@ -175,7 +179,10 @@
       const buffer = terminal?.buffer?.active;
       return { atBottom: !buffer || buffer.viewportY >= buffer.baseY, revision };
     };
-    const publish = () => { for (const listener of listeners) listener(viewport()); };
+    // xterm draws its own scrollbar and shows it only while the pointer is over the terminal or it scrolls; terminals.css
+    // keeps it shown while the active buffer has scrollback (with none, its slider would fill the whole track).
+    const markScrollback = () => element.classList.toggle('terminal-scrollback', (terminal?.buffer?.active?.baseY || 0) > 0);
+    const publish = () => { markScrollback(); for (const listener of listeners) listener(viewport()); };
     // Tell the PTY the final size only after the layout settles: every resize makes
     // a TUI repaint the whole screen, and racing repaints garble the output.
     const sendSize = () => {
@@ -221,7 +228,6 @@
     const send = data => {
       if (!interactive() || destroyed) return;
       if (sizeOwners.get(current.id) !== api) claimSize();
-      if (keyDown !== null) { if (latency.recording) keys.push(keyDown); keyDown = null; }
       lastSent = data;
       typed += data;
       if (typedQueued) return;
@@ -233,6 +239,20 @@
         }
       }).catch(error => onError(error)).finally(() => { typed = ''; typedQueued = false; });
     };
+    // xterm answers the queries in the output it parses (device attributes `ESC[c`, cursor position `ESC[6n`, colors...)
+    // through onData, in the same call that parses the output and then runs the write's callback; typed input comes from a
+    // DOM event, with no write callback after it. So what onData gives waits for the end of the call: a write's callback
+    // settles what its output answered, and only answers to live output reach the PTY. A replayed query was asked long
+    // ago (by a program that may be gone), and the shell would read its answer as typed text. Whatever no callback
+    // settled is the user's input; it goes out when the call ends, or before the next output is written.
+    let unsettled = '';
+    const settle = replayed => { const data = unsettled; unsettled = ''; if (data && !replayed) send(data); };
+    const fromXterm = data => {
+      if (keyDown !== null) { if (latency.recording) keys.push(keyDown); keyDown = null; }
+      if (!unsettled) queueMicrotask(() => settle(false));
+      unsettled += data;
+    };
+    const parse = (data, replayed, done) => { settle(false); terminal.write(data, () => { settle(replayed); done?.(); }); };
     const focus = event => { if (event.button === 0 && interactive()) { claimSize(); terminal?.focus(); } };
     host.addEventListener('pointerdown', focus);
     // A pasted image is not typed into the PTY: it is uploaded and its local path is typed instead,
@@ -285,8 +305,9 @@
         if (key === 'v') return false;
         return !(key === 'c' && terminal.hasSelection?.());
       });
-      subscriptions.push(terminal.onData(send));
+      subscriptions.push(terminal.onData(fromXterm));
       subscriptions.push(terminal.onResize(size => {
+        markScrollback();
         lastSize = `${size.cols}x${size.rows}`;
         if (interactive()) scheduleSize();
       }));
@@ -335,12 +356,13 @@
       const piece = item.data.slice(0, WRITE_PIECE); item.data = item.data.slice(WRITE_PIECE);
       if (!item.data) pieces.shift();
       feeding = true;
-      terminal.write(piece, () => { if (!item.data) item.written?.(); nextTask(feed); });
+      parse(piece, item.replayed, () => { if (!item.data) item.written?.(); nextTask(feed); });
     };
-    const write = (data, written) => {
+    // `replayed` output was stored earlier (a replay); xterm's answers to the queries in it never reach the PTY (see parse).
+    const write = (data, written, replayed = false) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) terminal.write(data, written); else { pieces.push({ data, written }); if (!feeding) feed(); } }, data.length);
+      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, replayed, written); else { pieces.push({ data, written, replayed }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -351,9 +373,9 @@
       const done = () => { if (replayId === token || destroyed) replaying = false; if (!destroyed) resize(); };
       const run = (index, from) => {
         if (destroyed || replayId !== token) return done();
-        if (index >= steps.length) { terminal.write(output.slice(from), done); return; }
+        if (index >= steps.length) { parse(output.slice(from), true, done); return; }
         const step = steps[index], at = step.offset - start;
-        terminal.write(output.slice(from, at), () => {
+        parse(output.slice(from, at), true, () => {
           if (destroyed || replayId !== token) return done();
           try { terminal.resize(step.cols, step.rows); } catch { /* Keep the current size. */ }
           run(index + 1, at);
@@ -366,10 +388,10 @@
     };
     const reset = (output, endOffset, resizes) => {
       replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
-      if (revision && terminal) xterm(() => terminal.reset?.());
+      if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
-      write(output); if (!terminal) renderFallback();
+      write(output, undefined, true); if (!terminal) renderFallback();
     };
     // Live output; the first after typed keys answers them for the latency measurement.
     const writeLive = data => write(data, keys.length ? latency.answer(current.id, keys.splice(0)) : undefined);
@@ -411,8 +433,8 @@
       // resize() is batched to the next frame and throttled while a layout is animating.
       element, terminal, fit, runId: run.id, update, write, resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
-      typeText(text) { send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
-      lastInput: () => lastSent,
+      typeText(text) { settle(false); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
+      lastInput: () => unsettled || lastSent,
       scrollToBottom() { terminal?.scrollToBottom(); },
       /** Clears the console and the PTY's screen together, so the program goes on drawing from the top. */
       clear() { terminal?.clear(); if (interactive()) Promise.resolve(onClear?.()).catch(() => {}); terminal?.focus(); },
