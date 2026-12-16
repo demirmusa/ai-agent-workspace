@@ -98,8 +98,8 @@ Pause maps to `docker pause` and `docker unpause`; stop removes the container. I
 
 - The HTTP port is published on the host's **127.0.0.1** only. For remote access use SSH port forwarding or a TLS reverse proxy.
 - The service container has access to the Docker socket, which is effectively high privilege on the host. Use a trusted, preferably dedicated host.
-- The control token grants file access and command execution. Give it only to operators you trust. There are no roles and no per-task tokens.
-- The API token is passed to workers so agents can ask questions. It is not scoped to a single run.
+- The control token grants file access and command execution. Give it only to operators you trust. There are no roles.
+- Workers never receive the control token. Each worker process gets a run token that reaches only its own run (ask, reply, session, complete, its prompt) and stops working when the process or the run ends. See [Run tokens](Security#run-tokens).
 
 More in [Security](Security).
 

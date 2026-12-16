@@ -158,7 +158,7 @@ export async function activate(context) {
 }
 ```
 
-Routes are served under `/api/plugins/<id>/routes/`. Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
+Routes are served under `/api/plugins/<id>/routes/` with the same authentication as the rest of the API; an agent in a Docker worker holds a [run token](Security#run-tokens), which does not reach them. Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
 
 ### Development loop
 
