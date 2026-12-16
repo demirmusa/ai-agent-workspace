@@ -1,6 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeJsonFileAtomic } from '../../shared/core/json.js';
+import { readRange } from '../source-files.js';
 import type { DefaultProvider } from '../types.js';
 
 export type RecordData = Record<string, any>;
@@ -41,6 +42,70 @@ export async function readJson(path: string): Promise<RecordData> {
   try { const value: unknown = JSON.parse(await readFile(path, 'utf8')); return value && typeof value === 'object' && !Array.isArray(value) ? value as RecordData : {}; } catch { return {}; }
 }
 export const hasUsage = (windows: UsageWindows): boolean => windows.short.usedPercent !== null || windows.weekly.usedPercent !== null;
+
+/** A file a usage source looks at, with its size and modification time from `stat`. */
+export interface TailFile { path: string; size: number; mtimeMs: number }
+/** What a JsonlTails remembers of one file: the next read starts at `next`, the start of the line after the last newline it read. */
+interface TailEntry<T> { size: number; mtimeMs: number; next: number; found?: { value: T; start: number } }
+
+/**
+ * The newest matching line of growing JSONL files (e.g. session logs), kept in memory between scans so unchanged data
+ * is not read again. An unchanged file (same size and modification time) is not read; a grown one only from where the
+ * last read ended, in blocks from the end until a line matches; one that shrank or was rewritten is read again. Only
+ * lines that start in the last `window` bytes count, as if each scan read that much from the end. Malformed or
+ * half-written lines are for `match` to reject; a half-written last line is read again once it grows.
+ */
+export class JsonlTails<T> {
+  /** Bytes read so far, for tests and measurements. */
+  bytesRead = 0;
+  private readonly scopes = new Map<string, Map<string, TailEntry<T>>>();
+  constructor(private readonly match: (line: string) => T | undefined, private readonly window = 2 * 1024 * 1024, private readonly block = 64 * 1024) {}
+
+  /** Each file's newest match, in order; the scope (e.g. a provider folder) forgets files it no longer lists. */
+  async newest(scope: string, files: readonly TailFile[]): Promise<Array<T | undefined>> {
+    const previous = this.scopes.get(scope), current = new Map<string, TailEntry<T>>(), results: Array<T | undefined> = [];
+    for (const file of files) {
+      let entry = previous?.get(file.path);
+      if (!entry || entry.size !== file.size || entry.mtimeMs !== file.mtimeMs) entry = await this.read(file, entry && file.size > entry.size ? entry : undefined);
+      if (entry) current.set(file.path, entry);
+      results.push(entry?.found?.value);
+    }
+    this.scopes.set(scope, current);
+    return results;
+  }
+
+  /** Reads a file from the end back to where `base` (its entry before it grew) stopped, or the whole window. */
+  private async read(file: TailFile, base?: TailEntry<T>): Promise<TailEntry<T> | undefined> {
+    const floor = Math.max(0, file.size - this.window), from = Math.max(base?.next ?? 0, floor);
+    const kept = base?.found && base.found.start < from && base.found.start >= floor ? base.found : undefined;
+    const entry = (next: number, found?: TailEntry<T>['found']): TailEntry<T> => ({ size: file.size, mtimeMs: file.mtimeMs, next, ...(found ? { found } : {}) });
+    const test = (data: Buffer, start: number, end: number, offset: number): TailEntry<T>['found'] => {
+      const value = this.match(data.subarray(start, end).toString('utf8').replace(/\r$/, ''));
+      return value === undefined ? undefined : { value, start: offset + start };
+    };
+    try {
+      const handle = await open(file.path, 'r');
+      try {
+        let end = file.size, carry: Buffer = Buffer.alloc(0), next: number | undefined;
+        while (end > from) {
+          const start = Math.max(from, end - this.block), chunk = await readRange(handle, start, end - start);
+          this.bytesRead += chunk.length;
+          if (chunk.length < end - start) return undefined; // Shrank while reading: read it again next time.
+          const data = carry.length ? Buffer.concat([chunk, carry]) : chunk;
+          let lineEnd = data.length;
+          for (let newline: number; lineEnd > 0 && (newline = data.lastIndexOf(10, lineEnd - 1)) >= 0; lineEnd = newline) {
+            next ??= start + newline + 1;
+            const found = test(data, newline + 1, lineEnd, start);
+            if (found) return entry(next, found);
+          }
+          carry = data.subarray(0, lineEnd); end = start;
+        }
+        // The first line of the range: whole when the range starts at a line, cut when it starts at the window.
+        return entry(next ?? from, (carry.length ? test(carry, 0, carry.length, from) : undefined) ?? kept);
+      } finally { await handle.close(); }
+    } catch { return undefined; /* Rotated while listing. */ }
+  }
+}
 
 /** What TokenUsageMonitor hands a provider: its folders, the shared cache and remote-call bookkeeping. */
 export interface UsageContext {
