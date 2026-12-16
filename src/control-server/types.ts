@@ -129,6 +129,10 @@ export interface Project {
   runScripts?: RunScript[];
   /** How a task continues with another agent when its agent runs out of tokens; absent means 'fresh'. */
   agentHandoffMode?: AgentHandoffMode;
+  /** New work items people with write access open on the connected code host become Ready without the trigger word. */
+  autoStartWorkItems?: boolean;
+  /** With autoStartWorkItems, only new work items with this label (any case) start; absent means every new one. */
+  autoStartLabel?: string;
   /** The built-in general workspace: a plain folder of the control service, not tied to a repository or Git. */
   general?: true;
   /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */

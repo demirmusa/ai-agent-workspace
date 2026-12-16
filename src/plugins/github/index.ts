@@ -103,7 +103,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
     },
     workItems: {
       noun: 'issue',
-      sync: (project, tasks, options) => github.sync(project, tasks, options.defaultProvider, { ...(options.intakeSince ? { intakeSince: options.intakeSince } : {}), ...(options.connectedAt ? { connectedAt: options.connectedAt } : {}), ...(options.trigger ? { trigger: options.trigger } : {}), ...(options.ignored ? { ignored: options.ignored } : {}), ...(options.images ? { images: options.images } : {}) }),
+      sync: (project, tasks, options) => github.sync(project, tasks, options.defaultProvider, { ...(options.intakeSince ? { intakeSince: options.intakeSince } : {}), ...(options.connectedAt ? { connectedAt: options.connectedAt } : {}), ...(options.ignored ? { ignored: options.ignored } : {}), ...(options.images ? { images: options.images } : {}) }),
       download: (project, tasks, options) => downloadIssues(github, project, tasks, options),
       lookup: (project, number) => github.lookupIssue(project, number),
       delete: (project, link: WorkItemLink) => github.deleteIssue(project, link),

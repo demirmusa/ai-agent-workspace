@@ -15,6 +15,7 @@
 .settings-status-grid dt{font-size:12px;color:var(--muted)}
 .settings-status-grid dd{margin:2px 0 0;font-size:13px;font-weight:600;color:var(--ink-strong);overflow-wrap:anywhere}
 .settings-status-grid dd.is-error{color:var(--danger)}
+.code-host-intake{margin-top:16px}
 .danger-zone{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--danger) 45%,var(--line));border-radius:6px;background:color-mix(in srgb,var(--danger) 6%,var(--ground))}
 .danger-zone strong{font-size:13px;color:var(--ink-strong)}
 .danger-zone p{margin:4px 0 0;font-size:12.5px;color:var(--muted)}

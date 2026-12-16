@@ -2,7 +2,7 @@ import { basename, isAbsolute } from 'node:path';
 import type { Attachments } from '../attachments.js';
 import { MissingRemote, triggeredRequest, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
 import { gitAsync } from '../git.js';
-import { mergeLabels } from '../labels.js';
+import { labelKey, mergeLabels } from '../labels.js';
 import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type Task, type TaskMessage } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
@@ -128,10 +128,10 @@ export class CodeHostSync {
     state.codeHostWatch ??= {};
     const watch = state.codeHostWatch[projectId] ??= { connectedAt: now(), issuesSince: now(), commentsSince: now(), seenComments: [] };
     try {
-      const result = await host.workItems.sync(structuredClone(project), before, { defaultProvider: ctx.providerSettings(projectId).defaultProvider, intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, trigger: state.settings.agentTrigger, ignored: state.ignoredWorkItems?.[projectId] ?? [], images: this.deps.attachments });
+      const result = await host.workItems.sync(structuredClone(project), before, { defaultProvider: ctx.providerSettings(projectId).defaultProvider, intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, ignored: state.ignoredWorkItems?.[projectId] ?? [], images: this.deps.attachments });
       if (this.stopped(host)) return structuredClone(project);
       // Preserve edits that arrived while network requests were in flight, but retain remote IDs.
-      const previous = new Map(before.map((task) => [task.id, task]));
+      const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []);
       for (const remote of result.tasks) {
         if (remote.workItem && state.ignoredWorkItems?.[projectId]?.includes(remote.workItem.number)) continue;
         const current = state.tasks.find((task) => task.id === remote.id || (remote.workItem && task.projectId === projectId && task.workItem?.number === remote.workItem.number));
@@ -144,7 +144,12 @@ export class CodeHostSync {
             const activeStatus = current.status; Object.assign(current, remote); if (active || deliveryPending) current.status = activeStatus;
             if (!remote.milestoneId) delete current.milestoneId;
           }
-        } else state.tasks.push({ ...remote, projectId });
+        } else {
+          const added = { ...remote, projectId };
+          // The pushed status reaches the host on the next sync, which the dirty mark brings forward.
+          if (added.workItem && opened.has(added.workItem.number) && this.startIntake(project, host, added)) dirty = true;
+          state.tasks.push(added);
+        }
       }
       const leftOut = (result.untrusted ?? []).map((number) => `#${number}`).join(', ');
       if (leftOut !== (this.leftOut.get(projectId) ?? '')) {
@@ -215,6 +220,23 @@ export class CodeHostSync {
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
     }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
+  }
+  /**
+   * Decides whether a new work item (one the sync reports as `opened`: opened after the connection by someone with write
+   * access) joins the ready queue at once: when it addresses the agent with the trigger word, or when the project starts new
+   * work items automatically and the item carries the project's label (any item when none is set). The queue then applies
+   * dependencies, agent limits and its order. Only a Backlog item starts, so a status chosen on the host (such as Done) stays.
+   */
+  private startIntake(project: Project, host: CodeHostProvider, task: Task): boolean {
+    if (task.status !== 'backlog' || task.externalDependency || !task.workItem) return false;
+    const trigger = this.ctx.state.settings.agentTrigger, label = project.autoStartLabel;
+    const triggered = triggeredRequest(`${task.title}\n${task.description}`, trigger) !== null;
+    if (!triggered && !(project.autoStartWorkItems && (!label || (task.tags ?? []).some((tag) => labelKey(tag) === labelKey(label))))) return false;
+    task.status = 'ready';
+    const reason = triggered ? 'trigger' : label ? 'label' : 'automatic';
+    const why = { trigger: `it addresses the agent with ${trigger}`, label: `it has the label ${label}`, automatic: 'the project starts new work items automatically' }[reason];
+    this.ctx.event(null, task.id, `${host.id}.intake`, `${host.name} ${host.workItems?.noun ?? 'work item'} #${task.workItem.number} is ready: ${why}.`, { projectId: project.id, url: task.workItem.url, reason });
+    return true;
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
   private async processComments(project: Project, host: CodeHostProvider, comments: CodeHostComment[], watch: CodeHostWatch): Promise<void> {

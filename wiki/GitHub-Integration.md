@@ -146,7 +146,7 @@ While the desktop app is running on your computer, you can run the project from 
 
 | On GitHub you | AIWS does |
 |---|---|
-| Open an issue | Adds it to the board as a Backlog task |
+| Open an issue | Adds it to the board as a Backlog task (as a **Ready** one when the project starts new issues automatically, see below) |
 | Open an issue containing `/ai` in title or body | Makes it **Ready**; it runs when a slot is free |
 | Move a card to Ready | Starts the task |
 | Comment while the agent is waiting on a question | Uses the comment as the answer; the agent continues |
@@ -159,6 +159,16 @@ What comes back:
 - Accepted comments get a 👀 reaction. Requests that cannot start get 😕 and an explanatory comment.
 
 **Who is allowed.** Only the repository owner, organization members and collaborators can open work, answer questions or trigger the AI. Other comments are ignored and logged. An issue opened by anyone else never becomes a task, even when it is on the board, and if a task is linked to such an issue its title and body are not read: the task keeps its local text. To have an agent work on an outsider's report, create a task or an issue of your own for it. AIWS's own comments carry a hidden marker and are never read as requests. Issues and comments from before the connection are not processed.
+
+**Start new issues automatically.** In **Project settings → Git → GitHub**, under the connection form, turn on **Start new issues automatically** to have every new issue start without `/ai`; with **Only those with this label** filled in, only new issues carrying that label (in any case) start. From the command line:
+
+```bash
+aiws control projects update project_ID --auto-start-work-items true --auto-start-label ai-ready
+aiws control projects update project_ID --auto-start-label none          # every new issue
+aiws control projects update project_ID --auto-start-work-items false
+```
+
+The same rules as for `/ai` apply: only issues opened after the connection by the owner, members or collaborators start, also when a board workflow added them to the board first; issues from before the connection, issues already imported and issues by anyone else never start. A started issue becomes a **Ready** task, so its dependencies, the project's and the global agent limits and the queue order decide when it runs, and the next sync moves its card to Ready. Only an issue that arrives in Backlog starts: one whose card is already in another column (such as Done) keeps that status. The journal records each start as a `github.intake` event with the reason (`trigger`, `label` or `automatic`).
 
 **Running in the background.** Closing the desktop window sends the app to the system tray; polling and agents continue. The tray menu can start the app hidden at login. Quit from the tray to stop everything, including running agents.
 

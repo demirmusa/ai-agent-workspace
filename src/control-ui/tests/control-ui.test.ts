@@ -2410,9 +2410,20 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-code-host-download="forge"]').textContent).toBe('↓ Tüm ticket kayıtlarını indir');
     expect(element<HTMLInputElement>('#settings-forge-on').checked).toBe(true);expect(element<HTMLInputElement>('#settings-forge-board').value).toBe('B1');
     expect(element('#settings-subpanel-project-git-code-host-forge').textContent).not.toContain('GitHub');
-    // Turning the host's form off disconnects the project.
+    // The project's automatic start of new tickets sits under the connected host's form and saves with the page.
+    const intake='[data-code-host-intake="forge"]',autoStart=()=>element<HTMLInputElement>(`${intake} input[name="autoStartWorkItems"]`);
+    expect(element(intake).textContent).toContain('Yeni ticket kayıtlarını otomatik başlat');expect(element(intake).textContent).toContain('Forge üzerinde açtığı ticket kayıtları');expect(autoStart().checked).toBe(false);
+    const saved=element(intake);autoStart().checked=true;input('#settings-field-autoStartLabel','ai-ready');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({autoStartWorkItems:true,autoStartLabel:'ai-ready',connection:{host:'forge'}}));
+    // The page is built again from the saved project.
+    await wait(()=>expect(element(intake)).not.toBe(saved));expect(autoStart().checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-autoStartLabel').value).toBe('ai-ready');
+    const labelled=element(intake);input('#settings-field-autoStartLabel','');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).not.toHaveProperty('autoStartLabel'));expect(server.service.snapshot().projects[0]!.autoStartWorkItems).toBe(true);
+    // Turning the host's form off disconnects the project; the option has no place without a connection.
+    await wait(()=>expect(element(intake)).not.toBe(labelled));
     (element<HTMLInputElement>('#settings-forge-on')).checked=false;submit('#project-settings-form');
     await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toBeFalsy());
+    await wait(()=>expect(window.document.querySelector(intake)).toBeNull());
     // Settings → Git: the app's sync settings, named after the host, with the host's own texts.
     click('#settings-button');click('[data-settings-tab="git"]');
     expect(element('#settings-subtab-work-git-code-hosts').textContent).toBe('Forge');expect(element('label[for="field-autoSyncSeconds"]').textContent).toBe('Forge eşitleme aralığı (saniye)');
