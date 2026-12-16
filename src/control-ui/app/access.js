@@ -17,7 +17,7 @@ function canAdministerService(){return !state.access||state.access.system===true
 // The controls each action covers. `hide` removes a control that leads nowhere for the person (`data-access-hidden`, see
 // base.css); `disable` keeps it in place with the reason as its tooltip. Controls of a task card or of the open task act in that task's project.
 const ACCESS_CONTROLS=[
-  {action:'system',how:'hide',selector:'#create-project,[data-action="create-project"],[data-action="delete-project"]'},
+  {action:'system',how:'hide',selector:'#create-project,[data-action="create-project"],[data-action="onboard-repositories"],[data-action="delete-project"]'},
   {action:'system',how:'disable',selector:'#settings-save'},
   {action:'run',how:'disable',selector:['#create-task','#ai-create-task','[data-overview-new-task]','[data-run-action]','[data-archive-task]','#archive-selected-tasks','[data-move-task]','#move-selected-tasks','#bulk-task-status','#bulk-task-milestone',
     '[data-action="delete-task"]','[data-action="fork-task"]','[data-action="handoff-task"]','#sync-button','[data-action="new-schedule"]','[data-run-schedule]','[data-edit-schedule]',

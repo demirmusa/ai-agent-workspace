@@ -1287,6 +1287,46 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
   });
 
+  it('onboards many repositories of a code host at once from the new project dialog and follows the job', async () => {
+    server.service.codeHosts.register('test.bulk',{id:'bulk',name:'Bulk',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[{repository:'acme/api',url:'https://bulk.test/acme/api.git'},{repository:'acme/web',url:'https://bulk.test/acme/web.git',private:true},{repository:'other/docs',url:'https://bulk.test/other/docs.git',archived:true}]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('bulk'));
+    const item=(repository: string, status: string, extra={})=>({repository,url:`https://bulk.test/${repository}.git`,status,...extra});
+    const job={id:'onboarding_ui',name:'2 repositories from Bulk',host:'bulk',source:'request',status:'running',createdAt:'2026-12-16T00:00:00Z',concurrency:3,connect:true,counts:{queued:1,running:1,created:0,skipped:0,failed:0,cancelled:0},items:[item('acme/api','running'),item('acme/web','queued')]};
+    const done={...job,status:'done',counts:{queued:0,running:0,created:1,skipped:0,failed:1,cancelled:0},items:[item('acme/api','created',{projectName:'api',connected:true,warnings:['Bulk connection: <b>later</b>']}),item('acme/web','failed',{message:'Could not clone https://bulk.test/acme/web.git.'})]};
+    const start=vi.spyOn(server.service.onboarding,'start').mockResolvedValue(job as never);
+    vi.spyOn(server.service.onboarding,'job').mockReturnValue(done as never);
+    const change=(selector: string, type='change')=>element(selector).dispatchEvent(new window.Event(type,{bubbles:true}) as unknown as Event);
+    click('#create-project');
+    element<HTMLInputElement>('input[name="projectSource"][value="clone"]').checked=true;change('input[name="projectSource"][value="clone"]');
+    click('[data-action="onboard-repositories"][data-host="bulk"]');
+    await wait(()=>expect(element('#onboarding-list').textContent).toContain('acme/web'));
+    expect(element('#modal-title').textContent).toBe('Depoları toplu ekle');
+    expect(element('#onboarding-list').textContent).toContain('Gizli');expect(element('#onboarding-list').textContent).toContain('Arşivli');
+    input('#onboarding-filter','acme');change('#onboarding-filter','input');expect(element('#onboarding-list').textContent).not.toContain('other/docs');
+    element<HTMLInputElement>('#onboarding-select-all').checked=true;change('#onboarding-select-all');
+    expect(element('#onboarding-status').textContent).toContain('2 seçili');
+    input('#onboarding-maxConcurrent','2');element<HTMLInputElement>('#onboarding-connect').checked=true;
+    submit('#modal form');await wait(()=>expect(start).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0]![0]).toEqual({host:'bulk',repositories:['acme/api','acme/web'],defaults:{maxConcurrent:2},connect:true});
+    await wait(()=>expect(element('#onboarding-job-summary').textContent).toContain('1 eklendi'));
+    expect(element('#onboarding-job-items').textContent).toContain('acme/api → api');expect(element('#onboarding-job-items').textContent).toContain('Could not clone');
+    // Messages from the server are text, never markup.
+    expect(element('#onboarding-job-items').querySelector('b')).toBeNull();expect(element('#onboarding-job-items').textContent).toContain('<b>later</b>');
+    expect(element<HTMLButtonElement>('#onboarding-job-cancel').hidden).toBe(true);
+    click('#close-modal');
+  });
+
+  it('turns opt-in repository discovery on from the bulk onboarding dialog', async () => {
+    server.service.codeHosts.register('test.scan',{id:'scan',name:'Scan',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('scan'));
+    window.eval("openRepositoryOnboarding('scan')");
+    click('[data-action="repository-discovery"]');
+    expect(element('#modal-title').textContent).toBe('Otomatik depo keşfi');expect(element<HTMLButtonElement>('#discovery-scan').disabled).toBe(true);
+    element<HTMLInputElement>('#discovery-enabled').checked=true;input('#discovery-interval','15');input('#discovery-topic','aiws');
+    submit('#modal form');
+    await wait(()=>expect(server.service.snapshot().settings.repositoryDiscovery).toEqual({host:'scan',intervalMinutes:15,topic:'aiws'}));
+  });
+
   it('keeps an in-flight AI workspace request alive across views and dialogs without creating tasks', async () => {
     await createProject();let resolveDraft!: (value: unknown) => void;
     const draft=vi.spyOn(server.service,'draft').mockImplementation(()=>new Promise(resolve=>{resolveDraft=resolve;}) as never);
