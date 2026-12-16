@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import { redactSecrets } from '../shared/core/redact.js';
 import { redactUrlCredentials } from '../shared/core/url-credentials.js';
 import { gitSafety, gitSafetySync, privateFolder, type GitSafety } from './git-safety.js';
@@ -193,7 +193,24 @@ async function remoteAuth(cwd: string, url: string, resolve: GitAuthResolver | u
  */
 export async function remoteGit(cwd: string, remote: string, args: string[], resolve: GitAuthResolver | undefined, timeout?: number): Promise<string> {
   const url = resolve ? await gitAsync(cwd, ['remote', 'get-url', ...(args[0] === 'push' ? ['--push'] : []), remote]).catch(() => '') : '';
-  return gitAsync(cwd, args, timeout, await remoteAuth(cwd, url, resolve));
+  const auth = await remoteAuth(cwd, url, resolve);
+  if (args[0] === 'push') await pushLfsObjects(cwd, remote, args, timeout, auth);
+  return gitAsync(cwd, args, timeout, auth);
+}
+
+let lfsInstalled: Promise<boolean> | undefined;
+/**
+ * Git LFS's `pre-push` hook uploads the LFS objects of the commits a push sends; no hook runs for the service
+ * (git-safety.ts), so a push uploads them first itself, where the repository keeps LFS objects and Git LFS is installed.
+ * Like the hook's, a failure stops the push. A deletion sends no objects.
+ */
+async function pushLfsObjects(cwd: string, remote: string, args: string[], timeout: number | undefined, auth: GitAuth | undefined): Promise<void> {
+  if (args.includes('--delete') || args.includes('-d')) return;
+  const refs = args.slice(1).filter((arg) => !arg.startsWith('-')).slice(1).map((spec) => spec.replace(/^\+/, '').split(':')[0]!).filter(Boolean);
+  const common = refs.length ? (await gitResult(cwd, ['rev-parse', '--git-common-dir'])).stdout.trim() : '';
+  if (!common || !existsSync(join(resolvePath(cwd, common), 'lfs', 'objects'))) return;
+  lfsInstalled ??= gitResult(cwd, ['lfs', 'version']).then((result) => result.code === 0, () => false);
+  if (await lfsInstalled) await gitAsync(cwd, ['lfs', 'push', remote, ...refs], timeout, auth);
 }
 /**
  * Clones `url` into `target` (a folder that does not exist yet), authenticated like remoteGit. Only URLs credentials may

@@ -333,4 +333,18 @@ describe('the service\'s Git in a repository an agent wrote to', () => {
     // The pushes did happen.
     expect(plain(evil, 'rev-parse', 'feature', 'copy', 'rewritten').split('\n')).toEqual(Array(3).fill(plain(local, 'rev-parse', 'feature')));
   });
+
+  const lfs = (() => { try { plain(tmpdir(), 'lfs', 'version'); return true; } catch { return false; } })();
+  it.skipIf(!lfs)('pushes the Git LFS objects of a pushed branch, which the pre-push hook no longer does', async () => {
+    const { bare, local, project } = setup();
+    plain(local, 'lfs', 'install', '--skip-repo');
+    try {
+      plain(local, 'lfs', 'track', '*.bin');
+      writeFileSync(join(local, 'large.bin'), 'large content\n');
+      plain(local, 'add', '.gitattributes', 'large.bin'); plain(local, 'commit', '-m', 'Large file');
+      const oid = /^oid sha256:([0-9a-f]{64})$/m.exec(plain(local, 'cat-file', '-p', 'HEAD:large.bin'))![1]!;
+      await gitPush(project, { branch: 'main' });
+      expect(existsSync(join(bare, 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid))).toBe(true);
+    } finally { plain(local, 'lfs', 'uninstall', '--skip-repo'); }
+  });
 });
