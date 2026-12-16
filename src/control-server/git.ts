@@ -6,7 +6,7 @@ import { redactSecrets } from '../shared/core/redact.js';
 import { redactUrlCredentials } from '../shared/core/url-credentials.js';
 import { ControlError } from './types.js';
 
-/** Every Git command the control server runs. Asynchronous commands never wait on a credential prompt. */
+/** Every Git command the control server runs; nothing else in the service spawns Git. Asynchronous commands never wait on a credential prompt. */
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** Windows rejects paths over 260 characters ("Filename too long") when Git checks out or removes deep worktree files. */
 const LONG_PATHS = ['-c', 'core.longpaths=true'];
@@ -123,16 +123,18 @@ export function gitQuery(cwd: string, args: string[], timeout = 5000): string {
 
 /**
  * Asynchronous Git with its exit code, so callers can treat a non-zero exit as an answer rather than a failure. With
- * `auth` Git authenticates through the askpass helper; the output never contains the password.
+ * `auth` Git authenticates through the askpass helper; the output never contains the password. `input` is written to
+ * Git's standard input.
  */
-export function gitResult(cwd: string, args: string[], timeout = 30_000, auth?: GitAuth): Promise<{ code: number; stdout: string; stderr: string }> {
+export function gitResult(cwd: string, args: string[], timeout = 30_000, auth?: GitAuth, options: { input?: string | undefined; maxBuffer?: number } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((done, reject) => {
-    execFile('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, env: commandEnv(auth) }, (error, stdout, stderr) => {
+    const child = execFile('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: options.maxBuffer ?? MAX_BUFFER, env: commandEnv(auth) }, (error, stdout, stderr) => {
       if (error && typeof (error as NodeJS.ErrnoException).code !== 'number') { reject(new ControlError(`Git: ${diagnostics(auth, stderr) || clean(error.message, auth)}`, 409)); return; }
       // Output of an authenticated command loses the password; other output stays as Git wrote it (remote URLs are parsed).
       const own = (text: string | Buffer) => auth ? clean(text.toString(), auth) : text.toString();
       done({ code: error ? Number((error as NodeJS.ErrnoException).code) : 0, stdout: own(stdout), stderr: own(stderr) });
     });
+    if (options.input !== undefined) child.stdin?.end(options.input);
   });
 }
 
