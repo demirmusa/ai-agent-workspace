@@ -112,7 +112,7 @@ Notes:
 The status bar at the bottom right shows the remaining short-term and weekly quota percentages for your providers and the time until they reset. Click it for the account, data source, usage bars and reset dates; **Refresh** checks again.
 
 - Data comes from the operating-system account running the control center: recent Codex rollout records under `CODEX_HOME` or `~/.codex`, and Claude's `usage-cache.json` under `CLAUDE_CONFIG_DIR` or `~/.claude`.
-- Local records are scanned every 10 seconds. When data is stale and you open the details, the existing CLI OAuth login is used for an API fallback, limited to one request per two minutes.
+- Local records are scanned every 10 seconds. For Codex, the 10 most recently changed rollouts of today and yesterday count, and the newest `rate_limits` event in the last 2 MB of each wins. The service remembers each rollout's newest event in memory: an unchanged rollout is not read again, a grown one is read only from where the last read ended, and a rollout that shrank or was rewritten is read again. When data is stale and you open the details, the existing CLI OAuth login is used for an API fallback, limited to one request per two minutes.
 - Only quota data is cached, in `~/.aiws/token-usage-cache.json`. Credentials stay on the server side.
 - Unknown quota is shown as `--`. On connection errors the last known data is kept.
 - Each additional Claude account has its own card (`claude@<n>`), refreshed every two minutes.
