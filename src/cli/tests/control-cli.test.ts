@@ -208,6 +208,30 @@ describe('Control CLI', () => {
       { path: '/api/projects/project_a', body: { name: 'Python', worker: { image: 'ghcr.io/acme/python:3.13', memoryLimit: null, pidsLimit: 2048 } } },
       { path: '/api/projects/project_a', body: { worker: null } },
     ]);
+  it('reads and exports the audit log with filters, names itself as the CLI and sets the audit retention', async () => {
+    const calls: Array<{ method: string; path: string; client: unknown }> = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      request.on('end', () => {
+        calls.push({ method: request.method ?? '', path: request.url ?? '', client: request.headers['x-aiws-client'] });
+        if (request.url?.includes('format=csv')) { response.setHeader('content-type', 'text/csv'); response.end('at,category\r\n'); return; }
+        response.setHeader('content-type', 'application/json'); response.end('{"items":[]}');
+      });
+    });
+    servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    const output: string[] = []; vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => { output.push(String(chunk)); return true; });
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    await run('audit', 'list', '--category', 'task,merge', '--project', 'general', '--since', '2026-12-01', '--search', 'login page', '--limit', '20');
+    await run('audit', 'export', '--format', 'csv', '--source', 'cli');
+    await run('settings', 'set', '--audit-retention-days', '90');
+    expect(calls).toEqual([
+      { method: 'GET', path: '/api/audit?category=task%2Cmerge&projectId=project_general&since=2026-12-01&q=login+page&limit=20', client: 'cli' },
+      { method: 'GET', path: '/api/audit/export?source=cli&format=csv', client: 'cli' },
+      { method: 'PATCH', path: '/api/settings', client: 'cli' },
+    ]);
+    expect(output.join('')).toContain('at,category\r\n');
+    await expect(run('audit', 'export', '--format', 'xml')).rejects.toThrow();
   });
   it('offers the registered execution backends as execution modes', async () => {
     const calls: unknown[] = [];

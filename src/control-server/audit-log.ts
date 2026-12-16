@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage } from 'node:http';
 import { actorOf, type Principal } from './auth/authentication.js';
+import { CLIENT_HEADER } from '../shared/core/control-endpoint.js';
 import { ControlError } from './types.js';
 import { newId } from './service/common.js';
 
@@ -25,8 +26,6 @@ export type AuditCategory = typeof AUDIT_CATEGORIES[number];
 /** Where a change came from: the app, the CLI, another API client, an agent (with its run token), a code host trigger, a schedule, or the service itself. */
 export const AUDIT_SOURCES = ['ui', 'cli', 'api', 'agent', 'code-host', 'schedule', 'service'] as const;
 export type AuditSource = typeof AUDIT_SOURCES[number];
-/** The header the app and the CLI name themselves with (`ui`, `cli`); it only labels the source, the principal decides what a request may do. */
-export const AUDIT_CLIENT_HEADER = 'x-aiws-client';
 
 export interface AuditActor {
   kind: 'user' | 'token' | 'control-token' | 'local' | 'agent' | 'code-host' | 'service' | 'anonymous';
@@ -85,7 +84,8 @@ export function auditActor(principal: Principal): AuditActor {
 /** The client a request came from. A browser session is the app; a run token is an agent; other bearers say who they are, or are an API client. */
 export function requestSource(request: IncomingMessage, principal: Principal): AuditSource {
   if (principal.kind === 'run') return 'agent';
-  const client = request.headers[AUDIT_CLIENT_HEADER];
+  // The header only labels the source; the principal decides what a request may do.
+  const client = request.headers[CLIENT_HEADER];
   if (client === 'ui' || client === 'cli') return client;
   return principal.kind === 'user' ? 'ui' : 'api';
 }

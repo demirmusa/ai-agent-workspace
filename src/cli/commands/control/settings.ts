@@ -13,6 +13,7 @@ export function registerSettingsCommands(control: Command): void {
     .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it for the next task (release)').choices(['keep', 'release']))
     .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>').option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
+    .option('--audit-retention-days <days>', 'days the audit log keeps a record; 0 keeps every record')
     .option('--worker-images <list>', 'comma-separated images team administrators may choose for their projects besides --docker-image; a prefix ends in *, none empties the list');
   addWorkerOptions(set);
   set.action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
@@ -24,6 +25,7 @@ export function registerSettingsCommands(control: Command): void {
       ...(options.maxConcurrent !== undefined ? { maxConcurrent: Number(options.maxConcurrent) } : {}), ...(options.autoSyncSeconds !== undefined ? { autoSyncSeconds: Number(options.autoSyncSeconds) } : {}),
       ...(options.agentTrigger !== undefined ? { agentTrigger: options.agentTrigger } : {}),
       ...(options.replayRetentionDays !== undefined ? { replayRetentionDays: Number(options.replayRetentionDays) } : {}),
+      ...(options.auditRetentionDays !== undefined ? { auditRetentionDays: Number(options.auditRetentionDays) } : {}),
     })));
   control.command('workspace').description('Show the general workspace: a folder for automations outside any repository.').action(async (_options, command) => print(await request(command, '/api/workspace')));
   const hosts = control.command('code-hosts').description('Code hosts (such as GitHub) that plugins provide: repositories, work items, comments and pull requests.');
