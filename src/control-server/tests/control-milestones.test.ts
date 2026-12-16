@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
+import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { milestoneDate, validateMilestoneFields } from '../milestones.js';
 import type { Project, ProjectMilestone, Task } from '../types.js';
@@ -80,6 +81,7 @@ describe('project milestones', () => {
     const local = milestoneOf(service.createMilestone(project.id, { title: 'Local' }), 'Local');
     const task = service.createTask({ projectId: project.id, title: 'Task' });
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
+    claimGitHubRepositoriesInMemory();
     vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (synced) => {
       // The user renames the milestone while GitHub requests are in flight.
       service.updateMilestone(project.id, local.id, { title: 'Renamed here' });

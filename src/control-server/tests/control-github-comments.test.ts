@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub, COMMENT_MARKER, type IssueComment } from '../../plugins/github/client.js';
 import { githubCodeHost } from '../../plugins/github/index.js';
 import { triggeredRequest } from '../code-hosts.js';
@@ -21,6 +22,7 @@ function setup() {
   const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
   const project = service.createProject({ useWorktree: false, name: 'Phone', repositoryPath: workspace, connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
   vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
+  claimGitHubRepositoriesInMemory();
   const posted: Array<{ issue: number; body: string }> = [];
   vi.spyOn(ControlGitHub.prototype, 'comment').mockImplementation(async (_project, issue, body) => { posted.push({ issue, body }); return { id: posted.length, url: `https://github.com/owner/repo/issues/${issue}#c${posted.length}` }; });
   const reactions: string[] = [];
@@ -129,6 +131,7 @@ describe('GitHub issue conversation', () => {
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
     vi.spyOn(ControlGitHub.prototype, 'pollChanges').mockResolvedValue({ changes: [], cursor: 'cursor' });
+    claimGitHubRepositoriesInMemory();
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 30 });
     service.createProject({ name: 'Local', repositoryPath: join(root, 'local') });
     (service as any).tick();

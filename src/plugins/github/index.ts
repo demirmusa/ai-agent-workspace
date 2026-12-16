@@ -133,6 +133,12 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       deleteBranch: (project, branch) => github.deleteBranch(project, branch),
     },
     changes: { scope: changeScope, poll: (query) => github.pollChanges(query) },
+    claims: {
+      read: (project) => github.repositoryClaim(project.connection!.repository),
+      claim: (project, controller) => github.claimRepository(project.connection!.repository, controller),
+      takeOver: (project, controller) => github.takeOverRepository(project.connection!.repository, controller),
+      release: (project, controller) => github.releaseRepository(project.connection!.repository, controller),
+    },
     ...(webhookSecret === undefined ? {} : { webhooks: githubWebhooks(webhookSecret, { board: githubBoardLookup(github), installationsChanged: (installation) => github.installationsChanged(installation) }) }),
     images: {
       allows: allowedGitHubImage,

@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
  * A loopback stand-in for api.github.com that keeps a few organizations' repositories, issues, comments, milestones and
  * Projects boards in memory and answers the REST and GraphQL calls the GitHub plugin makes for sync and change polling.
  * It counts every request per rate limit resource, answers conditional GETs with 304 and sends GitHub's rate limit
- * headers, so tests can measure what polling costs; webhook tests read boards by node id. Its clock is Date.now(), which tests may fake.
+ * headers, so tests can measure what polling costs; webhook tests read boards by node id. Repository variables hold
+ * repository claims (AIWS_CONTROLLER). Its clock is Date.now(), which tests may fake.
  */
 export interface FakeIssue { repository: string; number: number; title: string; body: string; state: 'open' | 'closed'; association: string; createdAt: string; updatedAt: string }
 export interface FakeComment { id: number; repository: string; issue: number; body: string; author: string; association: string; createdAt: string }
@@ -17,6 +18,8 @@ const iso = (time = Date.now()): string => new Date(time).toISOString().replace(
 
 export class FakeGitHubApi {
   issues: FakeIssue[] = []; comments: FakeComment[] = []; boards: FakeBoard[] = []; requests: FakeRequest[] = [];
+  /** Repository variables by `<owner/name>\n<variable>`, with a version for their ETag. */
+  variables = new Map<string, { value: string; version: number }>();
   /** Remaining budget per resource; a resource at 0 answers 403 with `x-ratelimit-remaining: 0`. */
   remaining: Record<string, number> = { core: 5_000, graphql: 5_000, search: 30 };
   /** Seconds a 429 answer asks to wait, once, for the next request (secondary rate limit). */
@@ -130,6 +133,20 @@ export class FakeGitHubApi {
       send(201, { id: comment.id, html_url: `https://github.com/${repository}/issues/${target.number}#issuecomment-${comment.id}` }); return;
     }
     if (/^issues\/comments\/\d+\/reactions$/.test(rest) && method === 'POST') { send(201, { id: 1 }); return; }
+    if (rest === 'actions/variables' && method === 'POST') {
+      const key = `${repository}\n${body.name}`;
+      if (this.variables.has(key)) { send(409, { message: 'Already exists - Variable already exists' }); return; }
+      this.variables.set(key, { value: String(body.value), version: 1 }); send(201, {}); return;
+    }
+    const variableMatch = /^actions\/variables\/([\w]+)$/.exec(rest);
+    if (variableMatch) {
+      const key = `${repository}\n${variableMatch[1]}`, variable = this.variables.get(key);
+      if (!variable) { send(404, { message: 'Not Found' }); return; }
+      const etag = `"variable-${variable.version}-${variable.value}"`;
+      if (method === 'GET') { if (request.headers['if-none-match'] === etag) send(304); else send(200, { name: variableMatch[1], value: variable.value }, { etag }); return; }
+      if (method === 'PATCH') { this.variables.set(key, { value: String(body.value), version: variable.version + 1 }); send(204); return; }
+      if (method === 'DELETE') { this.variables.delete(key); send(204); return; }
+    }
     send(404, { message: 'Not Found' });
   }
 

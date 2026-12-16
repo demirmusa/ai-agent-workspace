@@ -8,6 +8,7 @@ import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlStore } from '../store.js';
 import type { ControlState, Run } from '../types.js';
 import { ProcessSupervisor } from '../process-supervisor.js';
+import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { RESTART_CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { RunLauncher } from '../service/run-launcher.js';
@@ -329,6 +330,7 @@ describe('local control center', () => {
     const remote = structuredClone(service.task(task.id));
     service.deleteTask(task.id);
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockResolvedValue({ project, tasks: [remote] });
+    claimGitHubRepositoriesInMemory();
     await service.sync(project.id); expect(service.snapshot().tasks).toHaveLength(0);
     expect(sync.mock.calls[0]?.[1]).toHaveLength(0);
     await service.close(); services.splice(services.indexOf(service), 1);
