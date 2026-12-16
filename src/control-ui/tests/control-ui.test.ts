@@ -1721,6 +1721,27 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[] }));
     } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
   });
+  it('hides and disables what a signed-in person may not do in a project, and gives it back when their access allows it', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const actions={ view:'viewer', run:'member', answer:'member', merge:'member', terminal:'member', manage:'admin' };
+    const access=(role: string)=>window.eval(`applyState(${JSON.stringify({ access:{ roles:{ [project.id]:role }, actions } })});render();`);
+    const createTitle=element('#create-task').getAttribute('title');
+    access('viewer');
+    expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(true);expect(element('#create-task').title).toBe('Bu projedeki rolünüz buna izin vermiyor');
+    window.eval('render();');expect(element<HTMLButtonElement>('#create-task').disabled).toBe(true);
+    expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(true);expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(true);
+    // A disabled control does nothing even when clicked.
+    element('#create-task').click();expect(element('#modal').hasAttribute('open')).toBe(false);
+    // A member works in the project but does not change its settings.
+    access('member');
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(false);expect(element('#create-task').getAttribute('title')).toBe(createTitle);expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(false);
+    expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(true);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    // A full state without an access summary belongs to someone who may do everything.
+    window.eval('applyState({schemaVersion:1});render();');
+    expect(window.document.querySelectorAll('[data-access-denied]')).toHaveLength(0);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);
+  });
+
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const done=server.service.createTask({projectId:project.id,title:'Finished work',status:'done'});
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${done.id}"]`)).not.toBeNull());click(`[data-open-task="${done.id}"]`);

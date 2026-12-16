@@ -10,6 +10,8 @@ h1,h2,h3,strong{color:var(--ink-strong)}
 ::selection{background:color-mix(in srgb,var(--accent) 35%,transparent)}
 *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 40%,transparent) transparent}
 [hidden]{display:none!important}
+/* Controls the signed-in person may not use (app/access.js). */
+[data-access-hidden]{display:none!important}
 /* A theme switch recolours in one step: the theme toggle holds this class for the single style pass that applies the new theme. */
 .theme-switching,.theme-switching *,.theme-switching ::before,.theme-switching ::after{transition:none!important}
 /* Keyboard focus draws one accent outline; text fields show the soft ring below instead. */
