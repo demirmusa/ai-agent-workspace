@@ -193,6 +193,26 @@ See [Configuration](Configuration) and [Plugins and Themes](Plugins-and-Themes).
 
 `maintenance vacuum` prints the database size and free space before and after. The service already returns free space by itself while it is idle; the command does it at once. On a database an older version created, the first run is a full `VACUUM` that turns on incremental vacuum. It pauses the service while it runs (seconds for a large database) and refuses to start when the disk lacks the free space it needs. See [Database size](Configuration#database-size).
 
+## Users and teams
+
+On a multi-user service (with [sign-in](Configuration#sign-in)), with `AIWS_CONTROL_TOKEN`, which acts as a system administrator. People are named by id, email or login; teams by id or name. Roles: `viewer`, `member`, `admin`. See [Users, teams and roles](Security#users-teams-and-roles).
+
+```bash
+aiws control users list                       # people who signed in, their sign-in groups and team roles
+aiws control users admin ada@example.com true # make a system administrator (false takes it away)
+aiws control users remove bob                 # also ends their sessions
+
+aiws control teams list                       # also: show <team>
+aiws control teams create Platform --description "Runs the platform" --everyone viewer
+aiws control teams update Platform --name "Platform team" --everyone none
+aiws control teams add-member Platform ada --role admin      # or change the role; remove-member to undo
+aiws control teams map-group Platform oidc platform-engineers --role member
+aiws control teams map-group Platform github acme/platform --role admin
+aiws control teams unmap-group Platform github acme/platform
+aiws control teams assign-project Platform <projectId>       # "default" moves it back
+aiws control teams delete Platform            # only a team without projects
+```
+
 ## Agent skills for Codex and Claude Code
 
 `aiws agent-skills` installs the bundled skills that teach your own Codex or Claude Code sessions to operate AIWS.

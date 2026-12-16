@@ -54,13 +54,36 @@ By default the service has no user accounts: the desktop app and the local CLI u
 
 **The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
 
-**What a signed-in person may do.** Until roles arrive, every signed-in person has the operator's full access (the same as the control token, see below). Restrict sign-in with `AIWS_AUTH_ALLOWED` and assign the app only to the people who should operate the service.
+**What a signed-in person may do.** Roles (below) decide who may manage users and teams. For everything else, every signed-in person still has the operator's full access (the same as the control token, see below) until permission checks on projects, tasks and settings arrive. Restrict sign-in with `AIWS_AUTH_ALLOWED` and assign the app only to the people who should operate the service.
 
 Single sign-on: signing out ends the AIWS session only, not the session at the identity provider, so the next sign-in may not ask for a password.
 
+### Users, teams and roles
+
+A multi-user service keeps its people and teams in `auth.json`. Single-user mode has neither.
+
+| Role | Who | May |
+|---|---|---|
+| System administrator | The first administrator (bootstrap token), the break-glass session, the control token (CLI), and people an administrator makes one | Everything: create and delete teams, make or remove system administrators, remove people, move projects between teams, and everything a team admin may do in every team |
+| Team admin | A team role | Change the team's name, description, role for everyone, group mappings and members; list people to add them |
+| Member | A team role | Work in the team's projects (enforced with the coming permission checks) |
+| Viewer | A team role | Read the team's projects (enforced with the coming permission checks) |
+
+**Where a person's team role comes from.** The highest of these counts:
+
+- **Added by hand** by an administrator, with a role.
+- **Group mappings** of the team: `<sign-in method> + <group> → <role>`. The method is `oidc` or the code host id (such as `github`); the group is an IdP group claim (`AIWS_AUTH_OIDC_GROUPS_CLAIM`) or a code host organization (`acme`) or team (`acme/devs`). A mapping belongs to one method, so a GitHub team does not match an IdP group of the same name. Mappings are matched against the groups the person's sign-in reported last time: a new or changed mapping applies at once, and someone who leaves the group at the provider leaves the team at their next sign-in. Members added by hand stay.
+- **The role for everyone** of the team: every person who signs in has at least that role.
+
+**One team needs no setup.** The `Default` team cannot be deleted, owns every project without another team (also the general workspace) and gives everyone the member role. Rename it, change its role for everyone, or add more teams when you need them. A team that owns projects cannot be deleted until its projects move to another team.
+
+**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes a journal event: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
+
+Manage them in the app (account menu → **Users and teams**, shown to system administrators and team admins), with [`aiws control users` and `aiws control teams`](CLI-Reference#users-and-teams) or through the [HTTP API](HTTP-API#users-and-teams).
+
 ### What the token grants
 
-The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. There are no roles or approval policies yet; signed-in people have the same access. Native agents receive the control token (see below); Docker workers do not.
+The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. Team roles do not limit it yet; signed-in people have the same access. Native agents receive the control token (see below); Docker workers do not.
 
 For remote access, keep the service on loopback and use an SSH port forward or a TLS reverse proxy. Never put the token in a URL you share or log.
 

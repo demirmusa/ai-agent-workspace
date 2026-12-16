@@ -47,11 +47,28 @@ curl -X POST http://127.0.0.1:4317/api/questions/question_ID/answer \
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/auth/config` | GET | Public. `{ mode: 'local' \| 'token' \| 'sign-in', methods: [{ id, name, available }], bootstrap, breakGlass }` |
-| `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method }` or `null`), `csrfToken` and `expiresAt` of the request's session |
+| `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method, teams }` or `null`), `csrfToken` and `expiresAt` of the request's session |
 | `/api/auth/token` | POST | Public. `{ token, method? }`: the first-run bootstrap token answers `{ redirect }` (the provider's sign-in address for `method`) and sets the login cookie; the break-glass token sets a session cookie and answers `{ signedIn: true }`. 401 for a wrong token, 429 after ten wrong tokens in fifteen minutes |
 | `/api/auth/logout` | POST | Ends the session and clears its cookie (needs `X-AIWS-CSRF`) |
 | `/auth/login/:method` | GET | Browser navigation, outside `/api`: starts a sign-in with `oidc` or a code host id and redirects to the provider |
 | `/auth/callback/:method` | GET | The provider's redirect back (`code`, `state`); redirects to `/`, or to `/?sign-in-error=<expired\|denied\|invalid\|not-allowed\|unavailable>` |
+
+## Users and teams
+
+Only on a multi-user service (otherwise 404). People are named by id, email or login, teams by id or name. Who may call what: [Users, teams and roles](Security#users-teams-and-roles); the control token counts as a system administrator.
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/users` | GET | System administrators and team admins: `[{ id, name, email, login, admin, identities: [{ method, login, groups }], teams: [membership], createdAt, lastSignInAt }]`. A membership is `{ teamId, role, sources: [{ kind: 'manual' \| 'everyone' \| 'group', role, method?, group? }] }` |
+| `/api/users/:user` | PATCH | `{ admin }`: make a person a system administrator or take it away (409 for the last one) |
+| `/api/users/:user` | DELETE | Remove a person, their sessions and memberships added by hand (not yourself, not the last administrator) |
+| `/api/teams` | GET | The teams the caller administers: `[{ id, name, description, everyone, groups: [{ method, group, role }], members: [{ userId, role, sources }], projectIds, isDefault }]` |
+| `/api/teams` | POST | System administrators: `{ name, description?, everyone?, groups?, members? }` creates a team |
+| `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`), `groups` and `members` (`[{ userId, role }]`, the list of members added by hand); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
+| `/api/teams/:team/members/:user` | PUT, DELETE | `{ role }` adds a person by hand or changes their role; DELETE removes that membership (group memberships stay) |
+| `/api/teams/:team/projects/:project` | PUT | System administrators: the team becomes the project's owner (`project.teamId`; the default team clears it) |
+
+`/api/auth/session` also returns the signed-in person's `teams` (`[{ id, name, role }]`).
 
 ## Live updates (SSE)
 
