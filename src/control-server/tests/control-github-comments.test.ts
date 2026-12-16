@@ -110,6 +110,18 @@ describe('GitHub issue conversation', () => {
     expect(triggeredRequest('ask @aiws-bot?', '@aiws-bot')).toBe('ask ?');
   });
 
+  it('makes trusted new issues ready without the trigger word when the project starts new issues automatically', async () => {
+    const { service, project } = setup();
+    service.updateSettings({ systemEnabled: false });
+    service.updateProject(project.id, { autoStartWorkItems: true, autoStartLabel: 'AI' });
+    const issue = (number: number, tags: string[]): Task => ({ id: `task_${number}`, projectId: project.id, title: `Issue ${number}`, description: 'Plain idea', status: 'backlog', provider: 'codex', priority: 0, tags, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '', workItem: { number, url: `https://github.com/owner/repo/issues/${number}` } });
+    // The GitHub sync leaves out issue 12 (opened by someone without write access) and does not list issue 9 (from before the connection) as opened.
+    vi.mocked(ControlGitHub.prototype.sync).mockImplementationOnce(async (value, tasks) => ({ project: value, tasks: [...tasks, issue(7, ['bug']), issue(8, ['ai']), issue(9, ['ai'])], labels: [], opened: [7, 8], untrusted: [12] }));
+    await service.sync(project.id);
+    const status = (number: number) => service.snapshot().tasks.find((task) => task.workItem?.number === number)?.status;
+    expect([7, 8, 9, 12].map(status)).toEqual(['backlog', 'ready', 'backlog', undefined]);
+    expect(service.snapshot().events.filter((event) => event.type === 'github.intake').map((event) => [event.message, (event.data as { reason: string }).reason])).toEqual([['GitHub issue #8 is ready: it has the label AI.', 'label']]);
+  });
   it('auto-syncs only projects connected to GitHub Projects', async () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-github-autosync-')); roots.push(root); mkdirSync(join(root, 'local')); mkdirSync(join(root, 'linked'));
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
