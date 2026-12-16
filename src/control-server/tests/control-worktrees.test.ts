@@ -12,6 +12,7 @@ import { removeTempRoot } from './helpers/temp-root.js';
 import { prepareRuntime } from '../runner.js';
 import { seedCodexAgentFamily } from './helpers/agent-history-fixture.js';
 import { ControlError, type Task } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -347,7 +348,7 @@ describe('task Git worktrees', () => {
     git(project.repositoryPath, 'branch', '-m', 'main');
     service.updateSettings({ executionMode: 'docker' }); vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
     const run = service.startTask(item.id); const stored = service.task(item.id);
-    const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://localhost' });
+    const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { worker: defaultWorker('test'), controlUrl: 'http://localhost' });
     expect(runtime.args).toContain(`GIT_DIR=/run/aiws/git/worktrees/${stored.id.replace(/^task_/, '').slice(0, 8)}`); expect(runtime.args).toContain('GIT_WORK_TREE=/workspace');
     expect(runtime.args.filter(argument => argument.endsWith('dst=/run/aiws/git'))).toHaveLength(1);
     expect(runtime.args).toContain(`type=bind,src=${run.workspacePath},dst=/workspace`);
@@ -369,7 +370,7 @@ describe('task Git worktrees', () => {
     const expected = join(root, '.aiws-worktrees', short(project.id), short(item.id));
     expect(tree.path).toBe(realpathSync.native(expected)); expect(run.workspacePath).toBe(tree.path);
 
-    const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://control:4317' });
+    const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { worker: defaultWorker('test'), controlUrl: 'http://control:4317' });
     const mounts = runtime.args.flatMap((argument, index) => runtime.args[index - 1] === '--mount' ? [argument] : []);
     expect(mounts).toEqual([
       `type=bind,src=${tree.path},dst=/workspace`,
@@ -399,9 +400,9 @@ describe('task Git worktrees', () => {
     const item = task('Comma');
     const run = service.startTask(item.id), stored = service.task(item.id);
     expect(run.workspacePath).toContain('wt,root');
-    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://localhost' })).toThrow(/comma, quote or line break/);
+    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { worker: defaultWorker('test'), controlUrl: 'http://localhost' })).toThrow(/comma, quote or line break/);
     const moved = { ...stored, worktree: { ...stored.worktree!, gitDirectory: join(root, 'elsewhere', 'gitdir') } };
-    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: join(root, 'plain') }, moved, run, '', { image: 'test', controlUrl: 'http://localhost' })).toThrow(/inside the repository's .git folder/);
+    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: join(root, 'plain') }, moved, run, '', { worker: defaultWorker('test'), controlUrl: 'http://localhost' })).toThrow(/inside the repository's .git folder/);
   });
 
   it.each([false, true])('continues the original provider session using the persisted worktree scope (merged: %s)', async (merged) => {

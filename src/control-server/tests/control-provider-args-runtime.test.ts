@@ -8,6 +8,7 @@ import { ControlService } from '../service.js';
 import { launchRuntime, prepareRuntime } from '../runner.js';
 import type { RuntimeHandle } from '../execution-backends/index.js';
 import type { Project, ProviderArgs, Run, Task } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const roots: string[] = [], services: ControlService[] = [], handles: RuntimeHandle[] = [];
 const empty = (): ProviderArgs => ({ codex: [], claude: [], opencode: [] });
@@ -77,7 +78,7 @@ describe('provider CLI argument execution', () => {
     const task: Task = { id: 'task-pty', projectId: project.id, title: 'PTY', description: '', provider: 'codex', status: 'ready', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     const run: Run = { id: 'run-pty', taskId: task.id, provider: 'codex', terminalMode: 'pty', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'native', inputDirectory: root, pendingCommands: [], continuation: 0 };
     let output = '', exit: number | undefined;
-    const handle = launchRuntime(project, task, run, 'fixture prompt', { image: 'unused', controlUrl: 'http://127.0.0.1:1', providerArgs: { ...empty(), codex: ['--yolo', '--config', 'qa_note="PTY literal value"'] } }, { output: (_stream, text) => { output += text; }, close: code => { exit = code; } }); handles.push(handle);
+    const handle = launchRuntime(project, task, run, 'fixture prompt', { worker: defaultWorker('unused'), controlUrl: 'http://127.0.0.1:1', providerArgs: { ...empty(), codex: ['--yolo', '--config', 'qa_note="PTY literal value"'] } }, { output: (_stream, text) => { output += text; }, close: code => { exit = code; } }); handles.push(handle);
     await waitFor(() => existsSync(proof) && output.includes('ARG-PTY-READY'), 20000); const captured = JSON.parse(readFileSync(proof, 'utf8'));
     expect(captured).toMatchObject({ inputTTY: true, outputTTY: true }); expect(captured.args).toContain('--yolo'); expect(captured.args.find((value: string) => value.startsWith('qa_note='))).toBe('qa_note="PTY literal value"'); expect(captured.args).not.toContain('--sandbox'); expect(captured.args.at(-2)).toBe('--');
     handle.resize?.(110, 35); handle.input?.('q'); await waitFor(() => exit !== undefined); expect(exit).toBe(0);
@@ -88,8 +89,8 @@ describe('provider CLI argument execution', () => {
     const project: Project = { id: 'project', name: 'Offline', description: '', repositoryPath: workspace, connection: null, createdAt: at, updatedAt: at };
     const task: Task = { id: 'task', projectId: project.id, title: 'Task', description: '', provider: 'codex', status: 'ready', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     const run: Run = { id: 'run', taskId: task.id, provider: 'codex', terminalMode: 'stream', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0 };
-    const options = { image: 'fixture-worker:local', controlUrl: 'http://control:4317', providerArgs: { codex: ['--yolo'], claude: ['--verbose'], opencode: ['--log-level', 'debug'] } };
-    const docker = prepareRuntime(project, task, run, 'prompt', options), boundary = docker.args.indexOf(options.image);
+    const options = { worker: defaultWorker('fixture-worker:local'), controlUrl: 'http://control:4317', providerArgs: { codex: ['--yolo'], claude: ['--verbose'], opencode: ['--log-level', 'debug'] } };
+    const docker = prepareRuntime(project, task, run, 'prompt', options), boundary = docker.args.indexOf(options.worker.image);
     expect(docker.executable).toBe('docker'); expect(docker.args.slice(boundary + 1, boundary + 3)).toEqual(['codex', 'exec']); expect(docker.args.slice(0, boundary)).not.toContain('--yolo'); expect(docker.args.slice(boundary + 1)).toContain('--yolo'); expect(docker.args).not.toContain('--verbose');
     const resumed = prepareRuntime(project, task, { ...run, executionMode: 'native', terminalMode: 'pty', historyResume: { provider: 'codex', sessionId: id, sourceId: 'source', initialMessage: '' } }, '', options);
     expect(resumed.args.slice(0, 2)).toEqual(['resume', id]); expect(resumed.args).toContain('--yolo'); expect(resumed.args).not.toContain('--sandbox'); expect(resumed.args.slice(resumed.args.indexOf('--cd'), resumed.args.indexOf('--cd') + 2)).toEqual(['--cd', workspace]);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchRuntime } from './runner.js';
 import { executionBackends, type RuntimeHandle } from './execution-backends/index.js';
+import { defaultWorker, type WorkerSpec } from './execution-backends/worker.js';
 import { materializeRunSkills } from './catalog.js';
 import { parsePlanningJson, providerFinalText } from './assistant-output.js';
 import { organizePrompt, planningPrompt, type PlanningMode } from './assistant-prompts.js';
@@ -19,7 +20,7 @@ export interface PlanOptions extends PlanContext {
   defaultProvider?: DefaultProvider;
   defaultModels?: Partial<Record<DefaultProvider, string>>;
   timeoutMs?: number;
-  executionMode?: ExecutionMode; image?: string; controlUrl?: string; token?: string;
+  executionMode?: ExecutionMode; worker?: WorkerSpec; controlUrl?: string; token?: string;
   onOutput?: (stream: 'stdout' | 'stderr', text: string) => void; signal?: AbortSignal;
   dataDir?: string;
   providerArgs?: ProviderArgs;
@@ -62,7 +63,7 @@ async function planningTurn(project: Project, agent: AgentDefinition | null, ski
 }
 
 /** One bounded, non-interactive provider process; its stdout is returned once it exits successfully. */
-async function providerTurn(project: Project, task: Task, run: Run, prompt: string, options: Pick<PlanOptions, 'timeoutMs' | 'signal' | 'image' | 'providerArgs' | 'onOutput'>, access: { readOnly: boolean; controlUrl: string; token?: string }, labels: { subject: string; timeoutNote: string; cleanup: string }, defaultTimeoutMs = 180_000): Promise<string> {
+async function providerTurn(project: Project, task: Task, run: Run, prompt: string, options: Pick<PlanOptions, 'timeoutMs' | 'signal' | 'worker' | 'providerArgs' | 'onOutput'>, access: { readOnly: boolean; controlUrl: string; token?: string }, labels: { subject: string; timeoutNote: string; cleanup: string }, defaultTimeoutMs = 180_000): Promise<string> {
   const { subject } = labels;
   let handle: RuntimeHandle | undefined;
   try {
@@ -74,7 +75,7 @@ async function providerTurn(project: Project, task: Task, run: Run, prompt: stri
       if (options.signal?.aborted) { abort(); return; }
       options.signal?.addEventListener('abort', abort, { once: true });
       try {
-        handle = launchRuntime(project, task, run, prompt, { readOnly: access.readOnly, image: options.image ?? 'aiws-control-worker:local', controlUrl: access.controlUrl, ...(access.token ? { token: access.token } : {}), ...(options.providerArgs ? { providerArgs: options.providerArgs } : {}) }, {
+        handle = launchRuntime(project, task, run, prompt, { readOnly: access.readOnly, worker: options.worker ?? defaultWorker(), controlUrl: access.controlUrl, ...(access.token ? { token: access.token } : {}), ...(options.providerArgs ? { providerArgs: options.providerArgs } : {}) }, {
           output: (stream, text) => { options.onOutput?.(stream === 'terminal' ? 'stdout' : stream, text); if (stream !== 'stderr') stdout += text; else stderr = `${stderr}${text}`.slice(-8_000); if (stdout.length > 4_000_000) { void handle?.stop(); finish(new ControlError(`${subject} output exceeded the size limit.`, 502)); } },
           close: (code, error) => finish(code === 0 ? undefined : new ControlError(`${subject} provider exited ${code}: ${error ?? stderr.slice(-2_000)}`, 502)),
         });
@@ -84,7 +85,7 @@ async function providerTurn(project: Project, task: Task, run: Run, prompt: stri
   } finally { await handle?.stop(); await rm(labels.cleanup, { recursive: true, force: true }); }
 }
 
-export interface OrganizeOptions extends Pick<PlanOptions, 'defaultProvider' | 'timeoutMs' | 'executionMode' | 'image' | 'onOutput' | 'signal' | 'dataDir' | 'providerArgs' | 'defaultModels'> {
+export interface OrganizeOptions extends Pick<PlanOptions, 'defaultProvider' | 'timeoutMs' | 'executionMode' | 'worker' | 'onOutput' | 'signal' | 'dataDir' | 'providerArgs' | 'defaultModels'> {
   controlUrl: string; token?: string;
   /** Every task of the project; only backlog tasks may be changed by the organizer. */
   tasks: Task[];

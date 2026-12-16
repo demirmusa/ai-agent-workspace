@@ -5,6 +5,7 @@ import type { CodeHostProvider, CodeHosts } from '../code-hosts.js';
 import { canonicalTags, labelKey, mergeLabels, validateLabel, validateLabels } from '../labels.js';
 import { unlinkMilestones } from '../milestones.js';
 import { cloneFolderName, cloneSource, ProjectCloner } from '../project-clone.js';
+import { validateProjectWorker } from '../execution-backends/worker.js';
 import { validateProjectProviderSettings } from '../provider-settings.js';
 import { validateRunScripts } from '../run-scripts.js';
 import { ControlError, type Project, type ProjectLabel } from '../types.js';
@@ -85,6 +86,7 @@ export class ProjectManager {
     Object.assign(project, value, { updatedAt: now() });
     if (value.maxConcurrent === undefined) delete project.maxConcurrent;
     if (value.reviewSlot === undefined) delete project.reviewSlot;
+    if (value.worker === undefined) delete project.worker;
     if (!value.autoStartWorkItems) delete project.autoStartWorkItems;
     if (value.autoStartLabel === undefined) delete project.autoStartLabel;
     this.deps.refreshInheritedProviders(projectId);
@@ -191,9 +193,9 @@ export class ProjectManager {
       for (const key of ['repositoryPath', 'connection', 'useWorktree', 'mainBranch', 'defaultBranch', 'autoMerge', 'runScripts']) {
         if (input[key] !== undefined && JSON.stringify(input[key]) !== JSON.stringify((previous as unknown as Record<string, unknown>)[key])) throw new ControlError('The general workspace has a fixed folder and no Git or code host settings.', 409);
       }
-      const { id: _id, createdAt: _created, updatedAt: _updated, ...fixed } = previous;
+      const { id: _id, createdAt: _created, updatedAt: _updated, worker: _worker, ...fixed } = previous, worker = validateProjectWorker(input.worker, previous.worker);
       const name = text(input.name, 'name', 200, previous.name).trim(); if (!name) throw new ControlError('Project name is required.');
-      return { ...fixed, providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
+      return { ...fixed, ...(worker ? { worker } : {}), providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
     }
     const name = text(input.name, 'name', 200, previous?.name).trim();
     if (!name) throw new ControlError('Project name is required.');
@@ -225,6 +227,7 @@ export class ProjectManager {
     const agentHandoffMode = input.agentHandoffMode === undefined ? previous?.agentHandoffMode ?? 'fresh' : validateHandoffMode(input.agentHandoffMode);
     const autoStartWorkItems = input.autoStartWorkItems ?? previous?.autoStartWorkItems ?? false; if (typeof autoStartWorkItems !== 'boolean') throw new ControlError('autoStartWorkItems must be a boolean.');
     const autoStartLabel = input.autoStartLabel === undefined ? previous?.autoStartLabel : input.autoStartLabel === null || input.autoStartLabel === '' ? undefined : validateLabel({ name: input.autoStartLabel }).name;
-    return { taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(reviewSlot === undefined ? {} : { reviewSlot }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
+    const worker = validateProjectWorker(input.worker, previous?.worker);
+    return { ...(worker ? { worker } : {}), taskMergeMode: taskMergeMode as NonNullable<Project['taskMergeMode']> | null, providerSettings: input.providerSettings === undefined ? previous?.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), defaultBranch, useWorktree, mainBranch, agentHandoffMode, ...(maxConcurrent === undefined ? {} : { maxConcurrent: maxConcurrent as number }), ...(reviewSlot === undefined ? {} : { reviewSlot }), ...(autoStartWorkItems ? { autoStartWorkItems } : {}), ...(autoStartLabel === undefined ? {} : { autoStartLabel }), runScripts, labels, name, description: text(input.description, 'description', 100_000, previous?.description ?? ''), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous?.systemPrompt ?? ''), repositoryPath: repository, connection, autoMerge };
   }
 }

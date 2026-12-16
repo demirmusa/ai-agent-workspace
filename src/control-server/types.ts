@@ -145,7 +145,17 @@ export interface Project {
   general?: true;
   /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
   teamId?: string;
+  /** The project's worker image and resources (execution-backends/worker.ts); a field it leaves out comes from the global settings. */
+  worker?: ProjectWorkerSettings;
 }
+/**
+ * How much of the machine a worker (a Docker container or a Kubernetes pod) may use. CPU and memory are Kubernetes
+ * quantities; requests are what Kubernetes reserves, limits the most the worker may use. `timeoutMinutes` is the
+ * longest one worker may run before it is stopped.
+ */
+export interface WorkerResources { cpuRequest: string; cpuLimit: string; memoryRequest: string; memoryLimit: string; pidsLimit: number; timeoutMinutes: number }
+/** A project's worker overrides. */
+export type ProjectWorkerSettings = Partial<WorkerResources> & { image?: string };
 /** Starts automatically from a schedule; ready tasks with a future `scheduledAt` wait until then. */
 export type ScheduleRecurrence =
   | { kind: 'once'; at: string }
@@ -300,7 +310,13 @@ export interface ControlSettings {
   modelAutoMerge?: Partial<Record<DefaultProvider, Record<string, boolean>>> | undefined;
   systemEnabled: boolean;
   defaultProvider: DefaultProvider;
-  maxConcurrent: number; executionMode: ExecutionMode; dockerImage: string; autoSyncSeconds: number;
+  maxConcurrent: number; executionMode: ExecutionMode; autoSyncSeconds: number;
+  /** The worker image of every project that names none. */
+  dockerImage: string;
+  /** The worker resources of every project that does not set its own. */
+  worker: WorkerResources;
+  /** Images team administrators may choose for their projects besides dockerImage: exact references or prefixes ending in `*`. */
+  workerImages: string[];
   /** Whether tasks waiting in review keep their execution slot; absent means DEFAULT_REVIEW_SLOT. Projects may override it. */
   reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;

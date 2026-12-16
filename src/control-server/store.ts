@@ -14,11 +14,12 @@ import { replayCut } from './replay-cut.js';
 import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, StateChanges, swept, SWEEP_SLICES, type RecordCollection, type StateChange } from './state-changes.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
+import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;
@@ -218,6 +219,8 @@ function normalizeSettings(settings: Partial<ControlSettings> | undefined): Cont
   delete (normalized as unknown as Record<string, unknown>).mainBranch;
   delete (normalized as unknown as Record<string, unknown>).providerEnv;
   normalized.providerArgs = validateProviderArgs(settings?.providerArgs);
+  // Older settings files have no worker resources, or only some of them.
+  normalized.worker = { ...DEFAULT_WORKER_RESOURCES, ...settings?.worker };
   // Older settings files have neither field: every built-in provider is enabled and there are no custom ones.
   Object.assign(normalized, normalizeProviderSettings(normalized), normalizeModelPreferences(normalized));
   return normalized;

@@ -1,4 +1,5 @@
 import type { Permission, PermissionRequest, ProjectAction, ProjectLookup, ProjectRule } from '../../auth/permissions.js';
+import { workerChangeNeedsSystem } from '../../execution-backends/worker.js';
 import { GENERAL_WORKSPACE_ID } from '../../service/common.js';
 import { routeKey, type Route } from './context.js';
 
@@ -19,8 +20,14 @@ const queryProject = (action: ProjectAction): ProjectRule => ({ action, projects
 const bodyTasks = (action: ProjectAction): ProjectRule => ({ action, projects: async (request, lookup) => { const ids = await field(request, 'taskIds'); return Array.isArray(ids) ? ids.map((id) => lookup.taskProject(String(id))) : []; } });
 /** A task change: in the task's project, and in the project the task moves to. */
 const taskChange: ProjectRule = { action: 'run', projects: async (request, lookup: ProjectLookup) => { const target = text(await field(request, 'projectId')); return [lookup.taskProject(request.args.task!), ...(target ? [target] : [])]; } };
-/** Project settings; pointing the project at another repository folder of the server needs a system administrator. */
-const projectSettings: ProjectRule = { action: 'manage', system: async (request, lookup) => { const folder = await field(request, 'repositoryPath'); return folder !== undefined && folder !== lookup.project(request.args.project!)?.repositoryPath; } };
+/**
+ * Project settings. A system administrator is needed to point the project at another repository folder of the server,
+ * or to give it a worker image that is neither the global one nor on the images the settings allow team administrators.
+ */
+const projectSettings: ProjectRule = { action: 'manage', system: async (request, lookup) => {
+  const project = lookup.project(request.args.project!), folder = await field(request, 'repositoryPath');
+  return (folder !== undefined && folder !== project?.repositoryPath) || workerChangeNeedsSystem(await field(request, 'worker'), project, lookup.settings());
+} };
 /** A workflow by id: one of a project needs the action in that project; one shared by every project is open to everyone signed in (a missing one is not found by the route). */
 const workflow = (action: ProjectAction): ProjectRule => ({ action, shared: async (request, lookup) => !lookup.workflowProject(request.args.workflow!), projects: async (request, lookup) => [lookup.workflowProject(request.args.workflow!) ?? undefined] });
 const generalWorkspace: ProjectRule = { action: 'view', projects: async () => [GENERAL_WORKSPACE_ID] };

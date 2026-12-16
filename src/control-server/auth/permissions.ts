@@ -1,4 +1,4 @@
-import { ControlError, type ControlEvent, type ControlState, type Project, type TaskMessage } from '../types.js';
+import { ControlError, type ControlEvent, type ControlSettings, type ControlState, type Project, type TaskMessage } from '../types.js';
 import { INVALID_RUN_TOKEN, tokenAllows } from '../run-tokens.js';
 import { actingUser, type Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
@@ -43,6 +43,8 @@ export interface ProjectLookup {
   taskProject(taskId: string): string | undefined;
   /** The project that owns a workflow; null for a workflow shared by every project, undefined when there is no such workflow. */
   workflowProject(workflowId: string): string | null | undefined;
+  /** The global settings, for rules that depend on what a system administrator allows. */
+  settings(): ControlSettings;
 }
 
 /** A project action whose project the request body or query names, or that needs a system administrator for some inputs. */
@@ -198,6 +200,7 @@ export class Permissions implements ProjectLookup {
   }
   taskProject(taskId: string): string | undefined { return this.deps.state().tasks.find((task) => task.id === taskId)?.projectId; }
   workflowProject(workflowId: string): string | null | undefined { return this.deps.state().workflows.find((workflow) => workflow.id === workflowId)?.projectId; }
+  settings(): ControlSettings { return this.deps.state().settings; }
   /** The project of the first record the path names (PROJECT_ARGS); undefined when that record does not exist. */
   projectOfPath(args: Readonly<Record<string, string>>): string | undefined {
     const state = this.deps.state();
