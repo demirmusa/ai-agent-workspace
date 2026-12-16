@@ -117,7 +117,7 @@ describe('Control CLI', () => {
   it('registers a GitHub-independent project/task/run/question command surface', () => {
     const program = createProgram();
     const control = program.commands.find((command) => command.name() === 'control');
-    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'agents', 'skills', 'projects', 'tasks', 'runs', 'questions', 'ask']));
+    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'agents', 'skills', 'projects', 'tasks', 'runs', 'questions', 'ask', 'maintenance']));
   });
   it('sends JSON and a bearer token and surfaces API failures', async () => {
     const server = createServer((request, response) => {
@@ -161,6 +161,23 @@ describe('Control CLI', () => {
     expect(calls[5]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request' } });
     expect(calls[6]).toEqual({ path: '/api/projects/project_a', body: { useWorktree: true, mainBranch: 'develop' } });
     expect(calls[7]).toEqual({ path: '/api/projects/project_b', body: { useWorktree: false } });
+  });
+  it('sets the replay retention and asks the service to vacuum its database', async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const server = createServer((request, response) => {
+      let body = ''; request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => { calls.push({ method: request.method ?? '', path: request.url ?? '', body: JSON.parse(body) }); response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ mode: 'incremental' })); });
+    });
+    servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    await run('settings', 'set', '--replay-retention-days', '7');
+    await run('maintenance', 'vacuum');
+    expect(calls).toEqual([
+      { method: 'PATCH', path: '/api/settings', body: { replayRetentionDays: 7 } },
+      { method: 'POST', path: '/api/system/vacuum', body: {} },
+    ]);
   });
   it('rejects an invalid question timeout before making an API mutation', async () => {
     const request = vi.spyOn(globalThis, 'fetch');
