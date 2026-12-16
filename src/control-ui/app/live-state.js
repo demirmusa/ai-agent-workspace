@@ -4,6 +4,8 @@
 function dropRemovedTaskConsoles(){const taskIds=new Set(state.tasks.map(task=>`task:${task.id}`)),runIds=new Set(state.runs.map(run=>`tile:${run.id}`));for(const [id,view] of consoleViews)if((id.startsWith('task:')&&!taskIds.has(id))||(id.startsWith('tile:')&&!runIds.has(id))){floatingConsoles.get(view.element)?.close();view.controller.destroy();consoleViews.delete(id);}const projectIds=new Set([...state.projects.map(item=>item.id),...(state.generalWorkspace?[state.generalWorkspace.id]:[])]);for(const [id,entry] of projectShells)if(!projectIds.has(id)){for(const runId of [...entry.views.keys()])forgetTerminalPane(entry,runId);projectShells.delete(id);}}
 // The first state the page receives, from the event stream or a state read.
 let resolveFirstState;const firstState=new Promise(resolve=>{resolveFirstState=resolve;});
+// A performance mark when it arrives: the startup measurement (wiki/Development.md, Performance) reads it, and DevTools shows it.
+void firstState.then(()=>performance.mark('aiws:first-state'));
 function applyState(data,delta,{deferRender=false}={}) {
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data)journalVersion++;
   if(data.aiProviders)applyAIProviders(data.aiProviders);
