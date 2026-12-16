@@ -143,6 +143,13 @@ The project folder must be visible **at the same absolute path** on the Docker h
 - Inside the worker the project, or the task's worktree, is mounted at `/workspace`.
 - Workers run as the `node` user (UID 1000) with the root group (GID 0) added. On Linux your project folders must be writable for that user.
 - The service runs as root with umask `0002`, so what it creates there (clones, task worktrees, their Git folders and branches) is writable for the root group, and so for the workers.
+- Git refuses to work in a repository another user owns ("detected dubious ownership"), and your project folders
+  belong to UID 1000, not to the service's root. The service therefore runs each of its Git commands with
+  `safe.directory` set to that one folder, only when the folder is a repository's top level (it holds `.git`); it never
+  sets `safe.directory=*` and changes no Git configuration file. The repository's own configuration cannot run code in
+  these commands, see [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to). Git commands you run
+  yourself in the service container (`docker compose exec`) still need `git config --global --add safe.directory
+  <path>`.
 - Host paths containing a comma, a quote or a line break are rejected.
 
 ## Task worktrees

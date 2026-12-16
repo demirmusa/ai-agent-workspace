@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { git, gitAsync, isBranchName, latestBaseRef, remoteGit, type GitAuthLookup, type GitAuthResolver } from './git.js';
+import { git, gitAsync, gitWorktreeAdd, isBranchName, latestBaseRef, remoteGit, type GitAuthLookup, type GitAuthResolver } from './git.js';
 import { isRepository } from './workspace.js';
 import { ControlError, type Task, type Project } from './types.js';
 import { taskTitle } from '../shared/core/task-title.js';
@@ -116,8 +116,8 @@ export function prepareTaskWorktree(project: Project, task: Task, folders: Workt
     try { git(project.repositoryPath, 'merge-base', '--is-ancestor', `refs/heads/${branch}`, baseRef); } catch { reuse = true; }
     if (!reuse) git(project.repositoryPath, 'branch', '-D', '--', branch);
   }
-  if (reuse) git(project.repositoryPath, 'worktree', 'add', path, branch);
-  else git(project.repositoryPath, 'worktree', 'add', '-b', branch, path, baseRef);
+  if (reuse) gitWorktreeAdd(project.repositoryPath, path, branch);
+  else gitWorktreeAdd(project.repositoryPath, path, baseRef, branch);
   if (task.pullRequest?.merged) delete task.pullRequest;
   task.baseBranch = baseBranch; task.taskBranch = branch;
   return { path: realpathSync.native(path), branch, mainBranch, repositoryPath: project.repositoryPath, gitDirectory: git(path, 'rev-parse', '--absolute-git-dir'), gitCommonDirectory: resolve(path, git(path, 'rev-parse', '--git-common-dir')) };
@@ -181,7 +181,8 @@ export function cleanupTaskWorktree(task: Task, folders: WorktreeFolders): void 
     if (isRepository(tree.path) && git(tree.path, 'status', '--porcelain', '--untracked-files=all')) throw new ControlError('Task worktree has uncommitted changes; cleanup cancelled.', 409);
     unlinkLinks(tree.path);
     // On Windows Git can unregister the worktree yet fail to delete a folder that is in use; that is handled below.
-    try { git(repository, 'worktree', 'remove', '--', tree.path); }
+    // Forced: the status above is the clean check (Git's own would run in the worktree's context, see git-safety.ts).
+    try { git(repository, 'worktree', 'remove', '--force', '--', tree.path); }
     catch (error) {
       try { git(repository, 'worktree', 'prune'); } catch { /* the registration check below decides */ }
       const stillRegistered = git(repository, 'worktree', 'list', '--porcelain', '-z').split('\0').some(field => field.startsWith('worktree ') && resolve(field.slice(9)) === expected);
@@ -264,7 +265,7 @@ export function mergeTaskWorktree(task: Task, directory: string): string {
   const entries = git(worktree.repositoryPath, 'worktree', 'list', '--porcelain', '-z').split('\0\0');
   let target = entries.map(entry => entry.split('\0')).find(fields => fields.includes(`branch refs/heads/${worktree.mainBranch}`))?.find(field => field.startsWith('worktree '))?.slice(9);
   const temporary = !target;
-  if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, task.id); git(worktree.repositoryPath, 'worktree', 'add', target, worktree.mainBranch); }
+  if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, task.id); gitWorktreeAdd(worktree.repositoryPath, target, worktree.mainBranch); }
   try {
     if (git(target, 'status', '--porcelain')) throw new ControlError('Main branch workspace has uncommitted changes. Commit or move them before merging.', 409);
     if (git(target, 'symbolic-ref', '--short', 'HEAD') !== worktree.mainBranch) throw new ControlError('Main branch workspace changed.', 409);
@@ -287,5 +288,5 @@ export function mergeTaskWorktree(task: Task, directory: string): string {
     }
     worktree.mergedSha = sha; delete worktree.mergeError;
     return sha;
-  } finally { if (temporary) git(worktree.repositoryPath, 'worktree', 'remove', target); }
+  } finally { if (temporary) git(worktree.repositoryPath, 'worktree', 'remove', '--force', target); }
 }

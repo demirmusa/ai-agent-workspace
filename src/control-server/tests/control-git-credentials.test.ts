@@ -113,17 +113,29 @@ describe('Git credentials', () => {
     expect(server.requests.some((request) => request.authorized)).toBe(false);
   });
 
-  it('leave a credential helper the user configured in charge', async () => {
+  it('leave a credential helper the user configured in charge, but never one the repository configures', async () => {
     const helperAccount = { username: 'helper-user', password: 'helper-secret' };
     const { root, local, remote, server, resolve } = await setup([ACCOUNT, helperAccount]);
     const store = join(root, 'credentials');
     writeFileSync(store, `${remote.replace('http://', `http://${helperAccount.username}:${helperAccount.password}@`).replace(/\/app\.git$/, '')}\n`);
-    git(local, 'config', 'credential.helper', `store --file=${store.replace(/\\/g, '/')}`);
+    // A helper in the repository's own .git/config (an agent can write it) is not run: the service's token is used.
+    const planted = join(root, 'planted-helper-ran');
+    git(local, 'config', 'credential.helper', `!f() { echo ran > '${planted.replace(/\\/g, '/')}'; }; f`);
     commit(local, 'c.txt', 'local');
     await remoteGit(local, 'origin', ['push', 'origin', 'main'], resolve);
-    await vi.waitFor(() => expect(server.requests.filter((request) => request.authorized).map((request) => request.user)).toContain('helper-user'));
-    expect(server.requests.some((request) => request.user === 'x-access-token')).toBe(false);
-    expect(readFileSync(store, 'utf8')).not.toContain(TOKEN);
+    expect(existsSync(planted)).toBe(false);
+    expect(server.requests.some((request) => request.user === 'x-access-token')).toBe(true);
+    // The user's own (global) helper answers instead of the token.
+    git(local, 'config', '--global', 'credential.helper', `store --file=${store.replace(/\\/g, '/')}`);
+    try {
+      commit(local, 'd.txt', 'local');
+      server.requests.length = 0;
+      await remoteGit(local, 'origin', ['push', 'origin', 'main'], resolve);
+      await vi.waitFor(() => expect(server.requests.filter((request) => request.authorized).map((request) => request.user)).toContain('helper-user'));
+      expect(server.requests.some((request) => request.user === 'x-access-token')).toBe(false);
+      expect(readFileSync(store, 'utf8')).not.toContain(TOKEN);
+      expect(existsSync(planted)).toBe(false);
+    } finally { git(local, 'config', '--global', '--unset-all', 'credential.helper'); }
   });
 
   it('never show the token in errors', async () => {

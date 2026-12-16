@@ -112,7 +112,13 @@ How it works:
 - AIWS signs a JWT with the private key (RS256, dated one minute back for clock skew, valid nine minutes) and exchanges it
   for the installation's access token. Tokens live an hour; AIWS keeps them in memory only and mints a new one five
   minutes before expiry. The key and the tokens are never written to the data folder, the journal, `.git/config`, a log
-  or an API response, and the journal, task messages and posted comments redact the tokens.
+  or an API response, and the journal, task messages and posted comments redact the tokens. A replaced token (and one
+  GitHub refused) stays redacted until its own expiry, because GitHub accepts it until then.
+- AIWS reads the list of the app's installations once and again every ten minutes. When GitHub fails to give it, AIWS
+  keeps using the last list it read and tries again after 30 seconds, doubling the wait up to five minutes. An account
+  on that list keeps the app, any other account uses the token order above. Calls fail instead (fail closed) while no
+  list has been read since the service started, and for an account `AIWS_GITHUB_APP_INSTALLATIONS` names without an ID
+  that the last list does not contain.
 - The service's own Git (fetch, push, clone) gets the installation token the same way as a service token, see
   [Git credentials](#git-credentials).
 - Keep the server's clock synchronized (NTP): GitHub refuses the JWT when the clock is more than about a minute off.
@@ -136,8 +142,10 @@ repository (classic PAT: `repo`).
   written to `.git/config`, the remote URL, the command line, the activity log or an error message, and Git's own
   credential helpers do not store it.
 - It is given only to `https://github.com` remotes, never to another server, an SSH remote or a URL that names its own user.
-- Where Git already has a credential helper for the URL (Git Credential Manager, `gh auth setup-git`, a configured
-  `credential.helper`), Git keeps using it, so a desktop works as before. `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
+- Where Git already has a credential helper for the URL in the system or global configuration (Git Credential
+  Manager, `gh auth setup-git`, a configured `credential.helper`), Git keeps using it, so a desktop works as before. A
+  helper in the repository's own `.git/config` is ignored, because an agent can write it (see
+  [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to)). `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
   are used for API calls only; without a GitHub App or `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
 - The clone picker of the new project dialog (and `aiws control code-hosts repositories github`) lists the repositories
   the GitHub token can reach: owned, as a collaborator and through organization membership, at most 2,000.

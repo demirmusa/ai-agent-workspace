@@ -25,6 +25,9 @@ export const TOKEN_REFRESH_MARGIN = 5 * 60_000;
 const INSTALLATIONS_RETRY = 60_000;
 /** The installation list is read again after this long, so new installations and removed ones are seen. */
 const INSTALLATIONS_MAX_AGE = 10 * 60_000;
+/** After GitHub fails to list the installations, the next attempt waits this long, doubling up to the maximum. */
+export const INSTALLATIONS_BACKOFF = 30_000;
+const INSTALLATIONS_BACKOFF_MAX = 5 * 60_000;
 
 export interface GitHubAppSettings {
   /** The app's ID or client ID, the JWT issuer. */
@@ -80,9 +83,13 @@ const base64url = (value: unknown): string => Buffer.from(typeof value === 'stri
 export class GitHubApp {
   private jwtCache: { value: string; expiresAt: number } | undefined;
   private readonly tokens = new Map<number, InstallationToken>();
+  /** Tokens replaced or forgotten before they expired: GitHub still accepts them, so they stay redacted until then. */
+  private retired: InstallationToken[] = [];
   private readonly minting = new Map<number, Promise<InstallationToken>>();
   private listed: { at: number; byAccount: Map<string, GitHubAppInstallation> } | undefined;
   private listing: Promise<Map<string, GitHubAppInstallation>> | undefined;
+  /** The last failure to list the installations: no new attempt before `until`. */
+  private listFailure: { error: unknown; until: number; delay: number } | undefined;
 
   constructor(private readonly settings: GitHubAppSettings, private readonly request: typeof fetch = fetch, private readonly now: () => number = () => Date.now()) {}
 
@@ -127,14 +134,33 @@ export class GitHubApp {
         if (value.length < 100) break;
       }
       this.listed = { at: this.now(), byAccount };
+      this.listFailure = undefined;
       return byAccount;
     })().finally(() => { this.listing = undefined; });
     return this.listing;
   }
 
   /**
+   * The installation list for choosing an installation. When GitHub fails to list it, the last list read stays in use
+   * and the next attempt backs off (INSTALLATIONS_BACKOFF, doubling), so a short outage does not stop calls for accounts
+   * a personal token serves. With no list read yet the failure is thrown: whether the app acts for an account is unknown.
+   */
+  private async known(fresh = false): Promise<Map<string, GitHubAppInstallation>> {
+    if (this.listFailure && this.now() < this.listFailure.until) { if (this.listed) return this.listed.byAccount; throw this.listFailure.error; }
+    try { return await this.list(fresh); }
+    catch (error) {
+      const delay = this.listFailure ? Math.min(this.listFailure.delay * 2, INSTALLATIONS_BACKOFF_MAX) : INSTALLATIONS_BACKOFF;
+      this.listFailure = { error, until: this.now() + delay, delay };
+      if (this.listed) return this.listed.byAccount;
+      throw error;
+    }
+  }
+
+  /**
    * The installation that acts for `account` (the owner of a repository, organization or user), or undefined when the
    * app may not act there: it is not installed on the account, or AIWS_GITHUB_APP_INSTALLATIONS leaves the account out.
+   * While the installations cannot be listed, an account AIWS_GITHUB_APP_INSTALLATIONS names without an ID and missing
+   * from the last list fails closed instead of falling back to a personal token.
    */
   async installation(account: string): Promise<number | undefined> {
     const key = account.toLowerCase();
@@ -143,8 +169,9 @@ export class GitHubApp {
       const id = this.settings.installations.get(key);
       if (id) return id;
     }
-    let found = (await this.list()).get(key);
-    if (!found && this.listed && this.now() - this.listed.at >= INSTALLATIONS_RETRY) found = (await this.list(true)).get(key);
+    let found = (await this.known()).get(key);
+    if (!found && this.listed && this.now() - this.listed.at >= INSTALLATIONS_RETRY) found = (await this.known(true)).get(key);
+    if (!found && this.listFailure && this.settings.installations) throw this.listFailure.error;
     return found?.id;
   }
 
@@ -166,16 +193,28 @@ export class GitHubApp {
     const { status, value } = await this.asApp<{ token?: string; expires_at?: string; permissions?: Record<string, string>; message?: string }>(`app/installations/${installation}/access_tokens`, 'POST');
     if (status !== 201 || typeof value?.token !== 'string' || typeof value.expires_at !== 'string' || Number.isNaN(Date.parse(value.expires_at))) {
       // A removed or suspended installation is looked up again next time.
-      if (status === 404 || status === 403) this.listed = undefined;
+      if (status === 404 || status === 403) this.relist();
       throw new ControlError(`GitHub did not give an access token for app installation ${installation}: ${value?.message ?? status}`, 502);
     }
     const token: InstallationToken = { token: value.token, expiresAt: new Date(Date.parse(value.expires_at)).toISOString(), installation, permissions: { ...value.permissions } };
+    this.retire(installation);
     this.tokens.set(installation, token);
     return token;
   }
+  /** Moves the installation's current token, if any, to the retired ones. */
+  private retire(installation: number): void {
+    const previous = this.tokens.get(installation);
+    if (previous) { this.retired.push(previous); this.tokens.delete(installation); }
+  }
+  /** The installation list is read again on next use; the one held stays the fallback while GitHub cannot list it. */
+  private relist(): void { if (this.listed) this.listed = { ...this.listed, at: Number.NEGATIVE_INFINITY }; }
 
   /** Drops a token GitHub refused (the installation was suspended or its permissions changed), so the next call mints a new one. */
-  forget(installation: number): void { this.tokens.delete(installation); this.listed = undefined; }
-  /** The tokens currently held, so logs and the journal can redact them. */
-  secrets(): string[] { return [...this.tokens.values()].map((entry) => entry.token); }
+  forget(installation: number): void { this.retire(installation); this.relist(); }
+  /** Every token GitHub may still accept: the ones in use and replaced ones until they expire, so logs and the journal can redact them. */
+  secrets(): string[] {
+    const now = this.now();
+    this.retired = this.retired.filter((entry) => Date.parse(entry.expiresAt) > now);
+    return [...this.tokens.values(), ...this.retired].map((entry) => entry.token);
+  }
 }

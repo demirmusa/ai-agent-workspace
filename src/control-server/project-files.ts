@@ -4,6 +4,7 @@ import { open, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { IMAGE_CONTENT_TYPES } from '../shared/core/media-types.js';
 import { isPathInside, toPosixPath } from '../shared/core/paths.js';
+import { gitResult } from './git.js';
 import { ControlError } from './types.js';
 
 export interface ProjectFileEntry { name: string; path: string; absolutePath: string; type: 'directory' | 'file'; ignored?: boolean }
@@ -21,14 +22,11 @@ const skippedInSearch = new Set([...hidden, 'node_modules', 'dist', 'build', 'ou
 const maxEntries = 5000, maxSearchFiles = 50_000, cacheMs = 10_000;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-function run(executable: string, args: string[], input?: string): Promise<string> {
-  return new Promise((done, fail) => {
-    const child = execFile(executable, args, { encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
-      // check-ignore exits 1 when no path is ignored; the output is still valid.
-      if (error && !(typeof error.code === 'number' && error.code === 1 && stdout !== undefined)) fail(error); else done(stdout);
-    });
-    if (input !== undefined) child.stdin?.end(input);
-  });
+/** Git's output in the project folder; check-ignore's exit code 1 (nothing ignored) is an answer too. */
+async function gitOutput(root: string, args: string[], input?: string): Promise<string> {
+  const result = await gitResult(root, args, 15_000, undefined, { input, maxBuffer: 64 * 1024 * 1024 });
+  if (result.code && !(result.code === 1 && args[0] === 'check-ignore')) throw new ControlError(`Git: ${result.stderr.trim() || `git ${args[0]} failed`}`, 409);
+  return result.stdout;
 }
 /** Resolve a project-relative path; neither `..` nor a symbolic link may leave the project folder. */
 export async function resolveProjectPath(repositoryPath: string, value: unknown): Promise<{ root: string; absolute: string; path: string }> {
@@ -49,7 +47,7 @@ export async function resolveProjectPath(repositoryPath: string, value: unknown)
 
 async function ignoredNames(root: string, paths: string[]): Promise<Set<string>> {
   if (!paths.length) return new Set();
-  try { return new Set((await run('git', ['-C', root, 'check-ignore', '--stdin', '-z'], paths.join('\0') + '\0')).split('\0').filter(Boolean)); }
+  try { return new Set((await gitOutput(root, ['check-ignore', '--stdin', '-z'], paths.join('\0') + '\0')).split('\0').filter(Boolean)); }
   catch { return new Set(); }
 }
 /** One directory level, folders first, like the VS Code Explorer. Git-ignored entries are flagged, not hidden. */
@@ -106,7 +104,7 @@ async function projectFileList(root: string): Promise<string[]> {
   const cached = fileCache.get(root);
   if (cached && Date.now() - cached.at < cacheMs) return cached.files;
   for (const [key, entry] of fileCache) if (Date.now() - entry.at >= cacheMs) fileCache.delete(key);
-  const files = run('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+  const files = gitOutput(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
     .then((output) => [...new Set(output.split('\0').filter(Boolean))].slice(0, maxSearchFiles), () => walk(root)).then(withFolders);
   fileCache.set(root, { at: Date.now(), files });
   files.catch(() => fileCache.delete(root));
