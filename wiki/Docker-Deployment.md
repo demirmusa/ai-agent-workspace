@@ -83,6 +83,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required. Compose also makes it the projects root (`AIWS_CONTROL_PROJECTS_ROOT`), so repositories cloned from a URL land there, and puts task worktrees in its `.aiws-worktrees` folder (`AIWS_CONTROL_WORKTREES_ROOT`, see [Task worktrees](#task-worktrees)) |
 | `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token (or a GitHub App) is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
 | `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE`, `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication instead of (or next to) the token; mount the private key as a secret file, see below and [GitHub App](GitHub-Integration#github-app) |
+| `AIWS_GITHUB_WEBHOOK_SECRET_FILE` | GitHub webhook deliveries: the path of a mounted secret file holding the webhook secret. The service must be reachable from GitHub over HTTPS; see [Webhooks](GitHub-Integration#webhooks) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | The installation's provider credentials, forwarded to workers by name. With sign-in, a team's own keys replace them for its projects' runs, see [Team provider credentials](Security#team-provider-credentials) |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot (fine-grained token with Copilot Requests permission) |
 | `AIWS_CONTROL_DOCKER_NETWORK` | Network the workers join. Default: the Compose project's network, `<project>_default` (`aiws-control_default` unless you pass `-p`) |
@@ -109,6 +110,10 @@ secrets:
 Set `AIWS_GITHUB_APP_ID` (and optionally `AIWS_GITHUB_APP_INSTALLATIONS`) in `.env` and start with both files:
 `docker compose -f src/control-server/docker/compose.control.yaml -f compose.github-app.yaml up -d control`. The key
 stays in the server container; worker containers never receive it.
+
+A [webhook secret](GitHub-Integration#webhooks) is mounted the same way: add a `github-webhook-secret` secret and set
+`AIWS_GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github-webhook-secret`. GitHub must then reach the service over HTTPS,
+for example through a reverse proxy that forwards `/api/code-hosts/github/webhook` to port 4317.
 
 The sample Compose file forwards API keys to workers. It does not mount subscription sign-in files from the host. OpenCode credentials depend on the provider you select; `OPENCODE_API_KEY` is not a universal key.
 

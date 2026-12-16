@@ -70,7 +70,8 @@ and for accounts the app is not installed on.
 organization: the organization's **Settings → Developer settings → GitHub Apps**).
 
 - Name and homepage URL: anything, for example `AIWS <your team>` and your AIWS address.
-- Webhook: clear **Active**. AIWS polls; it needs no webhook.
+- Webhook: clear **Active** while AIWS only polls. To let GitHub call AIWS instead, check it and set the URL, secret
+  and events as [Webhooks](#webhooks) describes.
 - Repository permissions:
 
   | Permission | Access | Used for |
@@ -171,9 +172,10 @@ Moving a card on GitHub does not stop a running process; the local active state 
 
 ### Change detection (polling)
 
-AIWS finds changes on GitHub by polling: it asks GitHub, it is never called by GitHub, so no webhook, no public
-address and no open port are needed. Set the interval under **Settings → Git → GitHub** or from the command line; 0
-(the default of a new installation) turns automatic sync off, and **Sync** on the project still works.
+By default AIWS finds changes on GitHub by polling: it asks GitHub, it is never called by GitHub, so no webhook, no
+public address and no open port are needed. Where GitHub can reach the service, [webhooks](#webhooks) make it react
+within seconds instead. Set the interval under **Settings → Git → GitHub** or from the command line; 0 (the default of
+a new installation) turns automatic sync off, and **Sync** on the project still works.
 
 ```powershell
 aiws control settings set --auto-sync-seconds 30   # 0 turns automatic sync off
@@ -235,7 +237,87 @@ GitHub gives a personal token or a GitHub App installation 5,000 requests an hou
 
 Limits: the issue search and board times compare with GitHub's clock, so keep the service's clock correct (the
 [GitHub App](#github-app) needs that anyway). Changes that the poll does not see arrive with the next periodic full
-sync, at most 15 minutes later. Inbound webhooks are not used yet.
+sync, at most 15 minutes later.
+
+### Webhooks
+
+When GitHub can reach the service from the internet, webhooks make AIWS react within seconds: GitHub calls AIWS when
+something changes, and the projects connected to the changed repository synchronize on the next tick (every second).
+A delivery only says *what* changed; the sync then reads GitHub itself, exactly as a poll would have made it. Polling
+stays the safety net for deliveries that never arrive.
+
+**1. Choose a secret.** A long random value, at least 16 characters (for example `openssl rand -hex 32`). Give it to
+the service; it is never entered in Settings and never stored or logged:
+
+| Variable | Value |
+|---|---|
+| `AIWS_GITHUB_WEBHOOK_SECRET_FILE` | Path of a file holding the secret, such as a Docker or Kubernetes secret mounted at `/run/secrets/github-webhook-secret`. Whitespace around it is ignored |
+| `AIWS_GITHUB_WEBHOOK_SECRET` | Instead of the file: the secret itself. AIWS removes it from its environment once read, so agents and terminals never inherit it |
+
+Without a secret the webhook endpoint does not exist. A secret that is too short, or a file that cannot be read,
+refuses every delivery; **Settings → Git → GitHub** shows why.
+
+**2. Turn webhooks on** under **Settings → Git → GitHub** (**Change detection mode**) or from the command line:
+
+```powershell
+aiws control settings set --auto-sync-seconds 30 --change-detection webhook
+aiws control code-hosts polling    # the webhook address and the deliveries taken, refused and repeated
+```
+
+| Mode | Organization polls | Webhook deliveries |
+|---|---|---|
+| `polling` (default) | Every interval | Refused: the endpoint answers 404 |
+| `webhook` | Every 5 minutes (or every interval, when that is longer), only to catch lost deliveries | Taken |
+| `both` | Every interval | Taken |
+
+Automatic sync must be on: with an interval of 0 the endpoint answers 404 too. The periodic full sync of every project
+(every 15 minutes) runs in every mode. The mode applies to every code host that can receive webhooks; it is one setting
+of the service, like the interval.
+
+**3. Add the webhook on GitHub.** The address is `<public address of the service>/api/code-hosts/github/webhook`;
+Settings and `aiws control code-hosts polling` show it, in full when `AIWS_CONTROL_PUBLIC_URL` is set.
+
+- **GitHub App:** in the app's settings check **Active** under **Webhook**, enter the URL and the secret, and under
+  **Permissions & events → Subscribe to events** choose **Issues**, **Issue comment**, **Pull request** and **Projects
+  v2 item**. GitHub sends the app's installation events without a subscription.
+- **Without an app:** add an organization webhook (organization **Settings → Webhooks**) or a repository webhook with
+  content type `application/json`, the same secret, and **Let me select individual events**: Issues, Issue comments,
+  Pull requests and, for an organization webhook, Projects v2 items.
+
+GitHub sends a `ping` first; AIWS acknowledges it. **Recent Deliveries** on GitHub shows each delivery and AIWS's answer.
+
+**What a delivery does.**
+
+| Event | Effect |
+|---|---|
+| `issues`, `issue_comment`, `pull_request` | The projects connected to the repository synchronize. Repository names are compared case-insensitively |
+| `projects_v2_item` | The projects connected to that board synchronize. AIWS looks the board up by its id once (one GraphQL request) and remembers it; when the lookup fails, every board of the organization counts as changed |
+| `installation`, `installation_repositories` | The GitHub App's installation list is read again (a named installation gets a new token); projects of newly added repositories synchronize |
+| Any other event, `ping` | Acknowledged and ignored |
+
+A delivery for a repository no project of this service connects is acknowledged (so GitHub does not mark it failed)
+and ignored. Who may start work is decided by the sync as always: a comment or issue from someone without write access
+starts nothing, however it was reported.
+
+**Answers.** `202 { ok, duplicate, projects }` for a delivery AIWS took (`duplicate: true` for one it already had,
+`projects`: how many projects it flagged); `401` for a missing or wrong signature (always the same answer, whatever the
+reason); `400` for a signed request that is not a delivery; `404` while webhooks are off; `413` for a body over 1 MiB.
+
+**Exposing the endpoint.** Put the service behind HTTPS (a reverse proxy, an Ingress or a tunnel). The endpoint itself
+needs no token, but the rest of the API does: never expose a service that has neither a control token nor
+[sign-in](Security#sign-in-multi-user-mode), such as a desktop service on loopback. Where the rest of the API should stay
+internal, forward only `POST /api/code-hosts/github/webhook`; a Kubernetes Ingress can route just this path. A service
+listening on loopback behind a proxy must accept the public host name in `Host`: list it in
+`AIWS_CONTROL_ALLOWED_HOSTS`. GitHub publishes the addresses its webhooks come from (`hooks` in
+`https://api.github.com/meta`), should you want to limit them in a firewall.
+
+**Limits.**
+
+- AIWS remembers the ids of the last 10,000 deliveries in memory. A delivery replayed after a restart makes the project
+  synchronize once more, which changes nothing.
+- GitHub sends no webhooks for Projects boards owned by a user (only organization boards); card moves there are found
+  by the fallback poll or the periodic full sync.
+- The counts in Settings start at zero when the service starts.
 
 ### Status mapping
 
