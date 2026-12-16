@@ -1,7 +1,8 @@
 name: aiws-control
 services:
   control:
-    image: aiws-control:local
+    # Local build by default; set AIWS_CONTROL_IMAGE to a published image (ghcr.io/<owner>/aiws-control:<tag>) to pull it.
+    image: "${AIWS_CONTROL_IMAGE:-aiws-control:local}"
     build:
       context: ../../..
       dockerfile: src/control-server/docker/Dockerfile.control
@@ -19,7 +20,7 @@ services:
       AIWS_CONTROL_AGENT_URL: "${AIWS_CONTROL_AGENT_URL:-http://control:4317}"
       AIWS_CONTROL_DOCKER_NETWORK: aiws-control_default
       AIWS_CONTROL_EXECUTION_MODE: docker
-      AIWS_CONTROL_DOCKER_IMAGE: aiws-control-worker:local
+      AIWS_CONTROL_DOCKER_IMAGE: "${AIWS_CONTROL_DOCKER_IMAGE:-aiws-control-worker:local}"
       AIWS_CONTROL_SKILLS_VOLUME: "${AIWS_CONTROL_SKILLS_VOLUME:-aiws-control_control-data}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
@@ -40,7 +41,7 @@ services:
       timeout: 5s
       retries: 3
   worker-image:
-    image: aiws-control-worker:local
+    image: "${AIWS_CONTROL_DOCKER_IMAGE:-aiws-control-worker:local}"
     build:
       context: ../../..
       dockerfile: src/control-server/docker/Dockerfile.control
