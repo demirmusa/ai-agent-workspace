@@ -148,15 +148,44 @@ export interface CodeHostPullRequests {
   deleteBranch(project: Project, branch: string): Promise<boolean>;
 }
 
-// ── changes: cheap change detection for polling.
+// ── changes: change detection, so automatic sync runs only for projects that changed on the host.
+/**
+ * Something changed on the host in `repository` (as the project's connection names it): a work item with its comments
+ * and board card, a pull request or the repository itself. Polling (`changes.poll`) and webhooks (`webhooks.parse`)
+ * both report changes like this; the core hands them to the one place that decides which projects synchronize.
+ */
+export interface CodeHostChange { kind: 'workItem' | 'comment' | 'pullRequest' | 'repository' | 'other'; repository?: string; workItem?: number }
+/** A request budget as the host's rate limit headers last reported it; `resource` is the host's name for the budget, such as `core` or `graphql`. */
+export interface CodeHostRateBudget { resource: string; limit: number; remaining: number; resetAt: string }
+/** The host asked to wait before the next request (a rate limit); nothing is wrong with the request itself. `retryAt`: when it allows requests again (ms). */
+export class CodeHostRateLimited extends RemoteUnavailable {
+  constructor(message: string, readonly retryAt: number) { super(message, 429); }
+}
+/** Until when a host asked to wait, for an error it threw: a CodeHostRateLimited or any error with a numeric `retryAt` (installed plugins cannot import the class). */
+export function retryAtOf(error: unknown): number | undefined {
+  const value = (error as { retryAt?: unknown } | null)?.retryAt;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+/** One poll of a scope: the connected projects of this controller in it and where the previous poll of the scope left off (null the first time). */
+export interface CodeHostChangeQuery { scope: string; projects: Project[]; cursor: string | null }
+/** `cursor`: where the next poll continues; AIWS stores it, so a restarted service continues there. `budget`: the scope's request budgets after the poll. */
+export interface CodeHostChangePoll { changes: CodeHostChange[]; cursor: string | null; budget?: CodeHostRateBudget[] }
 export interface CodeHostChanges {
-  /** A value that changes whenever the connection's work items, board or milestones change on the host; null when it cannot be read. */
-  mark(project: Project): Promise<string | null>;
+  /**
+   * The scope (such as the organization or account) whose changes one `poll` reads for the project, or null when the
+   * project cannot be watched that way. Projects of one scope share one poll; a host with `scope` needs `poll`.
+   */
+  scope?(project: Project): string | null;
+  /** What changed in a scope since `query.cursor`. Throw CodeHostRateLimited (or an error with `retryAt`) when the host asks to wait. */
+  poll?(query: CodeHostChangeQuery): Promise<CodeHostChangePoll>;
+  /** Per project instead of per scope: a value that changes whenever the connection's work items, board or milestones change on the host; null when it cannot be read. */
+  mark?(project: Project): Promise<string | null>;
 }
 
 // ── webhooks and users: declared for webhook intake and sign-in mapping; AIWS does not call them yet.
 export interface CodeHostWebhookRequest { headers: Record<string, string | string[] | undefined>; body: Buffer }
-export interface CodeHostWebhookEvent { kind: 'workItem' | 'comment' | 'pullRequest' | 'repository' | 'other'; repository?: string; workItem?: number }
+/** What a webhook request reports: the same changes polling finds. */
+export type CodeHostWebhookEvent = CodeHostChange;
 export interface CodeHostWebhooks {
   /** Whether the request carries a valid signature for `secret`. */
   verify(request: CodeHostWebhookRequest, secret: string): boolean;

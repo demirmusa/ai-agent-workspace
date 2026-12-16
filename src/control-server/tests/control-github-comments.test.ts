@@ -57,12 +57,12 @@ describe('GitHub plugin switch', () => {
     // No pluginEnabled hook yet: the state of a service whose plugin manager has not started.
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 30 });
     const project = service.createProject({ useWorktree: false, name: 'Early', repositoryPath: join(root, 'workspace'), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
-    const sync = vi.spyOn(ControlGitHub.prototype, 'sync'), changeMark = vi.spyOn(ControlGitHub.prototype, 'changeMark'), comments = vi.spyOn(ControlGitHub.prototype, 'comments');
+    const sync = vi.spyOn(ControlGitHub.prototype, 'sync'), poll = vi.spyOn(ControlGitHub.prototype, 'pollChanges'), comments = vi.spyOn(ControlGitHub.prototype, 'comments');
     (service as any).codeHostSync.tick(Date.now() + 3_600_000);
     await new Promise((resolve) => setTimeout(resolve, 50));
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
     expect(service.snapshot().codeHosts).toEqual([expect.objectContaining({ id: 'github', pluginId: 'aiws.github', enabled: false })]);
-    expect(sync).not.toHaveBeenCalled(); expect(changeMark).not.toHaveBeenCalled(); expect(comments).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled(); expect(poll).not.toHaveBeenCalled(); expect(comments).not.toHaveBeenCalled();
   });
   it('applies nothing a sync fetched once the plugin is turned off while it was in flight', async () => {
     const { service, project, comments } = setup();
@@ -126,7 +126,7 @@ describe('GitHub issue conversation', () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-github-autosync-')); roots.push(root); mkdirSync(join(root, 'local')); mkdirSync(join(root, 'linked'));
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
-    vi.spyOn(ControlGitHub.prototype, 'changeMark').mockResolvedValue('mark');
+    vi.spyOn(ControlGitHub.prototype, 'pollChanges').mockResolvedValue({ changes: [], cursor: 'cursor' });
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 30 });
     service.createProject({ name: 'Local', repositoryPath: join(root, 'local') });
     (service as any).tick();
@@ -135,43 +135,6 @@ describe('GitHub issue conversation', () => {
     (service as any).tick();
     await waitFor(() => sync.mock.calls.length, (count) => count > 0);
     expect(sync.mock.calls.map(([project]) => project.id)).toEqual([linked.id]);
-  });
-
-  it('runs the full sync only when GitHub or the local tasks changed since the last one', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'aiws-github-poll-')); roots.push(root); mkdirSync(join(root, 'linked'));
-    const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
-    vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
-    let mark = 'board-1';
-    const probe = vi.spyOn(ControlGitHub.prototype, 'changeMark').mockImplementation(async () => mark);
-    const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
-    const project = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
-    const bridge = (service as any).codeHostSync;
-    const poll = async () => { const probes = probe.mock.calls.length; await bridge.poll(project.id); expect(probe.mock.calls.length).toBe(probes + 1); };
-    await poll(); expect(sync).toHaveBeenCalledTimes(1);
-    await poll(); expect(sync).toHaveBeenCalledTimes(1);
-    mark = 'board-2';
-    await poll(); expect(sync).toHaveBeenCalledTimes(2);
-    await poll(); expect(sync).toHaveBeenCalledTimes(2);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    service.createTask({ projectId: project.id, title: 'Local edit' });
-    await poll(); expect(sync).toHaveBeenCalledTimes(3);
-    await poll(); expect(sync).toHaveBeenCalledTimes(3);
-    // A probe that fails cannot prove nothing changed.
-    probe.mockRejectedValueOnce(new Error('offline'));
-    await bridge.poll(project.id); expect(sync).toHaveBeenCalledTimes(4);
-  });
-
-  it('reads the board, issue and milestone change times in one query', async () => {
-    const queries: any[] = [];
-    const request = (async (_url: string | URL | Request, options?: RequestInit) => {
-      queries.push(JSON.parse(String(options?.body)));
-      return new Response(JSON.stringify({ data: { repository: { issues: { nodes: [{ updatedAt: '2026-11-10T10:00:00Z' }] }, milestones: { nodes: [] } }, organization: { projectV2: { updatedAt: '2026-11-10T09:00:00Z' } } } }));
-    }) as typeof fetch;
-    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'acme/repo', owner: 'acme', ownerType: 'organization', number: 7 }, createdAt: '', updatedAt: '' };
-    expect(await new ControlGitHub('token', request).changeMark(project)).toBe('2026-11-10T09:00:00Z|2026-11-10T10:00:00Z|');
-    expect(queries).toHaveLength(1);
-    expect(queries[0].variables).toEqual({ repositoryOwner: 'acme', repositoryName: 'repo', owner: 'acme', number: 7 });
-    expect(queries[0].query).toContain('organization(login:$owner){projectV2(number:$number){updatedAt}}');
   });
 
   it('adds trusted new issues to the board and reports the ones opened since the connection', async () => {

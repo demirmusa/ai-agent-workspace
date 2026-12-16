@@ -64,7 +64,7 @@ async function fakeGitHub(options: { publicKey?: KeyObject; installations?: Arra
     if (!personal && !tokenValid(authorization)) { send(401, { message: 'Bad credentials' }); return; }
     const login = personal ? 'musa' : 'aiws-test[bot]';
     if (path === 'user') { send(personal ? 200 : 403, personal ? { login } : { message: 'Resource not accessible by integration' }); return; }
-    if (path === 'graphql') { send(200, { data: { repository: { issues: { nodes: [{ updatedAt: '2026-12-01T00:00:00Z' }] }, milestones: { nodes: [] } }, organization: { projectV2: { updatedAt: '2026-12-02T00:00:00Z' } } } }); return; }
+    if (path === 'graphql') { send(200, { data: { search: { pageInfo: { hasNextPage: false }, nodes: [{ number: 3, updatedAt: '2026-12-01T00:00:00Z', repository: { nameWithOwner: 'acme/app' } }] }, b0: { projectV2: { id: 'PVT_1', updatedAt: '2026-12-02T00:00:00Z' } } } }); return; }
     const comment = /^repos\/([\w-]+\/[\w-]+)\/issues\/(\d+)\/comments$/.exec(path);
     if (comment && request.method === 'POST') { send(201, { id: 900, html_url: `https://github.com/${comment[1]}/issues/${comment[2]}#issuecomment-900`, body: body.body, user: { login } }); return; }
     const issue = /^repos\/([\w-]+\/[\w-]+)\/issues\/(\d+)$/.exec(path);
@@ -145,7 +145,7 @@ describe('GitHub App installation tokens', () => {
     expect(await github.gitCredentials('elsewhere/lib')).toEqual({ username: 'x-access-token', password: PERSONAL });
     // GraphQL calls name the account they act on.
     const project = { connection: { host: 'github', repository: 'acme/app', owner: 'acme', ownerType: 'organization', number: 1 } } as unknown as ControlProject;
-    expect(await github.changeMark(project)).toBe('2026-12-02T00:00:00Z|2026-12-01T00:00:00Z|');
+    expect((await github.pollChanges({ scope: 'acme', projects: [project], cursor: null })).changes).toEqual([{ kind: 'workItem', repository: 'acme/app', workItem: 3 }]);
     expect(fake.used(/^graphql$/)).toEqual(['ghs_11_1_secretpart']);
     expect(fake.mints()).toBe(2);
   });

@@ -8,6 +8,7 @@ import { GITHUB_HOST, GITHUB_TOKEN_ENV, REQUIRED_SCOPES, githubRepositoryFromRem
 import { ATTACHMENT_BRANCH } from './images.js';
 import { COMMENT_MARKER, remoteLabels, taskMarker, trustedAuthor } from './issues.js';
 import { ControlGitHub } from './client.js';
+import { changeScope } from './changes.js';
 import { GITHUB_OAUTH_ENV, githubSignIn, githubSignInSettings } from './sign-in.js';
 import { GITHUB_APP_ENV, githubAppSettings, type GitHubAppSettings } from './app.js';
 import type { BuiltInPlugin } from '../index.js';
@@ -126,7 +127,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       merge: (project, task) => github.mergePullRequest(project, task),
       deleteBranch: (project, branch) => github.deleteBranch(project, branch),
     },
-    changes: { mark: (project) => github.changeMark(project) },
+    changes: { scope: changeScope, poll: (query) => github.pollChanges(query) },
     images: {
       allows: allowedGitHubImage,
       async headers(url) {

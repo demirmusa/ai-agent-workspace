@@ -1,5 +1,5 @@
 import { ghAuthToken } from '../../shared/github/gh-token.js';
-import { MissingRemote, RemoteUnavailable, type CodeHostAuthStatus } from '../../control-server/code-hosts.js';
+import { CodeHostRateLimited, MissingRemote, RemoteUnavailable, type CodeHostAuthStatus, type CodeHostRateBudget } from '../../control-server/code-hosts.js';
 import { gitAsync, gitAuthFor, type GitAuthResolver, type GitCredentials } from '../../control-server/git.js';
 import { ControlError, type ProjectConnection, type TaskStatus } from '../../control-server/types.js';
 import { GitHubApp, type GitHubAppSettings, type InstallationToken } from './app.js';
@@ -29,6 +29,23 @@ export class MissingGitHubRemote extends MissingRemote {}
 /** GitHub answered with a server error: nothing is wrong with the request, so the same request can succeed later. */
 export class GitHubUnavailable extends RemoteUnavailable {}
 export { ghAuthToken };
+
+/** The rate limit a request counts against: GitHub keeps GraphQL, search and the rest of the REST API (`core`) apart. */
+const resourceOf = (path: string): string => path === 'graphql' ? 'graphql' : path.startsWith('search/') ? 'search' : 'core';
+/** How long to wait after a secondary rate limit that names no time (GitHub: at least a minute). */
+const SECONDARY_LIMIT_WAIT_MS = 60_000;
+/** Conditional GET answers kept for their ETags (conditionalApi); the oldest are dropped first. */
+const MAX_CONDITIONAL_ENTRIES = 500;
+/** When GitHub allows requests again after refusing this one for a rate limit; undefined when it was not refused for one. */
+async function rateLimitedUntil(response: Response): Promise<number | undefined> {
+  if (response.status !== 403 && response.status !== 429) return undefined;
+  const retryAfter = Number(response.headers.get('retry-after') ?? NaN), reset = Number(response.headers.get('x-ratelimit-reset') ?? NaN);
+  if (Number.isFinite(retryAfter) && retryAfter >= 0) return Date.now() + retryAfter * 1_000;
+  if (response.headers.get('x-ratelimit-remaining') === '0' && Number.isFinite(reset)) return reset * 1_000;
+  if (response.status === 429 || /rate limit/i.test(await response.clone().text().catch(() => ''))) return Date.now() + SECONDARY_LIMIT_WAIT_MS;
+  return undefined;
+}
+const rateLimitError = (resource: string, until: number): CodeHostRateLimited => new CodeHostRateLimited(`GitHub's ${resource} rate limit is used up; requests resume at ${new Date(until).toISOString()}.`, until);
 
 /** An owner/name slug; "." and ".." are refused because they would move a `repos/<slug>/...` API path elsewhere. */
 export const isRepositorySlug = (value: unknown): value is string => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value) && value.split('/').every((part) => part !== '.' && part !== '..');
@@ -60,6 +77,14 @@ export class GitHubApi {
   private readonly app: GitHubApp | undefined;
   /** A GitHub App configuration that cannot work; every call reports it instead of silently acting as a person. */
   private readonly appError: string | undefined;
+  /** The rate limits GitHub last reported, per credential (`token` or `installation:<id>`) and resource. */
+  private readonly budgets = new Map<string, Map<string, CodeHostRateBudget>>();
+  /** Until when GitHub asked a credential to wait, per `<credential>\n<resource>`; calls meanwhile fail at once without a request. */
+  private readonly waits = new Map<string, number>();
+  /** The credential the calls acting on each account last used, so a scope's budget can be reported. */
+  private readonly scopeCredentials = new Map<string, string>();
+  /** Answers of conditional GETs by path, with their ETags. */
+  private readonly conditional = new Map<string, { etag: string; value: unknown }>();
   /** `app`: the GitHub App's settings (githubAppSettings), or the error that reading them gave. */
   constructor(private token?: string, private readonly request: typeof fetch = fetch, app?: GitHubAppSettings | Error) {
     this.source = token ? 'service' : null; this.serviceToken = token || undefined;
@@ -100,32 +125,85 @@ export class GitHubApi {
   }
   /** Forget a cached gh token, for example after `gh auth refresh` replaced it. Explicit service tokens stay. */
   resetCredential(): void { if (this.source !== 'service') { this.token = undefined; this.source = null; } }
-  /** One authenticated request to api.github.com; `path` is relative to the API root, `scope` the account it acts on. */
-  async send(path: string, method: string, body: unknown, scope = pathScope(path)): Promise<Response> {
-    const credential = await this.credential(scope);
+  /**
+   * One authenticated request to api.github.com; `path` is relative to the API root, `scope` the account it acts on.
+   * Records the rate limit GitHub reports; a request GitHub refuses for a rate limit, and every request of the same
+   * credential and resource until the limit resets, throws CodeHostRateLimited.
+   */
+  async send(path: string, method: string, body: unknown, scope = pathScope(path), headers: Record<string, string> = {}): Promise<Response> {
+    const credential = await this.credential(scope), resource = resourceOf(path);
+    const key = credential.installation === undefined ? 'token' : `installation:${credential.installation}`;
+    if (scope) this.scopeCredentials.set(scope.toLowerCase(), key);
+    const wait = this.waits.get(`${key}\n${resource}`);
+    if (wait !== undefined && wait > Date.now()) throw rateLimitError(resource, wait);
     const response = await this.request(`https://api.github.com/${path}`, {
-      method, signal: AbortSignal.timeout(30_000), headers: { authorization: `Bearer ${credential.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'aiws-control' },
+      method, signal: AbortSignal.timeout(30_000), headers: { authorization: `Bearer ${credential.token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'aiws-control', ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    this.recordBudget(key, response);
     if (response.status === 401) {
       // A refused installation token is minted again; a rejected gh token is read again after the user re-authorizes.
       if (credential.installation !== undefined) this.app?.forget(credential.installation);
       else if (this.source === 'gh') this.resetCredential();
     }
+    const limited = await rateLimitedUntil(response);
+    if (limited !== undefined) { this.waits.set(`${key}\n${resource}`, limited); throw rateLimitError(resource, limited); }
     return response;
+  }
+  /** Keeps the rate limit headers of a response; a used-up budget makes the next calls wait for its reset. */
+  private recordBudget(key: string, response: Response): void {
+    const limit = Number(response.headers.get('x-ratelimit-limit') ?? NaN), remaining = Number(response.headers.get('x-ratelimit-remaining') ?? NaN), reset = Number(response.headers.get('x-ratelimit-reset') ?? NaN);
+    const resource = response.headers.get('x-ratelimit-resource');
+    if (!resource || !Number.isFinite(limit) || !Number.isFinite(remaining) || !Number.isFinite(reset)) return;
+    const budgets = this.budgets.get(key) ?? new Map<string, CodeHostRateBudget>();
+    budgets.set(resource, { resource, limit, remaining, resetAt: new Date(reset * 1_000).toISOString() }); this.budgets.set(key, budgets);
+    if (remaining <= 0) this.waits.set(`${key}\n${resource}`, reset * 1_000);
+  }
+  /** The rate limits GitHub last reported for the credential that calls acting on `scope` (an account) use. */
+  rateBudget(scope: string): CodeHostRateBudget[] {
+    const key = this.scopeCredentials.get(scope.toLowerCase());
+    return key ? [...this.budgets.get(key)?.values() ?? []].map((budget) => ({ ...budget })) : [];
   }
   /** JSON of a REST call; a failed status or GraphQL errors become a ControlError. */
   async api<T = any>(path: string, method = 'GET', body?: unknown, scope = pathScope(path)): Promise<T> {
-    const response = await this.send(path, method, body, scope);
+    return this.read<T>(await this.send(path, method, body, scope), resourceOf(path));
+  }
+  /**
+   * A GET that GitHub may answer with 304 Not Modified (its ETag), which does not count against the rate limit; for
+   * listings that are read again and again and rarely change.
+   */
+  async conditionalApi<T = any>(path: string, scope = pathScope(path)): Promise<T> {
+    const cached = this.conditional.get(path);
+    const response = await this.send(path, 'GET', undefined, scope, cached ? { 'if-none-match': cached.etag } : {});
+    this.conditional.delete(path);
+    if (response.status === 304 && cached) { this.conditional.set(path, cached); return structuredClone(cached.value) as T; }
+    const value = await this.read<T>(response, resourceOf(path)), etag = response.headers.get('etag');
+    if (etag) {
+      this.conditional.set(path, { etag, value: structuredClone(value) });
+      for (const oldest of this.conditional.keys()) { if (this.conditional.size <= MAX_CONDITIONAL_ENTRIES) break; this.conditional.delete(oldest); }
+    }
+    return value;
+  }
+  /** The JSON of a response; with `partial`, GraphQL errors next to data are returned instead of thrown. */
+  private async read<T>(response: Response, resource: string, partial = false): Promise<T> {
     if (response.status >= 500) throw new GitHubUnavailable(`GitHub is unavailable (${response.status}).`, 502);
     const raw = await response.text();
     let value: any;
     try { value = raw ? JSON.parse(raw) : undefined; } catch { throw new ControlError(`GitHub geçersiz yanıt verdi (${response.status}).`, 502); }
-    if (!response.ok || value?.errors?.length) throw new ControlError(`GitHub: ${value?.errors?.map((error: any) => error.message).join('; ') ?? value?.message ?? response.status}`, 502);
+    if (Array.isArray(value?.errors) && value.errors.some((error: any) => error?.type === 'RATE_LIMITED')) {
+      const reset = Number(response.headers.get('x-ratelimit-reset') ?? NaN);
+      throw rateLimitError(resource, Number.isFinite(reset) ? reset * 1_000 : Date.now() + SECONDARY_LIMIT_WAIT_MS);
+    }
+    if (!response.ok || (value?.errors?.length && !(partial && value?.data))) throw new ControlError(`GitHub: ${value?.errors?.map((error: any) => error.message).join('; ') ?? value?.message ?? response.status}`, 502);
     return value as T;
   }
   /** A GraphQL call acting on the account `scope` (the owner of the repository or board it reads or changes). */
   async graphql(query: string, variables: Record<string, unknown>, scope: string): Promise<any> { return (await this.api('graphql', 'POST', { query, variables }, scope)).data; }
+  /** A GraphQL call whose partial answer is used: the data GitHub returned and the errors of the parts it could not. */
+  async graphqlResult(query: string, variables: Record<string, unknown>, scope: string): Promise<{ data: any; errors: Array<{ message?: string }> }> {
+    const value = await this.read<any>(await this.send('graphql', 'POST', { query, variables }, scope), 'graphql', true);
+    return { data: value?.data, errors: Array.isArray(value?.errors) ? value.errors : [] };
+  }
 
   /**
    * Whether this client may push to the repository whose metadata (`GET repos/<slug>`) is given: the GitHub App's

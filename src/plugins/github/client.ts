@@ -3,8 +3,9 @@ import { GitHubImages } from './images.js';
 import { deleteIssue, exportLabels, issueComments, lookupIssue, postComment, reactToComment, repositoryIssues, repositoryLabels, withoutTaskMarker, type IssueComment } from './issues.js';
 import { connectRepository, createRepository, detectRepository, listRepositories, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './projects.js';
 import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges } from './pulls.js';
-import type { PullRequestMerge } from '../../control-server/code-hosts.js';
-import { remoteChangeMark, syncProject, type SyncOptions, type SyncResult } from './sync.js';
+import type { CodeHostChangePoll, CodeHostChangeQuery, PullRequestMerge } from '../../control-server/code-hosts.js';
+import { pollChanges } from './changes.js';
+import { syncProject, type SyncOptions, type SyncResult } from './sync.js';
 import type { ImageStore } from '../../control-server/attachments.js';
 import type { GitChanges } from '../../control-server/repository-git.js';
 import type { ControlProject, ControlTask, DefaultProvider, ProjectLabel } from '../../control-server/types.js';
@@ -54,6 +55,6 @@ export class ControlGitHub extends GitHubApi {
   sync(project: ControlProject, tasks: ControlTask[], defaultProvider: DefaultProvider = 'codex', options: SyncOptions = {}): Promise<SyncResult> {
     return syncProject(this, this.images, project, tasks, defaultProvider, options);
   }
-  /** A value that changes whenever the project's board, issues or milestones change on GitHub; null when it cannot be read. */
-  changeMark(project: ControlProject): Promise<string | null> { return remoteChangeMark(this, project); }
+  /** What changed since the cursor in the repositories and boards of one account's connected projects. */
+  pollChanges(query: CodeHostChangeQuery): Promise<CodeHostChangePoll> { return pollChanges(this, query); }
 }

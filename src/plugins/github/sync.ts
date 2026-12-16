@@ -21,21 +21,6 @@ type Field = { id: string; name: string; options: Array<{ id: string; name: stri
 
 /** `untrusted`: board issues left out because they were opened by people without write access. `opened`: imported issues opened since the connection. */
 export interface SyncResult { project: ControlProject; tasks: ControlTask[]; labels: ProjectLabel[]; milestones?: MilestoneSync; untrusted?: number[]; opened?: number[] }
-/**
- * One cheap query whose answer changes whenever the board (item fields, order, additions), an issue (edits, labels,
- * comments, new issues) or a milestone changes on GitHub, so polling can skip the full sync while nothing moved.
- */
-export async function remoteChangeMark(github: GitHubApi, project: ControlProject): Promise<string | null> {
-  const connection = githubConnection(project);
-  if (!connection || !isRepositorySlug(connection.repository)) return null;
-  const [repositoryOwner, repositoryName] = connection.repository.split('/');
-  const root = connection.ownerType === 'organization' ? 'organization' : 'user';
-  const latest = 'first:1,orderBy:{field:UPDATED_AT,direction:DESC}';
-  const data = await github.graphql(`query($repositoryOwner:String!,$repositoryName:String!,$owner:String!,$number:Int!){repository(owner:$repositoryOwner,name:$repositoryName){issues(${latest}){nodes{updatedAt}} milestones(${latest}){nodes{updatedAt}}} ${root}(login:$owner){projectV2(number:$number){updatedAt}}}`, { repositoryOwner, repositoryName, owner: connection.owner, number: connection.number }, repositoryOwner!);
-  const board = data?.[root]?.projectV2?.updatedAt;
-  if (!board || !data?.repository) return null;
-  return [board, data.repository.issues?.nodes?.[0]?.updatedAt ?? '', data.repository.milestones?.nodes?.[0]?.updatedAt ?? ''].join('|');
-}
 export async function syncProject(github: SyncHost, images: GitHubImages, project: ControlProject, tasks: ControlTask[], defaultProvider: DefaultProvider = 'codex', options: SyncOptions = {}): Promise<SyncResult> {
   const connection = githubConnection(project);
   if (!connection) return { project, tasks, labels: [] };
