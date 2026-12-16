@@ -136,7 +136,9 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Slot of a task in review | `keep` | `--review-slot` | `release` lets the next task start while a task waits in review; answering the review then waits for a free slot. Projects can inherit or override it. See [Tasks waiting in review](Git-Worktrees-and-Merging#tasks-waiting-in-review) |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
 | Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine), `docker` (each in a worker container) or `kubernetes` (each turn a Job in a cluster, see [Kubernetes workers](#kubernetes-workers)). See [Development](Development#execution-backends) |
-| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker and Kubernetes mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
+| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker and Kubernetes mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>`. A project can use its own, see [Worker image and resources](#worker-image-and-resources) |
+| Worker resources | 250m / 2 CPU, 512Mi / 4Gi, 512 processes, 1440 minutes | `--worker-cpu-request`, `--worker-cpu-limit`, `--worker-memory-request`, `--worker-memory-limit`, `--worker-pids-limit`, `--worker-timeout-minutes` | Settings → Execution → Worker resources. What each Docker or Kubernetes worker may use, unless its project sets its own |
+| Images projects may use | empty | `--worker-images` | Images team admins may choose for their projects besides the Docker image: exact references, or prefixes ending in `*` |
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
 | GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments. A project can start new issues without it: `projects update --auto-start-work-items true`, see [GitHub Integration](GitHub-Integration#manage-from-github) |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
@@ -158,6 +160,56 @@ Each built-in provider has its own card in Settings with extra CLI arguments (on
 
 Interface language (Turkish or English, default Turkish), light or dark theme, the selected plugin theme and panel sizes are stored in the browser or desktop window, not on the server. Changing the language reloads the page, so save open forms first. Task content, chat messages and terminal output stay in their original language.
 
+## Worker image and resources
+
+Docker and Kubernetes workers (not native runs) take their image and limits from the worker settings. The global settings hold the defaults (Settings → Execution: **Docker image** on the Runtime tab, the rest on **Worker resources**); a project can set any of them for itself in project settings → Execution → **Worker**, where an empty field shows the global value it follows.
+
+| Setting | Default | Allowed | Docker | Kubernetes |
+|---|---|---|---|---|
+| Image | `aiws-control-worker:local` | an image reference | the image of `docker run` | the image of both containers |
+| CPU request | `250m` | 10m to 128 CPUs | not used | `resources.requests.cpu` |
+| CPU limit | `2` | 10m to 128 CPUs | `--cpus` | `resources.limits.cpu` |
+| Memory request | `512Mi` | 64Mi to 1Ti | not used | `resources.requests.memory` |
+| Memory limit | `4Gi` | 64Mi to 1Ti | `--memory` | `resources.limits.memory` |
+| Process limit | `512` | 64 to 65536 | `--pids-limit` | not used: set `podPidsLimit` on the kubelet |
+| Run timeout (minutes) | `1440` (24 hours) | 1 to 10080 (7 days) | the service stops the container; paused time does not count | `activeDeadlineSeconds` |
+
+- CPU and memory are written as Kubernetes quantities: `500m` or `0.5` CPU, `512Mi`, `4Gi`, `1G`. A request may not be above its limit; when a project lowers a limit below the inherited request, the request is lowered to the limit.
+- The run timeout is the longest one worker (one provider turn) may run. A worker that reaches it is stopped and the run fails with "The worker ran longer than its run timeout".
+- Every worker runs as user 1000 (the `node` user of the base worker image) whatever its image says: Docker with `--user 1000:1000`, Kubernetes with `runAsUser`.
+- Changes apply to the next worker; running ones keep what they started with.
+
+**Who may change them.** The global settings are for system administrators. A project's worker settings are project settings, so its team admins change them, with one limit: they may choose only the global image or one on **Images projects may use** (Settings → Execution → Worker resources, `workerImages`), which a system administrator keeps. An entry is an exact reference (`ghcr.io/acme/python-worker:3.13`) or a prefix ending in `*` (`registry.example.com/team-a/*`); end a prefix with `/` so it does not also match `team-ab`. Entries are compared as written, so `ubuntu` and `docker.io/library/ubuntu` differ. A system administrator may give a project any image; its team admins can then keep it while changing the rest, or clear it. Resource values are only checked against the ranges above; on a shared cluster, bound what all runs together may use with a `ResourceQuota` in the runs namespace.
+
+```bash
+aiws control settings set --worker-cpu-limit 4 --worker-memory-limit 8Gi
+aiws control settings set --worker-images 'ghcr.io/acme/python-worker:3.13,registry.example.com/team-a/*'
+aiws control projects update project_ID --worker-image ghcr.io/acme/python-worker:3.13 --worker-timeout-minutes 120
+```
+
+### Build a worker image for your toolchain
+
+The base worker image (the `worker` target of `src/control-server/docker/Dockerfile.control`, published as `ghcr.io/demirmusa/aiws-control-worker`) holds Node.js, Git, the `aiws` CLI and the provider CLIs. A project that needs another toolchain uses an image built on it, so the agent and the `aiws` CLI keep working:
+
+```dockerfile
+FROM ghcr.io/demirmusa/aiws-control-worker:0.2.0
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip \
+ && rm -rf /var/lib/apt/lists/*
+# Tools installed per user go to the node user's home.
+USER node
+```
+
+```bash
+docker build -t registry.example.com/team-a/python-worker:3.13 .
+docker push registry.example.com/team-a/python-worker:3.13   # Kubernetes nodes pull it; Docker mode needs it on the Docker host
+```
+
+- Keep `aiws`, `git` and `sh` on the `PATH`, and use the same tag as the server, since the worker's `aiws` CLI talks to it.
+- The worker runs as user 1000 whatever `USER` says, so put tools where that user can run them and do not rely on root at run time.
+- The workspace is `/workspace`; anything the toolchain caches outside it is lost with the container.
+- Then allow the image (or its registry prefix) for team admins, and pick it in the project's **Worker** settings.
+
 ## Kubernetes workers
 
 With the execution mode `kubernetes`, each provider turn of a task run is a `batch/v1` Job of one pod in a namespace of a Kubernetes cluster. The pod shares no disk with the service:
@@ -175,12 +227,11 @@ Planning, drafting and the task queue organizer are not task runs and cannot use
 | `AIWS_CONTROL_K8S_CONTEXT` | current context, or the pod's service account inside a cluster | kubeconfig context the service uses (`KUBECONFIG` or `~/.kube/config`); the service never changes the kubeconfig's current context |
 | `AIWS_CONTROL_K8S_NAMESPACE` | the context's namespace, else `default` | Namespace of the Jobs, pods and token Secrets |
 | `AIWS_CONTROL_K8S_PROVIDER_SECRET` | `aiws-provider-keys` | Secret whose keys are provider credential variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `OPENCODE_API_KEY`); a missing Secret or key is skipped |
-| `AIWS_CONTROL_K8S_DEADLINE_SECONDS` | `86400` | `activeDeadlineSeconds` of each Job: the longest one provider turn may run |
 | `AIWS_CONTROL_K8S_TTL_SECONDS` | `600` | `ttlSecondsAfterFinished`: how long a finished Job the service could not delete stays |
 | `AIWS_CONTROL_AGENT_URL` | the service's own address | Address pods reach the service at, for example `http://aiws-control.aiws.svc:4317` inside the cluster |
-| `AIWS_CONTROL_DOCKER_IMAGE` (setting **Docker image**) | `aiws-control-worker:local` | Worker image of both containers; it must hold the `aiws` CLI and Git (the `worker` target of `Dockerfile.control`) and run as user ID 1000 |
+| `AIWS_CONTROL_DOCKER_IMAGE` (setting **Docker image**) | `aiws-control-worker:local` | Worker image of both containers unless the project names its own; it must hold the `aiws` CLI and Git (the `worker` target of `Dockerfile.control`, or an image built on it) and work as user ID 1000 |
 
-Each Job has `backoffLimit: 0`, the deadline and TTL above and the labels `aiws/run`, `aiws/task`, `aiws/project` and `aiws/job`. The pod runs as user 1000 with all capabilities dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, no service account token and no Docker socket, and asks for 250m CPU and 512 MiB, limited to 2 CPUs and 4 GiB. Kubernetes has no per-pod process limit; set `podPidsLimit` on the kubelet. The run token is in a Secret of its own (`<job>-token`, owned by the Job), mounted at `/run/aiws/token/token`; `aiws control` reads it on every call through `AIWS_CONTROL_TOKEN_FILE`. After a restart the service writes the run's new token into that Secret; until the kubelet refreshes the mounted file (usually within a minute), a refused call waits for the new token and is sent again.
+Each Job has `backoffLimit: 0`, the TTL above, the run timeout of its project's [worker settings](#worker-image-and-resources) as `activeDeadlineSeconds` and the labels `aiws/run`, `aiws/task`, `aiws/project` and `aiws/job`. Its containers use the project's worker image and CPU and memory requests and limits (by default 250m CPU and 512Mi requested, limited to 2 CPUs and 4Gi). The pod runs as user 1000 whatever the image says, with all capabilities dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, no service account token and no Docker socket. Kubernetes has no per-pod process limit, so the process limit setting does not apply; set `podPidsLimit` on the kubelet. The run token is in a Secret of its own (`<job>-token`, owned by the Job), mounted at `/run/aiws/token/token`; `aiws control` reads it on every call through `AIWS_CONTROL_TOKEN_FILE`. After a restart the service writes the run's new token into that Secret; until the kubelet refreshes the mounted file (usually within a minute), a refused call waits for the new token and is sent again.
 
 The service needs these rights in the runs namespace and nothing else:
 
@@ -224,7 +275,7 @@ Pods of the Docker driver reach the service on your machine at `host.docker.inte
 
 ## Project settings
 
-Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit, whether tasks in review keep their slot, the handoff method for agents that run out of tokens, labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
+Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit, whether tasks in review keep their slot, the handoff method for agents that run out of tokens, the [worker image and resources](#worker-image-and-resources), labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
 
 ## Limits worth knowing
 

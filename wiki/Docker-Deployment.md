@@ -186,8 +186,8 @@ Each run is one container:
 
 - named `aiws-control-<runId>` and removed on exit (`--rm`),
 - `--cap-drop=ALL` and `no-new-privileges`,
-- the `node` user with the root group added (`--group-add 0`), to write what the service created,
-- limited to 2 CPUs, 4 GB memory and 512 PIDs,
+- user 1000 (the image's `node` user) whatever the image says (`--user 1000:1000`), with the root group added (`--group-add 0`), to write what the service created,
+- the project's [worker image and limits](Configuration#worker-image-and-resources): by default the image above, limited to 2 CPUs, 4 GiB memory and 512 PIDs, and stopped after 24 hours,
 - no Docker socket,
 - project at `/workspace`, read-only during planning and AI drafting,
 - skills and run input mounted read-only.

@@ -53,7 +53,7 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 | `projects list` / `show <id>` | List or read projects |
 | `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
 | `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
-| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent`, `--review-slot keep\|release\|inherit` (whether a task waiting in review keeps its execution slot; `inherit` follows the global setting), `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label) |
+| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent`, `--review-slot keep\|release\|inherit` (whether a task waiting in review keeps its execution slot; `inherit` follows the global setting), `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label), `--worker-image`, `--worker-cpu-request`, `--worker-cpu-limit`, `--worker-memory-request`, `--worker-memory-limit`, `--worker-pids-limit`, `--worker-timeout-minutes` (this project's [worker image and resources](Configuration#worker-image-and-resources); `inherit` clears one), `--worker-defaults` (clear them all) |
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
 | `projects detect <path>` | Discover the GitHub repository and Projects boards from the Git remote |
@@ -186,6 +186,10 @@ aiws control settings set --max-concurrent 3 --default-provider claude
 aiws control settings set --task-merge-mode pull-request   # or branch
 aiws control settings set --review-slot release   # tasks waiting in review free their slot; default keep
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
+aiws control settings set --worker-cpu-limit 4 --worker-memory-limit 8Gi --worker-timeout-minutes 240   # worker defaults of every project
+aiws control settings set --worker-images 'ghcr.io/acme/python-worker:3.13,registry.example.com/team-a/*'   # images team admins may choose; none empties the list
+aiws control projects update project_ID --worker-image ghcr.io/acme/python-worker:3.13 --worker-memory-limit 16Gi
+aiws control projects update project_ID --worker-memory-limit inherit   # back to the global value
 aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
 
