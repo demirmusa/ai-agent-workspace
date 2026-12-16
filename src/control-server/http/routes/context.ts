@@ -6,6 +6,7 @@ import type { ProviderDetector } from '../../provider-detection.js';
 import type { ErrorLog } from '../../error-log.js';
 import type { Authentication, Principal } from '../../auth/authentication.js';
 import type { Directory } from '../../auth/directory.js';
+import type { ProviderCredentials } from '../../auth/provider-credentials.js';
 import type { Access, Permissions } from '../../auth/permissions.js';
 import type { StateStream } from '../state-stream.js';
 import { readJsonBody, sendJson } from '../request.js';
@@ -15,6 +16,8 @@ export interface RouteServices {
   service: ControlService; plugins: PluginManager; tokenUsage: TokenUsageMonitor; providerDetector: ProviderDetector; errorLog: ErrorLog; auth: Authentication;
   /** Users, teams and roles; only with sign-in (multi-user mode). */
   directory: Directory | undefined;
+  /** Teams' provider credentials; only with sign-in. */
+  credentials: ProviderCredentials | undefined;
   /** Who may do what (auth/permissions.ts); every route passes its check before it runs. */
   permissions: Permissions;
   /** The `/api/events` feed, filtered for each listener. */

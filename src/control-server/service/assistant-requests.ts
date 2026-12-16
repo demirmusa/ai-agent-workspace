@@ -3,7 +3,8 @@ import { draftTask, draftTasks, organizeTasks, planningActivity, planTasks } fro
 import type { ControlCatalog } from '../catalog.js';
 import { resolveWorker } from '../execution-backends/worker.js';
 import type { RunTokens } from '../run-tokens.js';
-import { ControlError, type AgentDefinition, type Provider, type ProviderArgs, type Task, type TaskOrganization } from '../types.js';
+import type { RunCredentials } from '../execution-backends/index.js';
+import { ControlError, type AgentDefinition, type Project, type Provider, type ProviderArgs, type Task, type TaskOrganization } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { newId, now, text } from './common.js';
 import type { ControlContext } from './context.js';
@@ -14,6 +15,8 @@ export interface AssistantDependencies {
   emit(event: 'draft' | 'organize', payload: unknown): void;
   createTask(input: unknown): Task;
   launchProviderArgs(projectId: string): ProviderArgs;
+  /** The provider credentials of the project's team (auth/provider-credentials.ts); undefined without teams: the installation's. */
+  credentials(project: Project): RunCredentials | undefined;
   /** Where agents reach the control API. */
   connection(): { url: string; token: string | undefined };
   /** Issues the organizer's worker token when it runs outside the service's account. */
@@ -40,6 +43,8 @@ export class AssistantRequests {
   readonly organizations = new Map<string, TaskOrganization>();
   constructor(private readonly ctx: ControlContext, private readonly deps: AssistantDependencies) {}
 
+  /** The `credentials` option of a turn in the project, absent without teams. */
+  private credentials(project: Project): { credentials?: RunCredentials } { const credentials = this.deps.credentials(project); return credentials ? { credentials } : {}; }
   /** Some planning or organizing request is still running. */
   busy(): boolean { return this.planning.size > 0 || this.organizing.size > 0; }
   forget(projectId: string): void { this.organizations.delete(projectId); }
@@ -58,7 +63,7 @@ export class AssistantRequests {
       const result = await planTasks(project, agent, agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [], state.plannerMessages.filter((item) => item.projectId === projectId).slice(-40), {
         agents: state.agents, workflows: state.workflows, dataDir: ctx.store.directory, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         signal: abort.signal,
-        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), controlUrl: url,
+        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), controlUrl: url,
         ...(token ? { token } : {}), onOutput: (_stream, output) => { if (!ctx.closing) { ctx.event(null, null, 'planner.output', output, { projectId }); ctx.changed({}); } },
       });
       if (ctx.closing) throw new ControlError('Service is stopping.', 503);
@@ -92,7 +97,7 @@ export class AssistantRequests {
       const options = {
         agents: state.agents, workflows: state.workflows, existingTasks: state.tasks.filter((task) => task.projectId === projectId), skillsCatalog: state.skills, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         ...(value.draft === undefined ? {} : { currentDraft: jsonObject(value.draft) }), ...(workspace ? { currentDrafts: currentDrafts.map((draft) => jsonObject(draft)) } : {}), dataDir: ctx.store.directory, signal: abort.signal, onOutput,
-        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...(choice ? { choice } : {}),
+        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), ...(choice ? { choice } : {}),
       };
       const skills = agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [];
       const result = workspace ? await draftTasks(project, agent, skills, messages, options) : await draftTask(project, agent, skills, messages, options);
@@ -121,6 +126,7 @@ export class AssistantRequests {
       && (!milestoneId || (milestoneId === 'none' ? !task.milestoneId : task.milestoneId === milestoneId)));
     if (!tasks.some((task) => task.status === 'backlog' && !task.externalDependency)) throw new ControlError('There are no backlog tasks to organize.', 409);
     const settings = ctx.providerSettings(project.id), provider = settings.defaultProvider; const requestId = newId('organize'); const abort = new AbortController();
+    const credentials = this.credentials(project);
     const organization: TaskOrganization = { requestId, status: 'running', provider, startedAt: now() };
     this.organizing.set(projectId, { requestId, abort }); this.organizations.set(projectId, organization);
     // Progress is transient like draft progress; only the start and the final report reach the journal.
@@ -131,7 +137,7 @@ export class AssistantRequests {
     const token = deps.runTokens.forOrganizer(ctx.state.settings.executionMode, requestId, tasks.filter((task) => task.status === 'backlog' && !task.externalDependency).map((task) => task.id), controlToken, () => this.organizing.get(projectId)?.requestId === requestId);
     ctx.background(organizeTasks(project, {
       tasks: structuredClone(tasks), defaultProvider: provider, defaultModels: settings.defaultModels, dataDir: ctx.store.directory, signal: abort.signal, onOutput,
-      executionMode: ctx.state.settings.executionMode, worker: resolveWorker(ctx.state.settings, project), providerArgs: deps.launchProviderArgs(project.id),
+      executionMode: ctx.state.settings.executionMode, worker: resolveWorker(ctx.state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...credentials,
       controlUrl: url, ...(token ? { token } : {}),
     }).then((report) => {
       organization.status = 'completed'; organization.report = report;

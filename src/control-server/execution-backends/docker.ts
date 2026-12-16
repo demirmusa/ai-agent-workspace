@@ -66,7 +66,8 @@ function containerControl(run: Run): ContainerControl {
  * (`RuntimeOptions.worker`), as the worker user whatever the image says. The workspace,
  * the task worktree's Git folders and the run's input and skills are mounted; the container gets a run token, never
  * the control token or the host's provider homes. With AIWS_CONTROL_SKILLS_VOLUME (the service itself runs in Docker)
- * the run files come from the data volume instead of bind mounts. The worker's user also gets the root group (GID 0):
+ * the run files come from the data volume instead of bind mounts. Provider credentials are the run's team's
+ * (auth/provider-credentials.ts), passed by name so their values never appear in the command line. The worker's user also gets the root group (GID 0):
  * the service image creates files group-writable (umask 0002), so the worker can write the worktrees and Git folders
  * the service made as root.
  */
@@ -105,7 +106,8 @@ export class DockerBackend implements ExecutionBackend {
       // Values the container needs from the service's environment are passed by name, so they never appear in its arguments.
       ...Object.keys(providerEnv).flatMap((name) => ['--env', name]),
       ...(options.token ? ['--env', 'AIWS_CONTROL_TOKEN'] : []),
-      ...aiProviders.list().flatMap((item) => item.credentialEnv).filter((name) => process.env[name]).flatMap((name) => ['--env', name]),
+      // Only the provider credentials of the run's team (or the installation's where it may use them): runner.ts put exactly those in `env`.
+      ...aiProviders.credentialEnv().filter((name) => env[name]).flatMap((name) => ['--env', name]),
       '--interactive', ...(run.terminalMode === 'pty' ? ['--tty'] : []), options.worker.image, invocation.executable, ...invocation.args];
     // The `docker` CLI gets the provider's environment: the container receives the values named above from it.
     return { executable: 'docker', args, input: invocation.input, env };

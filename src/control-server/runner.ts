@@ -4,7 +4,7 @@ import type { Project, Run, Task } from './types.js';
 import { ControlError } from './types.js';
 import { effectiveProviderArgs } from './provider-args.js';
 import { aiProviders, DIRECT_PROMPT_LIMIT, type LaunchContext, type ProviderInvocation } from './ai-providers/index.js';
-import { SIGN_IN_SECRET_ENV } from './auth/authentication.js';
+import { applyCredentials, installationCredentials } from './auth/provider-credentials.js';
 import { executionBackends, type ExecutionBackend, type LaunchSpec, type PreparedLaunch, type RuntimeCallbacks, type RuntimeHandle, type RuntimeOptions } from './execution-backends/index.js';
 
 /** Longer resume messages are written to prompt.md, keeping the command line within Windows limits. */
@@ -63,19 +63,20 @@ function prepareLaunch(project: Project, task: Task, run: Run, prompt: string, o
     const same = (a: string, b: string) => platform() === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
     if (key && (process.env[key] || !same(options.providerHome, fallback))) env[key] = options.providerHome;
   }
+  // Provider credentials: the team's, else the installation's where allowed; never another team's or the service's own secrets.
+  const credentials = options.credentials ?? installationCredentials();
+  applyCredentials(env, credentials);
   if (options.accountEnv) {
     if (!backend.capabilities.host) throw new ControlError('Provider accounts run only in native execution mode.');
     // An API key or token in the service environment would take precedence over the chosen account.
     for (const name of provider?.accounts?.overrideEnv ?? []) delete env[name];
     Object.assign(env, options.accountEnv);
   }
-  // Sign-in secrets stay with the service.
-  for (const name of SIGN_IN_SECRET_ENV) delete env[name];
   if (options.readOnly) {
     delete env.AIWS_CONTROL_TOKEN; delete env.AIWS_CONTROL_URL;
     delete env.AIWS_RUN_ID; delete env.AIWS_TASK_ID;
   }
-  const spec: LaunchSpec = { project, task, run, options, invocation, env, providerEnv, paths };
+  const spec: LaunchSpec = { project, task, run, options, invocation, env, credentials, providerEnv, paths };
   return { backend, spec, prepared: backend.prepare(spec) };
 }
 

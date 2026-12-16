@@ -7,8 +7,9 @@ import { writeJsonFileAtomic } from '../../shared/core/json.js';
 /**
  * The people who signed in to a multi-user service and their browser sessions, kept in `<data dir>/auth.json` (0600).
  * A session id lives only in the browser's HttpOnly cookie; this file keeps its SHA-256 digest, so a copy of the file
- * signs nobody in. It also keeps the teams (auth/directory.ts owns their rules) and the API tokens, also as digests
- * only (auth/api-tokens.ts owns their rules); this file only stores them.
+ * signs nobody in. It also keeps the teams (auth/directory.ts owns their rules), the API tokens, also as digests
+ * only (auth/api-tokens.ts owns their rules), and the teams' provider credentials, encrypted
+ * (auth/provider-credentials.ts owns their rules); this file only stores them.
  */
 export const AUTH_FILE = 'auth.json';
 
@@ -48,8 +49,14 @@ export interface Team {
   groups: GroupMapping[];
   /** Members an administrator added by hand; group mappings add the others at each sign-in. */
   members: { userId: string; role: TeamRole }[];
+  /** Provider credentials of the team (auth/provider-credentials.ts owns them); each value sealed, never shown again. */
+  credentials?: TeamCredential[];
+  /** False: runs of the team's projects never use the installation's provider credentials. Absent: they may, for providers the team has none for. */
+  installationCredentials?: boolean;
   createdAt: string; updatedAt: string;
 }
+/** One provider credential variable of a team: its value sealed (SecretBox, bound to the team and the variable) and its last characters as a hint. */
+export interface TeamCredential { name: string; value: string; hint: string; updatedBy: string | null; updatedAt: string }
 /** The team that owns every project without another team, so a one-team installation needs no setup. */
 export const DEFAULT_TEAM_ID = 'default';
 const defaultTeam = (at: string): Team => ({ id: DEFAULT_TEAM_ID, name: 'Default', everyone: 'member', groups: [], members: [], createdAt: at, updatedAt: at });
