@@ -109,6 +109,46 @@ function visibleCells(terminal: Terminal): Terminal {
   return new Proxy(terminal, { get: (target, key) => key === 'buffer' ? buffers : Reflect.get(target, key) });
 }
 
+/** xterm.js's color modes (the bits of IAttributeData.getFgColorMode()): the 16-color palette, the 256-color palette, RGB. */
+const PALETTE_16 = 0x1000000, PALETTE_256 = 0x2000000, RGB = 0x3000000, COLOR_MODE = 0x3000000;
+/** xterm.js's text style for the next printed character (its internal IAttributeData), as far as the restored pen needs it. */
+interface Pen {
+  getFgColorMode(): number; getFgColor(): number; getBgColorMode(): number; getBgColor(): number; getUnderlineStyle(): number; hasExtendedAttrs(): number;
+  isBold(): number; isDim(): number; isItalic(): number; isBlink(): number; isInverse(): number; isInvisible(): number; isStrikethrough(): number; isOverline(): number;
+  extended: { underlineStyle: number; underlineColor: number; urlId: number; clone(): Pen['extended'] };
+}
+/**
+ * SGR parameters that select a color in `mode` (as getFgColorMode() reports it) with the 256-color/RGB parameter
+ * `extended` (38, 48 or 58), keeping the palette the replay chose: `basic` gives the parameters of the 16-color palette.
+ */
+function colorParameters(mode: number, color: number, extended: number, basic?: readonly [number, number]): number[] {
+  if (mode === PALETTE_16 && basic) return [color < 8 ? basic[0] + color : basic[1] + color - 8];
+  if (mode === PALETTE_16 || mode === PALETTE_256) return [extended, 5, color & 0xff];
+  if (mode === RGB) return [extended, 2, (color >>> 16) & 0xff, (color >>> 8) & 0xff, color & 0xff];
+  return [];
+}
+/**
+ * The text style and hyperlink the kept part of a cut replay goes on printing with: a reset, then the style the dropped
+ * part left set, then the hyperlink it left open. SerializeAddon restores the style too, but it takes the underline from
+ * isUnderline(), which is also true while a hyperlink is open; the kept part closing the link does not end that
+ * underline, so everything drawn after the cut would stay underlined. Here the underline is the replay's own (SGR 4).
+ */
+function penState(terminal: Terminal): string {
+  const core = (terminal as unknown as { _core?: { _inputHandler?: { _curAttrData?: Pen }; _oscLinkService?: { getLinkData(id: number): { id?: string; uri: string } | undefined } } })._core;
+  const pen = core?._inputHandler?._curAttrData;
+  if (!pen) return '\u001b[0m';
+  // While a hyperlink is open the extended attributes report a dashed underline for it; without the link they report the replay's own.
+  let underline = pen.getUnderlineStyle();
+  const link = pen.hasExtendedAttrs() && pen.extended.urlId ? core?._oscLinkService?.getLinkData(pen.extended.urlId) : undefined;
+  if (underline && pen.hasExtendedAttrs() && pen.extended.urlId) { const own = pen.extended.clone(); own.urlId = 0; underline = own.underlineStyle; }
+  const flags: Array<[number, number]> = [[pen.isBold(), 1], [pen.isDim(), 2], [pen.isItalic(), 3], [pen.isBlink(), 5], [pen.isInverse(), 7], [pen.isInvisible(), 8], [pen.isStrikethrough(), 9], [pen.isOverline(), 53]];
+  const parameters: Array<number | string> = [0, ...flags.filter(([set]) => set).map(([, parameter]) => parameter)];
+  if (underline) parameters.push(underline === 1 ? 4 : `4:${underline}`);
+  const underlineColor = pen.hasExtendedAttrs() ? pen.extended.underlineColor : 0;
+  parameters.push(...colorParameters(pen.getFgColorMode(), pen.getFgColor(), 38, [30, 90]), ...colorParameters(pen.getBgColorMode(), pen.getBgColor(), 48, [40, 100]), ...colorParameters(underlineColor & COLOR_MODE, underlineColor & 0xffffff, 58));
+  return `\u001b[${parameters.join(';')}m${link ? `\u001b]8;${link.id ? `id=${link.id}` : ''};${link.uri}\u001b\\` : ''}`;
+}
+
 /**
  * xterm.js without the DOM (the Agent Console's emulator) fed a replay from its start, the way the console draws it:
  * the same parsing options and scrollback, the size recorded at the replay's start and each recorded resize where it falls.
@@ -139,7 +179,8 @@ class ReplayScreen {
   /**
    * The screen drawn so far as text that draws it again in a new terminal: the visible rows of the normal and the
    * alternate screen with their colors, which one is active, the cursor and the modes (SerializeAddon), then the scroll
-   * region and a hidden cursor, which the addon leaves out. `scrollback` rows above the normal screen come first.
+   * region and a hidden cursor, which the addon leaves out, and last the text style and hyperlink the kept part goes on
+   * printing with (see penState). `scrollback` rows above the normal screen come first.
    */
   snapshot(scrollback: number): string {
     let text = this.serializer.serialize({ scrollback });
@@ -155,7 +196,7 @@ class ReplayScreen {
     // Setting the region, like the origin mode the addon sets last, moves the cursor home; it goes back to its place.
     if (region || origin) text += `\u001b[${cursor.cursorY - (origin && typeof top === 'number' ? top : 0) + 1};${cursor.cursorX + 1}H`;
     if (core?.coreService?.isCursorHidden === true) text += '\u001b[?25l';
-    return text;
+    return text + penState(this.terminal);
   }
   dispose(): void { this.terminal.dispose(); }
 }

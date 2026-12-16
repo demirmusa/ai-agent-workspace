@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import headless from '@xterm/headless';
+import headless, { type IBufferCell, type Terminal } from '@xterm/headless';
 import { ControlStore, databaseStatistics, decodeReplay, encodeReplay, fullVacuumPlan, REPLAY_ENCODING, RETAINED_REPLAY_LIMIT, storageMaintenance, TERMINAL_REPLAY_LIMIT, type PageInfo } from '../store.js';
 import { replayCut, replayTail } from '../replay-cut.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
@@ -35,8 +35,19 @@ const drain = async (store: ControlStore, now = later(), budget = 25) => {
   return total;
 };
 /**
+ * Everything xterm.js draws a cell with besides its text: both colors with their palette, every style flag, the
+ * underline's style and color, the hyperlink and the width. The underline's style and color and the hyperlink are only in
+ * the internal cell data, which getCell() returns.
+ */
+const cellStyle = (screen: Terminal, cell: IBufferCell) => {
+  const own = cell as IBufferCell & { getUnderlineStyle(): number; getUnderlineColorMode(): number; getUnderlineColor(): number; extended: { urlId: number } };
+  const links = (screen as unknown as { _core: { _oscLinkService: { getLinkData(id: number): { uri: string } | undefined } } })._core._oscLinkService;
+  return [cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(), cell.isBold(), cell.isDim(), cell.isItalic(), cell.isUnderline(), own.getUnderlineStyle(), own.getUnderlineColorMode(), own.getUnderlineColor(),
+    cell.isBlink(), cell.isInverse(), cell.isInvisible(), cell.isStrikethrough(), cell.isOverline(), cell.getWidth(), own.extended.urlId ? links.getLinkData(own.extended.urlId)?.uri : ''].join(':');
+};
+/**
  * The final screen the Agent Console shows for a replay that ends at stream offset `end` (control-ui/terminal.js: the
- * size recorded at the replay's start, then each recorded resize inside it): each row's text and each cell's colors.
+ * size recorded at the replay's start, then each recorded resize inside it): each row's text and each cell's style (cellStyle).
  */
 const consoleScreen = async (replay: string, end: number, item: Run) => {
   const resizes = (item.terminalResizes?.length ?? 0) > 1 ? item.terminalResizes! : [], start = end - replay.length;
@@ -46,13 +57,13 @@ const consoleScreen = async (replay: string, end: number, item: Run) => {
   let from = 0;
   for (const resize of resizes.filter((step) => step.offset > start && step.offset < end)) { await write(replay.slice(from, resize.offset - start)); screen.resize(resize.cols, resize.rows); from = resize.offset - start; }
   await write(replay.slice(from));
-  const buffer = screen.buffer.active, text: string[] = [], colors: string[] = [];
+  const buffer = screen.buffer.active, text: string[] = [], styles: string[] = [];
   for (let y = 0; y < screen.rows; y++) {
     const line = buffer.getLine(buffer.baseY + y)!; text.push(line.translateToString(false, 0, screen.cols).trimEnd());
-    colors.push(Array.from({ length: screen.cols }, (_, x) => { const cell = line.getCell(x)!; return `${cell.getFgColorMode()}:${cell.getFgColor()}/${cell.getBgColorMode()}:${cell.getBgColor()}/${cell.isBold()}`; }).join(' '));
+    styles.push(Array.from({ length: screen.cols }, (_, x) => cellStyle(screen, line.getCell(x)!)).join(' '));
   }
   screen.dispose();
-  return { buffer: buffer.type, text, colors };
+  return { buffer: buffer.type, text, styles };
 };
 /**
  * A full-screen agent CLI as Claude Code or Codex draws one: on the alternate screen, a colored frame, an input box and a
@@ -88,6 +99,20 @@ const shellThenAgent = (lines: number, frames: number) => {
 const inlineAgent = (lines: number) => {
   let text = `\u001b[2J\u001b[22;1H\u001b[36m${'━'.repeat(60)}\u001b[0m\u001b[24;1H\u001b[1m› type here\u001b[0m\u001b[1;20r\u001b[?25l`;
   for (let line = 0; line < lines; line++) text += `\u001b[20;1H\n\u001b[3${1 + (line % 7)}mline ${line} ${'='.repeat(line % 40)}\u001b[0m`;
+  return text;
+};
+/**
+ * An agent CLI that opens a hyperlink and sets the text style `style`, draws `frames` frames that keep both (a cut falls
+ * among them) and a line that stays on the screen, then closes the link and draws a few more frames without a reset.
+ */
+const linkedAgent = (frames: number, style: string) => {
+  const frame = (index: number) => `\u001b[${2 + (index % 20)};1H\u001b[1mstep\u001b[22m ${index}\u001b[K`;
+  let text = '\u001b[?1049h\u001b[H';
+  for (let index = 0; index < 2_000; index++) text += frame(index);
+  text += `\u001b]8;id=docs;https://example.invalid/docs\u001b\\\u001b[${style}m`;
+  for (let index = 0; index < frames; index++) text += frame(2_000 + index);
+  text += '\u001b[25;1Hsee the docs\u001b]8;;\u001b\\';
+  for (let index = 0; index < 40; index++) text += frame(2_000 + frames + index);
   return text;
 };
 /** Turns a database this version wrote into one an older version left: no compressed replays, no backup marker, no incremental vacuum. */
@@ -261,6 +286,19 @@ describe('terminal replay storage', () => {
     expect(replay.length - kept.length).toBeLessThan(replay.length - same + 20_000);
     expect(whole.buffer).toBe('normal'); expect(whole.text[0]).toBe('$ line 61');
     expect(await consoleScreen(kept, replay.length, resized)).toEqual(whole);
+  });
+
+  it('keeps the text style the dropped part left set, and a hyperlink it left open neither underlines the rest nor gets lost', async () => {
+    const item = { ...run('run_link', 'task_a', 0), cols: 100, rows: 30 };
+    // The link's own dashed underline must not turn into a lasting underline; one the replay set keeps its curly style.
+    for (const style of ['2;3;7;9;53;38;5;3;44;58;5;9', '4:3;38;2;10;20;30;58;2;200;0;0']) {
+      const replay = linkedAgent(10_000, style), kept = await replayCut(replay, 0, RETAINED_REPLAY_LIMIT, item), whole = await consoleScreen(replay, replay.length, item);
+      expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+      // The link is open at the cut: it opened before the kept part, which closes it.
+      expect(replay.length - kept.length).toBeGreaterThan(replay.indexOf('\u001b]8;id=docs;')); expect(kept).toContain('\u001b]8;;\u001b\\');
+      expect(whole.text[24]).toBe('see the docs');
+      expect(await consoleScreen(kept, replay.length, item)).toEqual(whole);
+    }
   });
 
   it('drops a cut whose replay grew while it was rendered, and cuts it again', async () => {
