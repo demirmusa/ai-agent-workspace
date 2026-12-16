@@ -134,6 +134,7 @@ Issues and comments start agents on your computer only while the built-in **GitH
 - Issues and comments that existed before the connection are not processed.
 - The GitHub token stays in the backend environment; it is never entered in the UI. Resolution order: service option, `AIWS_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token`.
 - Code host credentials for the service's own Git (fetch, push, clone) reach Git through an askpass helper that holds no secret: the token is in the environment of that one Git command only, Git's credential helpers are switched off for it so nothing stores it, and the helper answers only for the HTTPS URL of the command's remote. It never appears in `.git/config`, remote URLs, command lines, the journal or error messages. See [Git credentials](GitHub-Integration#git-credentials).
+- **Clone from URL** takes only HTTPS URLs (plain HTTP only to the same computer) without user info, query, fragment, whitespace or backslash, so a URL can neither carry credentials nor be read by Git as an option. Git may use no other protocol during the clone (`protocol.allow=never` plus the URL's own scheme), which rules out `file://`, `ext::` and SSH transports, URL rewrites to them and redirects to plain HTTP. The clone goes into a new folder that is always a direct child of the projects root; a chosen folder name is one plain name, never a path. See [Clone from a URL](Core-Concepts#clone-from-a-url).
 - Auto-merge never bypasses branch protection, required checks or reviews.
 
 See [GitHub Integration](GitHub-Integration).

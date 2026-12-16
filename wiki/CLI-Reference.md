@@ -38,6 +38,7 @@ If the service is protected by a token, set `AIWS_CONTROL_TOKEN`. Tokens are nev
 ```bash
 aiws control serve                       # API + web UI on http://127.0.0.1:4317
 aiws control serve --host 127.0.0.1 --port 4317 --data-dir D:\AIWS\control-data
+aiws control serve --projects-root /srv/projects   # where projects create --clone puts repositories
 aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
@@ -50,6 +51,7 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 |---|---|
 | `projects list` / `show <id>` | List or read projects |
 | `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
+| `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent`, `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label) |
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
@@ -63,6 +65,8 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 
 ```bash
 aiws control projects create "My web app" --path D:\GitHub\my-app
+aiws control projects create "App" --clone https://github.com/acme/app.git
+aiws control code-hosts repositories github      # repositories the service can clone, with their URLs
 aiws control projects update project_ID --use-worktree true --main-branch main
 aiws control projects connect project_ID --number 12
 aiws control projects connect project_ID --create-repository --repository-name my-app
@@ -184,6 +188,7 @@ aiws control maintenance vacuum  # return the database's free space to the file 
 aiws control code-hosts list         # code hosts plugins provide, their capabilities, on or off
 aiws control code-hosts status       # account and missing access of the first code host (or: status github)
 aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
+aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone)
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development
 aiws control plugins list        # also: show, enable, disable, settings, logs, remove, pack, skill

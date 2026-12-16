@@ -6,7 +6,7 @@ AI Agent Workspace (AIWS) is a local control center: you describe work as tasks 
 
 | Concept | What it is |
 |---|---|
-| **Project** | A folder on the machine that runs the control service, usually a Git repository. It has its own board, terminals, schedules, sessions and settings. |
+| **Project** | A folder on the machine that runs the control service, usually a Git repository: an existing folder, or a repository the service clones from a URL ([Clone from a URL](#clone-from-a-url)). It has its own board, terminals, schedules, sessions and settings. |
 | **General workspace** | A built-in project that is not tied to a folder you choose, to Git or to GitHub. Use it for research, reports and reminders. See [Schedules and General Workspace](Schedules-and-General-Workspace). |
 | **Task** | One card on the board: a title, a Markdown description and optional settings (agent, provider, model, tags, priority, dependencies). |
 | **Run** | One real execution of a task: a provider CLI process (or Docker container) with its own output, events and questions. A task can have many runs. |
@@ -110,9 +110,21 @@ flowchart LR
 5. When the run ends, the task moves to Review, or to Done when automatic merge is on.
 6. Delivery merges the branch or the pull request and cleans up. Only then do dependent tasks start.
 
+## Clone from a URL
+
+A project does not need a folder that already exists on the server. In the new project dialog choose **Clone from URL** (or run `aiws control projects create "App" --clone <url>`), and the service clones the repository itself. This is how you add a repository to a server or a container without opening a shell in it.
+
+- **Which URLs.** Only HTTPS (plain HTTP only to the same computer), without a user name, password, query or fragment. SSH, `file://`, `ext::` and every other transport are refused, and Git may not switch to another protocol on the way, by a URL rewrite or a redirect.
+- **Credentials.** The service clones with the credentials of the code host the URL belongs to, through the same askpass helper as its other Git commands ([Git credentials](GitHub-Integration#git-credentials)). Never put a token in the URL. A failed clone is reported with Git's message, without credentials.
+- **Where.** Each clone gets a new folder in the **projects root**: `AIWS_CONTROL_PROJECTS_ROOT` (or `aiws control serve --projects-root`), else `projects` in the data directory. Compose sets it to `AIWS_WORKSPACE_ROOT`, so Docker workers can mount the clones. The folder is the name you give (letters, digits, `.`, `-` and `_`), else the repository's name; a taken name gets `-2`, `-3` and so on. A failed clone, or a project that cannot be created, leaves no folder behind.
+- **Branches.** Unless you choose them, the main and default branch are the branch the repository's HEAD names, and tasks run in worktrees when that branch has commits.
+- **Picker.** A code host that can list repositories offers them in the dialog (GitHub: the repositories its token can reach). `aiws control code-hosts repositories` lists them with their clone URLs.
+
+Deleting the project removes the project record only; its folder stays in the projects root.
+
 ## Where data lives
 
-Everything is stored on the machine that runs the control service, by default in `~/.aiws/control` (SQLite database, settings, run files, the General workspace folder). Only one service opens a data directory at a time. GitHub is optional; see [GitHub Integration](GitHub-Integration).
+Everything is stored on the machine that runs the control service, by default in `~/.aiws/control` (SQLite database, settings, run files, the General workspace folder, and `projects`, where repositories cloned from a URL go unless a projects root is configured). Only one service opens a data directory at a time. GitHub is optional; see [GitHub Integration](GitHub-Integration).
 
 ## Related pages
 
