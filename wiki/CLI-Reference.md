@@ -175,6 +175,9 @@ aiws control settings set --max-concurrent 3 --default-provider claude
 aiws control settings set --task-merge-mode pull-request   # or branch
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
 aiws control settings set --auto-sync-seconds 60 --github-trigger /ai
+aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
+
+aiws control maintenance vacuum  # return the database's free space to the file system now
 
 aiws control github status       # account and missing repo/project scopes
 aiws control github authorize    # open gh login with repo and project scopes
@@ -184,6 +187,8 @@ aiws control plugins list        # also: show, enable, disable, settings, logs, 
 ```
 
 See [Configuration](Configuration) and [Plugins and Themes](Plugins-and-Themes).
+
+`maintenance vacuum` prints the database size and free space before and after. The service already returns free space by itself while it is idle; the command does it at once. On a database an older version created, the first run is a full `VACUUM` that turns on incremental vacuum. It pauses the service while it runs (seconds for a large database) and refuses to start when the disk lacks the free space it needs. See [Database size](Configuration#database-size).
 
 ## Agent skills for Codex and Claude Code
 
