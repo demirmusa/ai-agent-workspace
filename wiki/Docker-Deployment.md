@@ -172,7 +172,7 @@ $AIWS_WORKSPACE_ROOT/
 
 The service commits a task's work before it delivers it (and merges main into the task branch when needed), so Git needs a `user.name` and `user.email`. The image sets `AI Agent Workspace <aiws@localhost>` at Git's system level, the lowest precedence: a repository's own identity (`git config user.name` in the clone) or one in the container user's global config always wins.
 
-To use another default, set `AIWS_GIT_USER_NAME` and `AIWS_GIT_USER_EMAIL` for the service; the container writes them to its system Git configuration when it starts. Workers keep the image's default; an agent that commits in a worker uses the repository's identity when it has one.
+To use another default, set `AIWS_GIT_USER_NAME` and `AIWS_GIT_USER_EMAIL` for the service; the container writes them to its system Git configuration when it starts. A container that runs as another user, as the [Helm chart](Kubernetes-Deployment) does (user 1000), writes them to the global configuration in its `HOME` instead, which also ranks below a repository's own. Workers keep the image's default; an agent that commits in a worker uses the repository's identity when it has one.
 
 ## Network
 
@@ -241,6 +241,7 @@ docker compose -f src/control-server/docker/compose.control.yaml down
 ## Related pages
 
 - [Installation](Installation)
+- [Kubernetes Deployment](Kubernetes-Deployment)
 - [Configuration](Configuration)
 - [Security](Security)
 - [AI Providers](AI-Providers)

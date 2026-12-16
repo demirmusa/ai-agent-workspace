@@ -1,0 +1,18 @@
+AI Agent Workspace ({{ .Values.mode }}{{ if eq .Values.mode "per-team" }}, team {{ .Values.team }}{{ end }}) is installed in {{ .Release.Namespace }}.
+Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
+
+Open the UI:
+{{- if .Values.ingress.enabled }}
+  http{{ if .Values.ingress.tls.secretName }}s{{ end }}://{{ .Values.ingress.host }}/
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.fullname" . }} 4317:{{ .Values.service.port }}
+  then http://127.0.0.1:4317/
+{{- end }}
+
+The operator token (AIWS_CONTROL_TOKEN):
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "aiws.controlTokenSecret" . }} -o jsonpath='{.data.token}' | base64 -d
+{{- if not .Values.providerKeys.values }}
+
+Provider keys: create the Secret {{ .Values.providerKeys.secretName }} in {{ include "aiws.runsNamespace" . }}, for example
+  kubectl -n {{ include "aiws.runsNamespace" . }} create secret generic {{ .Values.providerKeys.secretName }} --from-literal=ANTHROPIC_API_KEY=...
+{{- end }}

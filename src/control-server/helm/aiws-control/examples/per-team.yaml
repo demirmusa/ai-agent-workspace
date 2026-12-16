@@ -1,0 +1,38 @@
+# One release per team, each in its own namespace with its own data, runs namespace and quota, for example
+#   helm install aiws-payments src/control-server/helm/aiws-control -n aiws-payments --create-namespace \
+#     -f examples/per-team.yaml --set team=payments --set ingress.host=payments.aiws.example.com
+# Never connect one repository to two controllers (wiki: Kubernetes Deployment → Per-team mode).
+mode: per-team
+team: payments
+
+controlSecrets:
+  # Created per team in the team's namespace: the team's code host credentials.
+  existingSecrets: [aiws-control-env]
+
+ingress:
+  enabled: true
+  className: nginx
+  host: payments.aiws.example.com
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+
+networkPolicy:
+  controlIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+
+persistence:
+  size: 10Gi
+
+runs:
+  resourceQuota:
+    enabled: true
+    hard:
+      pods: "4"
+      requests.cpu: "2"
+      requests.memory: 4Gi
+      limits.cpu: "8"
+      limits.memory: 16Gi
+      count/jobs.batch: "8"

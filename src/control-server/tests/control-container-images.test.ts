@@ -93,7 +93,9 @@ describe('container images', () => {
   it('gives commits a default identity below the repository and user ones, configurable when the service starts', () => {
     // Git's system level has the lowest precedence, so a repository's or user's own user.name and user.email win.
     expect(dockerfile).toContain('git config --system user.name "AI Agent Workspace" && git config --system user.email "aiws@localhost"');
-    expect(dockerfile).toContain('[ -z \\"$AIWS_GIT_USER_NAME\\" ] || git config --system user.name \\"$AIWS_GIT_USER_NAME\\"');
+    // Root writes the system file; another user (the Helm chart runs the service as 1000) its global file, also below a repository's.
+    expect(dockerfile).toContain('scope=--system; [ \\"$(id -u)\\" = 0 ] || scope=--global;');
+    expect(dockerfile).toContain('[ -z \\"$AIWS_GIT_USER_NAME\\" ] || git config $scope user.name \\"$AIWS_GIT_USER_NAME\\"');
     expect(dockerfile).toContain('exec node dist/cli/index.js control serve');
     expect(compose.services.control.environment).toMatchObject({ AIWS_GIT_USER_NAME: '${AIWS_GIT_USER_NAME:-}', AIWS_GIT_USER_EMAIL: '${AIWS_GIT_USER_EMAIL:-}' });
   });

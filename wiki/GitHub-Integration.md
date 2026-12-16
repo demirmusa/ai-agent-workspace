@@ -334,7 +334,7 @@ Details: [Git, Worktrees and Merging](Git-Worktrees-and-Merging).
 - Deleting a linked task does not delete or close the issue. The issue goes on an ignore list so it is not imported again; changing or re-creating the connection resets that list.
 - Removing the connection keeps local tasks and deletes nothing on GitHub.
 - **Download all issues** in the project settings imports every issue of the repository that an owner, member or collaborator opened as tasks without needing a board, and writes nothing to GitHub.
-- Do not run two control centers as active executors of the same GitHub project.
+- Do not run two control centers as active executors of the same GitHub project or repository. With one controller per team ([Kubernetes Deployment](Kubernetes-Deployment#per-team-mode)), give each controller only its own repositories.
 - If the repository also uses the [GitHub Actions Runner](GitHub-Actions-Runner), update it (`aiws sync`, then `aiws up`) before connecting, so the runner skips issues owned by the control center.
 
 ## Related pages

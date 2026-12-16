@@ -1,0 +1,233 @@
+The Helm chart in `src/control-server/helm/aiws-control` runs the control service in a Kubernetes cluster, and every task turn as a Job of its own (see [Kubernetes workers](Configuration#kubernetes-workers) for how a Job works). One chart serves two ways of running it: **one controller for many teams**, or **one release per team**.
+
+## What the chart creates
+
+| Object | Where | Purpose |
+|---|---|---|
+| Deployment (1 replica, `Recreate`) | release namespace | The service. Never two at once, also not during an upgrade: one service owns the data and the runs |
+| PersistentVolumeClaim `<release>-data` | release namespace | The data directory `/data`: database, settings, logs, cloned repositories and task worktrees. Kept when the release is uninstalled (`persistence.keepOnUninstall`) |
+| Service `<release>` (port 4317) | release namespace | The UI, the API, and the address workers call (`AIWS_CONTROL_AGENT_URL`) |
+| Ingress (optional) | release namespace | Public access at `ingress.host` |
+| ServiceAccount, Role and RoleBinding | Role and RoleBinding in the runs namespace | The service's only Kubernetes rights: the Role in [Kubernetes workers](Configuration#kubernetes-workers). No ClusterRole, no rights in its own namespace |
+| Namespace `<release namespace>-runs` | cluster | The runs namespace (`runs.namespace`, `runs.createNamespace`), with Pod Security Admission `restricted` enforced |
+| Secrets | see [Secrets](#secrets) | The operator token, the service's credentials, the provider keys |
+| NetworkPolicies | both namespaces | Workers reach only this release's service inside the cluster, see [Network](#network) |
+| ResourceQuota (optional) | runs namespace | A ceiling for everything the runs use together (`runs.resourceQuota`) |
+
+The service runs as user 1000 with a read-only root file system, all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile; `/tmp` and its home folder are `emptyDir` volumes. Only its pod mounts the service account token. Worker pods get no token at all.
+
+The images default to the [published images](Docker-Deployment#published-images) with the chart's `appVersion` as their tag: `ghcr.io/demirmusa/aiws-control` and `ghcr.io/demirmusa/aiws-control-worker`. `image.repository`, `image.tag` and `worker.image` change them. `worker.image` becomes the global worker image (`AIWS_CONTROL_DOCKER_IMAGE`) at every start; projects can still name their own ([Worker image and resources](Configuration#worker-image-and-resources)). A private worker image needs an `imagePullSecret` on the runs namespace's `default` ServiceAccount, which worker pods use.
+
+## Quick start on minikube
+
+You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token that can read and write the repository (`gh auth token`). minikube's default network plugin may not enforce NetworkPolicies; start it with one that does if you want to see them work.
+
+1. Start a cluster and build the images from the repository root (or skip the build and the image settings below to pull the published images, once they are public):
+
+   ```bash
+   minikube start -p aiws --cni=calico
+   docker build --target server -t aiws-control:local -f src/control-server/docker/Dockerfile.control .
+   docker build --target worker -t aiws-control-worker:local -f src/control-server/docker/Dockerfile.control .
+   minikube -p aiws image load aiws-control:local
+   minikube -p aiws image load aiws-control-worker:local
+   ```
+
+2. Put the code host token in a Secret of the release namespace. Reading it from standard input keeps it out of your shell history:
+
+   ```bash
+   kubectl --context aiws create namespace aiws
+   gh auth token | kubectl --context aiws -n aiws create secret generic aiws-control-env --from-file=AIWS_GITHUB_TOKEN=/dev/stdin
+   ```
+
+3. Install the chart:
+
+   ```bash
+   helm --kube-context aiws install aiws-control src/control-server/helm/aiws-control -n aiws \
+     --set image.repository=aiws-control --set image.tag=local --set image.pullPolicy=Never \
+     --set worker.image=aiws-control-worker:local \
+     --set controlSecrets.existingSecrets='{aiws-control-env}' --wait
+   ```
+
+4. Give the workers a provider key, in the runs namespace the chart created:
+
+   ```bash
+   kubectl --context aiws -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...
+   ```
+
+5. Open the UI. The operator token is in the Secret `aiws-control-control-token`:
+
+   ```bash
+   kubectl --context aiws -n aiws port-forward svc/aiws-control 4317:4317
+   kubectl --context aiws -n aiws get secret aiws-control-control-token -o jsonpath='{.data.token}' | base64 -d
+   ```
+
+   Open `http://127.0.0.1:4317/` and sign in with the token.
+
+6. Connect a repository. The service clones it into its volume with the token from step 2:
+
+   ```bash
+   kubectl --context aiws -n aiws exec deploy/aiws-control -- aiws control plugins enable aiws.github
+   kubectl --context aiws -n aiws exec deploy/aiws-control -- aiws control projects create "My app" --clone https://github.com/<owner>/<repo>.git
+   ```
+
+   The CLI inside the pod reaches the service on `127.0.0.1` with the operator token from its environment.
+
+7. From issue to pull request: open an issue in the repository, then in the project's settings use **GitHub → Download all issues** (or [connect a board](GitHub-Integration)). Move the new task to **Ready**. Its turn runs as a Job:
+
+   ```bash
+   kubectl --context aiws -n aiws-runs get jobs,pods --watch
+   ```
+
+   The pod downloads the task branch from the service, runs the agent, and uploads the result. The service pushes the branch and opens the pull request (it says `Closes #<issue>`), then deletes the Job and its token Secret, so `get jobs` is empty again.
+
+8. Clean up:
+
+   ```bash
+   helm --kube-context aiws uninstall aiws-control -n aiws
+   kubectl --context aiws delete namespace aiws   # also the data volume, which uninstall keeps
+   minikube stop -p aiws
+   ```
+
+   Uninstalling deletes the runs namespace with everything in it, including the provider key Secret.
+
+## One controller for many teams
+
+`mode: single-controller` (the default). One release serves every team; teams, roles and sign-in live inside AI Agent Workspace ([Users, teams and roles](Security#users-teams-and-roles)). All teams' Jobs share one runs namespace; a worker accepts no connections, so workers of different tasks cannot reach each other. `examples/single-controller.yaml` shows a production setup with OIDC sign-in, an Ingress with TLS and a quota:
+
+```bash
+helm install aiws-control src/control-server/helm/aiws-control -n aiws --create-namespace \
+  -f src/control-server/helm/aiws-control/examples/single-controller.yaml
+```
+
+Choose this mode when one group of administrators runs the service for everyone and teams may share repositories.
+
+## Per-team mode
+
+`mode: per-team` with `team: <name>` (a DNS label). Each team gets its own release in its own namespace: its own service, data volume, runs namespace (`<namespace>-runs`), service account, provider keys, network policies and quota. Every object is labelled `aiws/team: <name>`. Nothing is shared: one team's service has no rights in another team's runs namespace, and its workers can reach only their own service.
+
+```bash
+helm install aiws-payments src/control-server/helm/aiws-control -n aiws-payments --create-namespace \
+  -f src/control-server/helm/aiws-control/examples/per-team.yaml --set team=payments --set ingress.host=payments.aiws.example.com
+helm install aiws-search src/control-server/helm/aiws-control -n aiws-search --create-namespace \
+  -f src/control-server/helm/aiws-control/examples/per-team.yaml --set team=search --set ingress.host=search.aiws.example.com
+```
+
+Choose this mode when teams must be separated at the cluster level (own credentials, quota and administrators). **Never connect one repository to two controllers**: both would act on the same issues and pull requests ([Not synced, and other limits](GitHub-Integration#not-synced-and-other-limits)). Give each team's controller only its own repositories, for example a GitHub App installation or a token limited to them.
+
+The chart refuses a runs namespace equal to the release namespace, so two releases cannot share one by accident; Helm also refuses to create a runs namespace another release owns.
+
+## Values
+
+The full list with comments is `values.yaml`; `values.schema.json` rejects unknown keys and wrong types. The most used:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `mode`, `team` | `single-controller`, empty | Deployment mode; `team` is required in `per-team` |
+| `image.repository`, `image.tag`, `worker.image` | published images, chart `appVersion` | Service and default worker images |
+| `worker.jobTtlSeconds` | `600` | How long a finished Job the service could not delete stays |
+| `runs.namespace`, `runs.createNamespace`, `runs.podSecurity` | `<namespace>-runs`, `true`, `restricted` | The runs namespace |
+| `runs.resourceQuota.enabled`, `.hard` | `false`, 10 pods, 4 CPU / 8Gi requested, 16 CPU / 32Gi limits, 20 Jobs | Quota for the runs namespace. Each worker requests 250m CPU and 512Mi and is limited to 2 CPUs and 4Gi unless the project says otherwise, so the defaults allow about four runs at full limits |
+| `providerKeys.secretName`, `.values` | `aiws-provider-keys`, empty | Provider key Secret in the runs namespace |
+| `controlSecrets.existingSecrets`, `.values` | empty | The service's credentials, see [Secrets](#secrets) |
+| `controlToken.existingSecret` | empty (generated) | Secret with the key `token` for `AIWS_CONTROL_TOKEN` |
+| `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
+| `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
+| `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName` | off | Public access |
+| `networkPolicy.enabled`, `.controlIngressFrom`, `.dns`, `.workerEgress` | on, anyone, `kube-dns`, public IPv4 | See [Network](#network) |
+| `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
+
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port and the token itself; `env` cannot override them.
+
+## Secrets
+
+Credentials never go into `values.yaml` defaults, a ConfigMap or the `env` value: the chart refuses `env` names that look like secrets (`TOKEN`, `SECRET`, `PASSWORD`, `PRIVATE_KEY`, `API_KEY`).
+
+- **Code host and sign-in credentials** (for GitHub `AIWS_GITHUB_TOKEN`, `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY`, `AIWS_GITHUB_APP_INSTALLATIONS`; for sign-in `AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) go in Secrets of the release namespace listed in `controlSecrets.existingSecrets`. Every key becomes an environment variable of the service, so any code host plugin's variables work without a chart change.
+- **Provider keys** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... as listed in [Kubernetes workers](Configuration#kubernetes-workers)) go in the Secret `providerKeys.secretName` of the runs namespace. Worker pods read them; the service never does.
+- **The operator token** is generated at install into `<release>-control-token` and kept across upgrades, or taken from `controlToken.existingSecret`.
+
+For production, create these Secrets yourself (or with an external secret operator) and only name them. For a quick start, `controlSecrets.values` and `providerKeys.values` make the chart create them; pass them from a values file you keep out of Git, or on standard input (`helm install ... -f -`), never in a committed file. Helm stores them in its release Secret.
+
+The chart does not restart the service when a Secret you manage changes: run `kubectl -n <namespace> rollout restart deploy/<release>`.
+
+## Network
+
+With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
+
+- **Workers** (every pod in the runs namespace): no incoming connections. Outgoing only to this release's service pods on port 4317, to the cluster DNS (`networkPolicy.dns`) on port 53, and to addresses outside the cluster (`networkPolicy.workerEgress`: all IPv4 except the private `10/8`, `172.16/12` and `192.168/16`, the link-local `169.254/16`, which includes cloud metadata services, and the shared `100.64/10` ranges). Workers therefore cannot reach the Kubernetes API, other teams' services, databases or anything else inside the cluster, but they can reach provider APIs and package registries. If your cluster's pod or service addresses are public, add them to the `except` list; for a dual-stack or IPv6 cluster add the public IPv6 range you allow.
+- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
+
+NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
+
+The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). Set `AIWS_CONTROL_PUBLIC_URL` in `env` to the address people use.
+
+## Upgrade
+
+```bash
+helm upgrade aiws-control src/control-server/helm/aiws-control -n aiws -f my-values.yaml
+```
+
+Pass the same values as before (`-f`), or `--reset-then-reuse-values` to keep them while taking the new chart's defaults; plain `--reuse-values` keeps old defaults too. The `Recreate` strategy stops the old service before the new one starts, so the service is away for a moment. Jobs keep working meanwhile: the new service finds every unfinished run's Job by its labels and follows it again ([Kubernetes workers](Configuration#kubernetes-workers)). A worker call in the first minute or two after the restart waits until the kubelet delivers the run's new token.
+
+A new image version may update the database when it starts. Back up first (below); to go back to an older version, restore the backup rather than only `helm rollback`.
+
+## Backup and restore
+
+The data volume holds everything: the database, settings, plugins, cloned repositories, task worktrees and the `runs/` folder. Back it up while the service is stopped, so the database is consistent; finish or stop running tasks first, because a worker that finishes while the service is down cannot upload its result.
+
+```bash
+kubectl -n aiws scale deploy/aiws-control --replicas=0
+kubectl -n aiws apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: aiws-backup
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: backup
+      image: ghcr.io/demirmusa/aiws-control:0.2.0
+      command: ["sleep", "3600"]
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumeMounts: [{ name: data, mountPath: /data }]
+  volumes:
+    - name: data
+      persistentVolumeClaim: { claimName: aiws-control-data }
+EOF
+kubectl -n aiws wait --for=condition=Ready pod/aiws-backup
+kubectl -n aiws exec aiws-backup -- tar -C /data -czf - . > aiws-data.tgz
+kubectl -n aiws delete pod aiws-backup
+kubectl -n aiws scale deploy/aiws-control --replicas=1
+```
+
+To restore, do the same with the service stopped and unpack instead: `kubectl -n aiws exec -i aiws-backup -- tar -C /data -xzf - < aiws-data.tgz` (into an empty volume). A storage class with CSI snapshots can take a `VolumeSnapshot` of the claim instead, also with the service stopped.
+
+## Production notes
+
+- Use the published images with a fixed tag, or your own registry; do not use `latest`.
+- Put the service behind TLS (Ingress with `ingress.tls.secretName`) and turn on [sign-in](Configuration) through `env` and `controlSecrets`.
+- Keep `persistence.keepOnUninstall` on and back up the volume regularly. A `ReadWriteOnce` volume is enough; the service never runs twice.
+- Turn on the runs quota and size it to the number of concurrent runs you allow. Kubernetes has no per-pod process limit, so set `podPidsLimit` on the kubelet.
+- Set `networkPolicy.controlIngressFrom` to your ingress controller's namespace.
+- Planning, drafting and the task queue organizer are not available in `kubernetes` execution mode ([Kubernetes workers](Configuration#kubernetes-workers)).
+
+## Checks
+
+`.github/workflows/helm-chart.yml` runs `helm lint --strict` on the defaults and both examples, renders both modes with `helm template` and validates them with kubeconform, then runs `control-server/tests/control-helm-chart.test.ts`. The test compares the rendered manifests with the server's Kubernetes settings, the published image names and the documented Role, and checks the secret, network and per-team isolation rules. Locally:
+
+```bash
+helm lint --strict src/control-server/helm/aiws-control
+helm template aiws-control src/control-server/helm/aiws-control -n aiws -f src/control-server/helm/aiws-control/examples/per-team.yaml
+cd src && npx vitest run control-server/tests/control-helm-chart.test.ts
+```
+
+The rendering tests are skipped when `helm` is not on `PATH`.
+
+## Related pages
+
+- [Configuration](Configuration#kubernetes-workers)
+- [Docker Deployment](Docker-Deployment)
+- [Security](Security#kubernetes)
+- [GitHub Integration](GitHub-Integration)

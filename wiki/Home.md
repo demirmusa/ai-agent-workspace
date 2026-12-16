@@ -29,6 +29,7 @@ New here? Follow these three pages in order:
 | --- | --- |
 | [Configuration](Configuration) | Settings, environment variables and where data is stored |
 | [Docker Deployment](Docker-Deployment) | Running the control server and agent workers in containers |
+| [Kubernetes Deployment](Kubernetes-Deployment) | The Helm chart: one controller for many teams or one per team, task runs as Jobs |
 | [GitHub Actions Runner](GitHub-Actions-Runner) | The self-hosted runner pipeline (`aiws init` / `aiws up`) |
 | [Security](Security) | Trust boundaries, tokens and remaining risks |
 | [Troubleshooting](Troubleshooting) | Common problems and how to check them |

@@ -262,7 +262,9 @@ See [Docker Deployment](Docker-Deployment).
 - The service needs only a Role in the runs namespace: create, get, list, watch and delete Jobs and pods, read pod logs, and create, patch and delete Secrets (the run token Secrets it creates). It cannot read Secrets. See [Kubernetes workers](Configuration#kubernetes-workers).
 - Worker pods run as a non-root user with all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. They get no service account token, no Docker socket, no host paths and no code host credentials: the source arrives as a Git bundle through the [workspace transfer](#workspace-transfer) and the service pushes.
 - A pod receives its [run token](#run-tokens) and its team's [provider credentials](#team-provider-credentials) from a Secret of its own, and the installation's provider keys from the operator's provider Secret only for the providers its team may take from the installation, by the variable names the providers declare.
-- Workers reach the service over the network. Restrict that with a NetworkPolicy so they reach only the control Service and their providers.
+- Workers reach the service over the network. The [Helm chart](Kubernetes-Deployment#network) adds NetworkPolicies: nothing connects to a worker, and inside the cluster a worker reaches only its own release's service (and DNS); outside it, only public addresses, not private ranges or the cloud metadata service. Without the chart, add equivalent policies. They take effect only with a network plugin that enforces them.
+- The chart enforces the Pod Security Admission level `restricted` on the runs namespace and runs the service itself as a non-root user with a read-only root file system. Credentials reach the service and the workers only from Secrets; the chart refuses secret-like names in its plain `env` value.
+- In [per-team mode](Kubernetes-Deployment#per-team-mode) each team has its own namespaces, service account, Secrets and network policies; no team's service has rights in another team's runs namespace.
 
 ## The service's Git in a repository an agent wrote to
 
