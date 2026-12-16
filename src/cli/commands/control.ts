@@ -16,6 +16,7 @@ import { registerScheduleCommands } from './control/schedules.js';
 import { registerSettingsCommands } from './control/settings.js';
 import { registerSkillCommands } from './control/skills.js';
 import { registerTaskCommands } from './control/tasks.js';
+import { registerTokenCommands } from './control/tokens.js';
 import { registerTransferCommands } from './control/transfer.js';
 import { registerWorkflowCommands } from './control/workflows.js';
 
@@ -50,6 +51,7 @@ export function registerControlCommands(program: Command): void {
   registerProjectCommands(control);
   registerPluginCommands(control);
   registerDirectoryCommands(control);
+  registerTokenCommands(control);
   registerTaskCommands(control);
   registerMilestoneCommands(control);
   registerScheduleCommands(control);

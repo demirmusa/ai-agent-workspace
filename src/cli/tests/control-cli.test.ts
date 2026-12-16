@@ -319,4 +319,38 @@ describe('Control CLI', () => {
       expect((await run('teams', 'show', 'default')).projectIds).toEqual([project.id]);
     } finally { await running.close(); vi.unstubAllEnvs(); }
   });
+
+  it('connects with a personal API token, shows who it is, and manages tokens', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aiws-tokens-cli-')); directories.push(directory);
+    const token = 'control-token-of-the-tokens-cli-test';
+    const running = await startControlServer({ port: 0, dataDir: join(directory, 'data'), token, signIn: { publicUrl: 'https://aiws.example.com', oidc: { issuer: 'https://idp.example.com', clientId: 'aiws' }, allowed: ['*'] } });
+    try {
+      const ada = await running.auth.store!.signedIn({ identity: { method: 'oidc', issuer: 'https://idp.example.com', subject: 'ada', login: 'ada' }, name: 'Ada', email: 'ada@example.com', emailVerified: true, groups: [] }, false);
+      const project = running.service.createProject({ name: 'Tokens', repositoryPath: directory });
+      // Ada creates her personal token in the browser, as the account menu does.
+      const { id: cookie, session } = await running.auth.store!.createSession(ada.id, 'oidc', 60_000, 60_000);
+      const created = await (await fetch(`${running.url}/api/tokens`, { method: 'POST', headers: { cookie: `${running.auth.sessionCookie}=${cookie}`, 'x-aiws-csrf': session.csrf, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'laptop', scopes: ['write'] }) })).json() as { token: string; view: { id: string } };
+      let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed = String(value); return true; });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const run = async (...args: string[]) => { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, ...args]); return JSON.parse(printed); };
+      vi.stubEnv('AIWS_CONTROL_TOKEN', created.token);
+      expect(await run('whoami')).toMatchObject({ mode: 'sign-in', user: { name: 'Ada', method: 'api-token' }, token: { id: created.view.id, kind: 'personal', scopes: ['read', 'write'] } });
+      // Ada is a member of the default team, so the token reaches its projects with her role.
+      expect((await run('state')).projects.map((item: any) => item.id)).toEqual([project.id]);
+      expect((await run('tokens', 'list')).map((item: any) => item.id)).toEqual([created.view.id]);
+      await expect(run('tokens', 'create', 'another')).rejects.toThrow(/cannot create tokens/);
+      // The control token creates service tokens for automation.
+      vi.stubEnv('AIWS_CONTROL_TOKEN', token);
+      await expect(run('tokens', 'create', 'ci', '--service')).rejects.toThrow(/--team/);
+      const ci = await run('tokens', 'create', 'ci', '--service', '--team', 'default', '--role', 'viewer', '--scopes', 'read', '--expires-in', '30');
+      expect(ci.token).toMatch(/^aiws_svc_/); expect(ci.view).toMatchObject({ kind: 'service', teamId: 'default', role: 'viewer', scopes: ['read'] });
+      expect(Date.parse(ci.view.expiresAt) - Date.now()).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
+      vi.stubEnv('AIWS_CONTROL_TOKEN', ci.token);
+      expect((await run('whoami')).token).toMatchObject({ kind: 'service', role: 'viewer' });
+      // Revoked with its own id, the personal token stops working at once.
+      vi.stubEnv('AIWS_CONTROL_TOKEN', created.token);
+      expect(await run('tokens', 'revoke', created.view.id)).toEqual({ ok: true });
+      await expect(run('state')).rejects.toThrow(/API token is not valid/);
+    } finally { await running.close(); vi.unstubAllEnvs(); }
+  });
 });
