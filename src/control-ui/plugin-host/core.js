@@ -10,7 +10,7 @@
   const ui = global.AIWSUI, i18n = global.AIWSI18n, t = value => i18n.text(value), esc = ui.esc;
   const plugins = new Map();
   // Contributions by kind; each entry is { plugin, def } and is listed in registration order within its `order`.
-  const kinds = ['sidebar', 'topbar', 'pages', 'projectTabs', 'taskForm', 'taskDetail', 'taskDetailTabs', 'taskActions', 'cardBadges', 'commands', 'themes', 'settingsPanels', 'elements', 'toolViews', 'conversationPanels'];
+  const kinds = ['sidebar', 'topbar', 'pages', 'projectTabs', 'taskForm', 'taskDetail', 'taskDetailTabs', 'taskActions', 'cardBadges', 'commands', 'themes', 'settingsPanels', 'elements', 'toolViews', 'conversationPanels', 'codeHosts'];
   const registry = Object.fromEntries(kinds.map(kind => [kind, new Map()]));
   const views = new Map();
   const formHandles = new WeakMap();

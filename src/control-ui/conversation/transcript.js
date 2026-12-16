@@ -9,7 +9,7 @@
   const SYSTEM_PROMPTS = [
     [/^\s*Read and follow the task instructions in /i, 'Görev talimatı'],
     [/^\s*Finish the requested merge\./, 'Birleştirme talimatı'],
-    [/^\s*Request from @[\w.-]+ on GitHub issue #\d+/, 'GitHub isteği'],
+    [/^\s*Request from @[\w.-]+ on .+ #\d+ \(/, 'Yorum isteği'],
   ];
   const systemPrompt = text => SYSTEM_PROMPTS.find(([pattern]) => pattern.test(String(text || '')))?.[1];
   // AIWS appends its continuation notice to the user's message when resuming a session; the notice is not the user's.

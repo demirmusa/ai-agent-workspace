@@ -205,7 +205,7 @@ export class LiveSessions {
       const activity = candidate.activity ?? await this.history.activity(pointer); activities.set(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`, activity);
       if (managed.has(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`) || scoped.has(source.id)) continue;
       const registered = projectPaths.get(pathKey(source.cwd));
-      const project: Project = registered ?? { id: `external_${source.id.slice(5)}`, name: basename(source.cwd), description: '', repositoryPath: source.cwd, github: null, createdAt: source.createdAt, updatedAt: source.updatedAt };
+      const project: Project = registered ?? { id: `external_${source.id.slice(5)}`, name: basename(source.cwd), description: '', repositoryPath: source.cwd, connection: null, createdAt: source.createdAt, updatedAt: source.updatedAt };
       const item: LiveSession = { ...source, title: await this.history.canonicalTitle(pointer), canResume: false, projectId: registered?.id ?? null, projectName: project.name, processId: candidate.processId, active: true, activity, external: true, readOnly: true };
       items.push(item); scoped.set(item.id, { project, pointer, item });
     }

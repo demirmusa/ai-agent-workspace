@@ -2,7 +2,7 @@
 // The Blocked by search of the task information tab.
 let infoDependencyResults=[],infoSearchTimer,infoSearchController,infoSearchSequence=0;
 // Search results carry the full task id as their code; show the same short key the task header uses.
-const dependencyResultKey=result=>result.issueNumber?`#${result.issueNumber}`:result.id?localTaskKey(result.id):result.code||result.reference;
+const dependencyResultKey=result=>result.workItemNumber?`#${result.workItemNumber}`:result.id?localTaskKey(result.id):result.code||result.reference;
 async function infoDependencySearch(item){
   const input=document.querySelector('#info-blocked-search'),results=document.querySelector('#info-blocked-results'),label=document.querySelector('#info-blocked-state');if(!input)return;
   const q=input.value.trim();infoSearchController?.abort();const sequence=++infoSearchSequence;
@@ -11,7 +11,7 @@ async function infoDependencySearch(item){
   try{
     const response=await api(`/tasks/search?${new URLSearchParams({projectId:item.projectId,q,limit:'20',excludeTaskId:item.id})}`,'GET',undefined,{signal:infoSearchController.signal});if(sequence!==infoSearchSequence||!input.isConnected)return;
     infoDependencyResults=(response.items||[]).filter(result=>!(item.dependsOn||[]).includes(result.id));
-    results.innerHTML=infoDependencyResults.length?infoDependencyResults.map((result,index)=>`<button type="button" role="option" data-info-dependency-result="${index}"><span class="dependency-result-text"><strong>${esc(result.title)}</strong><small><span class="dependency-reference" title="${esc(result.id||result.reference)}">${esc(dependencyResultKey(result))}</span><span>${esc(statuses[result.status]||result.status)}${result.remote?' · GitHub issue':''}</span></small></span><span aria-hidden="true">+</span></button>`).join(''):globalThis.AIWSI18n.text('<p>Eşleşen iş bulunamadı.</p>');
+    results.innerHTML=infoDependencyResults.length?infoDependencyResults.map((result,index)=>`<button type="button" role="option" data-info-dependency-result="${index}"><span class="dependency-result-text"><strong>${esc(result.title)}</strong><small><span class="dependency-reference" title="${esc(result.id||result.reference)}">${esc(dependencyResultKey(result))}</span><span>${esc(statuses[result.status]||result.status)}${result.remote?` · ${esc(remoteWorkItemLabel(project()))}`:''}</span></small></span><span aria-hidden="true">+</span></button>`).join(''):globalThis.AIWSI18n.text('<p>Eşleşen iş bulunamadı.</p>');
     results.hidden=false;input.setAttribute('aria-expanded','true');label.textContent=infoDependencyResults.length?globalThis.AIWSI18n.template`${infoDependencyResults.length} sonuç`:globalThis.AIWSI18n.text('Sonuç yok');
   }catch(problem){if(problem.name==='AbortError'||sequence!==infoSearchSequence)return;label.textContent=problem.message;results.hidden=true;}
 }

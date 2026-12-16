@@ -56,8 +56,8 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 
 | Symptom | Check |
 |---|---|
-| 403 or access error | Token permissions for the repository and Projects, organization SSO or policy, correct owner type. Run `aiws control github status` |
-| Missing scopes | `aiws control github authorize`, or **Grant GitHub access** in the project settings |
+| 403 or access error | Token permissions for the repository and Projects, organization SSO or policy, correct owner type. Run `aiws control code-hosts status github` |
+| Missing scopes | `aiws control code-hosts authorize github`, or **Grant GitHub access** in the project settings |
 | Status error on sync | The Projects board needs a single-select Status field with matching options, or a custom `--statuses` mapping |
 | A deleted task comes back from GitHub | It should not: a permanent ignore record prevents it. Changing the connection configuration resets that list |
 | Issue comment does not trigger the agent | The comment must contain the trigger (default `/ai`) and come from an owner, member or collaborator. The desktop app must be running |

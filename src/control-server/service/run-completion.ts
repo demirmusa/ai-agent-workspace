@@ -22,7 +22,7 @@ export interface RunCompletionDependencies {
   hasMergeTarget(task: Task): boolean;
   /** Starts merging the task in the background when it is due. */
   mergeIfDue(task: Task): void;
-  recheckGitHubRemote(task: Task): void;
+  recheckRemote(task: Task): void;
   cancelQuestions(runId: string): void;
   /** The run's worker token is revoked when the run ends. */
   runTokens: RunTokens;
@@ -66,10 +66,10 @@ export class RunCompletion {
     }
     this.ctx.event(run.id, task.id, status, message ?? (status === 'completed' ? (task.status === 'ready' ? 'Provider finished. Continuing the workflow.' : autoMerge ? 'Provider finished. Finalizing merge and cleanup with automatic merge enabled.' : 'Provider finished. Review the workspace and results.') : `Execution ${status} (exit ${code}).`));
     if (status === 'completed' && autoMerge && task.status === 'done' && !this.deps.hasMergeTarget(task)) {
-      this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked GitHub issue is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
+      this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked work item is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
     }
     this.ctx.changed();
-    this.deps.recheckGitHubRemote(task);
+    this.deps.recheckRemote(task);
     this.deps.mergeIfDue(task);
     if ((status === 'completed' || status === 'failed') && !this.ctx.closing && (run.reply || task.status !== 'ready')) this.deps.postRunReply(task, run, status, message);
   }

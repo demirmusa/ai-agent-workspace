@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import type { Task } from '../types.js';
 
 const roots: string[] = []; const services: ControlService[] = []; const servers: RunningControlServer[] = [];
@@ -119,9 +119,9 @@ describe('automatic agent orchestration', () => {
     value.task(blocker.id).externalDependency = true;
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
     delete value.task(blocker.id).externalDependency;
-    value.task(blocker.id).github = { issueNumber: 42 } as Task['github'];
+    value.task(blocker.id).workItem = { number: 42 } as Task['workItem'];
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
-    delete value.task(blocker.id).github;
+    delete value.task(blocker.id).workItem;
     const agent = value.catalog.createAgent({ name: 'Workflow agent', provider: 'command', command });
     const definition = value.workflows.create({ name: 'Unfinished workflow', steps: [{ name: 'Next stage', agentId: agent.id }] });
     for (const status of ['running', 'failed'] as const) {
@@ -232,7 +232,7 @@ describe('automatic agent orchestration', () => {
   it.each([false, true])('skips GitHub merge for a local task without a PR or issue (linked project: %s)', async (linked) => {
     const root = temp(); const value = await service(root);
     const project = value.createProject({ name: 'Local completion', repositoryPath: directory(root, 'local'), autoMerge: true,
-      ...(linked ? { github: { repository: 'example/repo', owner: 'example', number: 1 } } : {}) });
+      ...(linked ? { connection: { host: 'github', repository: 'example/repo', owner: 'example', number: 1 } } : {}) });
     value.updateSettings({ autoSyncSeconds: 0 });
     const merge = vi.spyOn(ControlGitHub.prototype, 'mergePullRequest').mockRejectedValue(new Error('No verified task pull request is available.'));
     const task = value.createTask({ projectId: project.id, title: 'Local task', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });

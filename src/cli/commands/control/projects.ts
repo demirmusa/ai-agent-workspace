@@ -2,14 +2,14 @@ import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
 import { booleanOption, print, readLocalJson, request, segment } from './client.js';
 
-/** Local projects, provider sessions in their folders, AI planning and optional GitHub Projects links. */
+/** Local projects, provider sessions in their folders, AI planning and optional code host connections. */
 export function registerProjectCommands(control: Command): void {
-  const projects = control.command('projects').description('Manage local projects and optional GitHub Projects connections.');
+  const projects = control.command('projects').description('Manage local projects and optional code host connections (such as GitHub Projects).');
   projects.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`)));
   projects.command('list').action(async (_options, command) => print((await request(command, '/api/state')).projects));
   projects.command('create <name>').requiredOption('--path <path>', 'existing repository working directory').option('--description <text>', 'project description', '').option('--default-branch <branch>', 'default source branch for new tasks', 'main')
     .action(async (name, options, command) => print(await request(command, '/api/projects', 'POST', { name, description: options.description, defaultBranch: options.defaultBranch, ...(options.path ? { repositoryPath: resolve(options.path) } : {}) })));
-  projects.command('update <id>').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'GitHub task PR auto-merge: true or false')
+  projects.command('update <id>').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'task pull request auto-merge: true or false')
     .addOption(new Option('--use-worktree <boolean>').choices(['true', 'false'])).option('--main-branch <branch>').option('--max-concurrent <count>', 'most agents this project runs at once, or none to remove the limit')
     .action(async (id, options, command) => {
       const autoMerge = booleanOption(options.autoMerge, '--auto-merge');
@@ -17,7 +17,7 @@ export function registerProjectCommands(control: Command): void {
     });
   projects.command('branches <id>').description('List local Git branches for a project.').action(async (id, _options, command) => { const project = await request(command, `/api/projects/${segment(id)}`); print(await request(command, '/api/repository/branches', 'POST', { path: project.repositoryPath })); });
   projects.command('delete <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'DELETE')));
-  projects.command('detect <path>').description('Discover GitHub repository and Projects from the backend Git remote.').action(async (path, _options, command) => print(await request(command, '/api/repository/detect', 'POST', { path })));
+  projects.command('detect <path>').description('Discover the code host repository and boards from the backend Git remote.').option('--host <id>', 'code host to ask (default: the one the remote belongs to)').action(async (path, options, command) => print(await request(command, '/api/repository/detect', 'POST', { path, ...(options.host ? { host: options.host } : {}) })));
   projects.command('plan <id> <message>').description('Converse with a real planning agent and create its validated tasks.').option('--agent <id>').option('--draft', 'plan without creating tasks', false)
     .action(async (id, message, options, command) => print(await request(command, `/api/projects/${segment(id)}/plan`, 'POST', { message, ...(options.agent ? { agentId: options.agent } : {}), createTasks: !options.draft })));
   projects.command('conversation <id>').action(async (id, _options, command) => print((await request(command, '/api/state')).plannerMessages.filter((message: any) => message.projectId === id)));
@@ -46,7 +46,7 @@ export function registerProjectCommands(control: Command): void {
     })));
   projects.command('organize <id>').description('Let an AI order the backlog against the ready queue, record dependencies and move actionable tasks to Ready; no board task is created.').option('--cancel', 'stop the running organizer', false)
     .action(async (id, options, command) => print(await request(command, `/api/projects/${segment(id)}/organize${options.cancel ? '/cancel' : ''}`, 'POST', {})));
-  projects.command('connect <id>').option('--repository <owner/repo>', 'manual connection override').option('--owner <owner>').option('--number <number>', 'Project number selected from discovery')
+  projects.command('connect <id>').option('--host <id>', 'code host (default: the one the remote belongs to)').option('--repository <owner/repo>', 'manual connection override').option('--owner <owner>').option('--number <number>', 'Project number selected from discovery')
     .addOption(new Option('--owner-type <type>').choices(['user', 'organization']).default('user')).option('--status-field <name>', 'Projects status field', 'Status')
     .option('--create-project', 'create and link a GitHub Project after discovering the repository', false).option('--project-title <title>')
     .option('--create-repository', 'create a GitHub repository for a folder without a GitHub remote, then a linked Project', false).option('--repository-name <name>').option('--public', 'make the created repository public', false)
@@ -54,10 +54,10 @@ export function registerProjectCommands(control: Command): void {
     .action(async (id, options, command) => {
       const statuses: unknown = options.statuses === undefined ? undefined : JSON.parse(options.statuses);
       if (statuses !== undefined && (!statuses || typeof statuses !== 'object' || Array.isArray(statuses) || Object.values(statuses).some((value) => typeof value !== 'string'))) throw new Error('--statuses must be a JSON object containing string values.');
-      if (!options.repository) { print(await request(command, `/api/projects/${segment(id)}/connect`, 'POST', { ...(options.number ? { projectNumber: Number(options.number) } : {}), ...(options.owner ? { projectOwner: options.owner, projectOwnerType: options.ownerType } : {}), createProject: options.createProject, ...(options.projectTitle ? { projectTitle: options.projectTitle } : {}), ...(options.createRepository ? { createRepository: true, repositoryPrivate: !options.public, ...(options.repositoryName ? { repositoryName: options.repositoryName } : {}) } : {}) })); return; }
+      if (!options.repository) { print(await request(command, `/api/projects/${segment(id)}/connect`, 'POST', { ...(options.host ? { host: options.host } : {}), ...(options.number ? { projectNumber: Number(options.number) } : {}), ...(options.owner ? { projectOwner: options.owner, projectOwnerType: options.ownerType } : {}), createProject: options.createProject, ...(options.projectTitle ? { projectTitle: options.projectTitle } : {}), ...(options.createRepository ? { createRepository: true, repositoryPrivate: !options.public, ...(options.repositoryName ? { repositoryName: options.repositoryName } : {}) } : {}) })); return; }
       if (!options.owner || !options.number) throw new Error('Manual --repository connections also require --owner and --number; omit --repository to use Git discovery.');
-      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { github: { repository: options.repository, owner: options.owner, number: Number(options.number), ownerType: options.ownerType, statusField: options.statusField, ...(statuses ? { statuses } : {}) } }));
+      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { connection: { ...(options.host ? { host: options.host } : {}), repository: options.repository, owner: options.owner, number: Number(options.number), ownerType: options.ownerType, statusField: options.statusField, ...(statuses ? { statuses } : {}) } }));
     });
-  projects.command('disconnect <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { github: null })));
+  projects.command('disconnect <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { connection: null })));
   projects.command('sync <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}/sync`, 'POST', {})));
 }

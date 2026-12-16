@@ -22,8 +22,10 @@ This page is an overview. The full API reference is in the plugin development sk
 | React to events | Task created, status changed, run finished | `aiws.events.on`, `events.on` on the server |
 | Server routes and calls to outside services | `/api/plugins/<id>/routes/...` | `server.js` → `routes.get/post...` |
 | Add context to the agent prompt | When a task run starts | `server.js` → `prompt.contribute` |
+| Connect projects to a code host (repositories, work items, comments, pull requests) | Project connection, sync, task links, delivery | `server.js` → `codeHosts.register`, `aiws.codeHosts` |
+| The code host's own interface: its connection form, connection status rows and texts | New project dialog, Project settings → Git, Settings → Git | `aiws.codeHosts.register` |
 
-Everything a plugin registers belongs to it. Disable, reload or remove the plugin and its menus, pages, tabs, badges, styles, listeners and routes are removed. A failing plugin does not break the app; the error is listed on its card.
+Everything a plugin registers belongs to it. Disable, reload or remove the plugin and its menus, pages, tabs, badges, styles, listeners, routes and code hosts are removed. A failing plugin does not break the app; the error is listed on its card.
 
 ## Built-in plugins
 
@@ -35,7 +37,7 @@ These plugins ship with AIWS. The technology plugins are on without installation
 | `aiws.react-native` | Expo, EAS, Metro, Gradle, CocoaPods, Xcode, adb, Detox, Maestro |
 | `aiws.electron` | electron-builder, Forge, rebuild: packaging steps and outputs, warnings about weakened security settings |
 | `aiws.angular` | `ng` and `nx`: bundle sizes, budget warnings, build errors, Karma and Jest results |
-| `aiws.github` | Off by default. GitHub sync: project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
+| `aiws.github` | Off by default. The GitHub [code host](#code-hosts) (server code in `src/plugins/github`, its connection form in `client.js`): project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
 
 They can be turned on or off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
 
@@ -159,6 +161,68 @@ export async function activate(context) {
 ```
 
 Routes are served under `/api/plugins/<id>/routes/` with the same authentication as the rest of the API; an agent in a Docker worker holds a [run token](Security#run-tokens), which does not reach them. Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
+
+### Code hosts
+
+A code host is where a project's repository lives and where its work is tracked: GitHub today, other hosts such as Azure DevOps through plugins. The core (sync, task links, delivery, comments and triggers, settings, CLI and UI) talks only to the code host interface in `src/control-server/code-hosts.ts`; nothing in the core knows GitHub. A plugin's server code registers a provider:
+
+```js
+export function activate(context) {
+  context.codeHosts.register({
+    id: 'fakehost', name: 'Fake Host',
+    repositories: { fromRemote: url => /^https:\/\/fake\.test\/([^/]+\/[^/.]+)/.exec(url)?.[1] ?? null, detect: async path => ({ repository: 'acme/app' }) },
+    connections: { validate: input => ({ host: 'fakehost', repository: String(input.repository) }), connect: async project => ({ host: 'fakehost', repository: 'acme/app' }) },
+    workItems: { noun: 'ticket', sync: async (project, tasks, options) => ({ tasks, labels: [] }), download: async () => ({ repository: 'acme/app', tasks: [], labels: [], untrusted: 0 }), lookup: async (project, number) => ({ number, title: '', body: '', url: '', state: 'open' }) },
+    comments: { list: async (project, since) => [], post: async (project, workItem, body) => ({ id: 1, url: '' }) },
+    pullRequests: { create: async (project, task) => ({ number: 1 }), changes: async () => ({ root: null, branch: null, base: null, files: [] }), merge: async () => ({ number: 1, url: '', merged: false, message: 'Waiting', headSha: '' }), deleteBranch: async () => true },
+  });
+}
+```
+
+Every capability is optional; the core uses the ones a provider has, and `GET /api/code-hosts` lists them.
+
+| Capability | What it does | Used by |
+|---|---|---|
+| `identity` | Account status, sign-in, environment variables that hold credentials (kept out of logs), Git credentials | Settings, `aiws control code-hosts status/authorize` |
+| `repositories` | Recognize a remote URL, detect a folder's repository, clone URL, list repositories | Project form, connect, delivery |
+| `connections` | Validate and create `Project.connection` | Project connect and edit |
+| `workItems` | Two-way sync (intake, status, labels, milestones), download, lookup, delete | Sync, Blocked by references, task deletion |
+| `labels` | Import and export the repository's labels | Project labels |
+| `comments` | List comments, post questions/answers/results, react | Questions, run replies, trigger requests |
+| `pullRequests` | Create, read changes, merge, delete the branch | Task delivery |
+| `changes` | A cheap change mark for polling | Automatic sync |
+| `images` | Which image URLs tasks may download, with which headers | Task images |
+| `webhooks`, `users` | Verify and parse webhook requests; look up users | Declared for later work; not called yet |
+
+Projects store the provider-neutral `connection` (`{ host, repository, ...host fields }`), tasks `workItem` (`{ number, url, remoteId, boardItemId, baseline }`), milestones `remote`. Journal events of a host carry its id as their prefix, such as `github.sync`. A host's sync work runs only while its plugin is on; turning the plugin off removes a host an installed plugin registered. The built-in GitHub host lives in `src/plugins/github` and migrates the older `github` fields when the service starts. In the browser, `aiws.codeHosts.list()`, `get(id)`, `auth(id)` and `authorize(id)` read the registered hosts. The full contract is in `references/server-api.md` of the plugin development skill.
+
+#### The code host's interface
+
+The app draws the host-neutral frame from `state.codeHosts`: one subtab per enabled host that connects projects (named after the host) in the new project dialog and in **Project settings → Git**, the connection status card (repository, sync state, **Sync** and **Download all** buttons) and the sync interval and AI trigger under **Settings → Git**. Texts name the host (`{host} sync complete`, `Also delete the {host} {noun}`). What only the host knows comes from its plugin's browser module:
+
+```js
+export function activate(aiws) {
+  aiws.codeHosts.register({
+    id: 'fakehost', // the server code host id
+    texts: { connection: { en: 'Repository and board.', tr: 'Depo ve pano.' }, wizard: '…', settings: '…', trigger: '…' },
+    statusRows: project => [{ label: 'Board', value: project.connection?.board || '—' }],
+    connectionForm: {
+      render(container, ctx) {
+        container.innerHTML = aiws.ui.html`<input id="${ctx.prefix}fake-repository" value="${ctx.project?.connection?.repository || ''}">`;
+        const repository = () => container.querySelector(`#${ctx.prefix}fake-repository`).value.trim();
+        return {
+          validate: () => repository() && !repository().includes('/') ? 'Enter owner/repository.' : null,
+          collect: () => repository() ? { repository: repository() } : null, // the app adds host and saves it as project.connection
+          saved: async project => { /* connect flows that need the saved project, e.g. POST /api/projects/:id/connect */ },
+          summary: () => [{ label: 'Fake Host', value: repository() || 'Local project' }],
+        };
+      },
+    },
+  });
+}
+```
+
+`render(container, ctx)` gets `ctx.host` (the server's host info), `ctx.project` (null in the new project dialog), `ctx.mode` (`create` or `edit`), `ctx.prefix` (put it in front of element ids), `ctx.alive()`, `ctx.repositoryPath()`, `ctx.onRepositoryPathChange(fn)`, `ctx.projectName()` and `ctx.taskStatuses`. Before saving the app calls `validate()` (a message stops the save) and `collect()`: `undefined` keeps the saved connection, `null` disconnects (only a connection of this host), an object connects. `saved(project)` runs after the project is created or saved, and `summary()` fills the last step of the new project dialog. The built-in GitHub plugin's browser module (`src/assets/plugins/aiws-github/client.js`) is the full example.
 
 ### Development loop
 

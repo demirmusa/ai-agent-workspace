@@ -1,27 +1,31 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { gitAsync } from './git.js';
-import { ControlError } from './types.js';
+import { ghAuthToken } from '../../shared/github/gh-token.js';
+import { MissingRemote, RemoteUnavailable, type CodeHostAuthStatus } from '../../control-server/code-hosts.js';
+import { gitAsync } from '../../control-server/git.js';
+import { ControlError, type ProjectConnection, type TaskStatus } from '../../control-server/types.js';
 
 /** GitHub REST/GraphQL transport: credential discovery, authenticated requests and error mapping. */
+/** The code host id GitHub registers under; `Project.connection.host` of a GitHub project. */
+export const GITHUB_HOST = 'github';
 export const REQUIRED_SCOPES = ['repo', 'project'] as const;
-export interface GitHubAuthStatus { authenticated: boolean; source: 'service' | 'environment' | 'gh' | null; login?: string; scopes: string[] | null; missing: string[]; message?: string }
+/** Environment variables a GitHub token is read from, in this order. */
+export const GITHUB_TOKEN_ENV = ['AIWS_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
+/** A project's GitHub connection: the repository and the GitHub Projects board its tasks sync with. */
+export interface GitHubConnection extends ProjectConnection {
+  repository: string;
+  owner: string;
+  number: number;
+  ownerType?: 'user' | 'organization';
+  statusField?: string;
+  statuses?: Partial<Record<TaskStatus, string>>;
+}
+/** The project's connection as GitHub's; only projects connected to GitHub reach the GitHub provider. */
+export const githubConnection = (project: { connection: ProjectConnection | null }): GitHubConnection | null => project.connection as GitHubConnection | null;
+export interface GitHubAuthStatus extends CodeHostAuthStatus { source: 'service' | 'environment' | 'gh' | null }
 /** The folder can still become a GitHub repository with createRepository. */
-export class MissingGitHubRemote extends ControlError {}
+export class MissingGitHubRemote extends MissingRemote {}
 /** GitHub answered with a server error: nothing is wrong with the request, so the same request can succeed later. */
-export class GitHubUnavailable extends ControlError {}
-const TRANSIENT_REMOTE_FAILURE = /internal server error|service unavailable|bad gateway|gateway time-?out|(?:returned error:|HTTP(?: error)?) 5\d\d|remote end hung up|early EOF|RPC failed|could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out/i;
-/** An outage or network failure of the remote (Git or GitHub API), as opposed to a problem with the work being delivered. */
-export function isTransientRemoteError(error: unknown): boolean {
-  if (error instanceof GitHubUnavailable || error instanceof TypeError || (error as Error)?.name === 'TimeoutError') return true;
-  return TRANSIENT_REMOTE_FAILURE.test((error as Error)?.message ?? '');
-}
-
-/** The token of the GitHub CLI login, or undefined without one. Bounded so a stuck `gh` never stalls a request. */
-export async function ghAuthToken(timeout = 5000): Promise<string | undefined> {
-  try { return (await promisify(execFile)('gh', ['auth', 'token'], { windowsHide: true, timeout, maxBuffer: 64 * 1024 })).stdout.trim() || undefined; }
-  catch { return undefined; }
-}
+export class GitHubUnavailable extends RemoteUnavailable {}
+export { ghAuthToken };
 
 /** An owner/name slug; "." and ".." are refused because they would move a `repos/<slug>/...` API path elsewhere. */
 export const isRepositorySlug = (value: unknown): value is string => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value) && value.split('/').every((part) => part !== '.' && part !== '..');
@@ -46,7 +50,7 @@ export class GitHubApi {
 
   private async credential(): Promise<string> {
     if (!this.token) {
-      this.token = process.env.AIWS_GITHUB_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+      this.token = GITHUB_TOKEN_ENV.map((name) => process.env[name]).find((value) => value !== undefined);
       this.source = this.token ? 'environment' : null;
       if (!this.token) {
         this.token = await ghAuthToken(); this.source = this.token ? 'gh' : null;

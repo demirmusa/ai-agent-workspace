@@ -1,33 +1,33 @@
-import { GitHubApi } from './github-api.js';
-import { GitHubImages } from './github-images.js';
-import { deleteIssue, exportLabels, issueComments, lookupIssue, postComment, reactToComment, repositoryIssues, repositoryLabels, withoutTaskMarker, type IssueComment } from './github-issues.js';
-import { connectRepository, createRepository, detectRepository, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './github-projects.js';
-import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges, type PullRequestMerge } from './github-pulls.js';
-import { remoteChangeMark, syncProject, type SyncOptions, type SyncResult } from './github-sync.js';
-import type { ImageStore } from './attachments.js';
-import type { GitChanges } from './repository-git.js';
-import type { ControlProject, ControlTask, DefaultProvider, GitHubConnection, ProjectLabel } from './types.js';
+import { GitHubApi, type GitHubConnection } from './api.js';
+import { GitHubImages } from './images.js';
+import { deleteIssue, exportLabels, issueComments, lookupIssue, postComment, reactToComment, repositoryIssues, repositoryLabels, withoutTaskMarker, type IssueComment } from './issues.js';
+import { connectRepository, createRepository, detectRepository, validateConnectOptions, type ConnectOptions, type CreateRepositoryOptions, type GitHubDiscovery } from './projects.js';
+import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges } from './pulls.js';
+import type { PullRequestMerge } from '../../control-server/code-hosts.js';
+import { remoteChangeMark, syncProject, type SyncOptions, type SyncResult } from './sync.js';
+import type { ImageStore } from '../../control-server/attachments.js';
+import type { GitChanges } from '../../control-server/repository-git.js';
+import type { ControlProject, ControlTask, DefaultProvider, ProjectLabel } from '../../control-server/types.js';
 
-export { REQUIRED_SCOPES, MissingGitHubRemote, githubRepositoryFromRemote, ghAuthToken, type GitHubAuthStatus } from './github-api.js';
-export { ATTACHMENT_BRANCH, githubImageUrl } from './github-images.js';
-export { COMMENT_MARKER, trustedAuthor, triggeredRequest, type IssueComment } from './github-issues.js';
-export type { DiscoveredGitHubProject, GitHubDiscovery } from './github-projects.js';
-export { PullRequestConflict } from './github-pulls.js';
-export type { SyncOptions, SyncResult } from './github-sync.js';
+export { REQUIRED_SCOPES, MissingGitHubRemote, githubRepositoryFromRemote, type GitHubAuthStatus, type GitHubConnection } from './api.js';
+export { ATTACHMENT_BRANCH, githubImageUrl } from './images.js';
+export { COMMENT_MARKER, trustedAuthor, type IssueComment } from './issues.js';
+export type { DiscoveredGitHubProject, GitHubDiscovery } from './projects.js';
+export type { SyncOptions, SyncResult } from './sync.js';
 
 /**
- * The control service's one GitHub client. Each job lives in its own module (issues, images, projects, pull requests,
+ * The GitHub plugin's one client. Each job lives in its own module (issues, images, projects, pull requests,
  * sync); calls between them go through these methods so one place can observe or replace them.
  */
 export class ControlGitHub extends GitHubApi {
   private readonly images = new GitHubImages(this);
 
   lookupIssue(project: ControlProject, number: number): ReturnType<typeof lookupIssue> { return lookupIssue(this, project, number); }
-  deleteIssue(project: ControlProject, issue: { issueNumber: number; issueId?: string }): Promise<void> { return deleteIssue(this, project, issue); }
+  deleteIssue(project: ControlProject, issue: { number: number; remoteId?: string }): Promise<void> { return deleteIssue(this, project, issue); }
   /** Commits one content-addressed image to the attachment branch unless it is already there. */
   publishImage(repository: string, id: string, data: Buffer): Promise<string> { return this.images.publish(repository, id, data); }
   /** The project's repository: the connected one, else the github.com remote of its folder. */
-  async issueRepository(project: ControlProject): Promise<string> { return project.github?.repository ?? await this.repositorySlug(project.repositoryPath); }
+  async issueRepository(project: ControlProject): Promise<string> { return project.connection?.repository ?? await this.repositorySlug(project.repositoryPath); }
   issues(repository: string): Promise<any[]> { return repositoryIssues(this, repository); }
   /** An issue body as a task description: without AIWS task markers and with its images stored locally. */
   issueDescription(repository: string, body: string, images?: ImageStore): Promise<string> { return this.images.toLocal(repository, withoutTaskMarker(body), images); }
@@ -36,7 +36,7 @@ export class ControlGitHub extends GitHubApi {
   createRepository(repositoryPath: string, options: CreateRepositoryOptions = {}): ReturnType<typeof createRepository> { return createRepository(this, repositoryPath, options); }
   /** Posts a comment; local AIWS images in the body are published to GitHub first so the issue can show them. */
   async comment(project: ControlProject, issueNumber: number, body: string, images?: ImageStore): Promise<{ id: number; url: string }> {
-    return postComment(this, project, issueNumber, project.github ? await this.images.toRemote(project.github.repository, body, images) : body);
+    return postComment(this, project, issueNumber, project.connection ? await this.images.toRemote(project.connection.repository, body, images) : body);
   }
   react(project: ControlProject, commentId: number, content: 'eyes' | 'confused'): Promise<void> { return reactToComment(this, project, commentId, content); }
   comments(project: ControlProject, since: string): Promise<IssueComment[]> { return issueComments(this, project, since); }

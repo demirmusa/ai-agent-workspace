@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import * as gitModule from '../git.js';
 import { changeDiff, managedFolders } from '../repository-git.js';
 import { cleanupTaskWorktree } from '../worktrees.js';
@@ -438,7 +438,7 @@ describe('task pull request integration', () => {
       ? new Response('[]')
       : new Response(JSON.stringify({ message: `No commits between main and ${branch}` }), { status: 422 })) as typeof fetch);
     const createPullRequest = github.createTaskPullRequest.bind(github);
-    const create = vi.spyOn(ControlGitHub.prototype, 'createTaskPullRequest').mockImplementation((_project, current) => createPullRequest({ ...project, github: { repository: 'owner/repo', owner: 'owner', number: 1 } }, current));
+    const create = vi.spyOn(ControlGitHub.prototype, 'createTaskPullRequest').mockImplementation((_project, current) => createPullRequest({ ...project, connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } }, current));
     const merge = vi.spyOn(ControlGitHub.prototype, 'mergePullRequest');
     vi.spyOn(ControlGitHub.prototype, 'deleteBranch').mockImplementation(async (_project, name) => { git(repo, 'push', 'origin', '--delete', name); return true; });
     service.updateProject(project.id, { taskMergeMode: 'pull-request' });
@@ -589,13 +589,13 @@ describe('task pull request integration', () => {
     expect(delivery.usesPullRequests(pending)).toBe(true);
     // A GitHub remote once found stays known, also across a task boundary.
     git(project.repositoryPath, 'remote', 'remove', 'github');
-    delivery.recheckGitHubRemote(pending);
+    delivery.recheckRemote(pending);
     expect(delivery.usesPullRequests(pending)).toBe(true);
     // "No remote" holds until the next boundary asks Git again, and that one question finds a remote added since.
-    delivery.githubRemotes.set(project.repositoryPath, false);
+    delivery.remoteHosts.set(project.repositoryPath, null);
     git(project.repositoryPath, 'remote', 'add', 'github', 'https://github.com/test/repo.git');
     expect(delivery.usesPullRequests(pending)).toBe(false);
-    delivery.recheckGitHubRemote(pending);
+    delivery.recheckRemote(pending);
     expect(delivery.usesPullRequests(pending)).toBe(true);
   });
   it('does not read Git for a pull request waiting in review', () => {
@@ -725,7 +725,7 @@ describe('task pull request integration', () => {
       created++; existing = true;
       return new Response(JSON.stringify({ number: 18, html_url: 'https://github.com/owner/repo/pull/18' }));
     }) as typeof fetch);
-    const linked = { ...project, github: { repository: 'owner/repo', owner: 'owner', number: 1 } };
+    const linked = { ...project, connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } };
     stored.pullRequest = await github.createTaskPullRequest(linked, stored);
     const firstHead = stored.pullRequest.headSha;
     writeFileSync(join(stored.worktree!.path, 'followup.txt'), 'Follow-up change');

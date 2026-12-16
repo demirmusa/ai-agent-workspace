@@ -2,10 +2,22 @@
 // Lookups derived from the state: projects, tasks, runs, providers and agents.
 // The general workspace opens like a project, but is listed under Agents instead of among the projects.
 const project = () => state.projects.find(item => item.id === projectId) || (projectId && state.generalWorkspace?.id === projectId ? state.generalWorkspace : undefined);
-/** The GitHub plugin is on: only then does the interface show GitHub sync, issues and project connections. */
-const githubEnabled = () => state.githubEnabled !== false;
-/** A project's GitHub connection as the interface may use it: none while the GitHub plugin is off. */
-const projectGitHub = item => githubEnabled() ? item?.github : undefined;
+/** Code hosts come from plugins (state.codeHosts): the ones that connect projects and whose plugin is on, in registration order. */
+const connectionHosts = () => (state.codeHosts || []).filter(host => host.enabled && host.capabilities.includes('connections'));
+/** Their sync, work items and project connections show only while a plugin that connects projects is on. */
+const codeHostEnabled = () => !state.codeHosts || connectionHosts().length > 0;
+/** A project's code host connection as the interface may use it: none while the plugin of its host is off. */
+const projectConnection = item => { const host = state.codeHosts?.find(entry => entry.id === item?.connection?.host); return item?.connection && (!state.codeHosts || host?.enabled) ? item.connection : undefined; };
+/** The code host a project works with: the host of its connection, else the first enabled host that connects projects. */
+const projectCodeHost = item => state.codeHosts?.find(host => host.id === projectConnection(item)?.host) || connectionHosts()[0];
+/** The host name texts show: a connected project's host, else every enabled host that connects projects ("GitHub", "GitHub / Forge"). */
+const codeHostName = item => { const id = projectConnection(item)?.host; return id ? projectCodeHost(item)?.name || id : connectionHosts().map(host => host.name).join(' / '); };
+/** What the project's host calls a work item, such as "issue". */
+const workItemNoun = item => projectCodeHost(item)?.workItemNoun || globalThis.AIWSI18n.text('iş kaydı');
+/** What a linked work item is called in a project, such as "GitHub issue". */
+const remoteWorkItemLabel = item => [projectCodeHost(item)?.name, workItemNoun(item)].filter(Boolean).join(' ');
+/** The hosts that open pull requests ("GitHub"): the ones that are on, else all, since pull request delivery does not depend on the plugin switch. */
+const pullRequestHostName = () => { const hosts = (state.codeHosts || []).filter(host => host.capabilities.includes('pullRequests')), on = hosts.filter(host => host.enabled); return (on.length ? on : hosts).map(host => host.name).join(' / ') || globalThis.AIWSI18n.text('kod barındırıcı'); };
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;
 const projectName = item => item?.general ? globalThis.AIWSI18n.text(item.name) : item?.name || '';
 const task = () => state.tasks.find(item => item.id === selectedTaskId);
@@ -40,7 +52,7 @@ const tasks = () => state.tasks.filter(item => !item.sessionContinuation&&(activ
 /** Search text folded the same way on both sides: Turkish lower case, with dotted and dotless i treated alike (AIWS matches aiws). */
 const searchFold = text => String(text).toLocaleLowerCase('tr').replace(/ı/g,'i');
 // The search matches the title, description, task key (AIWS-AB12CD or #42) and label names; task tags hold the label names.
-const taskMatchesQuery = (item,needle=searchFold(query)) => !needle||searchFold(`${item.title} ${item.description} ${taskKey(item)} ${item.github?.issueNumber||''} ${(item.tags||[]).join(' ')}`).includes(needle);
+const taskMatchesQuery = (item,needle=searchFold(query)) => !needle||searchFold(`${item.title} ${item.description} ${taskKey(item)} ${item.workItem?.number||''} ${(item.tags||[]).join(' ')}`).includes(needle);
 // Tasks waiting for their scheduled start live on the schedules tab, not the board.
 const boardTasks = () => tasks().filter(item => item.archivedAt||!scheduledWaiting(item));
 /** The project board's milestone filter: '' shows every task, 'none' the tasks without a milestone. It applies to one project's board only. */

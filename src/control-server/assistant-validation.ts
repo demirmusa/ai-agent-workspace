@@ -108,7 +108,7 @@ export function validateIntakeDraft(value: unknown, options: PlanContext, projec
   }
   if (raw.dependencyRefs !== undefined) {
     draft.dependencyRefs = strings(raw.dependencyRefs, 'dependencyRefs');
-    if (draft.dependencyRefs.some((ref) => !/^#[1-9]\d{0,9}$/.test(ref)) || (draft.dependencyRefs.length && !project.github)) throw new ControlError('Intake issue references require a linked repository and #issue-number syntax.', 502);
+    if (draft.dependencyRefs.some((ref) => !/^#[1-9]\d{0,9}$/.test(ref)) || (draft.dependencyRefs.length && !project.connection)) throw new ControlError('Intake issue references require a linked repository and #issue-number syntax.', 502);
   }
   if (raw.skillIds !== undefined) {
     draft.skillIds = strings(raw.skillIds, 'skillIds');

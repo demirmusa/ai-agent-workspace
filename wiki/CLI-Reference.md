@@ -174,13 +174,14 @@ aiws control settings show
 aiws control settings set --max-concurrent 3 --default-provider claude
 aiws control settings set --task-merge-mode pull-request   # or branch
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
-aiws control settings set --auto-sync-seconds 60 --github-trigger /ai
+aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
 
 aiws control maintenance vacuum  # return the database's free space to the file system now
 
-aiws control github status       # account and missing repo/project scopes
-aiws control github authorize    # open gh login with repo and project scopes
+aiws control code-hosts list         # code hosts plugins provide, their capabilities, on or off
+aiws control code-hosts status       # account and missing access of the first code host (or: status github)
+aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development
 aiws control plugins list        # also: show, enable, disable, settings, logs, remove, pack, skill

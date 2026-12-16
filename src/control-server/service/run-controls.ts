@@ -123,7 +123,7 @@ export class RunControls {
     setTimeout(() => { try { this.input(runId, { data: '\r' }); } catch { /* The terminal closed meanwhile. */ } }, serviceTiming.terminalSubmitDelayMs).unref();
   }
   /**
-   * A reply from outside the terminal (a GitHub comment) to a native CLI dialog. An option number picks that option, as typing it
+   * A reply from outside the terminal (a code host comment) to a native CLI dialog. An option number picks that option, as typing it
    * would; any other text dismisses the dialog and is typed as the agent's next instruction, so it can be told what to do instead.
    */
   answerNativePrompt(question: Question, reply: string): void {

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
-import { ControlGitHub, COMMENT_MARKER, triggeredRequest, type IssueComment } from '../github.js';
+import { ControlGitHub, COMMENT_MARKER, type IssueComment } from '../../plugins/github/client.js';
+import { triggeredRequest } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
@@ -17,7 +18,7 @@ async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeo
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-github-comments-')); roots.push(root); const workspace = join(root, 'workspace'); mkdirSync(workspace);
   const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
-  const project = service.createProject({ useWorktree: false, name: 'Phone', repositoryPath: workspace, github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
+  const project = service.createProject({ useWorktree: false, name: 'Phone', repositoryPath: workspace, connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
   vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks }));
   const posted: Array<{ issue: number; body: string }> = [];
   vi.spyOn(ControlGitHub.prototype, 'comment').mockImplementation(async (_project, issue, body) => { posted.push({ issue, body }); return { id: posted.length, url: `https://github.com/owner/repo/issues/${issue}#c${posted.length}` }; });
@@ -35,17 +36,17 @@ describe('GitHub plugin switch', () => {
     const { service, project, posted } = setup();
     service.pluginEnabled = (id) => id !== 'aiws.github';
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
-    await expect(service.downloadIssues(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.downloadWorkItems(project.id)).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.connectProject(project.id, {})).rejects.toMatchObject({ statusCode: 409 });
-    await expect(service.importGitHubLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
-    await expect(service.exportGitHubLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.importLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.exportLabels(project.id)).rejects.toMatchObject({ statusCode: 409 });
     const lookup = vi.spyOn(ControlGitHub.prototype, 'lookupIssue');
     expect((await service.searchTasks({ projectId: project.id, q: '#77' })).items).toEqual([]);
     await expect(service.saveTask({ projectId: project.id, title: 'Blocked', dependencyRefs: ['#77'] })).rejects.toThrow(/not found/);
     expect(lookup).not.toHaveBeenCalled();
     const task = service.createTask({ projectId: project.id, title: 'Linked', description: 'x' });
-    service.store.state.tasks.find((item) => item.id === task.id)!.github = { issueNumber: 5, issueUrl: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
-    (service as any).githubBridge.postIssueComment(service.store.state.projects.find((item) => item.id === project.id), service.store.state.tasks.find((item) => item.id === task.id), 'hello');
+    service.store.state.tasks.find((item) => item.id === task.id)!.workItem = { number: 5, url: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
+    (service as any).codeHostSync.postComment(service.store.state.projects.find((item) => item.id === project.id), service.store.state.tasks.find((item) => item.id === task.id), 'hello');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(posted).toEqual([]);
     service.pluginEnabled = () => true;
@@ -55,19 +56,19 @@ describe('GitHub plugin switch', () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-github-unknown-')); roots.push(root); mkdirSync(join(root, 'workspace'));
     // No pluginEnabled hook yet: the state of a service whose plugin manager has not started.
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 30 });
-    const project = service.createProject({ useWorktree: false, name: 'Early', repositoryPath: join(root, 'workspace'), github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
+    const project = service.createProject({ useWorktree: false, name: 'Early', repositoryPath: join(root, 'workspace'), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync'), changeMark = vi.spyOn(ControlGitHub.prototype, 'changeMark'), comments = vi.spyOn(ControlGitHub.prototype, 'comments');
-    (service as any).githubBridge.tick(Date.now() + 3_600_000);
+    (service as any).codeHostSync.tick(Date.now() + 3_600_000);
     await new Promise((resolve) => setTimeout(resolve, 50));
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
-    expect(service.snapshot().githubEnabled).toBe(false);
+    expect(service.snapshot().codeHosts).toEqual([expect.objectContaining({ id: 'github', pluginId: 'aiws.github', enabled: false })]);
     expect(sync).not.toHaveBeenCalled(); expect(changeMark).not.toHaveBeenCalled(); expect(comments).not.toHaveBeenCalled();
   });
   it('applies nothing a sync fetched once the plugin is turned off while it was in flight', async () => {
     const { service, project, comments } = setup();
     vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => {
       service.pluginEnabled = () => false;
-      return { project: value, tasks: [...tasks, { id: 'task_remote', projectId: value.id, title: 'From GitHub', description: 'x', status: 'ready', provider: 'codex', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '', github: { issueNumber: 9 } } as Task] };
+      return { project: value, tasks: [...tasks, { id: 'task_remote', projectId: value.id, title: 'From GitHub', description: 'x', status: 'ready', provider: 'codex', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '', workItem: { number: 9 } } as Task] };
     });
     await service.sync(project.id);
     expect(service.snapshot().tasks).toEqual([]);
@@ -84,10 +85,10 @@ describe('GitHub plugin switch', () => {
     const { service, project, comments } = setup();
     service.updateSettings({ systemEnabled: false });
     const task = service.createTask({ projectId: project.id, title: 'Unstarted', provider: 'command', command: longRunning });
-    service.task(task.id).github = { issueNumber: 6 };
+    service.task(task.id).workItem = { number: 6 };
     comments.mockResolvedValueOnce([remoteComment(11, '/ai add a dark mode toggle', 'OWNER', 6)]);
     await service.sync(project.id);
-    expect(service.task(task.id).githubInstructions).toHaveLength(1);
+    expect(service.task(task.id).remoteInstructions).toHaveLength(1);
     service.pluginEnabled = () => false;
     service.updateSettings({ systemEnabled: true });
     const started = await waitFor(() => service.task(task.id), (value: Task) => Boolean(value.currentRunId));
@@ -95,7 +96,7 @@ describe('GitHub plugin switch', () => {
     expect(run.pendingCommands).toEqual([]);
     expect(readFileSync(join(run.inputDirectory!, 'prompt.md'), 'utf8')).not.toContain('add a dark mode toggle');
     // The request waits on the task for a run that starts with the plugin on.
-    expect(service.task(task.id).githubInstructions).toHaveLength(1);
+    expect(service.task(task.id).remoteInstructions).toHaveLength(1);
     await service.stop(run.id);
   });
 });
@@ -118,7 +119,7 @@ describe('GitHub issue conversation', () => {
     service.createProject({ name: 'Local', repositoryPath: join(root, 'local') });
     (service as any).tick();
     expect(sync).not.toHaveBeenCalled();
-    const linked = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
+    const linked = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
     (service as any).tick();
     await waitFor(() => sync.mock.calls.length, (count) => count > 0);
     expect(sync.mock.calls.map(([project]) => project.id)).toEqual([linked.id]);
@@ -131,8 +132,8 @@ describe('GitHub issue conversation', () => {
     let mark = 'board-1';
     const probe = vi.spyOn(ControlGitHub.prototype, 'changeMark').mockImplementation(async () => mark);
     const service = new ControlService({ dataDir: join(root, 'data') }); services.push(service); service.pluginEnabled = () => true; service.updateSettings({ autoSyncSeconds: 0 });
-    const project = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), github: { repository: 'owner/repo', owner: 'owner', number: 3 } });
-    const bridge = (service as any).githubBridge;
+    const project = service.createProject({ name: 'Linked', repositoryPath: join(root, 'linked'), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 3 } });
+    const bridge = (service as any).codeHostSync;
     const poll = async () => { const probes = probe.mock.calls.length; await bridge.poll(project.id); expect(probe.mock.calls.length).toBe(probes + 1); };
     await poll(); expect(sync).toHaveBeenCalledTimes(1);
     await poll(); expect(sync).toHaveBeenCalledTimes(1);
@@ -154,7 +155,7 @@ describe('GitHub issue conversation', () => {
       queries.push(JSON.parse(String(options?.body)));
       return new Response(JSON.stringify({ data: { repository: { issues: { nodes: [{ updatedAt: '2026-11-10T10:00:00Z' }] }, milestones: { nodes: [] } }, organization: { projectV2: { updatedAt: '2026-11-10T09:00:00Z' } } } }));
     }) as typeof fetch;
-    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'acme/repo', owner: 'acme', ownerType: 'organization', number: 7 }, createdAt: '', updatedAt: '' };
+    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'acme/repo', owner: 'acme', ownerType: 'organization', number: 7 }, createdAt: '', updatedAt: '' };
     expect(await new ControlGitHub('token', request).changeMark(project)).toBe('2026-11-10T09:00:00Z|2026-11-10T10:00:00Z|');
     expect(queries).toHaveLength(1);
     expect(queries[0].variables).toEqual({ repositoryOwner: 'acme', repositoryName: 'repo', owner: 'acme', number: 7 });
@@ -162,7 +163,7 @@ describe('GitHub issue conversation', () => {
   });
 
   it('adds trusted new issues to the board and makes trigger issues ready', async () => {
-    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
+    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
     const mutations: any[] = [];
     const issue = (number: number, body: string, association = 'OWNER', created = '2026-10-17T10:00:00Z') => ({ number, node_id: `I_${number}`, title: `Issue ${number}`, body, html_url: `https://github.com/owner/repo/issues/${number}`, created_at: created, author_association: association });
     const request = (async (url: string | URL | Request, options?: RequestInit) => {
@@ -179,13 +180,13 @@ describe('GitHub issue conversation', () => {
       return new Response(JSON.stringify(value), { status: 200 });
     }) as typeof fetch;
     const result = await new ControlGitHub('token', request).sync(project, [], 'codex', { intakeSince: '2026-10-17T09:00:00Z', connectedAt: '2026-10-17T09:00:00Z', trigger: '/ai' });
-    expect(result.tasks.map((task) => [task.github?.issueNumber, task.status])).toEqual([[8, 'ready'], [9, 'backlog']]);
+    expect(result.tasks.map((task) => [task.workItem?.number, task.status])).toEqual([[8, 'ready'], [9, 'backlog']]);
     expect(mutations.filter((entry) => entry.query.includes('addProjectV2ItemById')).map((entry) => entry.variables.content)).toEqual(['I_8', 'I_9']);
     expect(mutations.find((entry) => entry.query.includes('updateProjectV2ItemFieldValue') && entry.variables.item === 'PVTI_I_8')?.variables.option).toBe('ready');
   });
 
   it('reads comments and reports OAuth scopes', async () => {
-    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
+    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
     const calls: string[] = [];
     const request = (async (url: string | URL | Request, options?: RequestInit) => {
       const path = String(url).replace('https://api.github.com/', ''); calls.push(`${options?.method} ${path}`);
@@ -206,7 +207,7 @@ describe('GitHub issue conversation', () => {
   it('mirrors agent questions to the issue and accepts the answer from a trusted comment', async () => {
     const { service, project, posted, reactions, comments } = setup();
     const task = service.createTask({ projectId: project.id, title: 'Linked', provider: 'command', command: longRunning });
-    service.task(task.id).github = { issueNumber: 5 };
+    service.task(task.id).workItem = { number: 5 };
     await service.sync(project.id);
     const run = service.startTask(task.id);
     const question = service.ask(run.id, { text: 'Which database should I use?' });
@@ -224,7 +225,7 @@ describe('GitHub issue conversation', () => {
   it('posts the final reply when a linked run completes and queues trigger requests for unstarted tasks', async () => {
     const { service, project, posted, comments } = setup();
     const task = service.createTask({ projectId: project.id, title: 'Answer me', provider: 'command', command: longRunning });
-    service.task(task.id).github = { issueNumber: 5 };
+    service.task(task.id).workItem = { number: 5 };
     await service.sync(project.id);
     const run = service.startTask(task.id);
     service.complete(run.id, { summary: 'Checked.', reply: 'The cache was stale; cleared it.' });
@@ -234,16 +235,16 @@ describe('GitHub issue conversation', () => {
 
     service.updateSettings({ systemEnabled: false });
     const fresh = service.createTask({ projectId: project.id, title: 'Unstarted', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
-    service.task(fresh.id).github = { issueNumber: 6 };
+    service.task(fresh.id).workItem = { number: 6 };
     comments.mockResolvedValueOnce([remoteComment(10, 'No trigger here', 'OWNER', 6), remoteComment(11, '/ai add a dark mode toggle', 'OWNER', 6)]);
     await service.sync(project.id);
     expect(service.task(fresh.id)).toMatchObject({ status: 'ready' });
-    expect(service.task(fresh.id).githubInstructions).toHaveLength(1);
+    expect(service.task(fresh.id).remoteInstructions).toHaveLength(1);
     service.updateSettings({ systemEnabled: true });
     const started = await waitFor(() => service.task(fresh.id), (value: Task) => Boolean(value.currentRunId));
     const prompt = readFileSync(join(service.run(started.currentRunId!).inputDirectory!, 'prompt.md'), 'utf8');
     expect(prompt).toContain('add a dark mode toggle'); expect(prompt).toContain('aiws control reply');
-    expect(service.task(fresh.id).githubInstructions).toBeUndefined();
+    expect(service.task(fresh.id).remoteInstructions).toBeUndefined();
     await waitFor(() => posted, (items) => items.some((item) => item.issue === 6));
   });
 
@@ -269,7 +270,7 @@ describe('GitHub issue conversation', () => {
   });
 
   it('deletes merged pull request branches on GitHub but never the default branch', async () => {
-    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
+    const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
     const deleted: string[] = [];
     const request = (async (url: string | URL | Request, options?: RequestInit) => {
       const path = String(url).replace('https://api.github.com/', '');
@@ -290,7 +291,7 @@ describe('GitHub issue conversation', () => {
     vi.spyOn((service as unknown as { delivery: { verifyPullRequestMain(): Promise<undefined> } }).delivery, 'verifyPullRequestMain').mockResolvedValue(undefined);
     const removed = vi.spyOn(ControlGitHub.prototype, 'deleteBranch').mockResolvedValue(true);
     const task = service.createTask({ projectId: project.id, title: 'PR task', autoMerge: true, provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
-    service.task(task.id).github = { issueNumber: 5 };
+    service.task(task.id).workItem = { number: 5 };
     service.startTask(task.id);
     await waitFor(() => removed.mock.calls, (calls) => calls.length === 1);
     expect(removed.mock.calls[0]![1]).toBe('feature/phone');
@@ -299,8 +300,8 @@ describe('GitHub issue conversation', () => {
 
   it('validates the trigger setting', () => {
     const { service } = setup();
-    expect(service.store.state.settings.githubTrigger).toBe('/ai');
-    expect(() => service.updateSettings({ githubTrigger: 'a b' })).toThrow('githubTrigger');
-    expect(service.updateSettings({ githubTrigger: '@aiws-bot' }).githubTrigger).toBe('@aiws-bot');
+    expect(service.store.state.settings.agentTrigger).toBe('/ai');
+    expect(() => service.updateSettings({ agentTrigger: 'a b' })).toThrow('agentTrigger');
+    expect(service.updateSettings({ agentTrigger: '@aiws-bot' }).agentTrigger).toBe('@aiws-bot');
   });
 });

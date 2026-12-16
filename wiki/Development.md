@@ -10,10 +10,12 @@ src/
   desktop-app/      Electron main process, tray, IPC, preload
   control-server/   Control service
     http/           request guards, static assets, SSE, routes/*
-    service/        tasks, runs, delivery, questions, conversations, GitHub bridge
+    service/        tasks, runs, delivery, questions, conversations, code host sync
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
+    code-hosts.ts   code host extension point (repositories, work items, comments, pull requests)
     docker/         server/worker Dockerfile and Compose
+  plugins/          server code of built-in plugins compiled with AIWS (github: the GitHub code host)
   control-ui/       Browser/Electron UI, classic scripts (no build step to edit; bundled for production)
     index.html      load order of every script and stylesheet
     styles.css      theme tokens only
@@ -101,7 +103,7 @@ The full rules are in [`AGENTS.md`](https://github.com/demirmusa/ai-agent-worksp
 | One look per component | All windows open with `showModal` (`app/modal.js`) and the `.app-modal` frame. Menus and popovers carry the `popup-menu` class and use `AIWSUI.menuNavigate` for keyboard navigation |
 | No duplicated front-end helpers | `esc`, `copyText` and menu navigation live in `ui-common.js` (`window.AIWSUI`). Translations go through `i18n.js` and `translations-en.js`. `AIWSI18n.template` does not escape: pass every value that enters HTML through `esc` |
 | Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`, the only list of them; the production bundle joins them in that order. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice. Every script is strict code (`'use strict'` at its top or its wrapper's), because the bundle is one strict script |
-| Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
+| Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. Code hosts (GitHub and others) implement `code-hosts.ts`; the core reads `Project.connection` and `Task.workItem` and has no GitHub branches. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
 | Do not fix by layering | Change the original rule or behavior instead of appending an override, and delete what became dead |
 
 If a change cannot follow one of these rules, fix it in the same change or explain why.
@@ -133,7 +135,8 @@ The provider's credentials are read only on the server and never reach the brows
 
 - **A provider:** add one class under `src/control-server/ai-providers/` and register it; settings, model lists, detection, usage, the CLI and the UI read from the registry.
 - **A UI feature:** a new file under `src/control-ui/app/` (and a stylesheet under `styles/`), placed in `index.html` after the files it depends on.
-- **A built-in plugin:** a folder under `src/assets/plugins`.
+- **A built-in plugin:** a folder under `src/assets/plugins`; server code compiled with AIWS (such as a code host) goes under `src/plugins/<name>` and is listed in `src/plugins/index.ts`.
+- **A code host:** implement `CodeHostProvider` (`src/control-server/code-hosts.ts`) and register it from a plugin's server code with `context.codeHosts.register`; see [Plugins and Themes](Plugins-and-Themes#code-hosts).
 - **An extension point:** `control-ui/plugin-host/*`, plus the documentation and skill updates mentioned above.
 
 ## Performance

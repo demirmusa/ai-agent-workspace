@@ -15,7 +15,7 @@ aiws control projects plan <project-id> "Plan the requested change" --draft
 aiws control projects organize <project-id>
 ```
 
-`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional GitHub connections. `projects delete` removes project data; inspect its effects before use.
+`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `projects delete` removes project data; inspect its effects before use.
 
 ## Tasks and execution
 
@@ -104,8 +104,9 @@ aiws control ask "Does this screen look right?" --run <own-run-id> --image shot1
 aiws control reply "Final answer for the requester" --run <own-run-id>
 aiws control session --run <own-run-id> [provider-session-id] [--model <own-model-id>]
 aiws control complete --run <own-run-id> --summary "Changes and tests" --reply "Final answer"
-aiws control github status
-aiws control github authorize
+aiws control code-hosts list
+aiws control code-hosts status [host]      # default: the first code host, e.g. github
+aiws control code-hosts authorize [host]
 aiws control projects sessions <project-id> --provider codex
 aiws control projects session <project-id> <session-id>
 aiws control settings show
@@ -115,4 +116,4 @@ aiws control settings show
 
 `session` records the provider session the run works in on its task (Claude Code and Codex IDs are detected from the environment; pass Antigravity, OpenCode and GitHub Copilot IDs explicitly). The task keeps these sessions as a list; follow-up messages and merge-conflict recovery resume the latest one instead of starting a new agent.
 
-`reply` stores the run's final answer. When the task is linked to a GitHub issue, the reply (or else the agent's last message) is posted as an issue comment when the run ends, and `ask` questions are mirrored to the issue; a trusted issue comment answers them. Issue comments containing the configured trigger (`settings set --github-trigger`, default `/ai`) become new requests for the task.
+`reply` stores the run's final answer. When the task is linked to a GitHub issue, the reply (or else the agent's last message) is posted as an issue comment when the run ends, and `ask` questions are mirrored to the issue; a trusted issue comment answers them. Issue comments containing the configured trigger (`settings set --agent-trigger`, default `/ai`) become new requests for the task.

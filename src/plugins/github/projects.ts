@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
-import { gitAsync } from './git.js';
-import { repositoryApi, type GitHubApi } from './github-api.js';
-import { ControlError, type GitHubConnection, type TaskStatus } from './types.js';
+import { gitAsync } from '../../control-server/git.js';
+import { GITHUB_HOST, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
+import { ControlError, type TaskStatus } from '../../control-server/types.js';
 
 // Connecting a folder to GitHub: creating the repository, discovering and linking a Projects board, and its Status field.
 /** The Status option names AIWS creates on a board, one per task status. */
@@ -86,7 +86,7 @@ export async function connectRepository(api: GitHubApi, discovery: GitHubDiscove
     await api.graphql('mutation($project:ID!,$repository:ID!){linkProjectV2ToRepository(input:{projectId:$project,repositoryId:$repository}){repository{id}}}', { project: selected.id, repository: repo.node_id });
   }
   const statuses = await ensureProjectStatuses(api, selected.id);
-  return { repository: discovery.repository, owner: selected.owner, ownerType: selected.ownerType, number: selected.number, statusField: 'Status', statuses };
+  return { host: GITHUB_HOST, repository: discovery.repository, owner: selected.owner, ownerType: selected.ownerType, number: selected.number, statusField: 'Status', statuses };
 }
 
 /** Validates the connect request before any GitHub call. */

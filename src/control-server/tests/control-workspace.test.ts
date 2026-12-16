@@ -16,7 +16,7 @@ function setup() {
   const path = mkdtempSync(join(tmpdir(), 'aiws-task-branch-')); roots.push(path);
   const git = (...args: string[]) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
   git('init', '-b', 'main'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial');
-  const project: Project = { id: 'p', name: 'P', description: '', repositoryPath: path, github: null, createdAt: '', updatedAt: '' };
+  const project: Project = { id: 'p', name: 'P', description: '', repositoryPath: path, connection: null, createdAt: '', updatedAt: '' };
   const task: Task = { id: 'task_one', projectId: 'p', title: 'T', description: '', status: 'backlog', provider: 'command', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '' };
   return { path, git, project, task };
 }

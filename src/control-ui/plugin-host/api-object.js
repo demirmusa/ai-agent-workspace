@@ -75,6 +75,15 @@
         getData: id => clone(host.bridge.state().tasks.find(task => task.id === id)?.pluginData?.[plugin.id] || null),
         sendMessage: (id, text) => http(`/tasks/${encodeURIComponent(id)}/messages`, { method: 'POST', body: { text } }),
       },
+      // Code hosts registered by plugins' server code (context.codeHosts.register), with their capabilities and plugin state;
+      // register() adds the interface parts of one of them (connection form, status rows, texts): plugin-host/code-hosts.js.
+      codeHosts: {
+        register: def => { if (def?.connectionForm && typeof def.connectionForm.render !== 'function') throw new Error('codeHosts: connectionForm.render must be a function.'); return register('codeHosts', def, ['id']); },
+        list: () => clone(host.bridge.state().codeHosts || []),
+        get: id => clone((host.bridge.state().codeHosts || []).find(entry => entry.id === id) || null),
+        auth: id => http(`/code-hosts/${encodeURIComponent(id)}/auth`),
+        authorize: id => http(`/code-hosts/${encodeURIComponent(id)}/authorize`, { method: 'POST', body: {} }),
+      },
       state: () => host.bridge.state(),
       project: () => host.bridge.project() || null,
       task: () => host.bridge.task() || null,

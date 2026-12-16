@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { aiProviders } from '../ai-providers/index.js';
-import { imageSources, type Attachments } from '../attachments.js';
+import type { Attachments } from '../attachments.js';
 import { materializeRunSkills } from '../catalog.js';
 import { gitQuery } from '../git.js';
 import type { SessionHistory } from '../history.js';
@@ -42,9 +42,9 @@ export interface RunLauncherDependencies {
   dependencySatisfied(task: Task): boolean;
   hasMergeTarget(task: Task): boolean;
   mergeIfDue(task: Task): void;
-  recheckGitHubRemote(task: Task): void;
-  /** False while the GitHub plugin is off: requests that arrived from GitHub stay on the task and are not given to a run. */
-  githubEnabled(): boolean;
+  recheckRemote(task: Task): void;
+  /** False while the plugin of the task's code host is off: requests that arrived from there stay on the task and are not given to a run. */
+  remoteInstructionsEnabled(task: Task): boolean;
   finish(run: Run, status: Run['status'], code: number, message?: string): void;
   recordSession(run: Run, sessionId: string, source: TaskSession['source']): void;
   pendingQuestion(runId: string): boolean;
@@ -81,13 +81,13 @@ export class RunLauncher {
     if (!state.settings.systemEnabled && !(workflowNext && deps.draining(taskId))) throw new ControlError('System is stopped. Enable the system to start new tasks.', 409);
     if (previous && aiProviders.isHistoryProvider(previous.provider) && runEnded(previous) && !workflowNext && !restarting && !deps.continuing(taskId)) throw new ControlError('Send a new instruction from Agent Console to continue the original provider session.', 409);
     if (task.externalHistory && !mergeRecovery && !deps.continuing(taskId)) throw new ControlError('This task follows an original provider session. Open Agent Console and send a new instruction to continue it.', 409);
-    if (task.externalDependency) throw new ControlError('This record only tracks an external GitHub dependency and cannot run an agent.', 409);
+    if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     if (ctx.running(task)) throw new ControlError('Task already has an active run.', 409);
     if (task.dependsOn.some((dependency) => !deps.dependencySatisfied(ctx.task(dependency)))) throw new ControlError('Task dependencies are not done.', 409);
     const capacity = this.capacity(task);
     if (capacity.global) throw capacity.global;
     deps.assertDeliveryIdle(task);
-    deps.recheckGitHubRemote(task);
+    deps.recheckRemote(task);
     const project = ctx.project(task.projectId);
     if (capacity.project) throw capacity.project;
     if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch);
@@ -122,7 +122,7 @@ export class RunLauncher {
     if (executionSnapshot.model === undefined) delete task.model; else task.model = executionSnapshot.model;
     delete task.queueReason; delete task.handoffRequest; delete task.freshStart;
     const run: Run = { id: newId('run'), taskId, status: 'running', provider: executionSnapshot.provider, startedAt: now(), finishedAt: null,
-      exitCode: null, executionMode: state.settings.executionMode, pendingCommands: deps.githubEnabled() ? [...(task.githubInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: executionSnapshot.terminalMode ?? 'pty', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
+      exitCode: null, executionMode: state.settings.executionMode, pendingCommands: deps.remoteInstructionsEnabled(task) ? [...(task.remoteInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: executionSnapshot.terminalMode ?? 'pty', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
       ...(task.workflowProgress?.status === 'running' ? { workflowId: task.workflowProgress.definition.id, stageIndex: task.workflowProgress.stepIndex } : {}) };
     if (task.historyResume && !mergeRecovery) {
       run.historyResume = structuredClone(task.historyResume); run.sessionId = task.historyResume.sessionId;
@@ -140,7 +140,7 @@ export class RunLauncher {
     const skillsDirectory = materializeRunSkills(ctx.store.directory, run.id, executionSnapshot);
     if (skillsDirectory) run.skillsDirectory = skillsDirectory;
     run.inputDirectory = join(ctx.store.directory, 'runs', run.id, 'input'); mkdirSync(run.inputDirectory, { recursive: true, mode: 0o755 });
-    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.githubEnabled()) delete task.githubInstructions; task.updatedAt = now(); state.runs.push(run);
+    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); state.runs.push(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
     ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}`); ctx.changed(); this.launch(run); return structuredClone(run);
   }
@@ -157,7 +157,7 @@ export class RunLauncher {
       if (skipped.length) this.ctx.event(run.id, run.taskId, 'workspace', `Dependencies were not linked, the agent has to install them: ${skipped.join('; ')}.`);
     };
     const description = run.executionSnapshot?.task.description ?? task.description;
-    const images = Boolean(run.inputDirectory && imageSources(description).length), account = run.executionSnapshot?.account;
+    const images = Boolean(run.inputDirectory && this.deps.attachments.imageSources(description).length), account = run.executionSnapshot?.account;
     const accounts = account && run.provider !== 'command' ? aiProviders.get(run.provider)?.accounts : undefined;
     const stale = worktree && hasStaleMainInstall(worktree.repositoryPath, worktree.path);
     if (!images && !accounts && !stale) { linkDependencies(); this.spawn(run); return; }

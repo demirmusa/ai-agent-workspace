@@ -47,7 +47,7 @@ Başka bir şey lazım mı?` });
 });
 
 describe('Read-only intake draft validation', () => {
-  const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 1 }, createdAt: '', updatedAt: '' };
+  const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 }, createdAt: '', updatedAt: '' };
   const existing = { id: 'task_blocker', projectId: project.id } as Task;
   const skill = { id: 'skill_review' } as SkillDefinition;
   const intakeOptions = { ...options, existingTasks: [existing], skillsCatalog: [skill] };
@@ -67,7 +67,7 @@ describe('Read-only intake draft validation', () => {
     expect(invalid({ priority: Number.POSITIVE_INFINITY })).toThrow('priority');
     expect(invalid({ command: { executable: 'sh' } })).toThrow('Unsupported intake draft field');
     expect(invalid({ provider: 'command', agentId: null })).toThrow('configured command agent');
-    expect(() => validateIntakeDraft(value, intakeOptions, { ...project, github: null })).toThrow('linked repository');
+    expect(() => validateIntakeDraft(value, intakeOptions, { ...project, connection: null })).toThrow('linked repository');
   });
   it('can ask for clarification without returning a draft or a task creation payload', () => {
     expect(validateIntakeDraft({ reply: 'Hangi sayfayı değiştirelim?', draft: null }, intakeOptions, project)).toEqual({ reply: 'Hangi sayfayı değiştirelim?', draft: null });
@@ -76,7 +76,7 @@ describe('Read-only intake draft validation', () => {
 });
 
 describe('Read-only workspace draft validation', () => {
-  const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', github: null, createdAt: '', updatedAt: '' };
+  const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', connection: null, createdAt: '', updatedAt: '' };
   const existing = { id: 'task_blocker', projectId: project.id } as Task;
   const workspaceOptions = { ...options, existingTasks: [existing], skillsCatalog: [] };
   it('keeps stable keys, forces backlog and only accepts dependencies on earlier drafts', () => {

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
-import { ghAuthToken } from './github-api.js';
+import { ghAuthToken } from '../shared/github/gh-token.js';
 import { aiProviders, usageWindow, type IAIProvider, type ProviderUsage, type UsageContext, type UsageKey } from './ai-providers/index.js';
 import type { DefaultProvider } from './types.js';
 

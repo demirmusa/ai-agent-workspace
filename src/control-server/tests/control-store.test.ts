@@ -47,7 +47,7 @@ describe('SQLite control store', () => {
   it('removes retired provider environment settings while preserving provider preferences', () => {
     const root = directory(), legacy = emptyControlState();
     Object.assign(legacy.settings, { providerEnv: { codex: { OLD_ENV_SETTING: 'retired' } } });
-    legacy.projects.push({ id: 'project_1', name: 'Existing', description: '', repositoryPath: root, github: null, createdAt: at, updatedAt: at,
+    legacy.projects.push({ id: 'project_1', name: 'Existing', description: '', repositoryPath: root, connection: null, createdAt: at, updatedAt: at,
       providerSettings: { defaultProvider: 'claude', ...{ providerEnv: { claude: { OLD_ENV_SETTING: 'retired' } } } } });
     writeFileSync(join(root, 'state.json'), JSON.stringify(legacy));
     let store = open(root);

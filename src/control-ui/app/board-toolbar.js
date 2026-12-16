@@ -1,5 +1,5 @@
 'use strict';
-// The board toolbar: view tabs, archive toggle, search, agent and milestone filters and GitHub sync.
+// The board toolbar: view tabs, archive toggle, search, agent and milestone filters and code host sync.
 // The toolbar's view tabs (#board-view, #list-view, #timeline-view); the choice is remembered on this device.
 const boardViews=['board','list','timeline'];
 function renderProviderFilter(){
@@ -24,7 +24,7 @@ document.addEventListener('click',event=>{if(!event.target.closest('button[data-
 function renderBoardToolbar(current){
   $('#board-toolbar').hidden=!isTaskBoardPage()||(activeScreen==='board'&&!current);
   renderMilestoneFilter(current);
-  $('#sync-button').hidden=!projectGitHub(current); $('#sync-status').hidden=!projectGitHub(current); if(current){const sync=syncStatus(current);$('#sync-status').textContent=sync.text;$('#sync-status').title=sync.title;}
+  $('#sync-button').hidden=!projectConnection(current); $('#sync-status').hidden=!projectConnection(current); if(current){const sync=syncStatus(current);$('#sync-status').textContent=sync.text;$('#sync-status').title=sync.title;if(projectConnection(current)&&!$('#sync-button').disabled)$('#sync-button').textContent=globalThis.AIWSI18n.format('↻ {host} eşitle',{host:codeHostName(current)});}
   // A saved timeline view shows the board when the timeline script is unavailable.
   const shownView=view==='timeline'&&!window.AIWSTimeline?'board':view;$('#timeline-view').hidden=!window.AIWSTimeline;
   for(const name of boardViews){const tab=$(`#${name}-view`);tab.classList.toggle('active',shownView===name);tab.setAttribute('aria-pressed',String(shownView===name));}

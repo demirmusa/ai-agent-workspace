@@ -1,4 +1,5 @@
-import type { Run, Task } from '../types.js';
+import type { CodeHostProvider } from '../code-hosts.js';
+import type { Project, Run, Task } from '../types.js';
 import { terminalTranscript } from './common.js';
 import type { ControlContext } from './context.js';
 
@@ -16,7 +17,8 @@ const replyInstruction = (runId: string): string => `Final answer: aiws control 
 
 /** Builds the prompt a provider turn starts with: system prompts, agent profile, task, AIWS protocol and previous transcript. */
 export class RunPromptBuilder {
-  constructor(private readonly ctx: ControlContext, private readonly pluginPrompt: () => PluginPrompt | undefined) {}
+  /** `codeHost` is the code host of a project (CodeHosts.ofProject), whose work item receives the run's reply. */
+  constructor(private readonly ctx: ControlContext, private readonly pluginPrompt: () => PluginPrompt | undefined, private readonly codeHost: (project: Project | undefined) => CodeHostProvider | undefined = () => undefined) {}
 
   build(run: Run, description?: string): string {
     const task = this.ctx.task(run.taskId), project = this.ctx.project(task.projectId);
@@ -37,12 +39,13 @@ export class RunPromptBuilder {
     const workflowDirectory = state.workflows.filter((workflow) => workflow.enabled && (!workflow.projectId || workflow.projectId === task.projectId)).map(({ id, name, description, trigger, steps }) => ({ id, name, description, trigger, steps: steps.map(({ name, agentId, condition }) => ({ name, agentId, condition })) }));
     const directory = snapshot?.directory ?? [];
     const deployable = workflowDirectory.some((workflow) => workflow.steps.some((step) => step.condition === 'deploy_requested'));
-    const github = task.github && !task.externalDependency ? ` It is posted on GitHub issue #${task.github.issueNumber}; keep it concise.` : '';
+    const host = task.workItem && !task.externalDependency ? this.codeHost(state.projects.find((project) => project.id === task.projectId)) : undefined;
+    const posted = host?.comments ? ` It is posted on ${host.name} ${host.workItems?.noun ?? 'work item'} #${task.workItem!.number}; keep it concise.` : '';
     const schedule = task.scheduleId ? state.schedules.find((item) => item.id === task.scheduleId) : undefined;
     const lines = [
       `AIWS run ${run.id}, task ${task.id}. Verify before claiming success. Only you, not subagents, may run aiws control commands for this run.`,
       run.terminalMode === 'pty' ? `Ask the user with your own built-in question and approval prompts; AIWS notifies the user and shows them in the chat. To show the user images with a question, use aiws control ask "Your question" --run ${run.id} --image <path> (repeatable) instead.` : `Ask the user: aiws control ask "Your question" --run ${run.id} (add --approval for permission; --image <path> attaches a screenshot or other image, repeatable).`,
-      `${replyInstruction(run.id)}${github}`,
+      `${replyInstruction(run.id)}${posted}`,
       run.terminalMode === 'pty' ? `When done: aiws control complete --run ${run.id} --summary "Changes and tests" (add --failed on failure).` : '',
       run.provider !== 'command' ? `Before starting the work, record your provider session ID so follow-ups resume this conversation: aiws control session --run ${run.id} (pass the ID as an argument if it is not detected automatically) and your exact model ID: add --model <your-model-id>.` : '',
       directory.length ? `Configured agent directory (also in AIWS_AGENT_DIRECTORY_FILE; do not invent agents or credentials): ${JSON.stringify(directory)}` : '',

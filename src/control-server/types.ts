@@ -1,6 +1,7 @@
 import type { HistoryTaskSource } from './history-import.js';
 import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
+import type { CodeHostInfo } from './code-hosts.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
 export type DefaultProvider = Exclude<Provider, 'command'>;
@@ -8,7 +9,7 @@ export type ProviderArgs = Record<Exclude<Provider, 'command'>, string[]>;
 export type RunStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type TerminalMode = 'stream' | 'pty';
 export const TASK_PRIORITY = { high: 3, medium: 2, low: 1 } as const;
-export interface TaskSearchItem { id: string | null; reference: string; code: string; title: string; status: TaskStatus; projectId: string; issueNumber?: number; issueUrl?: string; remote: boolean }
+export interface TaskSearchItem { id: string | null; reference: string; code: string; title: string; status: TaskStatus; projectId: string; workItemNumber?: number; workItemUrl?: string; remote: boolean }
 export interface TaskSearchResult { items: TaskSearchItem[]; nextCursor: string | null }
 export type HistoryProvider = 'codex' | 'claude';
 export type AgentExecutionStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'stopped' | 'pending' | 'unknown';
@@ -73,26 +74,31 @@ export interface ExecutionSnapshot {
   task: { title: string; description: string }; createdAt: string;
   terminalMode?: TerminalMode; directory?: Array<Pick<AgentDefinition, 'id' | 'name' | 'provider' | 'description' | 'capabilities'>>;
 }
-export interface GitHubConnection {
-  repository: string;
-  owner: string;
-  number: number;
-  ownerType?: 'user' | 'organization';
-  statusField?: string;
-  statuses?: Partial<Record<TaskStatus, string>>;
+/**
+ * A project's link to its code host (see control-server/code-hosts.ts): `host` is the provider id, `repository` the repository
+ * there. The other fields belong to the host, such as the GitHub Projects board and its status mapping.
+ */
+export interface ProjectConnection { host: string; repository: string; [field: string]: unknown }
+/** A task's work item on the project's code host, such as a GitHub issue. `baseline` holds the values both sides agreed on at the last sync. */
+export interface WorkItemLink {
+  number: number; url?: string;
+  /** The host's own ids of the work item and of its card on the board. */
+  remoteId?: string; boardItemId?: string;
+  updatedAt?: string; lastSyncedAt?: string;
+  baseline?: { title: string; description: string; status: TaskStatus; labels?: string[]; milestone?: number | null };
 }
-/** A project label; the fields and limits match GitHub issue labels so they round-trip unchanged. */
+/** A project label; the fields and limits match code host (GitHub) issue labels so they round-trip unchanged. */
 export interface ProjectLabel { name: string; color: string; description: string }
 export type MilestoneState = 'open' | 'closed';
-/** The fields a project milestone shares with a GitHub milestone. `dueOn` is a calendar date (YYYY-MM-DD) or null. */
+/** The fields a project milestone shares with a code host milestone. `dueOn` is a calendar date (YYYY-MM-DD) or null. */
 export interface MilestoneFields { title: string; description: string; dueOn: string | null; state: MilestoneState }
 /**
- * A project milestone, as on GitHub: a titled, optionally dated goal that groups tasks and can be closed.
- * `github` links it to the repository milestone; `baseline` holds the values both sides agreed on at the last sync.
+ * A project milestone: a titled, optionally dated goal that groups tasks and can be closed.
+ * `remote` links it to the repository milestone on the code host; `baseline` holds the values both sides agreed on at the last sync.
  */
 export interface ProjectMilestone extends MilestoneFields {
   id: string; createdAt: string; updatedAt: string; closedAt?: string;
-  github?: { number: number; url?: string; baseline: MilestoneFields };
+  remote?: { number: number; url?: string; baseline: MilestoneFields };
 }
 /** A script of the project that can be started from the header's Run button. `path` is relative to the repository, with forward slashes. With `npmScript`, `path` is a package.json and the script is `npm run <npmScript>`. */
 /** A project run script: a script file or npm script inside the repository (`path`), or a custom shell `command` run in the project folder. */
@@ -105,7 +111,7 @@ export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
   id: string; name: string; description: string; repositoryPath: string;
-  github: GitHubConnection | null; createdAt: string; updatedAt: string;
+  connection: ProjectConnection | null; createdAt: string; updatedAt: string;
   autoMerge?: boolean; defaultBranch?: string;
   /** Instructions prepended to the prompt of every task run in this project. */
   systemPrompt?: string;
@@ -118,7 +124,7 @@ export interface Project {
   milestones?: ProjectMilestone[];
   /** The open milestone new tasks join unless they name another; null means the user chose none. */
   currentMilestoneId?: string | null;
-  /** Numbers of linked GitHub milestones deleted here; the next sync deletes them on GitHub. */
+  /** Numbers of linked code host milestones deleted here; the next sync deletes them on the host. */
   milestoneDeletions?: number[];
   runScripts?: RunScript[];
   /** How a task continues with another agent when its agent runs out of tokens; absent means 'fresh'. */
@@ -222,13 +228,9 @@ export interface Task {
   pluginData?: Record<string, Record<string, unknown>>;
   /** The schedule that created this task, and the occurrence it was created for. */
   scheduleId?: string; scheduledFor?: string;
-  /** Requests from GitHub comments waiting for the task's first run. */
-  githubInstructions?: string[];
-  github?: {
-    issueNumber: number; issueUrl?: string; url?: string; issueId?: string; itemId?: string;
-    updatedAt?: string; lastSyncedAt?: string; syncedTitle?: string; syncedDescription?: string;
-    syncedStatus?: TaskStatus; baseline?: { title: string; description: string; status: TaskStatus; labels?: string[]; milestone?: number | null };
-  };
+  /** Requests from code host comments waiting for the task's first run. */
+  remoteInstructions?: string[];
+  workItem?: WorkItemLink;
   createdAt: string; updatedAt: string;
 }
 export interface RunExecutionInfo { model?: string; reasoningEffort?: string; modelSource?: 'configured' | 'reported'; branch?: string; detached?: boolean; worktreePath?: string; cwd?: string }
@@ -253,7 +255,7 @@ export interface Run {
   /** PTY size changes by stream offset, so a finished run's replay redraws each frame at the size it was drawn for. */
   terminalResizes?: { offset: number; cols: number; rows: number }[];
   activeMs?: number; lastResumedAt?: string; lastActivityAt?: string; stageIndex?: number; workflowId?: string;
-  /** Final answer an agent left with `aiws control reply`; posted to the linked GitHub issue when the run ends. */
+  /** Final answer an agent left with `aiws control reply`; posted to the linked work item when the run ends. */
   reply?: string;
   /** Tokens and reported cost of this run, recorded when it finished. */
   usage?: RunUsage;
@@ -296,8 +298,8 @@ export interface ControlSettings {
   autoModeProviders: DefaultProvider[];
   /** User-defined command presets, launched like the `command` provider (prompt on stdin). */
   customProviders: CustomProvider[];
-  /** Word that addresses the agent in GitHub issue comments and new issue bodies. */
-  githubTrigger: string;
+  /** Word that addresses the agent in code host comments and new work items. */
+  agentTrigger: string;
   /** Prompt added to every task run, ahead of the project system prompt. */
   systemPrompt: string;
   /** Provider whose speech-to-text dictation uses in every text field. */
@@ -312,7 +314,8 @@ export interface ControlSettings {
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }
 export interface CustomProvider { id: string; name: string; executable: string; args: string[]; enabled: boolean }
-export interface GitHubWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
+/** How far a connected project's intake and comment polling got. */
+export interface CodeHostWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
 /**
  * A user terminal of a project: a login shell, an agent CLI's own interactive TUI (optionally as one of the provider's accounts),
  * one of the project's run scripts, or the provider CLI signing a new account in. An agent terminal may reopen an existing session (resumeSessionId) in that session's workspace.
@@ -326,8 +329,9 @@ export interface ControlState {
   questions: Question[]; events: ControlEvent[]; settings: ControlSettings;
   /** Open and exited project terminals; their replays are terminal chunks like a run's. */
   terminals: ProjectTerminal[];
-  ignoredGitHubIssues?: Record<string, number[]>;
-  githubWatch?: Record<string, GitHubWatch>;
+  /** Work item numbers per project whose tasks were deleted here; sync never imports them again. */
+  ignoredWorkItems?: Record<string, number[]>;
+  codeHostWatch?: Record<string, CodeHostWatch>;
   agents: AgentDefinition[]; skills: SkillDefinition[];
   workflows: WorkflowDefinition[]; messages: TaskMessage[]; plannerMessages: PlannerMessage[];
   /** Scheduled and recurring task definitions of projects and the general workspace. */
@@ -341,8 +345,8 @@ export interface ControlState {
   aiProviders?: AIProviderInfo[];
   /** Latest AI task-queue organization per project; in memory only, never persisted. */
   organizations?: Record<string, TaskOrganization>;
-  /** Whether the GitHub plugin is on; computed, never persisted. */
-  githubEnabled?: boolean;
+  /** Registered code hosts and whether their plugin is on; computed, never persisted. */
+  codeHosts?: CodeHostInfo[];
 }
 /** Relative 1–5 tiers of a model family: higher speed answers sooner, higher quality takes on harder work, higher cost spends more. */
 export interface ModelProfile { speed: number; quality: number; cost: number }

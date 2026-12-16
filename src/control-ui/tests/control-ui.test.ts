@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { buildUiBundle } from '../../scripts/ui-bundle.js';
 import { seedCodexAgentFamily } from '../../control-server/tests/helpers/agent-history-fixture.js';
-import { ControlGitHub } from '../../control-server/github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
 import { aiProviders, type ProviderAccountsStatus } from '../../control-server/ai-providers/index.js';
 import type { ProcessEvidence } from '../../control-server/live-sessions.js';
@@ -1311,7 +1311,17 @@ describe('control center renderer with the real local API', () => {
     // The interface defaults to English; these tests read the Turkish source texts unless they ask for English.
     for(const [name,value] of Object.entries({'aiws.language':'tr',...preferences}))window.localStorage.setItem(name,value);
     await runUiScripts(window);
+    // Plugin modules load with import(), which this page cannot do; it imports the plugin's own file instead, as the browser would.
+    (window as unknown as { AIWSPluginKit: { importModule(url: string): Promise<unknown> } }).AIWSPluginKit.importModule = importPluginModule;
     await wait(() => expect(element('#connection-label').textContent).toBe(preferences['aiws.language']==='en'?'Control center connected':'Kontrol merkezi bağlı'));
+    // The GitHub plugin's interface (its connection form) is ready once its browser module has registered the code host.
+    if ((await server.plugins.info('aiws.github')).enabled) await wait(() => expect(window.eval('AIWSPlugins.codeHostUiIds()')).toContain('github'));
+  }
+  /** A plugin's browser module (/plugins/<id>/<stamp>/<file>) imported from the plugin's folder. */
+  async function importPluginModule(url: string): Promise<unknown> {
+    const match = /^\/plugins\/([^/]+)\/[^/]+\/([^?#]+)/.exec(url);
+    if (!match) throw new Error(`Not a plugin module: ${url}`);
+    return import(pathToFileURL(join((await server.plugins.info(match[1]!)).directory, match[2]!)).href);
   }
   async function remountRenderer(preferences: Record<string,string> = {}): Promise<void> {
     await closeWindow(window, pageIdle);await mountRenderer(preferences);
@@ -2134,7 +2144,7 @@ describe('control center renderer with the real local API', () => {
   it('manages project labels on their settings page and keeps task labels in step', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const task=server.service.createTask({projectId:project.id,title:'Labelled',tags:['bug']});
     click('#project-tab-settings');click('#settings-tab-tracking');click('#settings-subtab-project-tracking-labels');expect(element('#settings-panel-tracking').hidden).toBe(false);expect(element('#settings-subpanel-project-tracking-labels').hidden).toBe(false);
-    await wait(()=>expect(element('#project-labels-list').textContent).toContain('bug'));expect(element('#project-labels-github').textContent).toContain('GitHub’a bağlanınca');
+    await wait(()=>expect(element('#project-labels-list').textContent).toContain('bug'));expect(element('#project-labels-remote').textContent).toContain('Proje GitHub ile bağlanınca');
     input('#project-label-new-name','feature');input('#project-label-new-description','New work');click('[data-label-create]');
     await wait(()=>expect(server.service.project(project.id).labels?.map(label=>label.name)).toEqual(['bug','feature']));expect(server.service.project(project.id).labels?.[1]).toMatchObject({color:'0075ca',description:'New work'});
     expect(element('#project-settings-save-state').textContent).toBe('');
@@ -2176,14 +2186,14 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());
   });
   it('debounces issue ID search on the actual server and imports remote Blocked by only on Save', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;server.service.updateProject(project.id,{github:{repository:'owner/repo',owner:'owner',number:1}});
+    await createProject();const project=server.service.snapshot().projects[0]!;server.service.updateProject(project.id,{connection:{host:'github',repository:'owner/repo',owner:'owner',number:1}});
     vi.spyOn(ControlGitHub.prototype,'lookupIssue').mockResolvedValue({number:77,title:'Existing issue blocker',body:'Remote issue',url:'https://github.com/owner/repo/issues/77',state:'open',nodeId:'I_77'});
     const search=vi.spyOn(server.service,'searchTasks');click('#create-task');input('#field-title','Wait for external issue');
     for(const value of ['#7','#77']){input('#blocked-by-search',value);element('#blocked-by-search').dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);}
     expect(search).not.toHaveBeenCalled();await wait(()=>expect(element('#blocked-by-results').textContent).toContain('Existing issue blocker'));
     expect(search).toHaveBeenCalledTimes(1);expect(search.mock.calls[0]?.[0]).toMatchObject({projectId:project.id,q:'#77'});expect(server.service.snapshot().tasks).toHaveLength(0);
     click('[data-dependency-result="0"]');expect(element<HTMLInputElement>('input[name="dependencyRefs"]').value).toBe('#77');expect(server.service.snapshot().tasks).toHaveLength(0);
-    submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));const child=server.service.snapshot().tasks.find(task=>task.title==='Wait for external issue')!;expect(server.service.task(child.dependsOn[0]!).github?.issueNumber).toBe(77);expect(child.status).toBe('backlog');
+    submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));const child=server.service.snapshot().tasks.find(task=>task.title==='Wait for external issue')!;expect(server.service.task(child.dependsOn[0]!).workItem?.number).toBe(77);expect(child.status).toBe('backlog');
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
     // The dialog closes before the board receives the new task.
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${child.id}"]`)).not.toBeNull());click(`[data-open-task="${child.id}"]`);click('[data-detail-tab="info"]');const blocker=child.dependsOn[0]!;
@@ -2229,11 +2239,11 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));expect(server.service.task(child.id).dependsOn).toEqual([]);await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));
   });
   it('offers to delete the linked GitHub issue with the task, checked by default', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;const linked=server.service.createTask({projectId:project.id,title:'Linked issue task'});server.service.task(linked.id).github={issueNumber:42,issueId:'I_42'};const kept=server.service.createTask({projectId:project.id,title:'Kept issue task'});server.service.task(kept.id).github={issueNumber:43,issueId:'I_43'};
+    await createProject();const project=server.service.snapshot().projects[0]!;const linked=server.service.createTask({projectId:project.id,title:'Linked issue task'});server.service.task(linked.id).workItem={number:42,remoteId:'I_42'};const kept=server.service.createTask({projectId:project.id,title:'Kept issue task'});server.service.task(kept.id).workItem={number:43,remoteId:'I_43'};
     const remove=vi.spyOn(ControlGitHub.prototype,'deleteIssue').mockResolvedValue();
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));click('[data-open-task="'+linked.id+'"]');click('[data-action="delete-task"]');
     expect(element<HTMLInputElement>('#modal [name="deleteIssue"]').checked).toBe(true);expect(element('#modal').textContent).toContain('#42');submit('#modal form');
-    await wait(()=>expect(remove).toHaveBeenCalledTimes(1));expect(remove.mock.calls[0]?.[1]).toMatchObject({issueNumber:42,issueId:'I_42'});
+    await wait(()=>expect(remove).toHaveBeenCalledTimes(1));expect(remove.mock.calls[0]?.[1]).toMatchObject({number:42,remoteId:'I_42'});
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));click('[data-open-task="'+kept.id+'"]');click('[data-action="delete-task"]');element<HTMLInputElement>('#modal [name="deleteIssue"]').checked=false;submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(0));expect(remove).toHaveBeenCalledTimes(1);remove.mockRestore();
   });
@@ -2241,22 +2251,72 @@ describe('control center renderer with the real local API', () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     vi.spyOn(ControlGitHub.prototype,'repositorySlug').mockResolvedValue('owner/repo');
     const issues=vi.spyOn(ControlGitHub.prototype,'issues').mockResolvedValue([{number:5,node_id:'I_5',author_association:'OWNER',title:'Remote bug',body:'From GitHub',html_url:'https://github.com/owner/repo/issues/5',state:'open',labels:[]}]);
-    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-github');
-    const button=element<HTMLButtonElement>('#project-settings-download-issues');expect(button.hidden).toBe(false);expect(element('#project-settings-sync').hidden).toBe(true);click('#project-settings-download-issues');
-    await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.github?.issueNumber])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-github');
+    const button=element<HTMLButtonElement>('[data-code-host-download="github"]');expect(button.hidden).toBe(false);expect(button.textContent).toBe('↓ Tüm issue kayıtlarını indir');expect(element('[data-code-host-sync="github"]').hidden).toBe(true);click('[data-code-host-download="github"]');
+    await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.workItem?.number])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');
     await wait(()=>expect(button.disabled).toBe(false));
   });
   it('hides every GitHub control while the GitHub plugin is off and keeps the saved connection when project settings are saved', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
-    server.service.updateProject(project.id,{github:{repository:'owner/repo',owner:'owner',number:3}});
+    server.service.updateProject(project.id,{connection:{host:'github',repository:'owner/repo',owner:'owner',number:3}});
     await server.plugins.update('aiws.github',{enabled:false});
     await wait(()=>expect(element<HTMLButtonElement>('#sync-button').hidden).toBe(true));
     click('#project-tab-settings');click('#settings-tab-git');
-    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeNull());
-    expect(window.document.querySelector('#project-settings-download-issues')).toBeNull();
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-code-host-github')).toBeNull());
+    expect(window.document.querySelector('[data-code-host-download]')).toBeNull();expect(window.document.querySelector('#settings-github-enabled')).toBeNull();
     await server.plugins.update('aiws.github',{enabled:true});
-    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeTruthy());
-    expect(server.service.snapshot().projects[0]!.github?.repository).toBe('owner/repo');
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-code-host-github')).toBeTruthy());
+    await wait(()=>expect(element<HTMLInputElement>('#settings-github-enabled').checked).toBe(true));
+    expect(server.service.snapshot().projects[0]!.connection?.repository).toBe('owner/repo');
+  });
+  it('shows a code host plugin’s own connection form, status rows and texts in the new project dialog, project settings and settings', async () => {
+    // A fake code host: its server code registers the "forge" host, its browser module the form, the status rows and the texts.
+    await server.plugins.update('aiws.github',{enabled:false});
+    const plugin=join(directory,'acme.forge');await mkdir(plugin);
+    await writeFile(join(plugin,'plugin.json'),JSON.stringify({id:'acme.forge',name:'Forge',version:'1.0.0',server:'server.js',main:'client.js'}));
+    await writeFile(join(plugin,'server.js'),`export function activate(context){context.codeHosts.register({id:'forge',name:'Forge',
+      connections:{validate:input=>({host:'forge',repository:String(input.repository),board:String(input.board||'')}),connect:async()=>({host:'forge',repository:'acme/app'})},
+      workItems:{noun:'ticket',sync:async(project,tasks)=>({tasks,labels:[]}),download:async()=>({repository:'acme/app',tasks:[],labels:[],untrusted:0}),lookup:async()=>{throw new Error('No ticket.');}}});}`);
+    await writeFile(join(plugin,'client.js'),`export function activate(aiws){aiws.codeHosts.register({id:'forge',
+      texts:{connection:{tr:'Forge deposu ve panosu.',en:'Forge repository and board.'},settings:'Forge eşitlemesi.',trigger:'Forge tetikleyici açıklaması.'},
+      statusRows:project=>[{label:'Pano',value:project.connection?.board||'—'}],
+      connectionForm:{render(container,ctx){
+        const saved=ctx.project?.connection?.host==='forge'?ctx.project.connection:null;
+        container.innerHTML='<label class="checkbox-field"><input type="checkbox" id="'+ctx.prefix+'forge-on"'+(saved?' checked':'')+'> Forge</label><input id="'+ctx.prefix+'forge-repository" value="'+aiws.ui.esc(saved?.repository||'')+'"><input id="'+ctx.prefix+'forge-board" value="'+aiws.ui.esc(saved?.board||'')+'">';
+        const field=name=>container.querySelector('#'+ctx.prefix+'forge-'+name),on=()=>field('on').checked,repository=()=>field('repository').value.trim();
+        return {validate:()=>on()&&!/^[^/]+\\/[^/]+$/.test(repository())?'Forge deposunu owner/repo biçiminde gir.':null,collect:()=>on()?{repository:repository(),board:field('board').value.trim()}:null,summary:()=>[{label:'Forge',value:on()?repository():'Yerel'}]};
+      }}});}`);
+    await server.plugins.install({path:plugin});
+    await wait(()=>expect(window.eval('AIWSPlugins.codeHostUiIds()'),JSON.stringify(window.eval('AIWSPlugins.list()'))).toEqual(['forge']));
+    await wait(()=>expect(window.eval('state.codeHosts.filter(host=>host.enabled).map(host=>host.id)')).toEqual(['forge']));
+    // The new project dialog: the host's subtab and form, its validation message and its summary rows.
+    click('#create-project');click('#new-project-tab-git');
+    expect(element('#settings-subtab-new-project-git-code-host-forge').textContent).toBe('Forge');expect(window.document.querySelector('[id^="settings-subtab-new-project-git-code-host-"]:not(#settings-subtab-new-project-git-code-host-forge)')).toBeNull();
+    expect(element('#settings-subpanel-new-project-git-code-host-forge .settings-subpanel-description').textContent).toBe('Forge deposu ve panosu.');
+    input('#field-name','Forge project');input('#field-repositoryPath',directory);(element<HTMLInputElement>('#forge-on')).checked=true;input('#forge-repository','not a slug');submit('#modal form');
+    await wait(()=>expect(element('#modal .form-error').textContent).toBe('Forge deposunu owner/repo biçiminde gir.'));expect(server.service.snapshot().projects).toHaveLength(0);
+    input('#forge-repository','acme/app');input('#forge-board','B1');click('#new-project-tab-review');
+    expect(element('#new-project-summary').textContent).toContain('Forge');expect(element('#new-project-summary').textContent).toContain('acme/app');
+    submit('#modal form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toEqual({host:'forge',repository:'acme/app',board:'B1'}));
+    // Project settings: the status card names the host and shows its rows; the form opens with the saved connection.
+    await wait(()=>expect(element('#breadcrumb-project').textContent).toBe('Forge project'));
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-forge');
+    expect(element('#settings-panel-git').textContent).toContain('Branch, birleştirme, worktree ve Forge bağlantısı.');
+    await wait(()=>expect(element('[data-code-host-status="forge"]').textContent).toContain('Forge · acme/app'));
+    expect(element('[data-code-host-status="forge"]').textContent).toContain('Pano');expect(element('[data-code-host-status="forge"]').textContent).toContain('B1');
+    expect(element<HTMLButtonElement>('[data-code-host-sync="forge"]').hidden).toBe(false);expect(element('[data-code-host-sync="forge"]').textContent).toBe('↻ Forge eşitle');
+    expect(element('[data-code-host-download="forge"]').textContent).toBe('↓ Tüm ticket kayıtlarını indir');
+    expect(element<HTMLInputElement>('#settings-forge-on').checked).toBe(true);expect(element<HTMLInputElement>('#settings-forge-board').value).toBe('B1');
+    expect(element('#settings-subpanel-project-git-code-host-forge').textContent).not.toContain('GitHub');
+    // Turning the host's form off disconnects the project.
+    (element<HTMLInputElement>('#settings-forge-on')).checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toBeFalsy());
+    // Settings → Git: the app's sync settings, named after the host, with the host's own texts.
+    click('#settings-button');click('[data-settings-tab="git"]');
+    expect(element('#settings-subtab-work-git-code-hosts').textContent).toBe('Forge');expect(element('label[for="field-autoSyncSeconds"]').textContent).toBe('Forge eşitleme aralığı (saniye)');
+    expect(element('label[for="field-agentTrigger"]').textContent).toBe('Forge AI çağrısı');expect(element('#settings-subpanel-work-git-code-hosts').textContent).toContain('Forge tetikleyici açıklaması.');
+    expect(element('#settings-subpanel-work-git-code-hosts .settings-subpanel-description').textContent).toBe('Forge eşitlemesi.');
   });
   it('shows Blocked by on the card and focuses the blinking blocker card when clicked', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const blocker=server.service.createTask({projectId:project.id,title:'Card blocker'});const child=server.service.createTask({projectId:project.id,title:'Card dependent',dependsOn:[blocker.id]});
@@ -2480,7 +2540,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-panel-general').getAttribute('aria-labelledby')).toBe('settings-tab-general');
     element('#settings-tab-general').focus();element('#project-settings-tabs').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}) as unknown as Event);element('#project-settings-tabs').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}) as unknown as Event);
     expect(element('#settings-tab-git').getAttribute('aria-selected')).toBe('true');expect(window.document.activeElement?.id).toBe('settings-tab-git');expect(element('#settings-panel-git').hidden).toBe(false);expect(element('#settings-panel-general').hidden).toBe(true);
-    expect(element('#settings-panel-git').querySelector('input[name="projectAutoMerge"]')).not.toBeNull();expect(element('#settings-panel-git').querySelector('#settings-subpanel-project-git-github #settings-detect-repository')).not.toBeNull();expect([...element('#settings-panel-git').querySelectorAll('[data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Branch ve birleştirme','Worktree','GitHub']);expect(element('#settings-panel-danger').querySelector('[data-action="delete-project"]')).not.toBeNull();
+    expect(element('#settings-panel-git').querySelector('input[name="projectAutoMerge"]')).not.toBeNull();expect(element('#settings-panel-git').querySelector('#settings-subpanel-project-git-code-host-github #settings-detect-repository')).not.toBeNull();expect([...element('#settings-panel-git').querySelectorAll('[data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Branch ve birleştirme','Worktree','GitHub']);expect(element('#settings-panel-danger').querySelector('[data-action="delete-project"]')).not.toBeNull();
     input('#field-taskMergeMode','pull-request');
     click('#settings-tab-general');
     const description=element<HTMLTextAreaElement>('#settings-field-description'),name=element<HTMLInputElement>('#settings-field-name');expect(name.value).toBe('Renderer QA');
@@ -3224,17 +3284,17 @@ describe('control center renderer with the real local API', () => {
   it('saves GitHub connection and custom status mappings without contacting GitHub', async () => {
     server.service.updateSettings({ autoSyncSeconds: 0 });
     await createProject();
-    click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-github');
-    expect(element('#project-settings-github-status').textContent).toContain('Yerel proje');
+    click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-code-host-github');
+    expect(element('[data-code-host-status="github"]').textContent).toContain('Yerel proje');
     (element('#settings-github-enabled') as HTMLInputElement).checked = true;
     element('#settings-github-enabled').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
     input('#settings-field-repository', 'qa-owner/qa-repo'); input('#settings-field-owner', 'qa-owner'); input('#settings-field-number', '7');
     input('#settings-field-statusField', 'Workflow'); input('#settings-field-statuses', '{"backlog":"Todo","running":"Doing"}'); submit('#project-settings-form');
-    await wait(() => expect(server.service.snapshot().projects[0]?.github?.statusField).toBe('Workflow'));
-    expect(server.service.snapshot().projects[0]?.github?.statuses).toEqual({ backlog: 'Todo', running: 'Doing' });
+    await wait(() => expect(server.service.snapshot().projects[0]?.connection?.statusField).toBe('Workflow'));
+    expect(server.service.snapshot().projects[0]?.connection?.statuses).toEqual({ backlog: 'Todo', running: 'Doing' });
     expect(element('#sync-status').textContent).toBe('İlk eşitleme bekleniyor');
     await wait(() => expect(element('#sync-button').hidden).toBe(false));
-    await wait(() => expect(element('#project-settings-github-status').textContent).toContain('GitHub · qa-owner/qa-repo'));
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('GitHub · qa-owner/qa-repo'));expect(element('[data-code-host-status="github"]').textContent).toContain('qa-owner · #7');
     expect((element('#settings-field-statuses') as HTMLTextAreaElement).value).toContain('Doing');
     click('#project-tab-board');
   });
@@ -3703,12 +3763,12 @@ describe('control center renderer with the real local API', () => {
   it('detects GitHub repository projects without connecting until one is chosen', async () => {
     server.service.updateSettings({autoSyncSeconds:0});
     vi.spyOn(server.service,'detectRepository').mockResolvedValue({repository:'owner/repo',owner:'owner',ownerType:'user',defaultBranch:'main',projects:[{id:'PVT_test',number:12,title:'Engineering board',url:'https://github.com/users/owner/projects/12',owner:'owner',ownerType:'user',linked:true},{id:'PVT_other',number:12,title:'Other owner board',url:'https://github.com/orgs/other/projects/12',owner:'other',ownerType:'organization',linked:false}],suggestedProject:12});
-    const connect=vi.spyOn(server.service,'connectProject').mockImplementation(async(id,options)=>{const value=options as {projectOwner:string;projectOwnerType:'user'|'organization'};return server.service.updateProject(id,{github:{repository:'owner/repo',owner:value.projectOwner,ownerType:value.projectOwnerType,number:12}});});
+    const connect=vi.spyOn(server.service,'connectProject').mockImplementation(async(id,options)=>{const value=options as {projectOwner:string;projectOwnerType:'user'|'organization'};return server.service.updateProject(id,{connection:{host:'github',repository:'owner/repo',owner:value.projectOwner,ownerType:value.projectOwnerType,number:12}});});
     click('#create-project');input('#field-name','Detected project');input('#field-repositoryPath',directory);click('#detect-repository');
     await wait(()=>expect(element('#connection-project').textContent).toContain('Engineering board'));
     expect((element('#connection-project') as HTMLSelectElement).value).toBe('');expect((element('#github-enabled') as HTMLInputElement).checked).toBe(false);input('#connection-project','PVT_other');submit('#modal form');
     await wait(()=>expect(connect).toHaveBeenCalledWith(expect.any(String),{importLabels:true,exportLabels:false,projectNumber:12,projectOwner:'other',projectOwnerType:'organization'}));
-    expect(server.service.snapshot().projects[0]?.github).toMatchObject({repository:'owner/repo',number:12,owner:'other',ownerType:'organization'});
+    expect(server.service.snapshot().projects[0]?.connection).toMatchObject({repository:'owner/repo',number:12,owner:'other',ownerType:'organization'});
   });
   it('defaults managed native sessions to public conversation records and opens their actual CLI only from the terminal tab', async () => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);

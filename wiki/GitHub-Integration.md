@@ -30,8 +30,8 @@ If the folder has no GitHub remote, choose **Create and connect a new GitHub rep
 ### From the CLI
 
 ```powershell
-aiws control github status
-aiws control github authorize
+aiws control code-hosts status github
+aiws control code-hosts authorize github
 aiws control projects detect D:\GitHub\my-app
 aiws control projects connect project_ID --number 12
 aiws control projects connect project_ID --create-project --project-title 'App development'
@@ -138,7 +138,7 @@ What comes back:
 
 **Running in the background.** Closing the desktop window sends the app to the system tray; polling and agents continue. The tray menu can start the app hidden at login. Quit from the tray to stop everything, including running agents.
 
-**Trigger word.** Change `/ai` under **Settings → GitHub AI trigger** or with `aiws control settings set --github-trigger /ai`. A trigger of the form `@name` can notify a real GitHub user with that name, which is why the default is `/ai`.
+**Trigger word.** Change `/ai` under **Settings → GitHub AI trigger** or with `aiws control settings set --agent-trigger /ai`. A trigger of the form `@name` can notify a real GitHub user with that name, which is why the default is `/ai`.
 
 ## Pull requests and automatic merge
 

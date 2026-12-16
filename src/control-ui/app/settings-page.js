@@ -37,7 +37,7 @@ function updateSettingsDynamic(){
 async function saveSettings(){
   if(settingsSaveState.status==='saving'||!settingsDirty())return;
   const values=settingsValues(),sent=JSON.stringify(values);let body;
-  try{body={...providerSettingsFromValues(values),taskMergeMode:values.taskMergeMode,maxConcurrent:Number(values.maxConcurrent),executionMode:values.executionMode,dockerImage:String(values.dockerImage).trim(),autoSyncSeconds:Number(values.autoSyncSeconds),githubTrigger:String(values.githubTrigger).trim()||'/ai',systemPrompt:String(values.systemPrompt).trim(),voiceProvider:values.voiceProvider};}
+  try{body={...providerSettingsFromValues(values),taskMergeMode:values.taskMergeMode,maxConcurrent:Number(values.maxConcurrent),executionMode:values.executionMode,dockerImage:String(values.dockerImage).trim(),autoSyncSeconds:Number(values.autoSyncSeconds),agentTrigger:String(values.agentTrigger).trim()||'/ai',systemPrompt:String(values.systemPrompt).trim(),voiceProvider:values.voiceProvider};}
   catch(cause){settingsSaveState={status:'error',message:cause.message};updateSettingsDynamic();return;}
   settingsSaveState={status:'saving',message:''};updateSettingsDynamic();
   try{const saved=await api('/settings','PATCH',body);const customChanged=JSON.stringify((state.settings.customProviders||[]).map(item=>item.executable))!==JSON.stringify((saved.customProviders||[]).map(item=>item.executable));state.settings=saved;window.AIWSVoice?.refresh();if(JSON.stringify(settingsDraft)===sent)settingsDraft=null;settingsSaveState={status:'saved',message:''};if(customChanged)void detectProviders();await refresh();}

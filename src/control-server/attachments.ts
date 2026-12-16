@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, writeFile, copyFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ControlError } from './types.js';
-import { ghAuthToken } from './github-api.js';
+import type { CodeHostImages } from './code-hosts.js';
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Uploaded files have no product limit; this ceiling only keeps one request from exhausting the server's memory. */
@@ -22,9 +22,10 @@ function extension(data: Buffer, name?: string): string {
 /** Project images live in the repository's own `.aiws` work folder, which ignores itself in Git. */
 export const PROJECT_ATTACHMENTS = join('.aiws', 'attachments');
 export interface ImageStore { exists(id: string): Promise<boolean>; read(id: string): Promise<{ data: Buffer; type: string }> }
+/** The code host whose images may be downloaded from a URL (CodeHosts.imageHost); none by default. */
+export type ImageHosts = (url: URL) => CodeHostImages | undefined;
 export class Attachments implements ImageStore {
-  private checkedToken = false;
-  constructor(private directory: string, private token?: string, private request: typeof fetch = fetch, private repositories: () => string[] = () => []) {}
+  constructor(private directory: string, private imageHosts: ImageHosts = () => undefined, private request: typeof fetch = fetch, private repositories: () => string[] = () => []) {}
   async save(data: Buffer, repositoryPath?: string, name?: string): Promise<{ id: string; url: string; path: string }> {
     if (!data.length) throw new ControlError('File must not be empty.', 400);
     if (data.length > MAX_ATTACHMENT_BYTES) throw new ControlError(`File exceeds ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB.`, 413);
@@ -60,29 +61,25 @@ export class Attachments implements ImageStore {
     let url = new URL(source);
     const signal = AbortSignal.timeout(20_000);
     for (let redirects = 0; redirects < 5; redirects++) {
-      if (!allowedImageUrl(url)) throw new ControlError('Unsupported GitHub image URL.');
-      if (url.hostname === 'github.com' && !this.token && !this.checkedToken) {
-        this.checkedToken = true;
-        // Public images remain downloadable without GitHub authentication.
-        this.token = await ghAuthToken(3000);
-      }
-      const response = await this.request(url, { redirect: 'manual', signal, headers: {
-        'user-agent': 'aiws-control', ...(url.hostname === 'github.com' && this.token ? { authorization: `Bearer ${this.token}` } : {}),
-      } });
+      const host = allowedImageUrl(url, this.imageHosts);
+      if (!host) throw new ControlError('Unsupported image URL.');
+      const response = await this.request(url, { redirect: 'manual', signal, headers: { 'user-agent': 'aiws-control', ...await host.headers?.(url) } });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { await response.body?.cancel(); url = new URL(response.headers.get('location')!, url); continue; }
-      if (!response.ok) { await response.body?.cancel(); throw new ControlError(`GitHub image download failed (${response.status}).`); }
-      if (Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) { await response.body?.cancel(); throw new ControlError('GitHub image exceeds 10 MiB.'); }
+      if (!response.ok) { await response.body?.cancel(); throw new ControlError(`Image download failed (${response.status}).`); }
+      if (Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) { await response.body?.cancel(); throw new ControlError('Image exceeds 10 MiB.'); }
       const chunks: Buffer[] = []; let size = 0;
-      if (!response.body) throw new ControlError('Empty GitHub image response.');
+      if (!response.body) throw new ControlError('Empty image response.');
       const reader = response.body.getReader();
-      try { while (true) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > MAX_IMAGE_BYTES) throw new ControlError('GitHub image exceeds 10 MiB.'); chunks.push(Buffer.from(next.value)); } }
+      try { while (true) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > MAX_IMAGE_BYTES) throw new ControlError('Image exceeds 10 MiB.'); chunks.push(Buffer.from(next.value)); } }
       finally { await reader.cancel(); }
       return this.save(Buffer.concat(chunks));
     }
-    throw new ControlError('Too many GitHub image redirects.');
+    throw new ControlError('Too many image redirects.');
   }
+  /** Images a task description references that this store can supply. */
+  imageSources(description: string): string[] { return imageSources(description, this.imageHosts); }
   async materialize(description: string, inputDirectory: string, docker: boolean): Promise<string> {
-    const sources = imageSources(description);
+    const sources = this.imageSources(description);
     if (sources.length > 20) throw new ControlError('At most 20 images can be supplied to one run.');
     let text = description;
     for (const source of sources) {
@@ -103,16 +100,15 @@ export class Attachments implements ImageStore {
     return text;
   }
 }
-export function allowedImageUrl(url: URL): boolean {
-  return url.protocol === 'https:' && !url.username && !url.password && !url.port && (
-    ['user-images.githubusercontent.com', 'private-user-images.githubusercontent.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(url.hostname)
-    || (url.hostname === 'raw.githubusercontent.com' && /^\/[^/]+\/[^/]+\/aiws-attachments\/\.aiws\/attachments\/[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/.test(url.pathname))
-    || (url.hostname === 'github.com' && /^\/(?:user-attachments\/assets\/|[^/]+\/[^/]+\/assets\/|[^/]+\/[^/]+\/(?:blob|raw)\/aiws-attachments\/\.aiws\/attachments\/[a-f0-9]{64}\.(?:png|jpg|gif|webp)$)/.test(url.pathname)));
+/** The code host serving an image URL; only plain https URLs of a host that allows them are downloaded. */
+export function allowedImageUrl(url: URL, imageHosts: ImageHosts): CodeHostImages | undefined {
+  return url.protocol === 'https:' && !url.username && !url.password && !url.port ? imageHosts(url) : undefined;
 }
-export function imageSources(description: string): string[] {
+/** Images a task description references: local attachments and images of code hosts. */
+export function imageSources(description: string, imageHosts: ImageHosts): string[] {
   const matches = description.match(/\/api\/attachments\/[a-f0-9]{64}\.[a-z0-9]{1,16}|https:\/\/[^\s<>"')]+/g) ?? [];
   return [...new Set(matches.map(value => value.replace(/&amp;/g, '&')).filter(value => {
     if (value.startsWith('/api/attachments/')) return true;
-    try { return allowedImageUrl(new URL(value)); } catch { return false; }
+    try { return !!allowedImageUrl(new URL(value), imageHosts); } catch { return false; }
   }))];
 }

@@ -1,3 +1,4 @@
+import type { CodeHostInfo } from '../code-hosts.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import type { RuntimeHandle } from '../runner.js';
@@ -11,8 +12,8 @@ export interface StateViewSources {
   planningAgents: ReadonlySet<string>;
   organizations: ReadonlyMap<string, TaskOrganization>;
   draining: () => boolean;
-  /** Whether the GitHub plugin is on; the interface hides every GitHub control while it is off. */
-  githubEnabled: () => boolean;
+  /** Registered code hosts and whether their plugin is on; the interface hides a host's sync controls while it is off. */
+  codeHosts: () => CodeHostInfo[];
 }
 
 /** Whether each agent profile can take work now, and the run or planning request that holds it. */
@@ -36,6 +37,6 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   const { events: _events, messages: _messages, terminals: _terminals, ...rest } = state;
   return { ...rest, ...(includeJournal ? { events: state.events, messages: state.messages } : {}), runs, agentAvailability: agentAvailability(state, sources),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
-    organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, githubEnabled: sources.githubEnabled(),
+    organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, codeHosts: sources.codeHosts(),
     systemStatus: state.settings.systemEnabled ? 'running' : sources.draining() ? 'draining' : 'stopped' } as ControlState;
 }

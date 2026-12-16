@@ -157,7 +157,7 @@ export function cleanupTaskWorktree(task: Task, directory: string): void {
   if ((expected !== join(root, taskFolderName(task.id)) && expected !== join(legacyRoot, task.id)) || resolve(tree.path) === resolve(repository) || tree.branch !== `aiws/${task.id}` || tree.branch === tree.mainBranch) throw new ControlError('Task worktree cleanup refused: unexpected path or branch.', 409);
   assertMergedIntoTarget(task);
   const refs = git(repository, 'for-each-ref', '--format=%(refname)', `refs/heads/${tree.branch}`).split('\n');
-  // A squash- or rebase-merged pull request branch is never an ancestor of main; GitHub confirmed that merge.
+  // A squash- or rebase-merged pull request branch is never an ancestor of main; the code host confirmed that merge.
   if (!task.pullRequest?.merged && refs.includes(`refs/heads/${tree.branch}`)) git(repository, 'merge-base', '--is-ancestor', `refs/heads/${tree.branch}`, `refs/heads/${tree.mainBranch}`);
   
   const entries = git(repository, 'worktree', 'list', '--porcelain', '-z').split('\0\0').map(entry => entry.split('\0'));

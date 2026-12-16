@@ -12,7 +12,7 @@ import { validateBranch } from '../workspace.js';
 import { TASK_STATUSES, has, text, validAttachedFile } from './common.js';
 import type { ControlContext } from './context.js';
 
-export type TaskFields = Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'currentRunId' | 'github'>;
+export type TaskFields = Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'currentRunId' | 'workItem'>;
 const isProvider = (value: unknown): value is Provider => value === 'command' || aiProviders.has(value);
 
 /** Validates task input, and schedule templates that create tasks, into stored task fields. */

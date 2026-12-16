@@ -6,6 +6,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Attachments, MAX_IMAGE_BYTES, allowedImageUrl, imageSources } from '../attachments.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
+import { ControlGitHub, githubCodeHost } from '../../plugins/github/index.js';
+
+/** The GitHub code host's image rules, as the service passes them to Attachments. */
+function githubImages(token?: string) { const host = githubCodeHost(new ControlGitHub(token), token); return (url: URL) => host.images!.allows(url) ? host.images : undefined; }
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
 let directory: string; let server: RunningControlServer | undefined;
@@ -54,15 +58,15 @@ describe('task images', () => {
   });
   it('accepts images AIWS published to the attachment branch', () => {
     const id = 'd'.repeat(64) + '.png';
-    expect(imageSources(`![x](https://github.com/owner/repo/blob/aiws-attachments/.aiws/attachments/${id}?raw=true)`)).toHaveLength(1);
-    expect(allowedImageUrl(new URL(`https://raw.githubusercontent.com/owner/repo/aiws-attachments/.aiws/attachments/${id}?token=x`))).toBe(true);
-    expect(allowedImageUrl(new URL('https://github.com/owner/repo/blob/main/secrets.png?raw=true'))).toBe(false);
-    expect(allowedImageUrl(new URL('https://raw.githubusercontent.com/owner/repo/main/a.png'))).toBe(false);
+    expect(imageSources(`![x](https://github.com/owner/repo/blob/aiws-attachments/.aiws/attachments/${id}?raw=true)`, githubImages())).toHaveLength(1);
+    expect(allowedImageUrl(new URL(`https://raw.githubusercontent.com/owner/repo/aiws-attachments/.aiws/attachments/${id}?token=x`), githubImages())).toBeDefined();
+    expect(allowedImageUrl(new URL('https://github.com/owner/repo/blob/main/secrets.png?raw=true'), githubImages())).toBeUndefined();
+    expect(allowedImageUrl(new URL('https://raw.githubusercontent.com/owner/repo/main/a.png'), githubImages())).toBeUndefined();
   });
   it('copies local images into the run and produces native and Docker paths', async () => {
     const files = await setup(); const image = await files.save(png); const input = join(directory, 'input');
     const description = `Screenshot: ![test](${image.url})\n${image.url}`;
-    expect(imageSources(description)).toEqual([image.url]);
+    expect(imageSources(description, githubImages())).toEqual([image.url]);
     expect(await files.materialize(description, input, false)).toContain(join(input, 'images', image.id));
     expect(await readFile(join(input, 'images', image.id))).toEqual(png);
     expect(await files.materialize(description, input, true)).toContain('/run/aiws/input/images/' + image.id);
@@ -73,7 +77,7 @@ describe('task images', () => {
     await setup(); const request = vi.fn<typeof fetch>();
     request.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://private-user-images.githubusercontent.com/1/signed.png' } }));
     request.mockResolvedValueOnce(new Response(png));
-    const files = new Attachments(directory, 'secret', request);
+    const files = new Attachments(directory, githubImages('secret'), request);
     const context = await files.materialize('<img src="https://github.com/user-attachments/assets/abc">', join(directory, 'input'), true);
     expect(context).toContain('/run/aiws/input/images/');
     expect(request.mock.calls[0]?.[1]?.headers).toHaveProperty('authorization', 'Bearer secret');
@@ -81,10 +85,10 @@ describe('task images', () => {
     request.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } }));
     await expect(files.download('https://github.com/user-attachments/assets/abc')).rejects.toThrow('Unsupported');
     expect(request).toHaveBeenCalledTimes(3);
-    expect(imageSources('![x](http://localhost/a.png) ![y](https://evil.test/a.png)')).toEqual([]);
+    expect(imageSources('![x](http://localhost/a.png) ![y](https://evil.test/a.png)', githubImages())).toEqual([]);
   });
   it('rejects remote failures and oversized streamed downloads', async () => {
-    await setup(); const request = vi.fn<typeof fetch>(); const files = new Attachments(directory, undefined, request);
+    await setup(); const request = vi.fn<typeof fetch>(); const files = new Attachments(directory, githubImages(), request);
     request.mockResolvedValueOnce(new Response('no', { status: 404 }));
     await expect(files.download('https://user-images.githubusercontent.com/a.png')).rejects.toThrow('404');
     request.mockResolvedValueOnce(new Response(Buffer.alloc(MAX_IMAGE_BYTES + 1)));

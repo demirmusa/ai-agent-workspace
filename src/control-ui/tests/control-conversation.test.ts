@@ -526,7 +526,7 @@ describe('structured agent conversation', () => {
       { id: 'm-user', taskId: 'task-1', runId: 'run-1', authorType: 'user', authorName: 'You', text: 'ne oldu sorun ne?', createdAt: '2026-10-16T12:23:24Z' },
       { id: 'm-github', taskId: 'task-1', runId: 'run-1', authorType: 'user', authorName: 'You', text: github, createdAt: '2026-10-16T12:23:25Z' },
     ] }))[0].nodes;
-    expect(nodes.map((node: any) => [node.kind, node.title])).toEqual([['error', 'Birleştirme hatası'], ['prompt', 'Birleştirme talimatı'], ['lifecycle', undefined], ['user', undefined], ['prompt', 'GitHub isteği']]);
+    expect(nodes.map((node: any) => [node.kind, node.title])).toEqual([['error', 'Birleştirme hatası'], ['prompt', 'Birleştirme talimatı'], ['lifecycle', undefined], ['user', undefined], ['prompt', 'Yorum isteği']]);
     api.create(host, taskData([event(merge, 'worktree.merge.recovery', 22)], { messages: [{ id: 'm-user', taskId: 'task-1', runId: 'run-1', authorType: 'user', authorName: 'You', text: 'ne oldu sorun ne?', createdAt: '2026-10-16T12:23:24Z' }] }));
     expect(host.querySelector('.cv-user .cv-bubble')?.textContent).toContain('ne oldu sorun ne?'); expect(host.querySelector('.cv-user')?.textContent).not.toContain('User');
     const card = host.querySelector('.cv-prompt .cv-system-card')!;

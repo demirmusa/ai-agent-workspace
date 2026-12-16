@@ -237,7 +237,7 @@ describe('general workspace', () => {
   it('is a fixed folder outside projects that runs tasks and schedules without Git', async () => {
     const root = temp(); const service = await open(root);
     const workspace = service.snapshot().generalWorkspace!;
-    expect(workspace).toMatchObject({ id: GENERAL_WORKSPACE_ID, general: true, github: null, repositoryPath: join(root, 'data', 'workspace') });
+    expect(workspace).toMatchObject({ id: GENERAL_WORKSPACE_ID, general: true, connection: null, repositoryPath: join(root, 'data', 'workspace') });
     expect(existsSync(workspace.repositoryPath)).toBe(true);
     expect(service.snapshot().projects).toHaveLength(0);
     expect(() => service.deleteProject(GENERAL_WORKSPACE_ID)).toThrow(/cannot be deleted/);

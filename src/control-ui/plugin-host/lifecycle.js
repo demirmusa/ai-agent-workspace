@@ -23,6 +23,8 @@
       document.head.append(link); plugin.disposers.push(() => link.remove());
     }
   }
+  /** Loads a plugin module. A test page without module loading (happy-dom) replaces it to import the plugin file itself. */
+  kit.importModule = url => import(url);
   /** Activates a plugin entry: a module exporting activate(aiws) (or a default function/object with activate). */
   async function activate(info, entry) {
     if (plugins.get(info.id)?.active) return;
@@ -37,7 +39,7 @@
       const main = `${info.assetBase}${info.manifest.main}`;
       // Plugin modules load only from the plugin asset route of this server, never from a URL the catalog could carry.
       if (!kit.pluginAsset(main)) recordError(plugin, 'load', new Error(`Invalid plugin module path: ${main}`));
-      else try { entry = await import(`${main}${host.reloadCount ? `?r=${host.reloadCount}` : ''}`); }
+      else try { entry = await kit.importModule(`${main}${host.reloadCount ? `?r=${host.reloadCount}` : ''}`); }
       catch (error) { recordError(plugin, 'load', error); }
     }
     const target = typeof entry === 'function' ? { activate: entry } : entry?.activate ? entry : entry?.default ? (typeof entry.default === 'function' ? { activate: entry.default } : entry.default) : null;

@@ -1,11 +1,12 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ControlError, type Run, type Task } from './types.js';
+import type { CodeHostProvider } from './code-hosts.js';
 import { PLUGIN_API_VERSION, PLUGIN_LIMITS, fail, type PluginManifest } from './plugin-manifest.js';
 
 /**
- * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions
- * and per-plugin logs. Server code runs inside the control server with its rights. Docs: src/assets/agent-skills/aiws-plugin-development.
+ * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
+ * code hosts (context.codeHosts) and per-plugin logs. Server code runs inside the control server with its rights. Docs: src/assets/agent-skills/aiws-plugin-development.
  */
 export interface PluginLogEntry { at: string; level: 'info' | 'warn' | 'error'; message: string }
 export interface PluginServerStatus { declared: boolean; status: 'inactive' | 'active' | 'error'; error?: string; routes: string[] }
@@ -18,6 +19,8 @@ export interface PluginServerHost {
   saveTask(input: unknown, taskId?: string): Promise<Task>;
   sendTaskMessage(taskId: string, input: unknown): Promise<unknown>;
   onChange(listener: () => void): () => void;
+  /** Adds a plugin's code host (control-server/code-hosts.ts); returns the function that removes it. */
+  registerCodeHost(pluginId: string, provider: CodeHostProvider): () => void;
 }
 /** The saved plugin data the context API reads and writes; PluginManager provides it. */
 export interface PluginDataStore {
@@ -100,6 +103,8 @@ export class PluginServerRuntimes {
       routes: { get: route('GET'), post: route('POST'), put: route('PUT'), patch: route('PATCH'), delete: route('DELETE') },
       events: { on: (event: string, listener: (payload: unknown) => void) => { if (!this.snapshot.size && !this.runSnapshot.size) this.captureSnapshot(); const set = runtime.listeners.get(event) ?? new Set(); set.add(listener); runtime.listeners.set(event, set); return () => set.delete(listener); } },
       prompt: { contribute: (contributor: PromptContributor) => { runtime.prompts.push(contributor); return () => { runtime.prompts = runtime.prompts.filter((item) => item !== contributor); }; } },
+      // The provider is removed again when the plugin is turned off or its server code stops.
+      codeHosts: { register: (provider: CodeHostProvider) => { const remove = host.registerCodeHost(id, provider); runtime.disposers.push(remove); return remove; } },
       aiws: {
         state: () => structuredClone(host.state()), tasks: () => structuredClone(host.tasks()), runs: () => structuredClone(host.runs()), task: (taskId: string) => structuredClone(host.task(taskId)),
         createTask: (input: unknown) => host.saveTask(input), updateTask: (taskId: string, input: unknown) => host.saveTask(input, taskId),

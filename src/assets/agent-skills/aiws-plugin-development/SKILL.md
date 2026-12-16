@@ -1,6 +1,6 @@
 ---
 name: aiws-plugin-development
-description: Build, theme, debug and package plugins for the AI Agent Workspace (the local Kanban/agent desktop app). Use when the user wants to add menus, pages, project tabs, task editor fields, task detail sections or tabs, card badges, commands, colour themes, server routes or agent prompt context to AIWS through its plugin system, or asks to create/fix/install an AIWS plugin or theme.
+description: Build, theme, debug and package plugins for the AI Agent Workspace (the local Kanban/agent desktop app). Use when the user wants to add menus, pages, project tabs, task editor fields, task detail sections or tabs, card badges, commands, colour themes, server routes, agent prompt context or code hosts (GitHub-like repository, work item and pull request providers) to AIWS through its plugin system, or asks to create/fix/install an AIWS plugin or theme.
 ---
 
 # AIWS plugin development
@@ -13,7 +13,7 @@ Read these references before writing code; they are the contract:
 
 - [manifest](references/manifest.md) – `plugin.json` fields, settings schema, theme declarations, limits.
 - [client API](references/client-api.md) – the `aiws` object passed to `activate(aiws)` in the browser: every extension point.
-- [server API](references/server-api.md) – optional `server.js`: routes, events, storage, agent prompt context; HTTP endpoints and CLI.
+- [server API](references/server-api.md) – optional `server.js`: routes, events, storage, agent prompt context, code hosts; HTTP endpoints and CLI.
 - [theme tokens](references/theme-tokens.md) – every CSS token a theme may re-value, with dark and light defaults.
 - [recipes](references/recipes.md) – complete, copyable solutions for common requests and a minimal skeleton.
 
@@ -21,7 +21,7 @@ Read these references before writing code; they are the contract:
 
 1. **Clarify the goal and where it appears.** Map the request to extension points (sidebar item, page, top bar button,
    project tab, task form section/tab, task detail section/tab/action, card badge, command, theme, settings panel, server
-   route, prompt context, DOM decoration). Prefer a dedicated extension point; use `aiws.dom.onElement` only when none fits.
+   route, prompt context, code host (server provider plus its connection form), DOM decoration). Prefer a dedicated extension point; use `aiws.dom.onElement` only when none fits.
 2. **Choose a plugin id** like `acme.task-timer` (3-64 chars: lowercase letters, digits, `.`, `-`, `_`). It is permanent:
    task data, storage, settings and URLs are keyed by it. Never reuse another plugin's id.
 3. **Create a separate folder** outside the AIWS source tree unless the user says otherwise, e.g. `<workspace>/aiws-plugins/<id>/`:

@@ -1,21 +1,20 @@
 import { aiProviders } from '../ai-providers/index.js';
-import type { ControlGitHub } from '../github.js';
-import { ControlError, type Task, type TaskSchedule, type TaskSearchResult } from '../types.js';
+import type { CodeHostProvider, CodeHosts } from '../code-hosts.js';
+import { ControlError, type Project, type Task, type TaskSchedule, type TaskSearchResult } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { taskTitle } from '../../shared/core/task-title.js';
 import { discardTaskWorktree } from '../worktrees.js';
 import { ACTIVE_TASK_STATUSES, continuationQueuedAt, has, newId, now, readyQueue, text } from './common.js';
 import type { ControlContext } from './context.js';
 import type { TaskFieldValidator } from './task-fields.js';
-import { requireGitHubSync } from './github-bridge.js';
 
 export interface TaskDependencies {
   fields: TaskFieldValidator;
-  github: ControlGitHub;
-  /** The GitHub plugin is on: only then are issues read or deleted. */
-  githubEnabled(): boolean;
+  codeHosts: CodeHosts;
+  /** The project's code host while its plugin is on: only then are work items read or deleted. */
+  activeHost(project: Project): CodeHostProvider | undefined;
   learnLabels(projectId: string, tags: string[]): void;
-  /** A GitHub synchronization of the project is running. */
+  /** A code host synchronization of the project is running. */
   syncing(projectId: string): boolean;
   /** Stops the task's run, and its lingering process, before the task moves to done. */
   releaseForDone(task: Task): Promise<void>;
@@ -25,7 +24,7 @@ export interface TaskDependencies {
   assertDeliveryIdle(task: Task): void;
   hasMergeTarget(task: Task): boolean;
   usesPullRequests(task: Task): boolean;
-  recheckGitHubRemote(task: Task): void;
+  recheckRemote(task: Task): void;
   /** Starts merging the task in the background (pull request or worktree branch). */
   requestMerge(task: Task): void;
   mergeLocalTask(task: Task): void;
@@ -70,7 +69,7 @@ export class TaskManager {
     if (restart) { discardTaskWorktree(task); task.freshStart = true; }
     // Any move to done merges the task branch into main and removes its worktree and branch.
     if (fields.status === 'done' && task.status !== 'done' && this.deps.hasMergeTarget(task)) {
-      this.deps.recheckGitHubRemote(task);
+      this.deps.recheckRemote(task);
       if (!task.worktree || this.deps.usesPullRequests(task)) {
         Object.assign(task, fields, { status: 'completing', updatedAt: now() });
         if (task.worktree) task.worktree.mergeRequested = true; this.ctx.changed(); this.deps.requestMerge(task);
@@ -96,11 +95,11 @@ export class TaskManager {
     const projectId = text(value.projectId, 'projectId', 200, taskId ? this.ctx.task(taskId).projectId : undefined);
     const resolved = await this.resolveDependencyRefs(projectId, value.dependencyRefs, taskId);
     // Network lookups above are read-only; imports and the saved task are committed together.
-    const state = this.ctx.state, oldTasks = state.tasks; const oldIgnored = structuredClone(state.ignoredGitHubIssues);
+    const state = this.ctx.state, oldTasks = state.tasks; const oldIgnored = structuredClone(state.ignoredWorkItems);
     state.tasks = [...oldTasks, ...resolved.imports];
-    if (state.ignoredGitHubIssues?.[projectId]) state.ignoredGitHubIssues[projectId] = state.ignoredGitHubIssues[projectId]!.filter((number) => !resolved.imports.some((task) => task.github?.issueNumber === number));
+    if (state.ignoredWorkItems?.[projectId]) state.ignoredWorkItems[projectId] = state.ignoredWorkItems[projectId]!.filter((number) => !resolved.imports.some((task) => task.workItem?.number === number));
     try { return taskId ? this.deps.updateTask(taskId, { ...value, dependsOn: resolved.ids }) : this.deps.createTask({ ...value, dependsOn: resolved.ids }); }
-    catch (error) { state.tasks = oldTasks; if (oldIgnored === undefined) delete state.ignoredGitHubIssues; else state.ignoredGitHubIssues = oldIgnored; throw error; }
+    catch (error) { state.tasks = oldTasks; if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
   }
   async search(input: { projectId: string; q: string; excludeTaskId?: string; limit?: number; cursor?: string }): Promise<TaskSearchResult> {
     const project = this.ctx.project(input.projectId); const q = input.q.trim();
@@ -113,18 +112,19 @@ export class TaskManager {
     // Short task keys as shown in the UI (AIWS-EEC092 or EEC092) match the start of the id after its type prefix.
     const key = /^(?:aiws-)?([0-9a-f-]{2,})$/.exec(lower)?.[1];
     const keyMatches = (task: Task) => key !== undefined && task.id.toLocaleLowerCase().replace(/^[a-z]+[_-]/, '').startsWith(key);
-    // `#42` names an issue; a bare 42 names an issue or the start of a short key, which can be all digits (AIWS-300324).
+    // `#42` names a work item; a bare 42 names a work item or the start of a short key, which can be all digits (AIWS-300324).
     const queryMatches = (task: Task) => number === undefined ? task.id.toLocaleLowerCase().startsWith(lower) || keyMatches(task) || task.title.toLocaleLowerCase().includes(lower)
-      : task.github?.issueNumber === number || (!q.startsWith('#') && keyMatches(task));
+      : task.workItem?.number === number || (!q.startsWith('#') && keyMatches(task));
     const matches = this.ctx.state.tasks.filter((task) => task.projectId === project.id && task.id !== input.excludeTaskId && queryMatches(task));
     // Only active tasks can block others; completed, cancelled or archived ones are hidden from the picker.
     const local = matches.filter((task) => !task.archivedAt && task.status !== 'done' && task.status !== 'cancelled')
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.github ? `#${task.github.issueNumber}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
-      ...(task.github ? { issueNumber: task.github.issueNumber, ...(task.github.issueUrl ? { issueUrl: task.github.issueUrl } : {}) } : {}) }));
-    if (number !== undefined && !matches.some((task) => task.github?.issueNumber === number) && project.github && this.deps.githubEnabled() && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.github?.issueNumber === number)) {
-      if (!Number.isSafeInteger(number)) throw new ControlError('Invalid issue number.');
-      try { const remote = await this.deps.github.lookupIssue(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, issueNumber: remote.number, issueUrl: remote.url, remote: true }); }
+    const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.workItem ? `#${task.workItem.number}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
+      ...(task.workItem ? { workItemNumber: task.workItem.number, ...(task.workItem.url ? { workItemUrl: task.workItem.url } : {}) } : {}) }));
+    const host = this.deps.activeHost(project);
+    if (number !== undefined && !matches.some((task) => task.workItem?.number === number) && host?.workItems && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.workItem?.number === number)) {
+      if (!Number.isSafeInteger(number)) throw new ControlError(`Invalid ${host.workItems.noun} number.`);
+      try { const remote = await host.workItems.lookup(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, workItemNumber: remote.number, workItemUrl: remote.url, remote: true }); }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }
     }
     const offset = Number(cursor); return { items: items.slice(offset, offset + limit), nextCursor: offset + limit < items.length ? String(offset + limit) : null };
@@ -159,21 +159,22 @@ export class TaskManager {
   }
   delete(taskId: string): void {
     const task = this.ctx.task(taskId); this.assertRemovable(task);
-    if (task.github && !task.externalDependency) {
-      const ignored = this.ctx.state.ignoredGitHubIssues ??= {};
-      ignored[task.projectId] = [...new Set([...(ignored[task.projectId] ?? []), task.github.issueNumber])];
+    if (task.workItem && !task.externalDependency) {
+      const ignored = this.ctx.state.ignoredWorkItems ??= {};
+      ignored[task.projectId] = [...new Set([...(ignored[task.projectId] ?? []), task.workItem.number])];
     }
     this.purge(new Set([taskId]));
   }
-  /** Deletes the task's GitHub issue first, then the task; when GitHub refuses, the task is kept. */
+  /** Deletes the task's work item on the code host first, then the task; when the host refuses, the task is kept. */
   async deleteWithIssue(taskId: string): Promise<void> {
-    requireGitHubSync(this.deps.githubEnabled());
-    const task = this.ctx.task(taskId); this.assertRemovable(task);
-    if (!task.github || task.externalDependency) throw new ControlError('Task is not linked to an issue of this project.', 409);
-    const project = this.ctx.project(task.projectId);
-    await this.deps.github.deleteIssue(project, task.github);
+    // Downloaded work items link tasks of projects without a connection too: their host is the folder's remote's.
+    const task = this.ctx.task(taskId), project = this.ctx.project(task.projectId), host = await this.deps.codeHosts.ofFolder(project) ?? this.deps.codeHosts.preferred('workItems');
+    if (host) this.deps.codeHosts.requireEnabled(host);
+    this.assertRemovable(task);
+    if (!task.workItem || task.externalDependency || !host?.workItems?.delete) throw new ControlError('Task is not linked to an issue of this project.', 409);
+    await host.workItems.delete(project, task.workItem);
     // The task's own events are purged with it, so the deletion is recorded on the project.
-    this.ctx.event(null, null, 'github.issue', `Deleted GitHub issue #${task.github.issueNumber} with task ${task.title}.`, { projectId: project.id, issueNumber: task.github.issueNumber });
+    this.ctx.event(null, null, `${host.id}.issue`, `Deleted ${host.name} ${host.workItems.noun} #${task.workItem.number} with task ${task.title}.`, { projectId: project.id, issueNumber: task.workItem.number });
     this.delete(taskId);
   }
   private assertRemovable(task: Task): void {
@@ -214,19 +215,20 @@ export class TaskManager {
   }
   private async resolveDependencyRefs(projectId: string, raw: unknown, excludeTaskId?: string): Promise<{ ids: string[]; imports: Task[] }> {
     const project = this.ctx.project(projectId);
-    if (!Array.isArray(raw) || raw.length > 200 || raw.some((value) => typeof value !== 'string' || !value.trim() || value.length > 200)) throw new ControlError('dependencyRefs must contain at most 200 issue numbers or task IDs.');
+    if (!Array.isArray(raw) || raw.length > 200 || raw.some((value) => typeof value !== 'string' || !value.trim() || value.length > 200)) throw new ControlError('dependencyRefs must contain at most 200 work item numbers or task IDs.');
     const ids: string[] = []; const imports: Task[] = [];
     for (const reference of [...new Set((raw as string[]).map((value) => value.trim()))]) {
       const issue = /^#?([1-9]\d*)$/.exec(reference); const number = issue ? Number(issue[1]) : undefined;
-      const candidates = [...this.ctx.state.tasks, ...imports].filter((task) => task.projectId === projectId && (number !== undefined ? task.github?.issueNumber === number : task.id === reference || (reference.length >= 4 && task.id.startsWith(reference))));
+      const candidates = [...this.ctx.state.tasks, ...imports].filter((task) => task.projectId === projectId && (number !== undefined ? task.workItem?.number === number : task.id === reference || (reference.length >= 4 && task.id.startsWith(reference))));
       if (candidates.some((task) => task.id === excludeTaskId)) throw new ControlError('A task cannot be blocked by itself.');
       if (candidates.length > 1) throw new ControlError(`Blocked by reference '${reference}' is ambiguous. Select a specific task result.`);
       if (candidates[0]) { ids.push(candidates[0].id); continue; }
-      if (number === undefined || !Number.isSafeInteger(number) || !project.github || !this.deps.githubEnabled()) throw new ControlError(`Blocked by reference '${reference}' was not found in this project.`);
-      const remote = await this.deps.github.lookupIssue(project, number);
+      const host = this.deps.activeHost(project);
+      if (number === undefined || !Number.isSafeInteger(number) || !host?.workItems) throw new ControlError(`Blocked by reference '${reference}' was not found in this project.`);
+      const remote = await host.workItems.lookup(project, number);
       const timestamp = now(), status = remote.state === 'closed' ? 'done' : 'backlog';
       const imported: Task = { id: newId('task'), projectId, externalDependency: true, title: remote.title, description: remote.body, status, provider: this.ctx.providerSettings(projectId).defaultProvider, priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: timestamp, updatedAt: timestamp,
-        github: { issueNumber: remote.number, issueUrl: remote.url, ...(remote.nodeId ? { issueId: remote.nodeId } : {}), baseline: { title: remote.title, description: remote.body, status } } };
+        workItem: { number: remote.number, url: remote.url, ...(remote.nodeId ? { remoteId: remote.nodeId } : {}), baseline: { title: remote.title, description: remote.body, status } } };
       imports.push(imported); ids.push(imported.id);
     }
     return { ids: [...new Set(ids)], imports };

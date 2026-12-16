@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { taskTitle } from '../shared/core/task-title.js';
-import { isRepositorySlug, type GitHubApi } from './github-api.js';
-import type { GitHubImages } from './github-images.js';
-import { syncMilestones, type MilestoneSync } from './github-milestones.js';
-import { remoteLabels, repositoryIssues, taskMarker, triggeredRequest, trustedAuthor, withoutTaskMarker, type lookupIssue } from './github-issues.js';
-import { TASK_STATUS_OPTIONS } from './github-projects.js';
-import { labelKey, sameLabels } from './labels.js';
-import type { ImageStore } from './attachments.js';
-import { ControlError, type ControlProject, type ControlTask, type DefaultProvider, type ProjectLabel, type TaskStatus } from './types.js';
-import { newId } from './service/common.js';
+import { taskTitle } from '../../shared/core/task-title.js';
+import { githubConnection, isRepositorySlug, type GitHubApi } from './api.js';
+import type { GitHubImages } from './images.js';
+import { syncMilestones } from './milestones.js';
+import { remoteLabels, repositoryIssues, taskMarker, trustedAuthor, withoutTaskMarker, type lookupIssue } from './issues.js';
+import { triggeredRequest, type MilestoneSync } from '../../control-server/code-hosts.js';
+import { TASK_STATUS_OPTIONS } from './projects.js';
+import { labelKey, sameLabels } from '../../control-server/labels.js';
+import type { ImageStore } from '../../control-server/attachments.js';
+import { ControlError, type ControlProject, type ControlTask, type DefaultProvider, type ProjectLabel, type TaskStatus } from '../../control-server/types.js';
+import { newId } from '../../control-server/service/common.js';
 
 // Two-way task sync with a GitHub Projects board: GitHub remains authoritative for remote edits; locally modified fields win simultaneous conflicts.
 export interface SyncOptions { intakeSince?: string; connectedAt?: string; trigger?: string; ignored?: number[]; images?: ImageStore }
@@ -25,7 +26,7 @@ export interface SyncResult { project: ControlProject; tasks: ControlTask[]; lab
  * comments, new issues) or a milestone changes on GitHub, so polling can skip the full sync while nothing moved.
  */
 export async function remoteChangeMark(github: GitHubApi, project: ControlProject): Promise<string | null> {
-  const connection = project.github;
+  const connection = githubConnection(project);
   if (!connection || !isRepositorySlug(connection.repository)) return null;
   const [repositoryOwner, repositoryName] = connection.repository.split('/');
   const root = connection.ownerType === 'organization' ? 'organization' : 'user';
@@ -36,7 +37,7 @@ export async function remoteChangeMark(github: GitHubApi, project: ControlProjec
   return [board, data.repository.issues?.nodes?.[0]?.updatedAt ?? '', data.repository.milestones?.nodes?.[0]?.updatedAt ?? ''].join('|');
 }
 export async function syncProject(github: SyncHost, images: GitHubImages, project: ControlProject, tasks: ControlTask[], defaultProvider: DefaultProvider = 'codex', options: SyncOptions = {}): Promise<SyncResult> {
-  const connection = project.github;
+  const connection = githubConnection(project);
   if (!connection) return { project, tasks, labels: [] };
   if (!isRepositorySlug(connection.repository) || !/^[\w-]+$/.test(connection.owner) || !Number.isSafeInteger(connection.number) || connection.number < 1) throw new ControlError('Geçerli GitHub repository, owner ve project number gereklidir.');
   const root = connection.ownerType === 'organization' ? 'organization' : 'user';
@@ -66,8 +67,8 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
   const addItem = async (contentId: string): Promise<string> => (await github.graphql('mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}', { project: projectId, content: contentId })).addProjectV2ItemById.item.id;
   // Milestones first, so every task milestone has a repository number to compare with its issue's milestone.
   const milestones = await syncMilestones(github, connection.repository, project.milestones ?? [], project.milestoneDeletions ?? [], () => newId('milestone'));
-  const milestoneNumber = (id: string | undefined): number | null | undefined => { if (!id) return null; const milestone = milestones.milestones.find((entry) => entry.id === id); return milestone ? milestone.github?.number : null; };
-  const milestoneId = (number: number | null): string | undefined => number === null ? undefined : milestones.milestones.find((entry) => entry.github?.number === number)?.id;
+  const milestoneNumber = (id: string | undefined): number | null | undefined => { if (!id) return null; const milestone = milestones.milestones.find((entry) => entry.id === id); return milestone ? milestone.remote?.number : null; };
+  const milestoneId = (number: number | null): string | undefined => number === null ? undefined : milestones.milestones.find((entry) => entry.remote?.number === number)?.id;
   const issueMilestone = (value: unknown): number | null => { const number = (value as { number?: unknown } | null)?.number; return Number.isSafeInteger(number) ? number as number : null; };
   const remotes: Remote[] = [];
   // Label definitions seen on issues, so the project catalog learns labels created on GitHub.
@@ -90,7 +91,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
       if (!Array.isArray(batch)) break;
       for (const issue of batch) {
         if (issue.pull_request || String(issue.created_at) < connectedAt || !trustedAuthor(issue.author_association) || String(issue.body ?? '').includes('<!-- aiws-task:')) continue;
-        if (remotes.some((remote) => remote.number === issue.number) || tasks.some((task) => task.github?.issueNumber === issue.number) || options.ignored?.includes(issue.number)) continue;
+        if (remotes.some((remote) => remote.number === issue.number) || tasks.some((task) => task.workItem?.number === issue.number) || options.ignored?.includes(issue.number)) continue;
         const itemId = await addItem(issue.node_id);
         let status: string | null = null;
         if (options.trigger && triggeredRequest(`${issue.title}\n${issue.body ?? ''}`, options.trigger) !== null) {
@@ -109,20 +110,20 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
   for (const task of tasks) {
     if (task.projectId !== project.id) continue;
     if (task.externalDependency) {
-      if (!task.github?.issueNumber) throw new ControlError('External blockers must reference an existing GitHub issue.');
-      const issue = await github.lookupIssue(project, task.github.issueNumber);
+      if (!task.workItem?.number) throw new ControlError('External blockers must reference an existing GitHub issue.');
+      const issue = await github.lookupIssue(project, task.workItem.number);
       result.push({ ...task, title: issue.title, description: issue.body, status: issue.state === 'closed' ? 'done' : 'backlog', updatedAt: now,
-        github: { issueNumber: issue.number, issueUrl: issue.url, ...(issue.nodeId ? { issueId: issue.nodeId } : {}), updatedAt: now, lastSyncedAt: now } });
+        workItem: { number: issue.number, url: issue.url, ...(issue.nodeId ? { remoteId: issue.nodeId } : {}), updatedAt: now, lastSyncedAt: now } });
       continue;
     }
     // A task that has an issue is matched by its number only. The marker is public text that anyone can paste into an issue of their own,
     // so it links a task without an issue only to an issue opened by someone with write access.
-    const linked = task.github?.issueNumber;
+    const linked = task.workItem?.number;
     let remote = remotes.find((item) => linked ? item.number === linked : item.trusted && item.body?.includes(taskMarker(task.id)));
     let newlyLinked = false;
     if (!remote) {
       let issue: any;
-      if (task.github?.issueNumber) issue = await github.api(`repos/${connection.repository}/issues/${Number(task.github.issueNumber)}`);
+      if (task.workItem?.number) issue = await github.api(`repos/${connection.repository}/issues/${Number(task.workItem.number)}`);
       else {
         // A marker reconciles partial creation failures before retry, avoiding duplicate issues.
         repoIssues ??= await repositoryIssues(github, connection.repository);
@@ -132,7 +133,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
       remote = { id: issue.node_id, number: issue.number, title: issue.title, body: issue.body ?? '', url: issue.html_url, state: String(issue.state).toUpperCase(), itemId: await addItem(issue.node_id), status: null, labels: issueLabels(issue.labels), milestone: issueMilestone(issue.milestone), trusted: trustedAuthor(issue.author_association) };
       newlyLinked = true;
     }
-    const baseline = task.github?.baseline;
+    const baseline = task.workItem?.baseline;
     // The text of an issue opened by someone without write access never enters a task: the local text stays and is what the sync writes.
     const localTitle = !remote.trusted || !baseline || task.title !== baseline.title;
     const localBody = !remote.trusted || !baseline || task.description !== baseline.description;
@@ -160,13 +161,13 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
       if (!option) throw new ControlError(`GitHub Project '${field.name}' alanında '${mapping[status]}' durumu yok. Project durumunu ekleyin veya bağlantının statuses eşlemesini ayarlayın.`, 502);
       if (remote.status !== option.name) await setStatus(remote.itemId, option.id);
     }
-    const synced: ControlTask = { ...task, title, description, status, tags: labels, updatedAt: now, github: { issueNumber: remote.number, issueUrl: remote.url, issueId: remote.id, itemId: remote.itemId, updatedAt: now, lastSyncedAt: now, baseline: { title, description, status, labels, milestone } } };
+    const synced: ControlTask = { ...task, title, description, status, tags: labels, updatedAt: now, workItem: { number: remote.number, url: remote.url, remoteId: remote.id, boardItemId: remote.itemId, updatedAt: now, lastSyncedAt: now, baseline: { title, description, status, labels, milestone } } };
     if (milestoneSynced) { const id = milestoneId(milestone); if (id) synced.milestoneId = id; else delete synced.milestoneId; }
     result.push(synced);
   }
   const untrusted: number[] = [];
   for (const remote of remotes) {
-    if (result.some((task) => task.github?.issueNumber === remote.number)) continue;
+    if (result.some((task) => task.workItem?.number === remote.number)) continue;
     // A board can add issues by itself (auto-add workflows), and a public repository takes issues from anyone: such an issue never becomes a task.
     if (!remote.trusted) { untrusted.push(remote.number); continue; }
     const status = forced.get(remote.number) ?? statusFor(remote);
@@ -175,7 +176,7 @@ export async function syncProject(github: SyncHost, images: GitHubImages, projec
     const id = randomUUID();
     await github.api(`repos/${connection.repository}/issues/${remote.number}`, 'PATCH', { body: `${remoteDescription}\n\n${taskMarker(id)}` });
     const imported = milestoneId(remote.milestone);
-    result.push({ id, projectId: project.id, title: remote.title, description, status, provider: defaultProvider, priority: 0, tags: remote.labels, ...(imported ? { milestoneId: imported } : {}), dependsOn: [], autoStart: false, currentRunId: null, createdAt: now, updatedAt: now, github: { issueNumber: remote.number, issueUrl: remote.url, issueId: remote.id, itemId: remote.itemId, updatedAt: now, lastSyncedAt: now, baseline: { title: remote.title, description, status, labels: remote.labels, milestone: remote.milestone } } });
+    result.push({ id, projectId: project.id, title: remote.title, description, status, provider: defaultProvider, priority: 0, tags: remote.labels, ...(imported ? { milestoneId: imported } : {}), dependsOn: [], autoStart: false, currentRunId: null, createdAt: now, updatedAt: now, workItem: { number: remote.number, url: remote.url, remoteId: remote.id, boardItemId: remote.itemId, updatedAt: now, lastSyncedAt: now, baseline: { title: remote.title, description, status, labels: remote.labels, milestone: remote.milestone } } });
   }
   return { project, tasks: result, labels: [...seenLabels.values()], milestones, untrusted };
 }
