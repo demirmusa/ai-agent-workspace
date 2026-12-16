@@ -16,6 +16,7 @@ src/
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
     code-hosts.ts   code host extension point (repositories, work items, comments, pull requests)
     docker/         server/worker Dockerfile and Compose
+    helm/           Helm chart aiws-control (Kubernetes Deployment)
   plugins/          server code of built-in plugins compiled with AIWS (github: the GitHub code host)
   control-ui/       Browser/Electron UI, classic scripts (no build step to edit; bundled for production)
     index.html      load order of every script and stylesheet
@@ -28,7 +29,7 @@ src/
   templates/        generated repository integration files
   assets/           shipped runtime, workflows, agent skills, built-in plugins
 examples/plugins/   installable example plugins
-.github/workflows/  container image publishing (container-images.yml)
+.github/workflows/  container image publishing (container-images.yml), Helm chart checks (helm-chart.yml)
 media/              demo video and screenshots used by the README and this wiki
 wiki/               source of this wiki
 ```
@@ -88,6 +89,8 @@ The UI tests run the separate files. To run the same tests against the productio
 npm run build
 AIWS_UI_TEST_BUNDLE=dist/ui-bundle npx vitest run control-ui/tests/control-ui.test.ts -t "<test name>"
 ```
+
+The Helm chart tests (`control-server/tests/control-helm-chart.test.ts`) render the chart and are skipped when `helm` is not on `PATH`; `.github/workflows/helm-chart.yml` runs them in CI together with `helm lint` and kubeconform. See [Kubernetes Deployment](Kubernetes-Deployment#checks).
 
 Checks that need a logged-in provider or Docker are separate and are not part of `npm test`: `test:provider`, `test:pty`, `test:planning`, `test:draft`, `test:history`, `test:subagents`, `test:docker`. They can consume real quota.
 
@@ -317,7 +320,7 @@ docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/co
   git tag v0.2.0 && git push origin v0.2.0
   ```
 
-  This publishes `0.2.0`, `0.2`, `latest` and, from 1.0 on, the major tag.
+  This publishes `0.2.0`, `0.2`, `latest` and, from 1.0 on, the major tag. Set the Helm chart's `appVersion` (`src/control-server/helm/aiws-control/Chart.yaml`) to the same version, and raise its `version` when the chart changes; a test fails when `appVersion` and the package version differ.
 - `workflow_dispatch` runs the same build for the selected ref.
 
 New packages are private; the owner makes them public once in the package settings. `control-server/tests/control-container-images.test.ts` keeps the workflow, the Dockerfile targets and the Compose image names in step. Users pull the images as described in [Docker Deployment](Docker-Deployment#published-images).

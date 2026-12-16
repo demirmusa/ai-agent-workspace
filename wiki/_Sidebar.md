@@ -20,6 +20,7 @@
 **Operations**
 - [Configuration](Configuration)
 - [Docker Deployment](Docker-Deployment)
+- [Kubernetes Deployment](Kubernetes-Deployment)
 - [GitHub Actions Runner](GitHub-Actions-Runner)
 - [Security](Security)
 - [Troubleshooting](Troubleshooting)

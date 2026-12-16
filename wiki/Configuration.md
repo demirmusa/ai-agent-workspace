@@ -235,7 +235,7 @@ Planning, drafting and the task queue organizer are not task runs and cannot use
 
 Each Job has `backoffLimit: 0`, the TTL above, the run timeout of its project's [worker settings](#worker-image-and-resources) as `activeDeadlineSeconds` and the labels `aiws/run`, `aiws/task`, `aiws/project` and `aiws/job`. Its containers use the project's worker image and CPU and memory requests and limits (by default 250m CPU and 512Mi requested, limited to 2 CPUs and 4Gi). The pod runs as user 1000 whatever the image says, with all capabilities dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, no service account token and no Docker socket. Kubernetes has no per-pod process limit, so the process limit setting does not apply; set `podPidsLimit` on the kubelet. The run token is in a Secret of its own (`<job>-token`, owned by the Job), mounted at `/run/aiws/token/token`; `aiws control` reads it on every call through `AIWS_CONTROL_TOKEN_FILE`. The same Secret holds the run's [team provider credentials](Security#team-provider-credentials), read as environment variables and not mounted. After a restart the service writes the run's new token into that Secret; until the kubelet refreshes the mounted file (usually within a minute), a refused call waits for the new token and is sent again.
 
-The service needs these rights in the runs namespace and nothing else:
+The service needs these rights in the runs namespace and nothing else. The [Helm chart](Kubernetes-Deployment) creates this Role (`templates/rbac.yaml`, kept equal to the one below by a test), the runs namespace, the NetworkPolicies and the provider Secret; without the chart, create them yourself:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -260,7 +260,7 @@ rules:
 
 Bind it to the service's account with a RoleBinding. The service cannot read or list Secrets: it only writes the token Secrets it creates. Put the provider keys in the provider Secret, for example `kubectl -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...`.
 
-To try it on minikube with a service on your machine:
+To run the service itself in the cluster, use the Helm chart: [Kubernetes Deployment](Kubernetes-Deployment). To try workers on minikube with a service on your machine:
 
 ```bash
 minikube start -p aiws-k8s --driver=docker --keep-context
@@ -295,4 +295,5 @@ Each project has its own settings tab: folder, default branch, Git worktree and 
 - [CLI Reference](CLI-Reference)
 - [HTTP API](HTTP-API)
 - [Docker Deployment](Docker-Deployment)
+- [Kubernetes Deployment](Kubernetes-Deployment)
 - [Security](Security)
