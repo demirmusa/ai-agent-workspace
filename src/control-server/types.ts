@@ -131,6 +131,8 @@ export interface Project {
   agentHandoffMode?: AgentHandoffMode;
   /** The built-in general workspace: a plain folder of the control service, not tied to a repository or Git. */
   general?: true;
+  /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
+  teamId?: string;
 }
 /** Starts automatically from a schedule; ready tasks with a future `scheduledAt` wait until then. */
 export type ScheduleRecurrence =

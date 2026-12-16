@@ -7,15 +7,19 @@ import { writeJsonFileAtomic } from '../../shared/core/json.js';
 /**
  * The people who signed in to a multi-user service and their browser sessions, kept in `<data dir>/auth.json` (0600).
  * A session id lives only in the browser's HttpOnly cookie; this file keeps its SHA-256 digest, so a copy of the file
- * signs nobody in. Users, teams and roles of later roadmap steps extend `AuthUser`.
+ * signs nobody in. It also keeps the teams (auth/directory.ts owns their rules; this file only stores them).
  */
 export const AUTH_FILE = 'auth.json';
 
 /** One way a user signs in: `method` is `oidc` or a code host id; `subject` is the stable id there (OIDC `sub`, the host's user id). */
-export interface UserIdentity { method: string; issuer?: string; subject: string; login?: string }
+export interface UserIdentity {
+  method: string; issuer?: string; subject: string; login?: string;
+  /** The groups this method reported at its last sign-in (IdP group claims, code host organizations and teams); team group mappings match them. */
+  groups?: string[];
+}
 export interface AuthUser {
   id: string; name: string; email?: string; login?: string;
-  /** IdP group claims or code host organizations and teams, refreshed on every sign-in. */
+  /** IdP group claims or code host organizations and teams of the latest sign-in, for AIWS_AUTH_ALLOWED. */
   groups: string[];
   /** System administrator: the bootstrap admin, and the break-glass session. */
   admin: boolean;
@@ -31,7 +35,26 @@ export interface Session {
   csrf: string;
   createdAt: number; expiresAt: number; idleMs: number; lastSeenAt: number;
 }
-interface AuthData { version: 1; users: AuthUser[]; sessions: Session[]; bootstrapped: boolean }
+/** Roles inside a team, lowest first. A system administrator is `AuthUser.admin`, not a team role. */
+export const TEAM_ROLES = ['viewer', 'member', 'admin'] as const;
+export type TeamRole = typeof TEAM_ROLES[number];
+/** People whose sign-in `method` reported `group` get `role` in the team. */
+export interface GroupMapping { method: string; group: string; role: TeamRole }
+export interface Team {
+  id: string; name: string; description?: string;
+  /** The role every signed-in person has in this team; absent: only members and mapped groups. */
+  everyone?: TeamRole;
+  groups: GroupMapping[];
+  /** Members an administrator added by hand; group mappings add the others at each sign-in. */
+  members: { userId: string; role: TeamRole }[];
+  createdAt: string; updatedAt: string;
+}
+/** The team that owns every project without another team, so a one-team installation needs no setup. */
+export const DEFAULT_TEAM_ID = 'default';
+const defaultTeam = (at: string): Team => ({ id: DEFAULT_TEAM_ID, name: 'Default', everyone: 'member', groups: [], members: [], createdAt: at, updatedAt: at });
+/** What `AuthStore.update` hands to a change. */
+export interface AuthRecords { users: AuthUser[]; teams: Team[]; sessions: Session[] }
+interface AuthData extends AuthRecords { version: 1; bootstrapped: boolean }
 
 /** Last-use times are written at most this often; expiry by idleness is checked in memory. */
 const TOUCH_WRITE_MS = 60_000;
@@ -47,7 +70,9 @@ export class AuthStore {
     this.path = join(directory, AUTH_FILE);
     let stored: Partial<AuthData> | undefined;
     try { stored = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<AuthData>; } catch { stored = undefined; }
-    this.data = { version: 1, users: Array.isArray(stored?.users) ? stored.users : [], sessions: Array.isArray(stored?.sessions) ? stored.sessions : [], bootstrapped: stored?.bootstrapped === true };
+    const teams = Array.isArray(stored?.teams) ? stored.teams : [];
+    if (!teams.some((team) => team.id === DEFAULT_TEAM_ID)) teams.unshift(defaultTeam(new Date(this.now()).toISOString()));
+    this.data = { version: 1, users: Array.isArray(stored?.users) ? stored.users : [], teams, sessions: Array.isArray(stored?.sessions) ? stored.sessions : [], bootstrapped: stored?.bootstrapped === true };
   }
 
   /** Writes are serialized; the last one carries the latest data. The returned promise fails when this write fails. */
@@ -63,6 +88,9 @@ export class AuthStore {
   flush(): Promise<void> { return this.writing; }
 
   get users(): readonly AuthUser[] { return this.data.users; }
+  get teams(): readonly Team[] { return this.data.teams; }
+  /** Changes users, teams or sessions and saves them; the change validates first and throws without changing anything. */
+  async update<T>(change: (records: AuthRecords) => T): Promise<T> { const result = change(this.data); await this.save(); return result; }
   user(id: string): AuthUser | undefined { return this.data.users.find((user) => user.id === id); }
   userOf(identity: UserIdentity): AuthUser | undefined { return this.data.users.find((user) => user.identities.some((known) => sameIdentity(known, identity))); }
   /** Records a sign-in: a new user for an unknown identity, else the known one with its name, email and groups refreshed. */
@@ -73,7 +101,8 @@ export class AuthStore {
     user.name = profile.name; user.groups = [...profile.groups]; user.lastSignInAt = at;
     if (profile.email) user.email = profile.email; else delete user.email;
     if (profile.identity.login) user.login = profile.identity.login;
-    user.identities = user.identities.map((known) => sameIdentity(known, profile.identity) ? profile.identity : known);
+    const identity = { ...profile.identity, groups: [...profile.groups] };
+    user.identities = user.identities.map((known) => sameIdentity(known, identity) ? identity : known);
     if (makeAdmin) user.admin = true;
     await this.save();
     return user;

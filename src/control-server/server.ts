@@ -16,6 +16,7 @@ import { StatePatches } from './http/state-patches.js';
 import { RouteContext, type RouteHandler, type RouteServices } from './http/routes/context.js';
 import { RunTokens, tokenAllows } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
+import { Directory } from './auth/directory.js';
 import { randomSecret } from '../shared/core/hash.js';
 import { ErrorLog } from './error-log.js';
 import { systemRoutes } from './http/routes/system.js';
@@ -24,6 +25,7 @@ import { pluginRoutes } from './http/routes/plugins.js';
 import { projectRoutes } from './http/routes/projects.js';
 import { taskRunRoutes } from './http/routes/tasks.js';
 import { PUBLIC_AUTH_REQUESTS, authNavigation, authRoutes } from './http/routes/auth.js';
+import { directoryRoutes } from './http/routes/directory.js';
 
 /**
  * The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes.
@@ -35,7 +37,7 @@ export interface ControlServerOptions extends ControlServiceOptions { host?: str
 export interface RunningControlServer { server: Server; service: ControlService; plugins: PluginManager; auth: Authentication; url: string; close(): Promise<void> }
 
 /** /api/<resource> → its routes; every resource has exactly one owner module. */
-const ROUTES: Record<string, RouteHandler> = { ...systemRoutes, ...catalogRoutes, ...pluginRoutes, ...projectRoutes, ...taskRunRoutes, ...authRoutes };
+const ROUTES: Record<string, RouteHandler> = { ...systemRoutes, ...catalogRoutes, ...pluginRoutes, ...projectRoutes, ...taskRunRoutes, ...authRoutes, ...directoryRoutes };
 
 export async function startControlServer(options: ControlServerOptions = {}): Promise<RunningControlServer> {
   const host = options.host ?? process.env.AIWS_CONTROL_HOST ?? '127.0.0.1';
@@ -66,7 +68,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
-  const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, providerDetector: new ProviderDetector(options.providerDetection),
+  const directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data) });
+  const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, providerDetector: new ProviderDetector(options.providerDetection),
     // The plugin development skill is installed for Codex and Claude Code at user scope, like `aiws agent-skills install --skill aiws-plugin-development`.
     async pluginSkill(install, force = false) {
       const targets = agentSkillTargets('aiws-plugin-development', 'all', 'user', process.cwd(), options.skills?.home);
