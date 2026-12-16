@@ -95,12 +95,13 @@ describe('Clone URLs', () => {
   it('go only into a new direct folder of the projects root', async () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-project-clone-target-')); roots.push(root);
     const projects = join(root, 'nested', 'projects'), cloner = new ProjectCloner(() => projects, undefined);
-    const first = cloner.target('app', false);
+    const first = cloner.claim('app', false);
     expect(dirname(first)).toBe(realpathSync.native(projects));
-    mkdirSync(first);
-    expect(cloner.target('app', false)).toBe(join(dirname(first), 'app-2'));
-    expect(() => cloner.target('app', true)).toThrow(/already exists/);
-    expect(() => cloner.target('../app', false)).toThrow('inside the projects root');
+    // The folder is made when it is claimed, so a second clone of the same name gets another one.
+    expect(readdirSync(first)).toEqual([]);
+    expect(cloner.claim('app', false)).toBe(join(dirname(first), 'app-2'));
+    expect(() => cloner.claim('app', true)).toThrow(/already exists/);
+    expect(() => cloner.claim('../app', false)).toThrow('inside the projects root');
   });
 
   it('are never cloned through another protocol, even when Git configuration rewrites the URL', async () => {
@@ -157,6 +158,24 @@ describe('Projects cloned from a URL', () => {
     const anonymous = await setup({ credentials: async () => undefined });
     await expect(anonymous.service.cloneProject({ name: 'App', clone: { url: anonymous.url } })).rejects.toThrow(/Could not clone/);
     expect(folders(anonymous.projectsRoot)).toEqual([]);
+  }, 60_000);
+
+  it('remove after a failed clone only the folder the clone made, never one made by someone else', async () => {
+    let theirs: string | undefined;
+    const wrong = await setup({ credentials: async () => {
+      // Another process tries to take the clone's folder while Git starts: the clone made it already, so it cannot.
+      const target = join(wrong.projectsRoot, 'app-2');
+      try { mkdirSync(target); writeFileSync(join(target, 'theirs.txt'), 'keep'); theirs = target; } catch { /* The folder is the clone's own. */ }
+      return { username: 'x-access-token', password: 'wrong-secret-password' };
+    } });
+    // A folder that was there before is skipped and kept.
+    mkdirSync(join(wrong.projectsRoot, 'app'), { recursive: true }); writeFileSync(join(wrong.projectsRoot, 'app', 'keep.txt'), 'keep');
+    await expect(wrong.service.cloneProject({ name: 'App', clone: { url: wrong.url } })).rejects.toThrow(/Could not clone/);
+    expect(theirs).toBeUndefined();
+    expect(folders(wrong.projectsRoot)).toEqual(['app']);
+    expect(readFileSync(join(wrong.projectsRoot, 'app', 'keep.txt'), 'utf8')).toBe('keep');
+    await expect(wrong.service.cloneProject({ name: 'App', clone: { url: wrong.url, folder: 'app' } })).rejects.toThrow(/already exists/);
+    expect(readFileSync(join(wrong.projectsRoot, 'app', 'keep.txt'), 'utf8')).toBe('keep');
   }, 60_000);
 
   it('validate the request before cloning and remove the clone when the project is refused', async () => {

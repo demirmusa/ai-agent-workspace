@@ -357,14 +357,18 @@ describe('read-only scoped provider session history', () => {
     writeFileSync(child, `let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{require('node:fs').writeFileSync(${JSON.stringify(proof)},JSON.stringify({args:process.argv.slice(2),input,cwd:process.cwd(),home:process.env.CODEX_HOME,runId:process.env.AIWS_RUN_ID,taskId:process.env.AIWS_TASK_ID}));console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(source.sessionId)}}));setTimeout(()=>console.log(JSON.stringify({type:'turn.completed'})),250)});`);
     const launcher = join(bin, process.platform === 'win32' ? 'codex.ps1' : 'codex'); writeFileSync(launcher, process.platform === 'win32' ? `& '${process.execPath.replace(/'/g, "''")}' '${child.replace(/'/g, "''")}' @args\nexit $LASTEXITCODE\n` : `#!/usr/bin/env node\nimport(${JSON.stringify(child)});`); if (process.platform !== 'win32') chmodSync(launcher, 0o755);
     const pathKey = Object.keys(process.env).find((item) => item.toLowerCase() === 'path') ?? 'PATH'; vi.stubEnv(pathKey, `${bin}${delimiter}${process.env[pathKey]}`);
-    const [first, duplicate] = await Promise.all([request(`tasks/${task.id}/messages`, 'POST', { authorType: 'user', text: 'ONLY_NEW_HUMAN_INSTRUCTION', continueSession: true }), request(`tasks/${task.id}/messages`, 'POST', { authorType: 'user', text: 'DUPLICATE_SEND', continueSession: true })]);
-    expect(first.status).toBe(201); expect(duplicate.status).toBe(409);
+    // Two sends at once: whichever the server takes first continues the session; the other is refused and never reaches the agent.
+    // They travel on separate connections, so which one the server takes first is not fixed.
+    const texts = ['ONLY_NEW_HUMAN_INSTRUCTION_A', 'ONLY_NEW_HUMAN_INSTRUCTION_B'];
+    const sends = await Promise.all(texts.map((text) => request(`tasks/${task.id}/messages`, 'POST', { authorType: 'user', text, continueSession: true })));
+    expect(sends.map((send) => send.status).sort()).toEqual([201, 409]);
+    const winner = texts[sends.findIndex((send) => send.status === 201)]!, refused = texts.find((text) => text !== winner)!;
     const current = server.service.snapshot().runs.at(-1)!; const deadline = Date.now() + 10000;
     while (server.service.run(current.id).status === 'running' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 30));
     expect(server.service.run(current.id)).toMatchObject({ taskId: task.id, sessionId: source.sessionId, status: 'completed' }); expect(current.id).not.toBe(previous.id);
     const received = JSON.parse(readFileSync(proof, 'utf8'));
     expect(received.args.slice(0, 2)).toEqual(['exec', 'resume']); expect(received.args).toContain(source.sessionId); expect(received).toMatchObject({ cwd: workspace, home: codexHome, runId: current.id, taskId: task.id });
-    expect(received.input).toContain('ONLY_NEW_HUMAN_INSTRUCTION'); expect(received.input).toContain(`The current run is ${current.id} and task is ${task.id}`); expect(received.input).toContain(`aiws control ask "Your question" --run ${current.id}`); expect(received.input).not.toMatch(/NEVER_REPEAT_|run_old_completion|DUPLICATE_SEND/);
+    expect(received.input).toContain(winner); expect(received.input).not.toContain(refused); expect(received.input).toContain(`The current run is ${current.id} and task is ${task.id}`); expect(received.input).toContain(`aiws control ask "Your question" --run ${current.id}`); expect(received.input).not.toMatch(/NEVER_REPEAT_|run_old_completion/);
     expect(server.service.snapshot().tasks).toHaveLength(1); expect(server.service.snapshot().runs).toHaveLength(2);
     expect(server.service.updateTask(task.id, { status: 'ready' }).queuedContinuation).toBeDefined();
     server.service.updateTask(task.id, { status: 'backlog' });

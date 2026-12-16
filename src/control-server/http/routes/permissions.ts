@@ -21,6 +21,8 @@ const bodyTasks = (action: ProjectAction): ProjectRule => ({ action, projects: a
 const taskChange: ProjectRule = { action: 'run', projects: async (request, lookup: ProjectLookup) => { const target = text(await field(request, 'projectId')); return [lookup.taskProject(request.args.task!), ...(target ? [target] : [])]; } };
 /** Project settings; pointing the project at another repository folder of the server needs a system administrator. */
 const projectSettings: ProjectRule = { action: 'manage', system: async (request, lookup) => { const folder = await field(request, 'repositoryPath'); return folder !== undefined && folder !== lookup.project(request.args.project!)?.repositoryPath; } };
+/** A workflow by id: one of a project needs the action in that project; one shared by every project is open to everyone signed in (a missing one is not found by the route). */
+const workflow = (action: ProjectAction): ProjectRule => ({ action, shared: async (request, lookup) => !lookup.workflowProject(request.args.workflow!), projects: async (request, lookup) => [lookup.workflowProject(request.args.workflow!) ?? undefined] });
 const generalWorkspace: ProjectRule = { action: 'view', projects: async () => [GENERAL_WORKSPACE_ID] };
 
 export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
@@ -76,9 +78,10 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET voice': 'signed-in',
 
   // Workflows, schedules, agents and skills (http/routes/catalog.ts): shared by every project, so changed by system administrators.
+  // A workflow may belong to one project: only who sees that project reads it.
   'GET workflows': 'signed-in',
   'POST workflows': 'system',
-  'GET workflows/:workflow': 'signed-in',
+  'GET workflows/:workflow': workflow('view'),
   'PATCH workflows/:workflow': 'system',
   'DELETE workflows/:workflow': 'system',
   'POST schedules/preview': 'signed-in',

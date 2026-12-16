@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gitAuthUrl, gitClone, gitQuery, type GitAuthResolver } from './git.js';
 import { ControlError } from './types.js';
@@ -55,34 +55,32 @@ export function cloneFolderName(value: string, chosen = false): string {
   return WINDOWS_DEVICE.test(name) ? `${name.replace(/\./g, '-')}-repository` : name;
 }
 
-/** Path comparison as the file system does it: case-insensitive on Windows. */
-const pathKey = (path: string): string => process.platform === 'win32' ? path.toLowerCase() : path;
-
 /**
- * Clones into the managed projects root. A folder that exists or is being cloned into is never used: a chosen folder
- * fails, a suggested name gets -2, -3… A failed clone leaves no folder behind.
+ * Clones into the managed projects root. A folder that exists, also one another clone is using, is never used: a chosen
+ * folder fails, a suggested name gets -2, -3… A failed clone leaves no folder behind, and removes only the folder it made.
  */
 export class ProjectCloner {
-  private readonly cloning = new Set<string>();
   constructor(private readonly root: () => string, private readonly gitAuth: GitAuthResolver | undefined) {}
 
-  /** The folder a clone of `name` goes to: always a direct child of the projects root. */
-  target(name: string, chosen: boolean): string {
+  /**
+   * Makes the empty folder a clone of `name` goes to, always a direct child of the projects root. Making it is the check
+   * that it is new: a folder made by someone else in the meantime is never used, so a failed clone never removes it.
+   */
+  claim(name: string, chosen: boolean): string {
     const configured = this.root();
     mkdirSync(configured, { recursive: true });
     const root = realpathSync.native(configured);
     for (let index = 1; index <= (chosen ? 1 : MAX_SUFFIX); index++) {
       const path = join(root, index === 1 ? name : `${name}-${index}`);
       if (dirname(path) !== root) throw new ControlError('The clone folder must be inside the projects root.');
-      if (!existsSync(path) && !this.cloning.has(pathKey(path))) return path;
+      try { mkdirSync(path); return path; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
     throw new ControlError(chosen ? `The folder ${name} already exists in the projects root. Choose another folder name.` : `Folders named ${name} already exist in the projects root. Choose a folder name.`, 409);
   }
 
   /** Clones `source` into a new folder of the projects root (`folder` when given) and hands it to `use`; when `use` throws, the folder is removed again. */
   async clone<T>(source: CloneSource, folder: string | undefined, use: (repository: ClonedRepository) => T): Promise<T> {
-    const path = this.target(folder ?? source.name, folder !== undefined), key = pathKey(path);
-    this.cloning.add(key);
+    const path = this.claim(folder ?? source.name, folder !== undefined);
     try {
       try { await gitClone(source.url, path, this.gitAuth); }
       catch (error) { throw new ControlError(cloneFailure(source.url, (error as Error).message), (error as ControlError).statusCode ?? 409); }
@@ -92,7 +90,7 @@ export class ProjectCloner {
     } catch (error) {
       rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       throw error;
-    } finally { this.cloning.delete(key); }
+    }
   }
 }
 

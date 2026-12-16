@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { ServiceMetrics } from '../metrics.js';
 
 const roots: string[] = [], helpers: DiscoveryHelper[] = [], metrics: ServiceMetrics[] = [], handles: number[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const helper of helpers.splice(0)) helper.close();
   for (const item of metrics.splice(0)) item.close();
   for (const handle of handles.splice(0)) closeSync(handle);
@@ -17,8 +18,9 @@ afterEach(() => {
 });
 const temp = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-discovery-')); roots.push(root); return root; };
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Waits up to 10 s for the process to end; counts real timer turns, so it also works while the test holds the clock. */
 async function exited(pid: number): Promise<boolean> {
-  for (const deadline = Date.now() + 10_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 25))) if (!alive(pid)) return true;
+  for (let tries = 0; tries < 400; tries++, await new Promise((resolve) => setTimeout(resolve, 25))) if (!alive(pid)) return true;
   return false;
 }
 
@@ -120,9 +122,12 @@ describe('native discovery helper protocol', () => {
   });
 
   it('backs off starting helpers that fail before their first answer, and starts at once again after a good answer', async () => {
+    // The test holds the clock the backoff reads, so a slow helper start on a loaded machine cannot shift the schedule.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const wait = (ms: number): void => { vi.setSystemTime(Date.now() + ms); };
     let broken = true;
     const { helper, metrics } = fake({ backoffMs: 100, maxBackoffMs: 400 }, () => broken);
-    const sleep = (ms: number): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, ms));
+    const begin = Date.now();
     await expect(helper.inspect([])).rejects.toThrow('cannot start');
     expect(metrics.liveSessionHelperStarts).toBe(1);
     // During the backoff a request fails at once with the last failure, without starting a helper.
@@ -130,14 +135,17 @@ describe('native discovery helper protocol', () => {
     await expect(refused).rejects.toBeInstanceOf(DiscoveryBackoffError);
     await expect(refused).rejects.toThrow('cannot start');
     expect(metrics.liveSessionHelperStarts).toBe(1);
-    // Asked every 20 ms for 1.6 s, the starts follow the backoff (100, 200, 400, then 400 ms at the cap), not the requests.
-    let requests = 0;
-    for (const deadline = Date.now() + 1600; Date.now() < deadline; requests++) { await helper.inspect([]).catch(() => undefined); await sleep(20); }
-    expect(requests).toBeGreaterThan(40);
-    expect(metrics.liveSessionHelperStarts).toBeGreaterThanOrEqual(4);
-    expect(metrics.liveSessionHelperStarts).toBeLessThanOrEqual(7);
+    // Asked every 20 ms for 1.6 s (80 requests), the starts follow the backoff (100, 200, 400, then 400 ms at the cap), not the requests.
+    const startedAt: number[] = [];
+    for (let request = 0; request < 80; request++) {
+      const starts = metrics.liveSessionHelperStarts;
+      await helper.inspect([]).catch(() => undefined);
+      if (metrics.liveSessionHelperStarts > starts) startedAt.push(Date.now() - begin);
+      wait(20);
+    }
+    expect(startedAt).toEqual([100, 300, 700, 1100, 1500]);
     // It recovers: once the backoff passes, a working helper starts and answers.
-    broken = false; await sleep(450);
+    broken = false; wait(450);
     const starts = metrics.liveSessionHelperStarts, pid = answeredBy(await helper.inspect([]));
     expect(metrics.liveSessionHelperStarts).toBe(starts + 1);
     // That good answer reset the backoff: a helper that exits after answering is replaced at once, and when the new one
@@ -147,8 +155,9 @@ describe('native discovery helper protocol', () => {
     expect(await exited(pid)).toBe(true);
     await expect(helper.inspect([])).rejects.toThrow('cannot start');
     expect(metrics.liveSessionHelperStarts).toBe(starts + 2);
+    broken = false; wait(90);
     await expect(helper.inspect([])).rejects.toBeInstanceOf(DiscoveryBackoffError);
-    broken = false; await sleep(150);
+    wait(10);
     expect(answeredBy(await helper.inspect([]))).not.toBe(pid);
     expect(metrics.liveSessionHelperStarts).toBe(starts + 3);
   });
