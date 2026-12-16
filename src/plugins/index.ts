@@ -1,5 +1,6 @@
 import type { CodeHostProvider } from '../control-server/code-hosts.js';
 import type { ControlState } from '../control-server/types.js';
+import { azureDevOpsPlugin } from './azure-devops/index.js';
 import { githubPlugin } from './github/index.js';
 
 /**
@@ -16,4 +17,4 @@ export interface BuiltInPlugin {
   codeHost?(): CodeHostProvider;
 }
 
-export const BUILT_IN_PLUGINS: readonly BuiltInPlugin[] = [githubPlugin];
+export const BUILT_IN_PLUGINS: readonly BuiltInPlugin[] = [githubPlugin, azureDevOpsPlugin];
