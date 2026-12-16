@@ -38,6 +38,7 @@ function render() {
     syncBoardSelection();
     refreshRunTimers();
     window.AIWSPlugins?.renderShell();
+    applyAccessGate();
   }finally{renderingShell=false;}
   commitPageHeader();placeProjectTabIndicator();moveSidebarNavMark(navFrom);
 }
