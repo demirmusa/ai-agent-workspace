@@ -4,7 +4,7 @@ import { basename, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { pathKey } from '../../shared/core/paths.js';
 import { WATCHDOG_MARKER } from '../../control-server/process-supervisor.js';
-import { PTY_HOST_SCRIPT } from '../../control-server/runner.js';
+import { PTY_HOST_SCRIPT } from '../../control-server/pty-hosts.js';
 import { LAUNCHER_ARGS_VARIABLE } from '../../control-server/windows-launch.js';
 
 /** The processes of one AIWS installation, grouped by what they do for it. */

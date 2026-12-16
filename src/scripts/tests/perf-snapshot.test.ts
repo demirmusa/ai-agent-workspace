@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
 import { WATCHDOG_MARKER } from '../../control-server/process-supervisor.js';
-import { PTY_HOST_SCRIPT } from '../../control-server/runner.js';
+import { PTY_HOST_SCRIPT } from '../../control-server/pty-hosts.js';
 import { LAUNCHER_ARGS_VARIABLE } from '../../control-server/windows-launch.js';
 import { SERVICE_LOCK_FILE } from '../../shared/core/control-endpoint.js';
 import { classifyProcesses, type ProcessAnchors, type ProcessInfo, type ProcessReport } from '../perf/processes.js';
