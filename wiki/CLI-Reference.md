@@ -29,7 +29,7 @@ Set `AIWS_DEBUG=1` to see full error stacks. Failed commands exit with a non-zer
 3. The service running on this computer, including the desktop app (discovered automatically)
 4. `http://127.0.0.1:4317`
 
-If the service is protected by a token, set `AIWS_CONTROL_TOKEN`: the service's control token, or on a multi-user service your [personal API token](#api-tokens) (`aiws_pat_...`). Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists. `aiws control whoami` shows who the token connects as.
+If the service is protected by a token, set `AIWS_CONTROL_TOKEN`: the service's control token, or on a multi-user service your [personal API token](#api-tokens) (`aiws_pat_...`). `AIWS_CONTROL_TOKEN_FILE` may name a file that holds the token instead; the file is read on every call. Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists. `aiws control whoami` shows who the token connects as.
 
 `aiws control --json <command>` prints machine-readable JSON. IDs such as `project_...`, `task_...` and `run_...` come from that output.
 
@@ -127,7 +127,7 @@ aiws control tasks update task_ID --status done
 
 ## Commands agents call
 
-Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens): `ask`, `reply`, `complete`, `session` and `transfer` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
+Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens) (in Kubernetes mode the file `AIWS_CONTROL_TOKEN_FILE` holds it): `ask`, `reply`, `complete`, `session` and `transfer` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
 
 ```bash
 aiws control ask "Should the API response stay backward compatible?"

@@ -144,21 +144,21 @@ For remote access, keep the service on loopback and use an SSH port forward or a
 
 ### Run tokens
 
-A worker that runs outside the service's own account (every execution backend except native, today Docker; see [Development](Development#execution-backends)) never receives the control token. Each process of a run gets its own **run token** in `AIWS_CONTROL_TOKEN` instead:
+A worker that runs outside the service's own account (every execution backend except native, today Docker and Kubernetes; see [Development](Development#execution-backends)) never receives the control token. Each process of a run gets its own **run token** in `AIWS_CONTROL_TOKEN` (a Kubernetes worker: in the file `AIWS_CONTROL_TOKEN_FILE` names) instead:
 
 | Property | Detail |
 |---|---|
 | Random | `aiws_run_` followed by 32 random bytes (base64url). The prefix lets the journal redact a run token it does not know and lets secret scanners find one |
 | Scoped to one run | Reaches only `GET /api/runs/<own run>`, its `prompt`, its [workspace transfer](#workspace-transfer) endpoints, `POST` its `questions`, `reply`, `session` and `complete`, `GET` the questions that run asked, `POST /api/attachments` (images for `aiws control ask --image`) and `PATCH /api/tasks/<own task>` with only `requestedActions` (deployment requests). Everything else is 403: the state, the event stream, settings, other runs and tasks, terminals, files, plugins, answering questions |
 | Short-lived | Revoked when its process exits and when its run ends (after the run completed or failed, a process that is still running may only upload its result until it exits); a new process of the run (a continuation, a resume, an answered question) gets a new token and the previous one stops working. A token is valid for 24 hours at most, even while its process keeps running |
-| Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every native and Docker run, and with it every token. A backend that attaches its agents again after a restart gives each a new token |
+| Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every native and Docker run, and with it every token. A backend that attaches its agents again after a restart gives each a new token (Kubernetes: written into the run's token Secret) |
 | Refused when ended | A run token that is unknown, revoked or expired is answered with 401, also on a service without a control token. It is never treated as the control token |
 
 The task queue organizer, which also runs in a worker, receives a token of the same kind that may only change the dependencies, priority and Ready/Backlog status of the backlog tasks it was given; it is revoked when the organizer finishes. Planning and drafting turns receive no token at all.
 
 Native runs keep the control token, as on the desktop: they run as your account, can read the data directory anyway, and agents use the full `aiws control` CLI there (for example to create tasks).
 
-The token reaches the worker as an environment variable (`docker run --env AIWS_CONTROL_TOKEN`, never on the command line). Docker keeps a container's environment in its configuration until the container is removed; workers run with `--rm`.
+The token reaches a Docker worker as an environment variable (`docker run --env AIWS_CONTROL_TOKEN`, never on the command line). Docker keeps a container's environment in its configuration until the container is removed; workers run with `--rm`. A Kubernetes worker gets it from a Secret of its own, mounted as a file and deleted with its Job; it never appears in the Job or pod spec.
 
 ### Workspace transfer
 
@@ -225,6 +225,13 @@ See [GitHub Integration](GitHub-Integration).
 
 See [Docker Deployment](Docker-Deployment).
 
+## Kubernetes
+
+- The service needs only a Role in the runs namespace: create, get, list, watch and delete Jobs and pods, read pod logs, and create, patch and delete Secrets (the run token Secrets it creates). It cannot read Secrets. See [Kubernetes workers](Configuration#kubernetes-workers).
+- Worker pods run as a non-root user with all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. They get no service account token, no Docker socket, no host paths and no code host credentials: the source arrives as a Git bundle through the [workspace transfer](#workspace-transfer) and the service pushes.
+- A pod receives its [run token](#run-tokens) from a Secret of its own and the provider keys from the operator's provider Secret, by the variable names the providers declare.
+- Workers reach the service over the network. Restrict that with a NetworkPolicy so they reach only the control Service and their providers.
+
 ## GitHub Actions runner
 
 The runner mode separates two privilege levels: the trusted runner runtime, which sees the Docker socket and manages Git and GitHub, and ephemeral agent or hook containers, which see only the repository workspace.
@@ -254,7 +261,7 @@ Use separate tokens for runner registration, repository automation and Projects.
 - A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
-- Team roles separate what people see and do through the service, not what runs on its host. Native agents and project terminals run as the service's account, hold the control token and can read every project's folder and the service's data; a member with a terminal or a native agent can reach other teams' projects that way. Separate teams that must not reach each other's code with Docker (or later Kubernetes) workers and give project terminals only to people you trust with the host.
+- Team roles separate what people see and do through the service, not what runs on its host. Native agents and project terminals run as the service's account, hold the control token and can read every project's folder and the service's data; a member with a terminal or a native agent can reach other teams' projects that way. Separate teams that must not reach each other's code with Docker or Kubernetes workers and give project terminals only to people you trust with the host.
 - Plugin server code does not know who calls it, so plugin routes are for system administrators on a multi-user service, and the plugin list, settings and storage that the app's plugin code reads are visible to everyone signed in. Attachments are read by their random id; whoever has the id of another team's attachment can read it.
 - A personal or service token in `AIWS_CONTROL_TOKEN` is readable by every program running under that account, and so is the desktop app's. Give tokens the fewest scopes and the shortest expiry that work, one per computer or job, and revoke a token you no longer use. Wrong API tokens are not rate-limited: guessing 32 random bytes is not feasible.
 - Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.

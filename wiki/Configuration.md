@@ -73,12 +73,13 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service, and sends `AIWS_CONTROL_TOKEN` as a bearer to that service only (https unless it is on this computer) |
 | `AIWS_CONTROL_TRANSFER_MAX_MB`, `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` | Largest source or result bundle of a [workspace transfer](HTTP-API#workspace-transfer) (default 2048 MiB) and the longest one may take (default 900 seconds) |
-| `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service. Its host name passes the loopback `Host` check, so `http://host.docker.internal:4317` needs no `AIWS_CONTROL_ALLOWED_HOSTS` entry |
+| `AIWS_CONTROL_AGENT_URL` | Address agents (Docker and Kubernetes workers) use to reach the service. Its host name passes the loopback `Host` check, so `http://host.docker.internal:4317` needs no `AIWS_CONTROL_ALLOWED_HOSTS` entry |
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |
 | `AIWS_DEBUG_STATE_DIFF=1` | Checks every save and state broadcast against a full comparison of the state and writes a line to stderr for each record changed without a mark; see [Development](Development#saves-and-broadcasts). Costs a full comparison per save and broadcast |
 | `AIWS_UI_BUNDLE` | `off` serves the UI's separate files instead of its production bundle; see [Development](Development#ui-bundle) |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the server-side folder browser (`;` on Windows, `:` elsewhere) |
-| `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME`, `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Docker execution and the container image, see [Docker Deployment](Docker-Deployment) |
+| `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME`, `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Docker execution and the container image, see [Docker Deployment](Docker-Deployment). The first two also choose Kubernetes execution (`kubernetes`) and its worker image |
+| `AIWS_CONTROL_K8S_*` | Kubernetes workers, see [Kubernetes workers](#kubernetes-workers) |
 | `AIWS_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | GitHub access, tried in this order; without them the current `gh auth token` is used. `AIWS_GITHUB_TOKEN` also authenticates the service's own Git over HTTPS where Git has no credential helper ([Git credentials](GitHub-Integration#git-credentials)) |
 | `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE` (or `AIWS_GITHUB_APP_PRIVATE_KEY`), `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication: AIWS acts as the app's bot with short-lived installation tokens for the accounts the app is installed on. An inline key is removed from the environment once read, so agents never inherit it. See [GitHub App](GitHub-Integration#github-app) |
 | `AIWS_NODE_BINARY` | Absolute path of the Node binary that hosts terminals, if `node` is not on `PATH` |
@@ -89,7 +90,7 @@ An older version of AIWS can still open the database, but it does not show the r
 
 Agent processes inherit the environment of the service. Start the service from an account and shell that only hold credentials you are willing to give to agents.
 
-Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are removed from the environment of runs.
+Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run. A Kubernetes worker gets its run token as a file instead (`AIWS_CONTROL_TOKEN_FILE`), see [Kubernetes workers](#kubernetes-workers). Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are removed from the environment of runs.
 
 ## Sign-in
 
@@ -134,8 +135,8 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Concurrent agents | `3` | `--max-concurrent` | Global limit; a project can set its own with `projects update --max-concurrent` |
 | Slot of a task in review | `keep` | `--review-slot` | `release` lets the next task start while a task waits in review; answering the review then waits for a free slot. Projects can inherit or override it. See [Tasks waiting in review](Git-Worktrees-and-Merging#tasks-waiting-in-review) |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
-| Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine) or `docker` (each in a worker container). See [Development](Development#execution-backends) |
-| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
+| Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine), `docker` (each in a worker container) or `kubernetes` (each turn a Job in a cluster, see [Kubernetes workers](#kubernetes-workers)). See [Development](Development#execution-backends) |
+| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker and Kubernetes mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
 | GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments. A project can start new issues without it: `projects update --auto-start-work-items true`, see [GitHub Integration](GitHub-Integration#manage-from-github) |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
@@ -156,6 +157,70 @@ Each built-in provider has its own card in Settings with extra CLI arguments (on
 ### Per-browser preferences
 
 Interface language (Turkish or English, default Turkish), light or dark theme, the selected plugin theme and panel sizes are stored in the browser or desktop window, not on the server. Changing the language reloads the page, so save open forms first. Task content, chat messages and terminal output stay in their original language.
+
+## Kubernetes workers
+
+With the execution mode `kubernetes`, each provider turn of a task run is a `batch/v1` Job of one pod in a namespace of a Kubernetes cluster. The pod shares no disk with the service:
+
+1. Its init container `download` runs `aiws control transfer download`: the run's source (a Git bundle of the task branch) and input come through the [workspace transfer](HTTP-API#workspace-transfer) API into `emptyDir` volumes at `/workspace`, `/run/aiws/input` and `/run/aiws/skills`.
+2. Its container `agent` runs the provider in stream mode (pods have no interactive terminal), then `aiws control transfer upload`, which sends the new commits of the task branch back. A failed upload fails a turn that succeeded. The service delivers the branch (push, pull request) with its own code host credentials.
+3. Output comes from the pod log, the end and the exit code from the pod status. When the pod has ended, the service deletes the Job and the run's token Secret.
+
+Stop deletes the Job. Pausing is refused, and every run streams its output. When the service restarts, it finds the Job of each unfinished run by its labels and follows it again, from the last log line it reported before it stopped (after a crash, from the run's last activity, so a line can repeat); a run whose Job is gone is interrupted. A pod that cannot start (image pull back-off, a bad container configuration) fails the run at once; an init step that fails shows its last log lines.
+
+Planning, drafting and the task queue organizer are not task runs and cannot use the transfer API: in `kubernetes` mode they are refused. Use the native or Docker mode for them. Merge-conflict and delivery recovery turns are not ready for pods either: their instructions refer to the main workspace and `origin` on the service's machine, which a pod does not have.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AIWS_CONTROL_K8S_CONTEXT` | current context, or the pod's service account inside a cluster | kubeconfig context the service uses (`KUBECONFIG` or `~/.kube/config`); the service never changes the kubeconfig's current context |
+| `AIWS_CONTROL_K8S_NAMESPACE` | the context's namespace, else `default` | Namespace of the Jobs, pods and token Secrets |
+| `AIWS_CONTROL_K8S_PROVIDER_SECRET` | `aiws-provider-keys` | Secret whose keys are provider credential variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `OPENCODE_API_KEY`); a missing Secret or key is skipped |
+| `AIWS_CONTROL_K8S_DEADLINE_SECONDS` | `86400` | `activeDeadlineSeconds` of each Job: the longest one provider turn may run |
+| `AIWS_CONTROL_K8S_TTL_SECONDS` | `600` | `ttlSecondsAfterFinished`: how long a finished Job the service could not delete stays |
+| `AIWS_CONTROL_AGENT_URL` | the service's own address | Address pods reach the service at, for example `http://aiws-control.aiws.svc:4317` inside the cluster |
+| `AIWS_CONTROL_DOCKER_IMAGE` (setting **Docker image**) | `aiws-control-worker:local` | Worker image of both containers; it must hold the `aiws` CLI and Git (the `worker` target of `Dockerfile.control`) and run as user ID 1000 |
+
+Each Job has `backoffLimit: 0`, the deadline and TTL above and the labels `aiws/run`, `aiws/task`, `aiws/project` and `aiws/job`. The pod runs as user 1000 with all capabilities dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, no service account token and no Docker socket, and asks for 250m CPU and 512 MiB, limited to 2 CPUs and 4 GiB. Kubernetes has no per-pod process limit; set `podPidsLimit` on the kubelet. The run token is in a Secret of its own (`<job>-token`, owned by the Job), mounted at `/run/aiws/token/token`; `aiws control` reads it on every call through `AIWS_CONTROL_TOKEN_FILE`. After a restart the service writes the run's new token into that Secret; until the kubelet refreshes the mounted file (usually within a minute), a refused call waits for the new token and is sent again.
+
+The service needs these rights in the runs namespace and nothing else:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiws-control-runs
+  namespace: aiws-runs
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "patch", "delete"]
+```
+
+Bind it to the service's account with a RoleBinding. The service cannot read or list Secrets: it only writes the token Secrets it creates. Put the provider keys in the provider Secret, for example `kubectl -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...`.
+
+To try it on minikube with a service on your machine:
+
+```bash
+minikube start -p aiws-k8s --driver=docker --keep-context
+docker build --target worker -t aiws-control-worker:local -f src/control-server/docker/Dockerfile.control .
+minikube -p aiws-k8s image load aiws-control-worker:local
+kubectl --context aiws-k8s create namespace aiws-runs
+AIWS_CONTROL_TOKEN=<random> AIWS_CONTROL_EXECUTION_MODE=kubernetes \
+AIWS_CONTROL_K8S_CONTEXT=aiws-k8s AIWS_CONTROL_K8S_NAMESPACE=aiws-runs \
+AIWS_CONTROL_AGENT_URL=http://host.docker.internal:4317 \
+aiws control serve
+```
+
+Pods of the Docker driver reach the service on your machine at `host.docker.internal` (Docker Desktop). `kubectl --context aiws-k8s -n aiws-runs get jobs,pods` shows a run's Job while it works.
 
 ## Project settings
 
