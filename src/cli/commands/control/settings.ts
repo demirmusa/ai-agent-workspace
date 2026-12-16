@@ -30,6 +30,8 @@ export function registerSettingsCommands(control: Command): void {
   control.command('workspace').description('Show the general workspace: a folder for automations outside any repository.').action(async (_options, command) => print(await request(command, '/api/workspace')));
   const hosts = control.command('code-hosts').description('Code hosts (such as GitHub) that plugins provide: repositories, work items, comments and pull requests.');
   hosts.command('list').description('List the registered code hosts, their capabilities and whether their plugin is on.').action(async (_options, command) => print(await request(command, '/api/code-hosts')));
+  hosts.command('polling').description('Show how automatic sync watches the code hosts: each organization or account polled, its last poll, waits and remaining request budget.')
+    .action(async (_options, command) => print(await request(command, '/api/code-hosts/polling')));
   hosts.command('status [host]').description('Show the account a code host uses and the access it lacks (default: the first code host).')
     .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/auth`)));
   hosts.command('repositories [host]').description('List the repositories a code host can reach and their clone URLs, for projects create --clone (default: the first code host).')

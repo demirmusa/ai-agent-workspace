@@ -6,6 +6,7 @@ import { labelKey, mergeLabels } from '../labels.js';
 import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type Task, type TaskMessage } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
+import { CodeHostChangeFeed } from './code-host-changes.js';
 import type { ControlContext } from './context.js';
 import type { AuditActor, AuditLog } from '../audit-log.js';
 
@@ -34,55 +35,30 @@ export interface CodeHostSyncDependencies {
 /** Most repositories one listing returns to the clone picker. */
 const MAX_LISTED_REPOSITORIES = 2_000;
 
-/** What the last successful sync left behind, so a poll can tell whether anything moved since. */
-interface SyncMark { remote: string | null; since: string; tasks: number; dirty: boolean; at: number }
-/** Changes the cheap probe cannot see (deleted work items or milestones, external blockers) still arrive within this time. */
-export const FULL_SYNC_MS = 5 * 60_000;
-
 /**
  * Connects projects to their code host through the code host extension point (code-hosts.ts): repository detection and
  * sign-in, work item synchronization, comments that answer agents or start requests, and run outcomes posted back.
- * Journal events carry the host's id as their prefix, such as `github.sync`.
+ * When automatic syncs run is decided by `changes` (code-host-changes.ts). Journal events carry the host's id as their
+ * prefix, such as `github.sync`.
  */
 export class CodeHostSync {
   private syncingProjects = new Set<string>();
-  private polling = new Set<string>();
-  private lastCheck = new Map<string, number>();
-  private marks = new Map<string, SyncMark>();
   /** Work items of each project that the last sync left out, so the event is recorded once and not on every sync. */
   private leftOut = new Map<string, string>();
-  constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostSyncDependencies) {}
+  /** Change detection: polling by scope or per project, and the changes webhooks report. */
+  readonly changes: CodeHostChangeFeed;
+  constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostSyncDependencies) {
+    this.changes = new CodeHostChangeFeed(ctx, hosts, { activeHost: (project) => this.activeHost(project), sync: (projectId, remoteMark) => this.sync(projectId, remoteMark), syncing: (projectId) => this.syncing(projectId) });
+  }
 
   /** The project's host when its plugin is on, so its sync work may run. */
   activeHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.hosts.ofProject(project); return host && this.hosts.enabled(host) ? host : undefined; }
   /** True once the service closes or the host's plugin is turned off. Checked after every network wait, so nothing that was in flight is applied afterwards. */
   private stopped(host: CodeHostProvider): boolean { return this.ctx.closing || !this.hosts.enabled(host); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
-  forget(projectId: string): void { this.lastCheck.delete(projectId); this.marks.delete(projectId); this.leftOut.delete(projectId); }
-  /** Checks connected projects every `autoSyncSeconds` and synchronizes those that changed on their host or locally. */
-  tick(current: number): void {
-    const seconds = this.ctx.state.settings.autoSyncSeconds;
-    if (seconds) for (const project of this.ctx.state.projects) {
-      if (this.activeHost(project)?.workItems && !this.syncingProjects.has(project.id) && !this.polling.has(project.id) && current - (this.lastCheck.get(project.id) ?? 0) >= seconds * 1_000) void this.poll(project.id);
-    }
-  }
-  /** One cheap query decides whether the full sync runs; local edits and the periodic full sync always run it. */
-  private async poll(projectId: string): Promise<void> {
-    this.polling.add(projectId);
-    try {
-      const project = this.ctx.project(projectId), mark = this.marks.get(projectId), host = this.activeHost(project);
-      if (!host) return;
-      const remote = host.changes ? await host.changes.mark(project).catch(() => null) : null;
-      if (this.stopped(host) || !this.ctx.state.projects.includes(project) || this.hosts.ofProject(project) !== host || this.syncingProjects.has(projectId)) return;
-      if (mark && remote !== null && remote === mark.remote && !this.localChanged(project, mark) && Date.now() - mark.at < FULL_SYNC_MS) return;
-      await this.sync(projectId, remote);
-    } catch { /* sync() records the error event. */ }
-    finally { this.polling.delete(projectId); this.lastCheck.set(projectId, Date.now()); }
-  }
-  private localChanged(project: Project, mark: SyncMark): boolean {
-    const tasks = this.ctx.state.tasks.filter((task) => task.projectId === project.id);
-    return mark.dirty || tasks.length !== mark.tasks || project.updatedAt > mark.since || tasks.some((task) => task.updatedAt > mark.since);
-  }
+  forget(projectId: string): void { this.changes.forget(projectId); this.leftOut.delete(projectId); }
+  /** Starts the automatic syncs that are due (every `autoSyncSeconds`). */
+  tick(current: number): void { this.changes.tick(current); }
   /** The repository of a folder on the host its remote belongs to (or the requested `host`), and what it can be connected to. */
   async detectRepository(input: unknown): Promise<unknown> {
     const value = jsonObject(input), path = text(value.path, 'path', 4096); if (!isAbsolute(path)) throw new ControlError('Path must be absolute.');
@@ -131,7 +107,7 @@ export class CodeHostSync {
     if (!identity.authorize) throw new ControlError('This code host cannot start a sign-in from AIWS.', 409);
     return identity.authorize();
   }
-  /** `remoteMark` is the change mark read just before this sync; without one the next poll synchronizes again. */
+  /** `remoteMark` is the change mark read just before this sync; without one the next probe synchronizes again. */
   async sync(projectId: string, remoteMark: string | null = null): Promise<Project> {
     const { ctx } = this, state = ctx.state;
     const project = ctx.project(projectId), host = this.hosts.ofProject(project);
@@ -141,8 +117,8 @@ export class CodeHostSync {
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
     this.syncingProjects.add(projectId);
     const before = state.tasks.filter((task) => task.projectId === projectId).map((task) => structuredClone(task)), milestonesBefore = structuredClone(project.milestones ?? []);
-    const projectUpdatedAt = project.updatedAt; let dirty = false;
-    const started = new Date(Date.now() - 60_000).toISOString();
+    const projectUpdatedAt = project.updatedAt, startedAt = Date.now(); let dirty = false;
+    const started = new Date(startedAt - 60_000).toISOString();
     state.codeHostWatch ??= {};
     const watch = state.codeHostWatch[projectId] ??= { connectedAt: now(), issuesSince: now(), commentsSince: now(), seenComments: [] };
     try {
@@ -181,8 +157,8 @@ export class CodeHostSync {
       if (tags.length) this.deps.learnLabels(projectId, [...new Set(tags)]);
       // Edits that arrived during the sync were kept locally, so they still have to be pushed.
       if (project.updatedAt !== projectUpdatedAt) dirty = true;
-      project.updatedAt = now(); this.lastCheck.set(projectId, Date.now());
-      this.marks.set(projectId, { remote: remoteMark, since: project.updatedAt, tasks: state.tasks.filter((task) => task.projectId === projectId).length, dirty, at: Date.now() });
+      project.updatedAt = now();
+      this.changes.synced(projectId, { remote: remoteMark, since: project.updatedAt, tasks: state.tasks.filter((task) => task.projectId === projectId).length, dirty, at: Date.now(), startedAt });
       if (started > watch.issuesSince) watch.issuesSince = started;
       if (host.comments) try {
         const comments = await host.comments.list(project, watch.commentsSince);
@@ -191,7 +167,7 @@ export class CodeHostSync {
         if (started > watch.commentsSince) watch.commentsSince = started;
       } catch (error) { if (!ctx.closing) ctx.event(null, null, `${host.id}.comments.error`, (error as Error).message, { projectId }); }
       ctx.event(null, null, `${host.id}.sync`, `Synchronized ${project.name}.`, { projectId }); ctx.changed(); return structuredClone(project);
-    } catch (error) { if (!ctx.closing) { this.lastCheck.set(projectId, Date.now()); ctx.event(null, null, `${host.id}.error`, (error as Error).message, { projectId }); ctx.changed(); } throw error; }
+    } catch (error) { if (!ctx.closing) { this.changes.failed(projectId, error); ctx.event(null, null, `${host.id}.error`, (error as Error).message, { projectId }); ctx.changed(); } throw error; }
     finally { this.syncingProjects.delete(projectId); }
   }
   /**

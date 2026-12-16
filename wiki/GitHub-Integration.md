@@ -167,13 +167,75 @@ The sign-in asks for `read:user`, `user:email` and `read:org` and uses PKCE. AIW
 4. Per field, a local change made since the last sync wins. Fields you did not change locally are taken from GitHub.
 5. Each issue body carries a hidden `<!-- aiws-task:... -->` marker, so a partly failed sync finds the same issue again instead of creating a duplicate.
 
-AIWS polls every 30 seconds by default. Each poll is one cheap query that checks whether the board, issues or milestones changed; a full sync runs only when something changed, or at least every 5 minutes. No webhook and no open port are needed.
+Moving a card on GitHub does not stop a running process; the local active state of a run is kept.
+
+### Change detection (polling)
+
+AIWS finds changes on GitHub by polling: it asks GitHub, it is never called by GitHub, so no webhook, no public
+address and no open port are needed. Set the interval under **Settings → Git → GitHub** or from the command line; 0
+(the default of a new installation) turns automatic sync off, and **Sync** on the project still works.
 
 ```powershell
-aiws control settings set --auto-sync-seconds 60   # 0 turns automatic sync off
+aiws control settings set --auto-sync-seconds 30   # 0 turns automatic sync off
+aiws control code-hosts polling                    # what is watched, when it was last checked, the budget left
 ```
 
-Moving a card on GitHub does not stop a running process; the local active state of a run is kept.
+**One poll per organization.** Every interval AIWS sends one GraphQL query per account that owns connected
+repositories (an organization or a user), however many repositories it has:
+
+- An issue search for the account's issues updated since the previous poll. A new issue, an edited issue and a new
+  comment all update their issue, so they are found here. While the account's connected repositories fit in one search
+  (GitHub allows 256 characters), the search names them (`repo:acme/app repo:acme/api ...`); otherwise it covers the
+  whole account (`user:acme`).
+- The update time of every Projects board those projects use. A board whose time changed means a card moved, was added
+  or was edited. When several connected repositories share that board, AIWS reads its cards to find whose cards changed
+  (100 cards per request); a board of one repository needs no extra request.
+
+Only projects connected in this AIWS whose repository changed run the full sync; issues of other repositories of the
+organization are ignored. Local edits are pushed on the next interval as before. A new issue, a comment or a board move
+is therefore picked up within one interval.
+
+**Periodic full sync.** GitHub's search index can list an issue a little late, and some changes do not show in the
+poll at all (a deleted issue, milestone edits, external blockers). Each search therefore repeats the two minutes
+before the previous poll (an issue reported once is not reported again), and every project also runs a full sync once
+every 15 minutes, each at its own moment of the period, so the syncs of many projects are spread out. At most 4
+automatic syncs run at the same time.
+
+**Restarts.** Where each organization's poll left off, and the projects a change was found for that have not
+synchronized yet, are kept in the database, so a restarted service neither misses what happened while it was down nor
+syncs everything again. A scope polled for the first time (a new organization, or after 7 days without polling) syncs
+each of its projects once. The work item sync itself never imports an issue twice. The stored position holds times and
+issue numbers only, never a token.
+
+**Rate limits.** AIWS reads GitHub's rate limit headers on every response:
+
+- **Settings → Git → GitHub** (and `aiws control code-hosts polling`) shows, per organization, the requests left for
+  each budget (`graphql`, `core`), when it resets, the last poll and any wait.
+- When GitHub refuses a request for a rate limit (`retry-after`, an exhausted budget, or a secondary limit), that
+  organization's polls and automatic syncs pause until the time GitHub names (a minute for a secondary limit without a
+  time), and nothing is sent with that credential and budget until then.
+- When less than 10 % of a budget is left, the organization is polled four times less often and the periodic full
+  syncs wait until the budget resets.
+- A poll that fails for another reason is retried after 2, 4, 8... intervals, at most 15 minutes apart; the journal
+  records a `github.poll.error` event when the error changes.
+- Listing a repository's milestones, which every full sync does, uses a conditional request: an unchanged list is
+  answered with 304 Not Modified, which does not count against the rate limit.
+
+What it costs, measured with a fake GitHub API counting requests (`control-github-polling.test.ts`), for 100 connected
+repositories with a board each, a 30 second interval and one hour without changes:
+
+| | GraphQL | REST (charged) | REST 304 (free) | Total charged |
+|---|---|---|---|---|
+| One probe per project (AIWS before this change) | 14,400 | 3,600 | 0 | 18,000 |
+| One poll per organization | 920 | 800 | 400 | 1,720 |
+
+GitHub gives a personal token or a GitHub App installation 5,000 requests an hour per budget (GraphQL counts points,
+1 per query here). Each change adds one full sync of the changed project (about five requests). AIWS's own writes
+(for example the marker it adds to an imported issue) update the issue too, so they cause one more sync of that project.
+
+Limits: the issue search and board times compare with GitHub's clock, so keep the service's clock correct (the
+[GitHub App](#github-app) needs that anyway). Changes that the poll does not see arrive with the next periodic full
+sync, at most 15 minutes later. Inbound webhooks are not used yet.
 
 ### Status mapping
 

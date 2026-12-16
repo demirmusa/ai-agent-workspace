@@ -42,6 +42,7 @@ import { Conversations } from './service/conversations.js';
 import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
 import { CodeHostSync } from './service/code-host-sync.js';
+import type { CodeHostPollingStatus } from './service/code-host-changes.js';
 import { Journal } from './service/journal.js';
 import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { MilestoneManager } from './service/milestones.js';
@@ -494,6 +495,8 @@ export class ControlService extends EventEmitter {
   /** Starts the code host's sign-in on this computer. */
   authorizeCodeHost(hostId: string): Promise<CodeHostAuthorization> { return this.codeHostSync.authorize(hostId); }
   sync(projectId: string): Promise<Project> { return this.codeHostSync.sync(projectId); }
+  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget. */
+  codeHostPolling(): CodeHostPollingStatus { return this.codeHostSync.changes.status(); }
   /** Imports the repository's work items the project has no task for; works without a connection. */
   downloadWorkItems(projectId: string): Promise<{ imported: number; repository: string }> { return this.codeHostSync.downloadWorkItems(projectId); }
 

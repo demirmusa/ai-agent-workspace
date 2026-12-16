@@ -200,6 +200,7 @@ aiws control code-hosts list         # code hosts plugins provide, their capabil
 aiws control code-hosts status       # account and missing access of the first code host (or: status github)
 aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
 aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone)
+aiws control code-hosts polling      # what automatic sync watches: each organization polled, waits, remaining request budget
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development
 aiws control plugins list        # also: show, enable, disable, settings, logs, remove, pack, skill

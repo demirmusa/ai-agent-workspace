@@ -16,11 +16,11 @@ function remoteMilestone(value: unknown): RemoteMilestone | null {
 /** GitHub stores a due date as a timestamp; noon UTC keeps the calendar date in every time zone GitHub uses. */
 const remoteBody = (fields: MilestoneFields) => ({ title: fields.title, description: fields.description, due_on: fields.dueOn ? `${fields.dueOn}T12:00:00Z` : null, state: fields.state });
 
-/** Every milestone of the repository, open and closed. */
+/** Every milestone of the repository, open and closed. Every sync reads them, so an unchanged page costs no rate limit (conditional request). */
 export async function repositoryMilestones(api: GitHubApi, repository: string): Promise<RemoteMilestone[]> {
   const path = repositoryApi(repository), result: RemoteMilestone[] = [];
   for (let page = 1; page <= 20; page++) {
-    const batch = await api.api<unknown[]>(`${path}/milestones?state=all&per_page=100&page=${page}`);
+    const batch = await api.conditionalApi<unknown[]>(`${path}/milestones?state=all&per_page=100&page=${page}`);
     if (!Array.isArray(batch)) break;
     for (const value of batch) { const milestone = remoteMilestone(value); if (milestone) result.push(milestone); }
     if (batch.length < 100) break;

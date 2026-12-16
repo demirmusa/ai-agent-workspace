@@ -190,10 +190,33 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | `labels` | Import and export the repository's labels | Project labels |
 | `comments` | List comments, post questions/answers/results, react | Questions, run replies, trigger requests |
 | `pullRequests` | Create, read changes, merge, delete the branch | Task delivery |
-| `changes` | A cheap change mark for polling | Automatic sync |
+| `changes` | Change detection for automatic sync: `scope(project)` names the account (such as the organization) one poll covers and `poll({ scope, projects, cursor })` returns `{ changes: [{ kind, repository, workItem? }], cursor, budget? }`; or, without scopes, `mark(project)`, a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval; only projects connected to a changed repository synchronize. See [Change detection](#change-detection) |
 | `images` | Which image URLs tasks may download, with which headers | Task images |
 | `signIn` | People sign in to a multi-user service with their account on the host: `authorizationUrl({ redirectUri, state, codeChallenge })` and `complete({ redirectUri, code, codeVerifier })` returning `{ subject, login, name?, email?, emailVerified?, groups? }`. The service owns state, PKCE, sessions and who may sign in; include it only while the host's OAuth app is configured | The sign-in dialog when `AIWS_AUTH_CODE_HOST` names the host, see [Security](Security#sign-in-multi-user-mode) |
-| `webhooks`, `users` | Verify and parse webhook requests; look up users | Declared for later work; not called yet |
+| `webhooks`, `users` | Verify and parse webhook requests into the same changes `changes.poll` reports; look up users | Declared for later work; not called yet |
+
+#### Change detection
+
+The core decides when connected projects synchronize (`src/control-server/service/code-host-changes.ts`), the same way
+for every host. A host with `changes.scope` and `changes.poll` is polled once per scope every `autoSyncSeconds`:
+
+- `poll` gets the scope, the connected projects of this service in it and the `cursor` the previous poll of the scope
+  returned (`null` the first time; every project of a new scope then synchronizes once). It returns the changes since
+  then, each naming the `repository` as the project's connection names it, and the next `cursor`. AIWS stores the
+  cursor (keep secrets out of it), so a restarted service continues there; changes it found but has not synchronized
+  yet are stored too.
+- Only projects of this service whose connection names a changed repository run the full sync (`workItems.sync`);
+  other repositories are ignored. Every project also runs a full sync once in 15 minutes, at its own moment of the
+  period, for what a poll cannot see. At most 4 automatic syncs run at once.
+- Throw an error with a numeric `retryAt` (ms; `CodeHostRateLimited` in built-in code) from any call when the host asks to wait: the scope's polls
+  and automatic syncs pause until then. Return `budget: [{ resource, limit, remaining, resetAt }]` with the poll: Settings
+  and `GET /api/code-hosts/polling` show it, and below 10 % left the scope polls four times less often and skips the
+  periodic full syncs until `resetAt`.
+- A host without `poll` is asked per project: `mark(project)` every interval, and a full sync when the mark or local
+  tasks changed, or after 5 minutes; without `mark`, a full sync every interval.
+
+Webhook payloads (`webhooks.parse`) describe the same changes (`CodeHostWebhookEvent` is `CodeHostChange`), so they will
+feed the same place.
 
 `identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL (system or global configuration; a repository's own is ignored), Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials). A host that mints short-lived tokens (the GitHub host as a [GitHub App](GitHub-Integration#github-app)) returns `expiresAt` and lists the tokens it holds in `identity.secrets()` (replaced ones until they expire), so the journal, task messages and posted comments redact them.
 

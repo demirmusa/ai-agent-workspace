@@ -134,6 +134,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/repository/detect`, `/api/repository/branches` | POST | Code host repository and board discovery from the Git remote (`{ path, host? }`); local branches |
 | `/api/code-hosts` | GET | Code hosts registered by plugins, their capabilities and whether their plugin is on; `listsRepositories` when the host can list repositories to clone |
 | `/api/code-hosts/:host/auth`, `/api/code-hosts/:host/authorize` | GET / POST | A code host's account state; start its sign-in (GitHub: `gh` device login) |
+| `/api/code-hosts/polling` | GET | How automatic sync watches the code hosts (system administrators): `{ autoSyncSeconds, reconcileMinutes, scopes: [{ host, scope, projects, lastPollAt?, nextPollAt?, waitingUntil?, error?, budget?: [{ resource, limit, remaining, resetAt }] }], probed, pending }`. See [polling](GitHub-Integration#change-detection-polling) |
 | `/api/code-hosts/:host/repositories` | GET | Repositories the host's identity can reach, `[{ repository, url, private? }]`, for **Clone from URL** (409 when the host cannot list them) |
 | `/api/workspace` | GET | The general workspace (`project_general`) |
 | `/api/agent-templates` | GET | Bundled community agent templates |
