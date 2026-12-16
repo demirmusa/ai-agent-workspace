@@ -53,6 +53,8 @@ export interface Team {
   credentials?: TeamCredential[];
   /** False: runs of the team's projects never use the installation's provider credentials. Absent: they may, for providers the team has none for. */
   installationCredentials?: boolean;
+  /** Most agents the team's projects run at once, next to the global and each project's limit; absent: no team limit. */
+  maxConcurrent?: number;
   createdAt: string; updatedAt: string;
 }
 /** One provider credential variable of a team: its value sealed (SecretBox, bound to the team and the variable) and its last characters as a hint. */

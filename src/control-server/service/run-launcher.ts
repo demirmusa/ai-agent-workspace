@@ -11,7 +11,7 @@ import { executionBackends, type RunCredentials, type RuntimeCallbacks, type Run
 import { resolveWorker } from '../execution-backends/worker.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
-import { ControlError, DEFAULT_REVIEW_SLOT, type Project, type Run, type Task, type TaskSession } from '../types.js';
+import { ControlError, DEFAULT_REVIEW_SLOT, type Project, type ProjectTeam, type Run, type Task, type TaskSession } from '../types.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { isRepository, prepareTaskBranch } from '../workspace.js';
 import { hasStaleMainInstall, linkWorktreeDependencies, refreshStaleMainInstalls, skippedDependencyReasons } from '../worktree-dependencies.js';
@@ -58,6 +58,8 @@ export interface RunLauncherDependencies {
   pendingQuestion(runId: string): boolean;
   usageLimitWaiting(runId: string): boolean;
   cancelQuestions(runId: string, source: 'terminal'): void;
+  /** The team that owns the project, with its limit on concurrent runs; undefined without sign-in. */
+  team(project: Project): ProjectTeam | undefined;
 }
 
 /** Starts task runs: capacity and workspace checks, the execution snapshot, the workspace, and the provider process. */
@@ -97,7 +99,8 @@ export class RunLauncher {
     deps.assertDeliveryIdle(task);
     deps.recheckRemote(task);
     const project = ctx.project(task.projectId);
-    if (capacity.project) throw capacity.project;
+    const limited = capacity.team ?? capacity.project;
+    if (limited) throw limited;
     const backend = executionBackends.require(state.settings.executionMode);
     if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
     if (task.historyResume && !mergeRecovery) {
@@ -182,22 +185,40 @@ export class RunLauncher {
       linkDependencies(); this.spawn(run, rewritten, accountEnv);
     }).catch((error) => { if (!this.ctx.closing && !runEnded(run)) this.deps.finish(run, 'failed', 1, (error as Error).message); });
   }
-  /** Why the task cannot take an execution slot now. */
-  capacityError(task: Task): ExecutionCapacityError | undefined { const { global, project } = this.capacity(task); return global ?? project; }
-  /** Continuations waiting for a slot hold the next free ones ahead of other ready tasks, in the order they were queued. */
-  private capacity(task: Task): { global?: ExecutionCapacityError; project?: ExecutionCapacityError } {
-    const { ctx } = this, occupied = this.occupiedTasks(task.id), counts = new Map<string, number>();
-    for (const item of occupied) counts.set(item.projectId, (counts.get(item.projectId) ?? 0) + 1);
-    const room = (projectId: string): boolean => { const limit = ctx.project(projectId).maxConcurrent; return limit === undefined || (counts.get(projectId) ?? 0) < limit; };
+  /** Why the task cannot take an execution slot now: the global limit first, then its team's, then its project's. */
+  capacityError(task: Task): ExecutionCapacityError | undefined { const { global, team, project } = this.capacity(task); return global ?? team ?? project; }
+  /**
+   * The one place that decides whether a task may take an execution slot: the global limit, the limit of the team that
+   * owns its project and the project's own limit, counted over the same occupied tasks. A full team or project stops
+   * only its own tasks; tasks of other teams and projects still start. Continuations waiting for a slot hold the next
+   * free ones ahead of other ready tasks, in the order they were queued.
+   */
+  private capacity(task: Task): { global?: ExecutionCapacityError; team?: ExecutionCapacityError; project?: ExecutionCapacityError } {
+    const { ctx } = this, occupied = this.occupiedTasks(task.id), projectCounts = new Map<string, number>(), teamCounts = new Map<string, number>();
+    // Each project's team is looked up once per decision.
+    const teams = new Map<string, ProjectTeam | undefined>();
+    const teamOf = (projectId: string): ProjectTeam | undefined => {
+      if (!teams.has(projectId)) teams.set(projectId, this.deps.team(ctx.project(projectId)));
+      return teams.get(projectId);
+    };
+    const count = (projectId: string): void => {
+      projectCounts.set(projectId, (projectCounts.get(projectId) ?? 0) + 1);
+      const team = teamOf(projectId); if (team) teamCounts.set(team.id, (teamCounts.get(team.id) ?? 0) + 1);
+    };
+    const projectRoom = (projectId: string): boolean => { const limit = ctx.project(projectId).maxConcurrent; return limit === undefined || (projectCounts.get(projectId) ?? 0) < limit; };
+    const teamRoom = (projectId: string): boolean => { const team = teamOf(projectId); return !team?.maxConcurrent || (teamCounts.get(team.id) ?? 0) < team.maxConcurrent; };
+    for (const item of occupied) count(item.projectId);
     let total = occupied.length;
     const waiting = (item: Task): boolean => item.status === 'ready' && !item.archivedAt && Boolean(item.queuedContinuation?.awaitingSlot) && !item.queuedContinuation!.confirmationRequired;
-    // A continuation whose project is full cannot use a free global slot, so it does not hold one.
+    // A continuation whose project or team is full cannot use a free global slot, so it does not hold one.
     for (const item of ctx.state.tasks.filter((item) => item.id !== task.id && waiting(item) && (!waiting(task) || continuationOrder(item, task) < 0)).sort(continuationOrder)) {
-      if (!room(item.projectId)) continue;
-      counts.set(item.projectId, (counts.get(item.projectId) ?? 0) + 1); total++;
+      if (!projectRoom(item.projectId) || !teamRoom(item.projectId)) continue;
+      count(item.projectId); total++;
     }
+    const team = teamOf(task.projectId);
     return { ...(total >= ctx.state.settings.maxConcurrent ? { global: new ExecutionCapacityError('All execution slots are occupied.', 409) } : {}),
-      ...(!room(task.projectId) ? { project: new ExecutionCapacityError('All execution slots of this project are occupied.', 409) } : {}) };
+      ...(team && !teamRoom(task.projectId) ? { team: new ExecutionCapacityError(`All execution slots of team ${team.name} are occupied (team limit ${team.maxConcurrent}).`, 409) } : {}),
+      ...(!projectRoom(task.projectId) ? { project: new ExecutionCapacityError(`All execution slots of this project are occupied (project limit ${ctx.project(task.projectId).maxConcurrent}).`, 409) } : {}) };
   }
   /**
    * Active processes always count; archived delivery records no longer reserve capacity. A task waiting in review counts

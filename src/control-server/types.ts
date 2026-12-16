@@ -360,8 +360,12 @@ export interface CodeHostWatch { connectedAt: string; issuesSince: string; comme
  * Terminals are stored with the state, so a restarted service opens them again where the user left them.
  */
 export interface ProjectTerminal extends Run { projectId: string; terminalKind: 'shell' | 'agent' | 'script' | 'login'; title: string; scriptId?: string; scriptArgs?: string; account?: string; resumeSessionId?: string }
+/** The team that owns a project and the team's limit on concurrent runs (auth/directory.ts); only with sign-in. */
+export interface ProjectTeam { id: string; name: string; maxConcurrent?: number }
 export interface ControlState {
   resolvedProviderSettings?: Record<string, ControlSettings>;
+  /** The owning team of each project, by project id; only with sign-in, where every project belongs to a team. */
+  projectTeams?: Record<string, ProjectTeam>;
   systemStatus?: 'running' | 'draining' | 'stopped';
   schemaVersion: 1; projects: Project[]; tasks: Task[]; runs: Run[];
   questions: Question[]; events: ControlEvent[]; settings: ControlSettings;

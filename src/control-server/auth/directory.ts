@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ControlError, type Project } from '../types.js';
+import { ControlError, type Project, type ProjectTeam } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { actingUser, actorOf, type Principal } from './authentication.js';
 import { DEFAULT_TEAM_ID, TEAM_ROLES, type AuthStore, type AuthUser, type GroupMapping, type Team, type TeamRole, type UserIdentity } from './store.js';
@@ -12,7 +12,8 @@ import { DEFAULT_TEAM_ID, TEAM_ROLES, type AuthStore, type AuthUser, type GroupM
  * everyone. Group memberships are not stored: they follow the groups of the latest sign-in and the team's mappings,
  * so a changed mapping applies at once and a person who left a group leaves the team at their next sign-in.
  * Every project belongs to a team; projects without one belong to the default team, so a one-team installation needs
- * no setup. Single-user mode has no directory.
+ * no setup. A team may limit how many agents its projects run at once (`maxConcurrent`); only a system administrator
+ * sets it, and the run launcher checks it together with the global and project limits. Single-user mode has no directory.
  */
 
 export { DEFAULT_TEAM_ID, TEAM_ROLES, type Team, type TeamRole } from './store.js';
@@ -25,7 +26,7 @@ export interface UserView {
   teams: Membership[]; createdAt: string; lastSignInAt: string;
 }
 export interface TeamView {
-  id: string; name: string; description?: string; everyone?: TeamRole; groups: GroupMapping[];
+  id: string; name: string; description?: string; everyone?: TeamRole; groups: GroupMapping[]; maxConcurrent?: number;
   /** Everyone with a role in the team, whatever the source. */
   members: { userId: string; role: TeamRole; sources: MembershipSource[] }[];
   projectIds: string[]; isDefault: boolean; createdAt: string; updatedAt: string;
@@ -38,6 +39,10 @@ export interface DirectoryDependencies {
   project(projectId: string): Project;
   setProjectTeam(projectId: string, teamId: string | undefined): Project;
   audit(type: string, message: string, data?: Record<string, unknown>): void;
+  /** Checks a team's limit on concurrent runs against the bound of the execution mode (ExecutionBackendsService.concurrencyLimit). */
+  concurrencyLimit(value: unknown): number;
+  /** A team's name or limit changed: what the service shows and counts per project's team (`projectTeam`) changed. */
+  teamsChanged(): void;
 }
 
 const MAX_TEAMS = 1_000, MAX_GROUPS = 200, MAX_MEMBERS = 10_000;
@@ -90,6 +95,11 @@ export class Directory {
   teamRoles(user: AuthUser): { id: string; name: string; role: TeamRole }[] { return this.memberships(user).map(({ teamId, role }) => ({ id: teamId, name: this.findTeam(teamId).name, role })); }
   /** The team that owns a project; a project without one, or whose team was lost, belongs to the default team. */
   teamOf(project: Project): string { return project.teamId && this.store.teams.some((team) => team.id === project.teamId) ? project.teamId : DEFAULT_TEAM_ID; }
+  /** The team that owns a project, with its limit on concurrent runs: what the run launcher counts and the project settings show. */
+  projectTeam(project: Project): ProjectTeam {
+    const teamId = this.teamOf(project), team = this.store.teams.find((item) => item.id === teamId)!;
+    return { id: team.id, name: team.name, ...(team.maxConcurrent ? { maxConcurrent: team.maxConcurrent } : {}) };
+  }
 
   /** System administrators see every team; a team admin sees the teams they manage. */
   teams(principal: Principal): TeamView[] { return this.store.teams.filter((team) => roleAtLeast(this.roleIn(principal, team.id), 'admin')).map((team) => this.teamView(team)); }
@@ -119,10 +129,13 @@ export class Directory {
     const team: Team = { id: `team_${randomUUID()}`, name: '', groups: [], members: [], createdAt: at, updatedAt: at };
     this.apply(team, { ...value, name: value.name ?? '' });
     await this.store.update(({ teams }) => { teams.push(team); });
-    this.audit(principal, 'team.created', `created team ${team.name}`, { teamId: team.id });
+    this.audit(principal, 'team.created', `created team ${team.name}`, { teamId: team.id, ...(team.maxConcurrent ? { maxConcurrent: team.maxConcurrent } : {}) });
     return this.teamView(team);
   }
-  /** Changes a team's name, description, role for everyone, group mappings or (replacing the list) its hand-added members. */
+  /**
+   * Changes a team's name, description, role for everyone, group mappings, (replacing the list) its hand-added members,
+   * or its limit on concurrent runs. The limit shares one controller between teams, so a team admin cannot raise it.
+   */
   async updateTeam(principal: Principal, reference: string, input: unknown): Promise<TeamView> {
     const team = this.findTeam(reference), value = jsonObject(input);
     this.requireTeamAdmin(principal, team);
@@ -130,11 +143,14 @@ export class Directory {
     this.apply(next, value);
     // The role for everyone reaches every signed-in person, so only a system administrator makes everyone a team admin.
     if (next.everyone === 'admin' && team.everyone !== 'admin') this.requireSystemAdmin(principal, 'Only a system administrator may make everyone an admin of a team.');
-    const changed = (['name', 'description', 'everyone', 'groups', 'members'] as const).filter((key) => JSON.stringify(team[key]) !== JSON.stringify(next[key]));
+    if (next.maxConcurrent !== team.maxConcurrent) this.requireSystemAdmin(principal, 'Only a system administrator may change the agent limit of a team.');
+    const changed = (['name', 'description', 'everyone', 'groups', 'members', 'maxConcurrent'] as const).filter((key) => JSON.stringify(team[key]) !== JSON.stringify(next[key]));
     if (!changed.length) return this.teamView(team);
     next.updatedAt = new Date().toISOString();
     await this.store.update(({ teams }) => { teams[teams.indexOf(team)] = next; });
-    this.audit(principal, 'team.changed', `changed ${changed.join(', ')} of team ${next.name}`, { teamId: next.id, changed });
+    const limit = changed.includes('maxConcurrent') ? { maxConcurrent: next.maxConcurrent ?? null, previousMaxConcurrent: team.maxConcurrent ?? null } : {};
+    this.audit(principal, 'team.changed', `changed ${changed.join(', ')} of team ${next.name}`, { teamId: next.id, changed, ...limit });
+    if (changed.includes('name') || changed.includes('maxConcurrent')) this.deps.teamsChanged();
     return this.teamView(next);
   }
   async deleteTeam(principal: Principal, reference: string): Promise<void> {
@@ -226,7 +242,7 @@ export class Directory {
 
   /** Validates and applies the fields of a team the input names; throws before changing anything. */
   private apply(team: Team, value: Record<string, unknown>): void {
-    const next: Partial<Team> = {}, cleared: ('description' | 'everyone')[] = [];
+    const next: Partial<Team> = {}, cleared: ('description' | 'everyone' | 'maxConcurrent')[] = [];
     if (value.name !== undefined) {
       const name = typeof value.name === 'string' ? value.name.trim() : '';
       if (!name || name.length > 80) throw new ControlError('A team name must be 1 to 80 characters.');
@@ -240,6 +256,8 @@ export class Directory {
     }
     if (value.everyone === null || value.everyone === '') cleared.push('everyone');
     else if (value.everyone !== undefined) next.everyone = teamRole(value.everyone, 'everyone');
+    if (value.maxConcurrent === null || value.maxConcurrent === '') cleared.push('maxConcurrent');
+    else if (value.maxConcurrent !== undefined && value.maxConcurrent !== team.maxConcurrent) next.maxConcurrent = this.deps.concurrencyLimit(value.maxConcurrent);
     if (value.groups !== undefined) {
       if (!Array.isArray(value.groups) || value.groups.length > MAX_GROUPS) throw new ControlError(`groups must be a list of at most ${MAX_GROUPS} group mappings.`);
       const methods = new Set(this.deps.methods().map((method) => method.id)), seen = new Set<string>();
@@ -276,7 +294,7 @@ export class Directory {
   }
   private teamView(team: Team): TeamView {
     const members = this.store.users.flatMap((user) => membershipsOf(user, [team]).map((membership) => ({ userId: user.id, role: membership.role, sources: membership.sources })));
-    return { id: team.id, name: team.name, ...(team.description ? { description: team.description } : {}), ...(team.everyone ? { everyone: team.everyone } : {}), groups: structuredClone(team.groups), members,
+    return { id: team.id, name: team.name, ...(team.description ? { description: team.description } : {}), ...(team.everyone ? { everyone: team.everyone } : {}), ...(team.maxConcurrent ? { maxConcurrent: team.maxConcurrent } : {}), groups: structuredClone(team.groups), members,
       projectIds: this.deps.projects().filter((project) => this.teamOf(project) === team.id).map((project) => project.id), isDefault: team.id === DEFAULT_TEAM_ID, createdAt: team.createdAt, updatedAt: team.updatedAt };
   }
 }

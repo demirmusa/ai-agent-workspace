@@ -5,6 +5,7 @@ import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
 import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
+import { executionBackends } from './execution-backends/index.js';
 import { TokenUsageMonitor, type TokenUsageOptions } from './token-usage.js';
 import { ProviderDetector, type ProviderDetectionOptions } from './provider-detection.js';
 import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
@@ -60,10 +61,12 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   let auth: Authentication, directory: Directory | undefined, credentials: ProviderCredentials | undefined;
   try {
     auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), ...(options.fetch ? { fetch: options.fetch } : {}) });
-    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data) });
+    // Before anything waits: the ready queue's first tick already counts the team limits.
+    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data),
+      concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
     // Teams' own provider credentials; without sign-in there are no teams and every run gets the installation's.
     credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state });
-    if (directory) service.teamOf = (project) => directory!.teamOf(project);
+    if (directory) { const teams = directory; service.teamOf = (project) => teams.teamOf(project); service.projectTeam = (project) => teams.projectTeam(project); }
     service.teamCredentials = credentials;
   } catch (error) { await service.close(); throw error; }
   try {

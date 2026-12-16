@@ -140,7 +140,7 @@ export class Conversations {
     if (capacity) {
       task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.state.tasks), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
       task.status = 'ready'; task.queueReason = capacity.message; task.updatedAt = now();
-      ctx.event(previousRun?.id ?? null, taskId, 'queued', 'All execution slots are occupied. The continuation starts when a slot frees up.'); ctx.changed({ tasks: [task] }); return null;
+      ctx.event(previousRun?.id ?? null, taskId, 'queued', `${capacity.message} The continuation starts when a slot frees up.`); ctx.changed({ tasks: [task] }); return null;
     }
     const before = structuredClone(task);
     this.continuingTasks.add(taskId);

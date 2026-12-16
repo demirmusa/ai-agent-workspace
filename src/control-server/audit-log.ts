@@ -44,6 +44,8 @@ export interface AuditInput {
   type: string; message: string; category?: AuditCategory;
   actor?: AuditActor; source?: AuditSource;
   projectId?: string; taskId?: string;
+  /** The team a record about a team (not a project) concerns; a project's team is looked up from `projectId`. */
+  teamId?: string;
   data?: Record<string, unknown>;
 }
 /** The row the store appends: the indexed columns and the record as JSON. */
@@ -118,7 +120,7 @@ export class AuditLog {
   record(input: AuditInput): AuditRecord | undefined {
     try {
       const origin = origins.getStore() ?? SERVICE_ORIGIN, at = new Date(this.now()).toISOString();
-      const actor = input.actor ?? origin.actor, teamId = input.projectId ? this.deps.teamOf(input.projectId) : undefined;
+      const actor = input.actor ?? origin.actor, teamId = input.projectId ? this.deps.teamOf(input.projectId) : input.teamId;
       const data = input.data && Object.keys(input.data).length ? this.deps.redact(input.data) : undefined;
       const record: Omit<AuditRecord, 'seq'> = {
         id: newId('audit'), at, category: input.category ?? auditCategory(input.type), type: input.type, source: input.source ?? origin.source,
