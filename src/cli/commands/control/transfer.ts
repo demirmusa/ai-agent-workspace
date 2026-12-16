@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { gitAsync, gitQuery, isBranchName } from '../../../control-server/git.js';
 import { RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS, type TransferResult } from '../../../control-server/service/run-transfer.js';
-import { resolveControlUrl } from '../../../shared/core/control-endpoint.js';
+import { resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
 import { isPathInside } from '../../../shared/core/paths.js';
 import { archivePath, readZipEntries } from '../../../shared/core/zip-archive.js';
 import { controlFetch, print, segment } from './client.js';
@@ -105,10 +105,10 @@ export async function uploadRunResult(target: TransferTarget, folder: string): P
   return withTemporaryFolder(async (temporary) => {
     const bundle = join(temporary, 'result.bundle');
     await gitAsync(workspace, ['bundle', 'create', '--quiet', bundle, `${base}..refs/heads/${branch}`], target.timeoutMs);
-    const body = Readable.toWeb(createReadStream(bundle)) as unknown as BodyInit;
-    const response = await controlFetch(target.url, target.token, `${runPath(target, 'result')}?base=${base}`, {
-      method: 'POST', body, duplex: 'half', headers: { 'content-type': 'application/x-git-bundle', 'content-length': String(statSync(bundle).size) },
-    } as RequestInit, target.timeoutMs);
+    // A function, so the bundle can be sent again with a replaced token (controlFetch).
+    const response = await controlFetch(target.url, target.token, `${runPath(target, 'result')}?base=${base}`, () => ({
+      method: 'POST', body: Readable.toWeb(createReadStream(bundle)) as unknown as BodyInit, duplex: 'half', headers: { 'content-type': 'application/x-git-bundle', 'content-length': String(statSync(bundle).size) },
+    } as RequestInit), target.timeoutMs);
     const result = await response.json() as TransferResult;
     // The task branch on the service is now at the uploaded commit: a later upload (the finish step after a completion) starts there.
     await gitAsync(workspace, ['config', '--local', CONFIG.base, result.head]);
@@ -124,7 +124,7 @@ export async function uploadRunResult(target: TransferTarget, folder: string): P
 export async function uploadBeforeCompletion(command: Command, runId: string, folder: string): Promise<void> {
   const top = gitQuery(resolve(folder), ['rev-parse', '--show-toplevel']);
   if (!top || gitQuery(top, ['config', '--local', '--get', CONFIG.run]) !== runId) return;
-  const result = await uploadRunResult({ url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: process.env.AIWS_CONTROL_TOKEN, runId, timeoutMs: DEFAULT_TIMEOUT_SECONDS * 1000 }, top);
+  const result = await uploadRunResult({ url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: resolveControlToken(), runId, timeoutMs: DEFAULT_TIMEOUT_SECONDS * 1000 }, top);
   process.stderr.write(`Uploaded the result to ${result.branch}: ${result.commits} new commit${result.commits === 1 ? '' : 's'}.\n`);
 }
 
@@ -135,7 +135,7 @@ export function registerTransferCommands(control: Command): void {
     if (!options.run) throw new Error('Use --run or AIWS_RUN_ID.');
     const seconds = Number(options.timeout);
     if (!Number.isInteger(seconds) || seconds < 1) throw new Error('--timeout must be a whole number of seconds.');
-    return { url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: process.env.AIWS_CONTROL_TOKEN, runId: options.run, timeoutMs: seconds * 1000 };
+    return { url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: resolveControlToken(), runId: options.run, timeoutMs: seconds * 1000 };
   };
   transfer.command('download').description('Download the run\'s source into an empty workspace folder (a clone of its task branch), and its input and skills.')
     .option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).requiredOption('--workspace <dir>', 'empty folder for the source')

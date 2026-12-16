@@ -204,7 +204,7 @@ describe('Control CLI', () => {
       await run('settings', 'set', '--execution-mode', 'docker');
       await run('settings', 'set', '--execution-mode', 'cli-test');
       await expect(run('settings', 'set', '--execution-mode', 'bogus')).rejects.toThrow();
-      expect(errors).toContain('Allowed choices are native, docker, cli-test.');
+      expect(errors).toContain('Allowed choices are native, docker, kubernetes, cli-test.');
     } finally { executionBackends.unregister('cli-test'); }
     expect(calls).toEqual([{ executionMode: 'docker' }, { executionMode: 'cli-test' }]);
   });

@@ -1,5 +1,6 @@
 import { ControlError, type ExecutionMode, type Run } from '../types.js';
 import { DockerBackend } from './docker.js';
+import { KubernetesBackend } from './kubernetes.js';
 import { NativeBackend } from './native.js';
 import type { ExecutionBackend, ExecutionBackendInfo, ExecutionCapabilities } from './types.js';
 
@@ -45,4 +46,5 @@ export class ExecutionBackendsService {
 
 export const executionBackends = new ExecutionBackendsService()
   .register(NativeBackend)
-  .register(DockerBackend);
+  .register(DockerBackend)
+  .register(KubernetesBackend);
