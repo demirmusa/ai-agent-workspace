@@ -10,8 +10,8 @@ function projectFormSections(item,p='') { const id=name=>p+name,f=(label,name,va
   };
 }
 /** One subtab per enabled code host that connects projects (id code-host-<host>). The host's plugin mounts its connection form
- * into the subtab's [data-code-host-form] slot when wireProjectForm runs; `head` adds the app's own markup above it. */
-function codeHostSubtabs(description,{head=()=>'',wrap=html=>html}={}){return connectionHosts().map(host=>({id:`code-host-${host.id}`,label:host.name,description:description(host),body:wrap(`${head(host)}<div class="code-host-form" data-code-host-form="${esc(host.id)}"></div>`)}));}
+ * into the subtab's [data-code-host-form] slot when wireProjectForm runs; `head` and `foot` add the app's own markup above and below it. */
+function codeHostSubtabs(description,{head=()=>'',foot=()=>'',wrap=html=>html}={}){return connectionHosts().map(host=>({id:`code-host-${host.id}`,label:host.name,description:description(host),body:wrap(`${head(host)}<div class="code-host-form" data-code-host-form="${esc(host.id)}"></div>${foot(host)}`)}));}
 /** The description of a code host subtab: the host plugin's own text, else a neutral one with the host name. */
 const codeHostSubtabDescription=(host,text='connection')=>window.AIWSPlugins.codeHostText(host.id,text)||window.AIWSPlugins.codeHostText(host.id,'connection')||globalThis.AIWSI18n.format('{host} bağlantısı, eşitleme ve yetki durumu.',{host:host.name});
 // Section names, icons and descriptions shared by the project settings page and the new project dialog; texts name the project's code host.
@@ -22,7 +22,7 @@ function projectSectionMeta(item){const t=globalThis.AIWSI18n.text,f=globalThis.
 /** Saves the form; the code host forms give the connection (AIWSPlugins.collectConnection) and finish connecting after the save. */
 async function saveProjectForm(data,form,item,extra={}) {
   const connection=window.AIWSPlugins.collectConnection(form);
-  const result=await api(item?`/projects/${item.id}`:'/projects',item?'PATCH':'POST',{name:String(data.get('name')).trim(),description:data.get('description'),systemPrompt:String(data.get('systemPrompt')||''),repositoryPath:String(data.get('repositoryPath')).trim(),...connection!==undefined?{connection}:{},defaultBranch:String(data.get('defaultBranch')||'main').trim(),autoMerge:data.has('projectAutoMerge'),taskMergeMode:String(data.get('taskMergeMode')||'')||null,...(item||$('input[name="useWorktree"]',form)?.dataset.chosen?{useWorktree:data.has('useWorktree')}:{}),maxConcurrent:data.get('projectMaxConcurrent')?Number(data.get('projectMaxConcurrent')):null,agentHandoffMode:data.get('agentHandoffMode')==='transcript'?'transcript':'fresh',...(data.get('mainBranch')?{mainBranch:data.get('mainBranch')}:{}),...extra});
+  const result=await api(item?`/projects/${item.id}`:'/projects',item?'PATCH':'POST',{name:String(data.get('name')).trim(),description:data.get('description'),systemPrompt:String(data.get('systemPrompt')||''),repositoryPath:String(data.get('repositoryPath')).trim(),...connection!==undefined?{connection}:{},defaultBranch:String(data.get('defaultBranch')||'main').trim(),autoMerge:data.has('projectAutoMerge'),taskMergeMode:String(data.get('taskMergeMode')||'')||null,...(item||$('input[name="useWorktree"]',form)?.dataset.chosen?{useWorktree:data.has('useWorktree')}:{}),maxConcurrent:data.get('projectMaxConcurrent')?Number(data.get('projectMaxConcurrent')):null,agentHandoffMode:data.get('agentHandoffMode')==='transcript'?'transcript':'fresh',...($('input[name="autoStartWorkItems"]',form)?{autoStartWorkItems:data.has('autoStartWorkItems'),autoStartLabel:String(data.get('autoStartLabel')||'').trim()||null}:{}),...(data.get('mainBranch')?{mainBranch:data.get('mainBranch')}:{}),...extra});
   await window.AIWSPlugins.connectionSaved(form,result);
   return result;
 }
