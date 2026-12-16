@@ -14,6 +14,7 @@ import { StaticAssets } from './http/static-assets.js';
 import { EventStreams } from './http/event-stream.js';
 import { StatePatches } from './http/state-patches.js';
 import { RouteContext, type RouteHandler, type RouteServices } from './http/routes/context.js';
+import { RunTokens, tokenAllows } from './run-tokens.js';
 import { ErrorLog } from './error-log.js';
 import { systemRoutes } from './http/routes/system.js';
 import { catalogRoutes } from './http/routes/catalog.js';
@@ -78,9 +79,14 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     guard.origin(request);
     // EventSource cannot send headers, so only the event stream accepts the token as a query parameter.
     const bearer = request.headers.authorization?.startsWith('Bearer ') ? request.headers.authorization.slice(7) : undefined;
-    authorize(bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
-    if (path === '/api/events' && method === 'GET') { patches.reset(); streams.open(request, response, { type: 'state', state: service.publicState(), revision: service.stateRevision() }); return; }
     const context = new RouteContext(request, response, url, path, method, app);
+    // A run token reaches only its own run's requests, also on a service without a control token; an ended or unknown one is refused.
+    if (RunTokens.looksLike(bearer)) {
+      const grant = service.runTokens.verify(bearer);
+      if (!grant) throw new ControlError('The run token is not valid: its run or process has ended, or it expired.', 401);
+      if (!await tokenAllows(grant, { method, parts: context.parts, body: () => context.body(), questionRun: (id) => service.store.state.questions.find((question) => question.id === id)?.runId })) throw new ControlError('A run token reaches only its own run.', 403);
+    } else authorize(bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
+    if (path === '/api/events' && method === 'GET') { patches.reset(); streams.open(request, response, { type: 'state', state: service.publicState(), revision: service.stateRevision() }); return; }
     const routes = context.resource && Object.hasOwn(ROUTES, context.resource) ? ROUTES[context.resource] : undefined;
     if (!routes || !await routes(context)) throw new ControlError('API endpoint not found.', 404);
   }

@@ -8,6 +8,7 @@ import { gitQuery } from '../git.js';
 import type { SessionHistory } from '../history.js';
 import { providerExecutionInfo } from '../provider-args.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
+import type { RunTokens } from '../run-tokens.js';
 import { ControlError, type Run, type Task, type TaskSession } from '../types.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { isRepository, prepareTaskBranch } from '../workspace.js';
@@ -31,6 +32,8 @@ export interface RunLauncherDependencies {
   planningAgents: ReadonlySet<string>;
   /** Where agents reach the control API. */
   connection(): { url: string; token: string | undefined };
+  /** Issues the token of a worker outside the service's account; each process of a run gets its own. */
+  runTokens: RunTokens;
   /** The task was working when the system stopped, so its workflow may still advance. */
   draining(taskId: string): boolean;
   /** A session operation (continuation, handoff, transfer) of the task is in progress. */
@@ -209,13 +212,15 @@ export class RunLauncher {
       if (!run.historyResume || prompt.length > DIRECT_PROMPT_LIMIT || run.executionMode === 'docker') writeFileSync(join(run.inputDirectory, 'prompt.md'), prompt, { mode: 0o644 });
       writeFileSync(join(run.inputDirectory, 'agents.json'), JSON.stringify(run.executionSnapshot?.directory ?? [], null, 2), { mode: 0o644 });
     }
-    const reader = deps.output.reader(run, task), { url, token } = deps.connection();
+    const reader = deps.output.reader(run, task), { url, token: controlToken } = deps.connection();
+    const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run));
     try {
       const handle = launchRuntime(project, task, run, prompt, { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(project.id),
         controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) }, {
         output: (stream, value) => { if (!ctx.closing) reader.write(stream, value); },
         close: (code, error) => {
           ctx.handles.delete(run.id); delete run.pid;
+          if (token && token !== controlToken) deps.runTokens.revoke(run.id, token);
           deps.output.closed(run.id);
           if (ctx.closing) return;
           reader.end();
