@@ -89,10 +89,20 @@ export class Directory {
   /** System administrators see every team; a team admin sees the teams they manage. */
   teams(principal: Principal): TeamView[] { return this.store.teams.filter((team) => roleAtLeast(this.roleIn(principal, team.id), 'admin')).map((team) => this.teamView(team)); }
   team(principal: Principal, reference: string): TeamView { const team = this.findTeam(reference); this.requireTeamAdmin(principal, team); return this.teamView(team); }
-  /** The people who signed in; system administrators and team admins (who add them to their teams) may list them. */
+  /**
+   * The people who signed in; system administrators and team admins (who add them to their teams) may list them. A team
+   * admin sees everyone's name and login, but the email, sign-in groups and memberships only as far as the teams they
+   * manage reach.
+   */
   users(principal: Principal): UserView[] {
-    if (!this.isSystemAdmin(principal) && !this.store.teams.some((team) => this.roleIn(principal, team.id) === 'admin')) throw new ControlError('Only administrators may list users.', 403);
-    return this.store.users.map((user) => this.userView(user));
+    if (this.isSystemAdmin(principal)) return this.store.users.map((user) => this.userView(user));
+    const managed = new Set(this.store.teams.filter((team) => this.roleIn(principal, team.id) === 'admin').map((team) => team.id));
+    if (!managed.size) throw new ControlError('Only administrators may list users.', 403);
+    return this.store.users.map((user) => {
+      const view = this.userView(user), teams = view.teams.filter((membership) => managed.has(membership.teamId));
+      const { email: _email, ...rest } = view;
+      return { ...rest, ...(teams.length && view.email ? { email: view.email } : {}), identities: view.identities.map(({ groups: _groups, ...identity }) => ({ ...identity, groups: [] })), teams };
+    });
   }
 
   // Changing
@@ -113,6 +123,8 @@ export class Directory {
     this.requireTeamAdmin(principal, team);
     const next = structuredClone(team);
     this.apply(next, value);
+    // The role for everyone reaches every signed-in person, so only a system administrator makes everyone a team admin.
+    if (next.everyone === 'admin' && team.everyone !== 'admin') this.requireSystemAdmin(principal, 'Only a system administrator may make everyone an admin of a team.');
     const changed = (['name', 'description', 'everyone', 'groups', 'members'] as const).filter((key) => JSON.stringify(team[key]) !== JSON.stringify(next[key]));
     if (!changed.length) return this.teamView(team);
     next.updatedAt = new Date().toISOString();
@@ -197,7 +209,7 @@ export class Directory {
     return found[0];
   }
 
-  private requireSystemAdmin(principal: Principal): void { if (!this.isSystemAdmin(principal)) throw new ControlError('Only a system administrator may do this.', 403); }
+  private requireSystemAdmin(principal: Principal, message = 'Only a system administrator may do this.'): void { if (!this.isSystemAdmin(principal)) throw new ControlError(message, 403); }
   private requireTeamAdmin(principal: Principal, team: Team): void { if (this.roleIn(principal, team.id) !== 'admin') throw new ControlError(`Only an admin of team ${team.name} may do this.`, 403); }
   private admins(): number { return this.store.users.filter((user) => user.admin).length; }
   private audit(principal: Principal, type: string, action: string, data: Record<string, unknown>): void {

@@ -2233,6 +2233,8 @@ window.AIWSTranslationsEn = {
   "Yönetici": "Administrator",
   "Oturumu kapat": "Sign out",
   "Kullanıcılar ve ekipler": "Users and teams",
+  "Bunu yalnızca sistem yöneticileri yapabilir": "Only system administrators can do this",
+  "Bu projedeki rolünüz buna izin vermiyor": "Your role in this project does not allow this",
   "Kullanıcılar": "Users",
   "Ekipler": "Teams",
   "Kullanıcı ve ekip bölümleri": "User and team sections",

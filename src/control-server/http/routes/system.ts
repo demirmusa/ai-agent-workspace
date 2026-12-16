@@ -3,107 +3,77 @@ import { aiProviders } from '../../ai-providers/index.js';
 import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
 import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
-import type { RouteContext, RouteHandler } from './context.js';
+import { GENERAL_WORKSPACE_ID } from '../../service/common.js';
+import { personOf } from '../../auth/permissions.js';
+import { route, type Route, type RouteContext } from './context.js';
 
 /** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, code hosts, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
 
-/** /api/providers/:id/accounts: the provider's accounts, installing and uninstalling their account manager, adding the current login, switching the default login and removing one. */
-async function providerAccounts(c: RouteContext, providerId: string): Promise<boolean> {
-  const provider = aiProviders.require(providerId), accounts = provider.accounts, account = c.parts[4];
-  if (!accounts) throw new ControlError(`${provider.name} has no accounts to manage.`, 404);
-  if (account && c.parts[5] === 'switch' && !c.parts[6] && c.method === 'POST') { await c.body(); return c.send(200, await accounts.switch(account)); }
-  if (c.parts[5]) return false;
-  if (!account && c.method === 'GET') return c.send(200, await accounts.status(refresh(c) ? 0 : 60_000));
-  if (account === 'install' && c.method === 'POST') { await c.body(); return c.send(200, await accounts.install()); }
-  if (account === 'uninstall' && c.method === 'POST') { await c.body(); return c.send(200, await accounts.uninstall()); }
-  if (account === 'current' && c.method === 'POST') { await c.body(); return c.send(200, await accounts.addCurrent()); }
-  if (account && c.method === 'DELETE') return c.send(200, await accounts.remove(account));
-  return false;
+/** A provider of the accounts and models routes; unknown names are not found. */
+const provider = (c: RouteContext): string => { const id = c.args.provider!; if (!/^[a-z]+$/.test(id)) throw new ControlError('API endpoint not found.', 404); return id; };
+/** The provider's account manager: its accounts, installing and uninstalling it, adding the current login, switching the default login and removing one. */
+function accounts(c: RouteContext): NonNullable<ReturnType<typeof aiProviders.require>['accounts']> {
+  const item = aiProviders.require(provider(c));
+  if (!item.accounts) throw new ControlError(`${item.name} has no accounts to manage.`, 404);
+  return item.accounts;
 }
 
-export const systemRoutes: Record<string, RouteHandler> = {
+export const systemRoutes: readonly Route[] = [
   /** ?refresh=1 allows a throttled remote check, ?refresh=force (the dialog's Yenile) skips the throttle; ?provider= scans one provider. */
-  async 'token-usage'(c) {
-    if (c.id || c.method !== 'GET') return false;
-    const mode = c.query.get('refresh'), provider = aiProviders.list().find((item) => item.id === c.query.get('provider'))?.id;
-    return c.send(200, await c.app.tokenUsage.scan(mode === '1' || mode === 'force', c.service.store.state.settings.usageFooter?.hidden ?? [], { force: mode === 'force', ...(provider ? { provider } : {}) }));
-  },
-  async providers(c) {
-    if (!c.id && c.method === 'GET') return c.send(200, aiProviders.info());
-    if (c.id === 'detect' && !c.action && c.method === 'GET') return c.send(200, await c.app.providerDetector.detect(c.service.store.state.settings.customProviders, refresh(c)));
-    if (c.id && /^[a-z]+$/.test(c.id) && c.action === 'accounts') return providerAccounts(c, c.id);
-    if (c.id && /^[a-z]+$/.test(c.id) && c.action === 'models' && c.parts[4] === 'refresh' && !c.parts[5] && c.method === 'POST') { await c.body(); return c.send(200, await c.service.refreshProviderModels(c.id)); }
-    return false;
-  },
+  route('GET', 'token-usage', async (c) => {
+    const mode = c.query.get('refresh'), scanned = aiProviders.list().find((item) => item.id === c.query.get('provider'))?.id;
+    return c.send(200, await c.app.tokenUsage.scan(mode === '1' || mode === 'force', c.service.store.state.settings.usageFooter?.hidden ?? [], { force: mode === 'force', ...(scanned ? { provider: scanned } : {}) }));
+  }),
+  route('GET', 'providers', (c) => c.send(200, aiProviders.info())),
+  route('GET', 'providers/detect', async (c) => c.send(200, await c.app.providerDetector.detect(c.service.store.state.settings.customProviders, refresh(c)))),
+  route('GET', 'providers/:provider/accounts', async (c) => c.send(200, await accounts(c).status(refresh(c) ? 0 : 60_000))),
+  route('POST', 'providers/:provider/accounts/install', async (c) => { const manager = accounts(c); await c.body(); return c.send(200, await manager.install()); }),
+  route('POST', 'providers/:provider/accounts/uninstall', async (c) => { const manager = accounts(c); await c.body(); return c.send(200, await manager.uninstall()); }),
+  route('POST', 'providers/:provider/accounts/current', async (c) => { const manager = accounts(c); await c.body(); return c.send(200, await manager.addCurrent()); }),
+  route('POST', 'providers/:provider/accounts/:account/switch', async (c) => { const manager = accounts(c); await c.body(); return c.send(200, await manager.switch(c.args.account!)); }),
+  route('DELETE', 'providers/:provider/accounts/:account', async (c) => c.send(200, await accounts(c).remove(c.args.account!))),
+  route('POST', 'providers/:provider/models/refresh', async (c) => { const id = provider(c); await c.body(); return c.send(200, await c.service.refreshProviderModels(id)); }),
   /** The control UI reports its uncaught errors and error banners here so their stack traces reach the log file. */
-  async 'client-errors'(c) {
-    if (c.id || c.method !== 'POST') return false;
+  route('POST', 'client-errors', async (c) => {
     const body = await c.body() as Record<string, unknown>, text = (value: unknown): string => typeof value === 'string' ? value : '';
     c.app.errorLog.write({ source: 'ui', message: text(body.message), stack: text(body.stack), context: text(body.context) });
     return c.ok();
-  },
-  /** The unsaved new-task form, so it survives a crash or restart of the app. */
-  async 'task-draft'(c) {
-    if (c.id) return false;
-    if (c.method === 'GET') return c.send(200, { draft: c.service.taskDraft.get() });
-    if (c.method === 'PUT') return c.send(200, { draft: c.service.taskDraft.save(await c.body()) });
-    if (c.method === 'DELETE') { c.service.taskDraft.clear(); return c.ok(); }
-    return false;
-  },
-  /** metrics: read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. vacuum: returns the database's free space to the file system now. */
-  async system(c) {
-    if (c.id === 'metrics' && !c.action && c.method === 'GET') return c.send(200, c.service.metricsReport());
-    if (c.id === 'vacuum' && !c.action && c.method === 'POST') { await c.body(); return c.send(200, await c.service.store.vacuum()); }
-    return false;
-  },
-  async state(c) { return !c.id && c.method === 'GET' && c.send(200, { ...c.service.publicState(c.query.get('journal') !== '0'), revision: c.service.stateRevision() }); },
-  async settings(c) {
-    if (c.id) return false;
-    if (c.method === 'GET') return c.send(200, c.service.publicState(false).settings);
-    if (c.method === 'PATCH') return c.send(200, c.service.updateSettings(await c.body()));
-    return false;
-  },
-  async attachments(c) {
-    if (!c.id && c.method === 'POST') return c.send(201, await c.service.uploadAttachment(await c.body(MAX_ATTACHMENT_BODY)));
-    if (c.id && !c.action && c.method === 'GET') {
-      const file = await c.service.attachments.read(c.id);
-      c.response.writeHead(200, { 'Content-Type': file.type, ...(file.type.startsWith('image/') ? {} : { 'Content-Disposition': 'attachment' }), 'Cache-Control': 'private, no-store' }); c.response.end(file.data); return true;
-    }
-    return false;
-  },
+  }),
+  /** The unsaved new-task form, so it survives a crash or restart of the app; each signed-in person has their own. */
+  route('GET', 'task-draft', (c) => c.send(200, { draft: c.service.taskDraft.get(personOf(c.principal)) })),
+  route('PUT', 'task-draft', async (c) => c.send(200, { draft: c.service.taskDraft.save(await c.body(), personOf(c.principal)) })),
+  route('DELETE', 'task-draft', (c) => { c.service.taskDraft.clear(personOf(c.principal)); return c.ok(); }),
+  /** Read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. */
+  route('GET', 'system/metrics', (c) => c.send(200, c.service.metricsReport())),
+  /** Returns the database's free space to the file system now. */
+  route('POST', 'system/vacuum', async (c) => { await c.body(); return c.send(200, await c.service.store.vacuum()); }),
+  route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0'), c.access), revision: c.service.stateRevision() })),
+  /** The Server-Sent Events feed: the state the listener may see, then its changes. EventSource cannot send headers, so it may carry the token as ?token=. */
+  route('GET', 'events', (c) => { c.app.stream.open(c.request, c.response, c.principal); }),
+  route('GET', 'settings', (c) => c.send(200, c.service.publicState(false).settings)),
+  route('PATCH', 'settings', async (c) => c.send(200, c.service.updateSettings(await c.body()))),
+  route('POST', 'attachments', async (c) => c.send(201, await c.service.uploadAttachment(await c.body(MAX_ATTACHMENT_BODY)))),
+  route('GET', 'attachments/:attachment', async (c) => {
+    const file = await c.service.attachments.read(c.args.attachment!);
+    c.response.writeHead(200, { 'Content-Type': file.type, ...(file.type.startsWith('image/') ? {} : { 'Content-Disposition': 'attachment' }), 'Cache-Control': 'private, no-store' }); c.response.end(file.data);
+  }),
   /** ?scope=managed: only the service's own runs (their provider session names), without the machine-wide scan for sessions started outside the app. */
-  async 'live-sessions'(c) {
-    if (c.method !== 'GET') return false;
-    const { service } = c;
-    if (!c.id) return c.send(200, await service.liveSessionsPage(c.query.get('scope') !== 'managed'));
-    const source = await service.liveSessions.scope(c.id);
-    if (!c.action) return c.send(200, { ...await service.history.readPointer(source.pointer, c.params()), session: source.item });
-    if (c.action === 'agents' && !c.parts[4]) return c.send(200, await service.agentGraph.tree(source.project, { sourceId: c.id }));
-    if (c.action === 'agents' && c.parts[5] === 'transcript') return c.send(200, await service.agentGraph.transcript(source.project, { sourceId: c.id }, c.parts[4]!, c.params()));
-    return false;
-  },
-  async directories(c) { return !c.id && c.method === 'GET' && c.send(200, await browseDirectories(c.service.store.state.projects.map((project) => project.repositoryPath), c.params())); },
-  async 'terminal-agents'(c) { return !c.id && c.method === 'GET' && c.send(200, await c.service.projectTerminals.agents(refresh(c))); },
-  async 'agent-templates'(c) { return !c.id && c.method === 'GET' && c.send(200, await listAgentTemplates()); },
-  async repository(c) {
-    if (c.id === 'branches' && c.method === 'POST') return c.send(200, c.service.repositoryBranches(await c.body()));
-    if (c.id === 'detect' && c.method === 'POST') return c.send(200, await c.service.detectRepository(await c.body()));
-    return false;
-  },
-  /** Registered code hosts, the sign-in of one (/api/code-hosts/:host/auth and /authorize) and the repositories it lists (/repositories). */
-  async 'code-hosts'(c) {
-    if (!c.id && c.method === 'GET') return c.send(200, c.service.codeHosts.info());
-    if (c.id && c.action === 'auth' && !c.parts[4] && c.method === 'GET') return c.send(200, await c.service.codeHostAuth(c.id));
-    if (c.id && c.action === 'authorize' && !c.parts[4] && c.method === 'POST') { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.id)); }
-    if (c.id && c.action === 'repositories' && !c.parts[4] && c.method === 'GET') return c.send(200, await c.service.codeHostRepositories(c.id));
-    return false;
-  },
-  async workspace(c) { return !c.id && c.method === 'GET' && c.send(200, c.service.project('project_general')); },
-  async questions(c) {
-    if (!c.id) return false;
-    if (!c.action && c.method === 'GET') return c.send(200, c.service.publicState(false).questions.find((item) => item.id === c.id) ?? (() => { throw new ControlError('Question not found.', 404); })());
-    if (c.action === 'answer' && c.method === 'POST') return c.send(200, c.service.answer(c.id, await c.body()));
-    return false;
-  },
-};
+  route('GET', 'live-sessions', async (c) => c.send(200, await c.service.liveSessionsPage(c.query.get('scope') !== 'managed'))),
+  route('GET', 'live-sessions/:session', async (c) => { const source = await c.service.liveSessions.scope(c.args.session!); return c.send(200, { ...await c.service.history.readPointer(source.pointer, c.params()), session: source.item }); }),
+  route('GET', 'live-sessions/:session/agents', async (c) => { const source = await c.service.liveSessions.scope(c.args.session!); return c.send(200, await c.service.agentGraph.tree(source.project, { sourceId: c.args.session! })); }),
+  route('GET', 'live-sessions/:session/agents/:agent/transcript', async (c) => { const source = await c.service.liveSessions.scope(c.args.session!); return c.send(200, await c.service.agentGraph.transcript(source.project, { sourceId: c.args.session! }, c.args.agent!, c.params())); }),
+  route('GET', 'directories', async (c) => c.send(200, await browseDirectories(c.service.store.state.projects.map((project) => project.repositoryPath), c.params()))),
+  route('GET', 'terminal-agents', async (c) => c.send(200, await c.service.projectTerminals.agents(refresh(c)))),
+  route('GET', 'agent-templates', async (c) => c.send(200, await listAgentTemplates())),
+  route('POST', 'repository/branches', async (c) => c.send(200, c.service.repositoryBranches(await c.body()))),
+  route('POST', 'repository/detect', async (c) => c.send(200, await c.service.detectRepository(await c.body()))),
+  /** Registered code hosts, and the sign-in of one. */
+  route('GET', 'code-hosts', (c) => c.send(200, c.service.codeHosts.info())),
+  route('GET', 'code-hosts/:host/auth', async (c) => c.send(200, await c.service.codeHostAuth(c.args.host!))),
+  route('POST', 'code-hosts/:host/authorize', async (c) => { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.args.host!)); }),
+  route('GET', 'code-hosts/:host/repositories', async (c) => c.send(200, await c.service.codeHostRepositories(c.args.host!))),
+  route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
+  route('GET', 'questions/:question', (c) => c.send(200, c.service.publicState(false).questions.find((item) => item.id === c.args.question) ?? (() => { throw new ControlError('Question not found.', 404); })())),
+  route('POST', 'questions/:question/answer', async (c) => c.send(200, c.service.answer(c.args.question!, await c.body()))),
+];
