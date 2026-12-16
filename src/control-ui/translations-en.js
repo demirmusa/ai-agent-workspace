@@ -2460,7 +2460,7 @@ window.AIWSTranslationsEn = {
   "Bu sunucuda bağlanabilecek kod barındırma hesabı yok": "This server has no code host whose accounts can be linked",
   "Bağlı hesabın iş kayıtlarında ve yorumlarında başlattığı işler, sorduğu istekler ve verdiği cevaplar bu kişi adına, onun proje rolleriyle çalışır. Proje yalnız bağlı kullanıcılara izin veriyorsa başka hesaplar iş başlatamaz.": "Work a linked account starts, requests it sends and answers it gives in work items and comments act for this person, with their project roles. When a project allows only linked users, other accounts cannot start work.",
   "{host} hesabı bağla": "Link a {host} account",
-  "{host} hesabı değişmeyen kimliğiyle saklanır; hesap adı sonradan değişse de bağlantı kalır. Bağlanan hesap bu kişi olarak oturum da açabilir.": "The {host} account is kept by its permanent id, so the link stays when the account is renamed. The linked account can also sign in as this person.",
+  "{host} hesabı değişmeyen kimliğiyle saklanır; hesap adı sonradan değişse de bağlantı kalır. Yöneticinin bağladığı hesap bu kişiyi yalnız iş kayıtlarında ve yorumlarda temsil eder, onunla oturum açılamaz; kişi hesabını kendisi bağlarsa onunla oturum da açabilir.": "The {host} account is kept by its permanent id, so the link stays when the account is renamed. An account an administrator links stands for this person only in work items and comments and cannot sign in; if the person links it themselves, it also signs them in.",
   "Hesap adı": "Account name",
   "Bağla": "Link",
   "Hesap bağlandı": "Account linked",

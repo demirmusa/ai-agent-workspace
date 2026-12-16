@@ -51,9 +51,9 @@ export const authRoutes: readonly Route[] = [
   route('GET', 'auth/session', (c) => {
     const auth = c.app.auth;
     // `teams` lets the UI offer team administration; route permissions are checked on the server.
-    // `accounts`: the person's linked code host accounts, which the account menu lists.
+    // `accounts`: the person's linked code host accounts, which the account menu lists; `linkedBy` marks one an administrator linked (it does not sign in).
     const person = (user: AuthUser, method: string) => ({ id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin, method, teams: c.app.directory ? c.app.directory.teamRoles(user) : [],
-      accounts: user.identities.filter((identity) => identity.method !== OIDC_METHOD).map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}) })) });
+      accounts: user.identities.filter((identity) => identity.method !== OIDC_METHOD).map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}), ...(identity.linkedBy ? { linkedBy: identity.linkedBy } : {}) })) });
     // The CLI and the desktop app connect with an API token as a bearer: who it acts for, without a cookie or CSRF token.
     const bearer = bearerToken(c.request), verified = bearer === undefined ? undefined : auth.tokens?.verify(bearer);
     if (verified) {

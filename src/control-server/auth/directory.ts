@@ -23,8 +23,8 @@ export interface Membership { teamId: string; role: TeamRole; sources: Membershi
 export interface UserView {
   id: string; name: string; email?: string; login?: string; admin: boolean;
   /**
-   * Each sign-in method of the person, with the groups it reported last time; a code host's is also their linked account
-   * there. `linkedBy`: an administrator linked it (the person did not prove it by signing in).
+   * Each account of the person, with the groups it reported last time; a code host's is also their linked account there.
+   * `linkedBy`: an administrator linked it (the person did not prove it), so it only names them on triggers and does not sign in.
    */
   identities: { method: string; login?: string; groups: string[]; linkedBy?: string }[];
   teams: Membership[]; createdAt: string; lastSignInAt: string;
@@ -214,8 +214,9 @@ export class Directory {
   }
   /**
    * Links a person's account on a code host, looked up there by login (or id) and kept by its stable id, so that their
-   * comments and work items act as them. Only a system administrator links an account for someone: the account then
-   * also signs in as that person. People link their own account by signing in with the host from the account menu.
+   * comments and work items act as them. Only a system administrator links an account for someone, and such an account
+   * only names its person on triggers: it never signs in (store.ts `signsIn`), since nobody proved it is theirs. People
+   * link their own account by signing in with the host from the account menu; that one also signs them in.
    */
   async linkAccount(principal: Principal, userReference: string, hostId: string, input: unknown): Promise<UserView> {
     this.requireSystemAdmin(principal, 'Only a system administrator may link an account for someone; people link their own from the account menu.');

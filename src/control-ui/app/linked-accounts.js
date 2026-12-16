@@ -36,7 +36,7 @@ async function showLinkedAccounts(userId){
 /** A system administrator links someone's account by the login (or id) the host looks up. */
 function showAccountLinkForm(hostId,userId){
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,host=(state.codeHosts||[]).find(item=>item.id===hostId)?.name||hostId;
-  showModal(f('{host} hesabı bağla',{host}),`<form><p class="form-hint">${esc(f('{host} hesabı değişmeyen kimliğiyle saklanır; hesap adı sonradan değişse de bağlantı kalır. Bağlanan hesap bu kişi olarak oturum da açabilir.',{host}))}</p>${field(esc(t('Hesap adı')),'account','','text','required maxlength="100" autocomplete="off" autofocus spellcheck="false"')}${formFooter(esc(t('Bağla')))}</form>`,async data=>{
+  showModal(f('{host} hesabı bağla',{host}),`<form><p class="form-hint">${esc(f('{host} hesabı değişmeyen kimliğiyle saklanır; hesap adı sonradan değişse de bağlantı kalır. Yöneticinin bağladığı hesap bu kişiyi yalnız iş kayıtlarında ve yorumlarda temsil eder, onunla oturum açılamaz; kişi hesabını kendisi bağlarsa onunla oturum da açabilir.',{host}))}</p>${field(esc(t('Hesap adı')),'account','','text','required maxlength="100" autocomplete="off" autofocus spellcheck="false"')}${formFooter(esc(t('Bağla')))}</form>`,async data=>{
     await api(`/users/${encodeURIComponent(userId)}/accounts/${encodeURIComponent(hostId)}`,'PUT',{account:String(data.get('account')||'').trim()});
     toast(t('Hesap bağlandı'));await showLinkedAccounts(userId);
   });

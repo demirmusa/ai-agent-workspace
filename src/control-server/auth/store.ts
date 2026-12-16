@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { randomSecret, sha256 } from '../../shared/core/hash.js';
 import { writeJsonFileAtomic } from '../../shared/core/json.js';
 import { ControlError } from '../types.js';
+import { SignInError } from './oidc.js';
 
 /**
  * The people who signed in to a multi-user service and their browser sessions, kept in `<data dir>/auth.json` (0600).
@@ -15,18 +16,27 @@ import { ControlError } from '../types.js';
 export const AUTH_FILE = 'auth.json';
 
 /**
- * One way a user signs in: `method` is `oidc` or a code host id; `subject` is the stable id there (OIDC `sub`, the host's
- * user id). A code host identity is also the person's linked account on that host: triggers from its comments and work
- * items run as this user (auth/permissions.ts `codeHostTrigger`).
+ * One of a person's accounts: `method` is `oidc` or a code host id; `subject` is the stable id there (OIDC `sub`, the
+ * host's user id). A code host identity is also the person's linked account on that host: triggers from its comments and
+ * work items run as this user (auth/permissions.ts `codeHostTrigger`). Whether it also signs the person in is `signsIn`.
  */
 export interface UserIdentity {
   method: string; issuer?: string; subject: string; login?: string;
   /** The groups this method reported at its last sign-in (IdP group claims, code host organizations and teams); team group mappings match them. */
   groups?: string[];
-  /** Who linked the account without the person signing in with it: a system administrator's user id, or `control-token`. Absent: the person proved it by signing in. */
+  /**
+   * Who linked the account for the person without them proving it: a system administrator's user id, or `control-token`.
+   * Such an account only names its person on code host triggers; it never signs anyone in (`signsIn`). Absent: the person
+   * proved it with the method's own sign-in (signing in with it, or linking it from their own session).
+   */
   linkedBy?: string;
   linkedAt?: string;
 }
+/**
+ * Whether an identity signs its person in: only one the person proved with the method's own sign-in. An account an
+ * administrator linked (`linkedBy`) does not: a mistyped, renamed or re-registered login must not open someone's account.
+ */
+export const signsIn = (identity: UserIdentity): boolean => identity.linkedBy === undefined;
 export interface AuthUser {
   id: string; name: string; email?: string; login?: string;
   /** IdP group claims or code host organizations and teams of the latest sign-in, for AIWS_AUTH_ALLOWED. */
@@ -133,11 +143,19 @@ export class AuthStore {
   /** Changes users, teams or sessions and saves them; the change validates first and throws without changing anything. */
   async update<T>(change: (records: AuthRecords) => T): Promise<T> { const result = change(this.data); await this.save(); return result; }
   user(id: string): AuthUser | undefined { return this.data.users.find((user) => user.id === id); }
+  /** The person who has this account, as a way to sign in or as an account an administrator linked: one account belongs to one person. */
   userOf(identity: UserIdentity): AuthUser | undefined { return this.data.users.find((user) => user.identities.some((known) => sameIdentity(known, identity))); }
-  /** Records a sign-in: a new user for an unknown identity, else the known one with its name, email and groups refreshed. */
+  /** The person this account signs in as (`signsIn`); undefined for an account an administrator linked. */
+  signInUserOf(identity: UserIdentity): AuthUser | undefined { return this.data.users.find((user) => user.identities.some((known) => sameIdentity(known, identity) && signsIn(known))); }
+  /**
+   * Records a sign-in: a new user for an unknown identity, else the known one with its name, email and groups refreshed.
+   * An account an administrator linked to someone is refused: it signs nobody in, and it cannot become a second person.
+   */
   async signedIn(profile: SignInProfile, makeAdmin: boolean): Promise<AuthUser> {
     const at = new Date(this.now()).toISOString();
-    let user = this.userOf(profile.identity);
+    let user = this.signInUserOf(profile.identity);
+    const linked = user ? undefined : this.userOf(profile.identity);
+    if (linked) throw new SignInError('not-allowed', `This ${profile.identity.method} account is linked to ${linked.name} by an administrator only for code host triggers; it does not sign in. Sign in with your own sign-in method, then link the account yourself from the account menu.`, 403);
     if (!user) { user = { id: randomUUID(), name: profile.name, groups: [], admin: false, identities: [profile.identity], createdAt: at, lastSignInAt: at }; this.data.users.push(user); }
     user.name = profile.name; user.groups = [...profile.groups]; user.lastSignInAt = at;
     if (profile.email) user.email = profile.email; else delete user.email;
@@ -151,22 +169,28 @@ export class AuthStore {
 
   /**
    * Links another identity (a code host account) to a person, the one writer of identities besides sign-in. An identity
-   * another person already has is refused: one account acts for one person. Linking one the person has again refreshes it.
+   * another person already has is refused: one account acts for one person. Linking one the person has again refreshes it;
+   * an account the person proved stays one that signs in (`signsIn`), and proving one an administrator linked makes it one.
    */
   async linkIdentity(userId: string, identity: UserIdentity): Promise<AuthUser> {
     const user = this.user(userId), owner = this.userOf(identity);
     if (!user) throw new ControlError('User not found.', 404);
     if (owner && owner !== user) throw new ControlError(`This ${identity.method} account is already linked to ${owner.name}; unlink it there first.`, 409);
     if (!owner && user.identities.some((known) => known.method === identity.method)) throw new ControlError(`${user.name} already has a linked ${identity.method} account; unlink it first.`, 409);
-    user.identities = owner ? user.identities.map((known) => sameIdentity(known, identity) ? { ...known, ...identity } : known) : [...user.identities, identity];
+    const merge = (known: UserIdentity): UserIdentity => {
+      const next = { ...known, ...identity };
+      if (signsIn(known) || signsIn(identity)) { delete next.linkedBy; delete next.linkedAt; }
+      return next;
+    };
+    user.identities = owner ? user.identities.map((known) => sameIdentity(known, identity) ? merge(known) : known) : [...user.identities, identity];
     await this.save();
     return user;
   }
-  /** Removes a person's identity of `method`; their last identity stays, so the account can still be signed in to. */
+  /** Removes a person's identity of `method`; their last one that signs in stays, so the account can still be signed in to. */
   async unlinkIdentity(userId: string, method: string): Promise<UserIdentity> {
     const user = this.user(userId), identity = user?.identities.find((known) => known.method === method);
     if (!user || !identity) throw new ControlError(`No linked ${method} account.`, 404);
-    if (user.identities.length === 1) throw new ControlError(`The ${method} account is how ${user.name} signs in; it cannot be unlinked.`, 409);
+    if (signsIn(identity) && user.identities.filter(signsIn).length === 1) throw new ControlError(`The ${method} account is how ${user.name} signs in; it cannot be unlinked.`, 409);
     user.identities = user.identities.filter((known) => known !== identity);
     await this.save();
     return identity;

@@ -274,8 +274,9 @@ export class Authentication {
     const profile = methodId === OIDC_METHOD
       ? this.oidcProfile(await this.oidc!.complete({ code, redirectUri, codeVerifier: pending.verifier, nonce: pending.nonce }))
       : await this.codeHostProfile(methodId, code, redirectUri, pending.verifier);
-    const store = this.store!, known = store.userOf(profile.identity);
     if (pending.link) return { linked: methodId, user: await this.link(pending.link, profile) };
+    // Only an account that signs its person in counts here: one an administrator linked neither signs in nor passes as an administrator.
+    const store = this.store!, known = store.signInUserOf(profile.identity);
     const bootstrap = pending.bootstrap && this.bootstrapPending;
     if (!bootstrap && !known?.admin && !this.allows(profile)) throw new SignInError('not-allowed', `${profile.name} (${profile.email ?? profile.identity.login ?? profile.identity.subject}) is not allowed to sign in (AIWS_AUTH_ALLOWED).`, 403);
     const user = await store.signedIn(profile, bootstrap);
@@ -317,7 +318,7 @@ export class Authentication {
     this.deps.audit('auth.sign-out', `${found.user.name} signed out.`, { userId: found.user.id });
   }
 
-  /** Adds the account a code host sign-in proved to the person who asked to link it. */
+  /** Adds the account a code host sign-in proved to the person who asked to link it; a proved account also signs them in. */
   private async link(userId: string, profile: SignInProfile): Promise<AuthUser> {
     let user: AuthUser;
     try { user = await this.store!.linkIdentity(userId, { ...profile.identity, groups: [...profile.groups] }); }

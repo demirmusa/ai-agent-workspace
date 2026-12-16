@@ -219,7 +219,7 @@ On a multi-user service (with [sign-in](Configuration#sign-in)), with `AIWS_CONT
 aiws control users list                       # people who signed in, their sign-in groups and team roles
 aiws control users admin ada@example.com true # make a system administrator (false takes it away)
 aiws control users remove bob                 # also ends their sessions
-aiws control users link bob github bob-gh     # link a code host account by login (system administrators)
+aiws control users link bob github bob-gh     # link a code host account by login, for triggers only (system administrators)
 aiws control users unlink bob github
 
 aiws control teams list                       # also: show <team>

@@ -23,7 +23,7 @@ async function setup(signIn: (idp: MockOidcProvider) => SignInOptions | null) {
   const { repository, plugin } = fakeHostFixture(root), idp = await provider();
   const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), skills: { home: join(root, 'home') }, signIn: signIn(idp), token: MASTER }); servers.push(server);
   await ok(call(server, 'token', '/plugins', 'POST', { path: plugin }));
-  fake().accounts.push({ id: '101', login: 'alice', email: 'alice@example.com' }, { id: '102', login: 'bob' }, { id: '103', login: 'carol' });
+  fake().accounts.push({ id: '101', login: 'alice', name: 'Alice', email: 'alice@example.com' }, { id: '102', login: 'bob', name: 'Bob', email: 'bob@example.com' }, { id: '103', login: 'carol' }, { id: '104', login: 'dave' });
   return { server, service: server.service, idp, repository };
 }
 const withHost = (idp: MockOidcProvider): SignInOptions => oidcOptions(idp, { codeHost: 'fakehost' });
@@ -36,27 +36,41 @@ const comment = (workItem: number, author: string, authorId: string | undefined,
 };
 const longRunning = { executable: process.execPath, args: ['-e', 'setInterval(()=>{},1000)'] };
 
-/** Starts linking the host account from a signed-in browser and returns the host's callback answer for the account `code` signs in as. */
-async function linkFromBrowser(server: RunningControlServer, browser: { cookie: string; csrf: string }, code: string, accountId: string, withSession = true): Promise<string> {
+/**
+ * Starts linking the host account from a signed-in browser and returns the host's callback answer for the account `code`
+ * signs in as. The callback comes back with the browser's own session, none (`false`) or another browser's session cookie.
+ */
+async function linkFromBrowser(server: RunningControlServer, browser: { cookie: string; csrf: string }, code: string, accountId: string, session: boolean | string = true): Promise<string> {
   const response = await fetch(`${server.url}/api/auth/link/fakehost`, { method: 'POST', headers: { cookie: browser.cookie, 'x-aiws-csrf': browser.csrf } });
   expect(response.status).toBe(200);
   const login = cookies(response).values['aiws-login']!, state = new URL((await response.json() as { redirect: string }).redirect).searchParams.get('state')!;
   fake().signInCodes[code] = accountId;
-  const callback = await fetch(`${server.url}/auth/callback/fakehost?code=${code}&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie: `aiws-login=${login}${withSession ? `; ${browser.cookie}` : ''}` } });
+  const back = session === true ? browser.cookie : session || '';
+  const callback = await fetch(`${server.url}/auth/callback/fakehost?code=${code}&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie: `aiws-login=${login}${back ? `; ${back}` : ''}` } });
   expect(callback.status).toBe(302);
   return callback.headers.get('location')!;
 }
+/** Signs in with the host as the account `code` names: where the callback sends the browser, and the session cookie it set. */
+async function hostSignIn(server: RunningControlServer, code: string, accountId: string): Promise<{ location: string; session?: string }> {
+  const login = await fetch(`${server.url}/auth/login/fakehost`, { redirect: 'manual' });
+  fake().signInCodes[code] = accountId;
+  const state = new URL(login.headers.get('location')!).searchParams.get('state')!;
+  const callback = await fetch(`${server.url}/auth/callback/fakehost?code=${code}&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie: `aiws-login=${cookies(login).values['aiws-login']}` } });
+  const session = cookies(callback).values['aiws-session'];
+  return { location: callback.headers.get('location')!, ...(session ? { session } : {}) };
+}
+const sessionUser = async (server: RunningControlServer, session: string | undefined) => (await ok(call(server, { cookie: `aiws-session=${session}`, csrf: '' }, '/auth/session'))).user;
 
 describe('linking code host accounts to AIWS users', () => {
   it('links by the host\'s stable account id: an administrator through the host\'s lookup, a person through the host\'s sign-in', async () => {
     const { server, idp } = await setup(withHost);
-    const alice = await signedIn(server, idp, person('alice')), bob = await signedIn(server, idp, person('bob'));
-    const aliceId = alice.session.user.id, bobId = bob.session.user.id;
+    const alice = await signedIn(server, idp, person('alice')), bob = await signedIn(server, idp, person('bob')), carol = await signedIn(server, idp, person('carol'));
+    const aliceId = alice.session.user.id, bobId = bob.session.user.id, carolId = carol.session.user.id, store = server.auth.store!;
 
     // A system administrator links someone's account by its login; AIWS keeps the host's stable id.
     const linked = await ok(call(server, 'token', '/users/alice@example.com/accounts/fakehost', 'PUT', { account: 'alice' }));
     expect(linked.identities).toEqual([{ method: 'oidc', groups: [] }, { method: 'fakehost', login: 'alice', groups: [], linkedBy: 'control-token' }]);
-    expect(server.auth.store!.user(aliceId)!.identities[1]).toMatchObject({ method: 'fakehost', subject: '101', login: 'alice' });
+    expect(store.user(aliceId)!.identities[1]).toMatchObject({ method: 'fakehost', subject: '101', login: 'alice', linkedBy: 'control-token' });
     // Only a system administrator links for someone; the account must exist, may act for one person only, and one per host.
     expect(await status(call(server, bob, '/users/bob@example.com/accounts/fakehost', 'PUT', { account: 'bob' }))).toBe(403);
     expect(await status(call(server, 'token', '/users/bob@example.com/accounts/fakehost', 'PUT', { account: 'nobody' }))).toBe(404);
@@ -64,26 +78,55 @@ describe('linking code host accounts to AIWS users', () => {
     expect(await status(call(server, 'token', '/users/alice@example.com/accounts/fakehost', 'PUT', { account: 'carol' }))).toBe(409);
     expect(await status(call(server, 'token', '/users/bob@example.com/accounts/nohost', 'PUT', { account: 'bob' }))).toBe(404);
 
-    // A person links their own account by signing in with the host from their session; it opens no new session.
+    // An account an administrator linked only names its person on triggers: it never signs in and never becomes a second person.
+    const people = store.users.length;
+    expect(await hostSignIn(server, 'code-alice', '101')).toEqual({ location: '/?sign-in-error=not-allowed' });
+    expect(store.users.length).toBe(people);
+    expect(store.userOf({ method: 'fakehost', subject: '101' })?.id).toBe(aliceId);
+    // Not even for a system administrator, whom AIWS_AUTH_ALLOWED would otherwise not hold back (dave's account has no verified email).
+    await ok(call(server, 'token', `/users/${carolId}`, 'PATCH', { admin: true }));
+    await ok(call(server, 'token', `/users/${carolId}/accounts/fakehost`, 'PUT', { account: 'dave' }));
+    expect(await hostSignIn(server, 'code-dave', '104')).toEqual({ location: '/?sign-in-error=not-allowed' });
+    expect(store.users.length).toBe(people);
+    // Dave's account is held back by AIWS_AUTH_ALLOWED as any unknown account would be; Alice's, which the list lets in, by the link.
+    expect(server.service.auditLog.query({ type: 'auth.failed' }).items.map((record) => record.message).reverse()).toEqual([expect.stringContaining('linked to Alice by an administrator only for code host triggers'), expect.stringContaining('dave (dave) is not allowed to sign in (AIWS_AUTH_ALLOWED)')]);
+
+    // A person links their own account by signing in with the host from their session; it opens no new session, and the account then signs them in.
     expect(await linkFromBrowser(server, bob, 'code-bob', '102')).toBe('/?account-linked=fakehost');
     const session = await ok(call(server, bob, '/auth/session'));
-    expect(session.user).toMatchObject({ id: bobId, accounts: [{ method: 'fakehost', login: 'bob' }] });
-    expect(server.auth.store!.user(bobId)!.identities[1]).toEqual({ method: 'fakehost', subject: '102', login: 'bob', groups: [] });
-    // An account someone else has is refused, and a link must come back to the session that started it.
+    expect(session.user).toMatchObject({ id: bobId });
+    expect(session.user.accounts).toEqual([{ method: 'fakehost', login: 'bob' }]);
+    expect(store.user(bobId)!.identities[1]).toEqual({ method: 'fakehost', subject: '102', login: 'bob', groups: [] });
+    const bobByHost = await hostSignIn(server, 'code-bob-sign-in', '102');
+    expect(bobByHost.location).toBe('/');
+    expect((await sessionUser(server, bobByHost.session)).id).toBe(bobId);
+    // Proving an account an administrator linked makes it one that signs in; an administrator linking it again keeps that.
+    expect((await ok(call(server, alice, '/auth/session'))).user.accounts).toEqual([{ method: 'fakehost', login: 'alice', linkedBy: 'control-token' }]);
+    expect(await linkFromBrowser(server, alice, 'code-alice-proves', '101')).toBe('/?account-linked=fakehost');
+    expect(store.user(aliceId)!.identities[1]).not.toHaveProperty('linkedBy');
+    await ok(call(server, 'token', `/users/${aliceId}/accounts/fakehost`, 'PUT', { account: 'alice' }));
+    expect(store.user(aliceId)!.identities[1]).not.toHaveProperty('linkedBy');
+    expect((await sessionUser(server, (await hostSignIn(server, 'code-alice-again', '101')).session)).id).toBe(aliceId);
+    // An account someone else has is refused, however it was linked.
     expect(await linkFromBrowser(server, alice, 'code-bob-again', '102')).toBe('/?account-link-error=in-use');
-    expect(await linkFromBrowser(server, bob, 'code-no-session', '103', false)).toBe('/?sign-in-error=expired');
-    expect(server.auth.store!.userOf({ method: 'fakehost', subject: '103' })).toBeUndefined();
-    // Only code host accounts are linked, only from a browser session.
+    expect(await linkFromBrowser(server, bob, 'code-dave-again', '104')).toBe('/?account-link-error=in-use');
+    expect(await status(call(server, 'token', `/users/${carolId}/accounts/fakehost`, 'DELETE'))).toBe(200);
+    expect(await status(call(server, 'token', `/users/${carolId}/accounts/fakehost`, 'PUT', { account: 'bob' }))).toBe(409);
+    expect(store.userOf({ method: 'fakehost', subject: '102' })?.id).toBe(bobId);
+
+    // A link is bound to the session that started it: no session, another person's session or another browser's state links nothing.
+    expect(await linkFromBrowser(server, carol, 'code-no-session', '103', false)).toBe('/?sign-in-error=expired');
+    expect(await linkFromBrowser(server, carol, 'code-other-session', '103', bob.cookie)).toBe('/?account-link-error=expired');
+    const started = await fetch(`${server.url}/api/auth/link/fakehost`, { method: 'POST', headers: { cookie: carol.cookie, 'x-aiws-csrf': carol.csrf } });
+    const state = new URL((await started.json() as { redirect: string }).redirect).searchParams.get('state')!;
+    fake().signInCodes['code-other-browser'] = '103';
+    const otherBrowser = await fetch(`${server.url}/auth/callback/fakehost?code=code-other-browser&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie: `aiws-login=someone-elses-state; ${carol.cookie}` } });
+    expect(otherBrowser.headers.get('location')).toBe('/?account-link-error=expired');
+    expect(store.userOf({ method: 'fakehost', subject: '103' })).toBeUndefined();
+    // Starting a link needs the session's CSRF token, a browser session (not a token) and a code host.
+    expect((await fetch(`${server.url}/api/auth/link/fakehost`, { method: 'POST', headers: { cookie: carol.cookie } })).status).toBe(403);
     expect(await status(call(server, bob, '/auth/link/oidc', 'POST'))).toBe(400);
     expect(await status(call(server, 'token', '/auth/link/fakehost', 'POST'))).toBe(403);
-
-    // A linked account signs in as its person.
-    const login = await fetch(`${server.url}/auth/login/fakehost`, { redirect: 'manual' });
-    fake().signInCodes['code-alice'] = '101';
-    const state = new URL(login.headers.get('location')!).searchParams.get('state')!;
-    const callback = await fetch(`${server.url}/auth/callback/fakehost?code=code-alice&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie: `aiws-login=${cookies(login).values['aiws-login']}` } });
-    const hostSession = await ok(call(server, { cookie: `aiws-session=${cookies(callback).values['aiws-session']}`, csrf: '' }, '/auth/session'));
-    expect(hostSession.user.id).toBe(aliceId);
 
     // The person or a system administrator unlinks; the way someone signs in stays.
     expect(await status(call(server, bob, `/users/${aliceId}/accounts/fakehost`, 'DELETE'))).toBe(403);
@@ -94,7 +137,10 @@ describe('linking code host accounts to AIWS users', () => {
 
     // Every link and unlink is in the audit log, by who did it.
     const audit = server.service.auditLog.query({ type: 'user.account' }).items.map((record) => [record.type, record.actor.name]).reverse();
-    expect(audit).toEqual([['user.account.linked', 'The control token'], ['user.account.linked', 'Bob'], ['user.account.unlinked', 'Bob'], ['user.account.unlinked', 'The control token']]);
+    expect(audit).toEqual([
+      ['user.account.linked', 'The control token'], ['user.account.linked', 'The control token'], ['user.account.linked', 'Bob'], ['user.account.linked', 'Alice'], ['user.account.linked', 'The control token'],
+      ['user.account.unlinked', 'The control token'], ['user.account.unlinked', 'Bob'], ['user.account.unlinked', 'The control token'],
+    ]);
   }, 30_000);
 });
 
