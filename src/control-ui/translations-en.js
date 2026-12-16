@@ -1334,6 +1334,8 @@ window.AIWSTranslationsEn = {
   "{repository} devralındı": "{repository} taken over",
   "Depoyu sahiplenen kontrol merkezinden bu kontrol merkezine alır. Yalnız sistem yöneticisi yapabilir.": "Moves the repository from the control center that claims it to this one. Only a system administrator can do this.",
   "Depoyu devral": "Take over repository",
+  "Depo sahipliği (birden çok kontrol merkezi)": "Repository claims (several control centers)",
+  "Açıkken bu kontrol merkezi bağlı her depoyu kod barındırıcısında kendi adına kaydeder ve yalnız kaydı kendisinde olan depolarda iş yapar. Aynı depoları birden çok kontrol merkezi kullanıyorsa aç; kod barındırıcısı kimliği depo değişkenlerine yazabilmeli (GitHub: Variables okuma ve yazma). Tek kontrol merkezinde kapalı bırak.": "When on, this control center records each connected repository as its own on the code host and works only on the repositories it holds. Turn it on when several control centers use the same repositories; the code host credential must be able to write repository variables (GitHub: Variables read and write). Leave it off with a single control center.",
   "Bağlı değil": "Not connected",
   "Görevler bu cihazda saklanıyor": "Tasks are stored on this device",
   "Proje ayarı bölümleri": "Project settings sections",

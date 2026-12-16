@@ -2781,6 +2781,8 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-subpanel-work-git-code-hosts .settings-subpanel-description').textContent).toBe('Forge eşitlemesi.');
     // The change detection mode is offered only while a host takes webhooks; Forge has none.
     expect(window.document.querySelector('#field-changeDetection')).toBeNull();
+    // The repository claims switch likewise needs a host that records claims.
+    expect(window.document.querySelector('#field-controllerClaims')).toBeNull();
     const mode=window.document.createElement('div');mode.innerHTML=window.eval(`changeDetectionField('both')`);
     expect([...mode.querySelectorAll('option')].map(option=>[option.value,option.hasAttribute('selected')])).toEqual([['polling',false],['webhook',false],['both',true]]);
     // Under the sync settings: what automatic sync watches and the budget the host has left.
@@ -3792,14 +3794,22 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#sync-button').hidden).toBe(false));
     await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('GitHub · qa-owner/qa-repo'));expect(element('[data-code-host-status="github"]').textContent).toContain('qa-owner · #7');
     expect((element('#settings-field-statuses') as HTMLTextAreaElement).value).toContain('Doing');
-    // The repository is recorded for this control center at the first sync; another control center's claim stops the work and offers a takeover.
-    expect(element('[data-code-host-status="github"]').textContent).toContain('Sahip kontrol merkeziHenüz kaydedilmedi');
+    // Repository claims are off by default: no owner row and no takeover.
+    expect(element('[data-code-host-status="github"]').textContent).not.toContain('Sahip kontrol merkezi');
     expect(element('[data-code-host-take-over]').hidden).toBe(true);
     const claims = new Map([['qa-owner/qa-repo', 'payments-controller']]);
-    vi.spyOn(ControlGitHub.prototype, 'repositoryClaim').mockImplementation(async (repository) => claims.get(repository) ?? null);
+    const read = vi.spyOn(ControlGitHub.prototype, 'repositoryClaim').mockImplementation(async (repository) => claims.get(repository) ?? null);
     const takeOver = vi.spyOn(ControlGitHub.prototype, 'takeOverRepository').mockImplementation(async (repository, controller) => { claims.set(repository, controller); });
+    // A system administrator turns them on in Settings → Git; the connected project's claim is checked at once, and another control center's claim stops the work and offers a takeover.
+    click('#settings-button'); click('[data-settings-tab="git"]'); click('#settings-subtab-work-git-code-hosts');
+    const claimsSwitch = element<HTMLInputElement>('#field-controllerClaims');
+    expect(claimsSwitch.checked).toBe(false); expect(element('label[for="field-controllerClaims"]').textContent).toBe('Depo sahipliği (birden çok kontrol merkezi)');
+    claimsSwitch.checked = true; claimsSwitch.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
+    submit('#settings-form'); await wait(() => expect(server.service.snapshot().settings.controllerClaims).toBe(true));
+    await wait(() => expect(read).toHaveBeenCalledWith('qa-owner/qa-repo'));
     const project = server.service.snapshot().projects[0]!;
-    await expect(server.service.sync(project.id)).rejects.toThrow('claimed by another controller (payments-controller)');
+    await wait(() => expect(server.service.snapshot().projectClaims?.[project.id]).toMatchObject({ owner: 'payments-controller', own: false }));
+    click(`[data-project="${project.id}"]`); click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-code-host-github');
     await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('Başka bir kontrol merkezi (payments-controller)'));
     expect(element('[data-code-host-take-over]').hidden).toBe(false);
     click('[data-code-host-take-over]'); await confirmDialog();
