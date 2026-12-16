@@ -8,7 +8,8 @@ let teamAdminData=null;
 function teamRoleLabel(role){const t=globalThis.AIWSI18n.text;return {viewer:t('İzleyici'),member:t('Üye'),admin:t('Ekip yöneticisi')}[role]||role;}
 /** Options of a role select; `empty` adds a first option for no role. */
 function teamRoleOptions(selected,empty=''){return `${empty?`<option value=""${selected?'':' selected'}>${esc(empty)}</option>`:''}${teamRoles.map(role=>`<option value="${role}"${role===selected?' selected':''}>${esc(teamRoleLabel(role))}</option>`).join('')}`;}
-const signInMethodName=(session,id)=>session.methods?.find(method=>method.id===id)?.name||id;
+/** A sign-in method's name, or a code host's (whose accounts can be linked without being a sign-in method). */
+const signInMethodName=(session,id)=>session.methods?.find(method=>method.id===id)?.name||state.codeHosts?.find(host=>host.id===id)?.name||id;
 /** Where a role comes from: added by hand, the team's role for everyone, or a group of a sign-in method. Plain text. */
 function membershipSourceText(session,source){const i18n=globalThis.AIWSI18n,from=source.kind==='manual'?i18n.text('elle eklendi'):source.kind==='everyone'?i18n.text('herkes'):i18n.format('{method} grubu {group}',{method:signInMethodName(session,source.method),group:source.group});return `${from}: ${teamRoleLabel(source.role)}`;}
 const teamAdminChip=text=>`<span class="team-admin-chip">${esc(text)}</span>`;
@@ -28,9 +29,10 @@ async function showTeamAdmin(tab){
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,teamNames=new Map(teams.map(team=>[team.id,team.name]));
   const teamRows=teams.map(team=>`<li class="team-admin-row"><div class="team-admin-main"><span class="team-admin-name">${esc(team.name)}${team.isDefault?teamAdminChip(t('Varsayılan ekip')):''}</span>${team.description?`<small>${esc(team.description)}</small>`:''}<small>${esc([f('Üye: {members} · Proje: {projects}',{members:team.members.filter(member=>member.sources.some(source=>source.kind!=='everyone')).length,projects:team.projectIds.length}),team.everyone?f('Herkes: {role}',{role:teamRoleLabel(team.everyone)}):'',team.maxConcurrent?f('Agent sınırı: {count}',{count:team.maxConcurrent}):''].filter(Boolean).join(' · '))}</small></div><button type="button" class="button small ghost" data-team-credentials-open="${esc(team.id)}">${esc(t('Sağlayıcı anahtarları'))}</button><button type="button" class="button small" data-team-edit="${esc(team.id)}">${esc(t('Düzenle'))}</button></li>`);
   const userRows=users.map(user=>{
-    const methods=user.identities.map(identity=>signInMethodName(session,identity.method)).join(', ');
+    // A code host identity is also the person's linked account there (linked-accounts.js).
+    const methods=user.identities.map(identity=>identity.method==='oidc'?signInMethodName(session,identity.method):linkedAccountText(signInMethodName(session,identity.method),identity.login)).join(', ');
     const chips=user.teams.filter(membership=>teamNames.has(membership.teamId)).map(membership=>teamAdminChip(`${teamNames.get(membership.teamId)} · ${teamRoleLabel(membership.role)}`)).join('');
-    const controls=me.admin?`<label class="team-admin-switch"><input type="checkbox" class="ui-switch" role="switch" data-user-admin="${esc(user.id)}"${user.admin?' checked':''}><span>${esc(t('Sistem yöneticisi'))}</span></label><button type="button" class="button small ghost danger" data-user-remove="${esc(user.id)}"${user.id===me.id?' disabled':''}>${esc(t('Kaldır'))}</button>`:user.admin?teamAdminChip(t('Sistem yöneticisi')):'';
+    const controls=me.admin?`<button type="button" class="button small ghost" data-account-list="${esc(user.id)}">${esc(t('Bağlı hesaplar'))}</button><label class="team-admin-switch"><input type="checkbox" class="ui-switch" role="switch" data-user-admin="${esc(user.id)}"${user.admin?' checked':''}><span>${esc(t('Sistem yöneticisi'))}</span></label><button type="button" class="button small ghost danger" data-user-remove="${esc(user.id)}"${user.id===me.id?' disabled':''}>${esc(t('Kaldır'))}</button>`:user.admin?teamAdminChip(t('Sistem yöneticisi')):'';
     return `<li class="team-admin-row">${teamAdminPerson(user,[user.email||user.login,methods].filter(Boolean).join(' · '))}${chips?`<div class="team-admin-chips">${chips}</div>`:''}${controls}</li>`;
   });
   const ownerOf=projectId=>teams.find(team=>team.projectIds.includes(projectId))?.id||'default';
