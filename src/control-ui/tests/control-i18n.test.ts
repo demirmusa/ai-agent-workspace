@@ -47,6 +47,13 @@ describe('control center language preference',()=>{
     const {window}=mount('en');
     for(const [key,value] of Object.entries((window as any).AIWSTranslationsEn)) expect(i18n.text(key),key).toBe(value);
   });
+  it('formats whole sentences with named values so word order follows the language',()=>{
+    const {i18n}=mount('en');
+    expect(i18n.format('{host} eşitlemesi tamamlandı',{host:'GitHub'})).toBe('GitHub sync complete');
+    expect(i18n.format('{host} {noun} kaydını da sil (#{number})',{host:'Forge',noun:'ticket',number:7})).toBe('Also delete the Forge ticket (#7)');
+    expect(i18n.format('{unknown} kalır',{})).toBe('{unknown} kalır');
+    expect(mount('tr').i18n.format('{host} eşitlemesi tamamlandı',{host:'GitHub'})).toBe('GitHub eşitlemesi tamamlandı');
+  });
   it('persists switching in both directions and applies it on the next load',()=>{
     for(const [from,to] of [['tr','en'],['en','tr']]) {
       const {window}=mount(from);
