@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
 import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
+import { RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer.js';
+import { receiveFile, sendFile } from '../request.js';
 import { route, type Route, type RouteContext } from './context.js';
 
 /** Task and run API: task CRUD, runs and their terminals, history, changes, messages and agent graphs. */
@@ -80,6 +82,22 @@ const runRoutes: Route[] = [
     const item = c.service.run(run(c)); if (!item.inputDirectory) throw new ControlError('This run has no prompt file.', 404);
     const path = resolve(item.inputDirectory, 'prompt.md'); const text = await readFile(path, 'utf8').catch(() => { throw new ControlError('Prompt file not found.', 404); });
     return c.send(200, { runId: item.id, path, text });
+  }),
+  // Workspace transfer of remote workers (service/run-transfer.ts): the run input, the source and the result.
+  route('GET', 'runs/:run/workspace/input', (c) => {
+    const archive = c.service.runTransfer.input(run(c));
+    c.response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': String(archive.length), 'Cache-Control': 'no-store' }); c.response.end(archive);
+  }),
+  route('GET', 'runs/:run/workspace/source', async (c) => {
+    const transfer = c.service.runTransfer, bundle = await transfer.source(run(c));
+    try { await sendFile(c.response, bundle.path, bundle.size, { 'Content-Type': 'application/x-git-bundle', [SOURCE_HEADERS.branch]: bundle.branch, [SOURCE_HEADERS.commit]: bundle.commit }, transfer.limits.timeoutMs); }
+    finally { bundle.remove(); }
+  }),
+  route('POST', 'runs/:run/workspace/result', async (c) => {
+    const transfer = c.service.runTransfer, principal = c.principal;
+    // A worker's run token must still be valid when the branch moves, not only when the upload started.
+    const holds = principal.kind === 'run' ? () => c.service.runTokens.holds(principal.grant) : () => true;
+    return c.send(200, await transfer.receiveResult(run(c), c.query.get('base'), (path) => receiveFile(c.request, c.response, path, { maximum: transfer.limits.maxBytes, timeoutMs: transfer.limits.timeoutMs, types: RESULT_BUNDLE_TYPES }), holds));
   }),
   route('GET', 'runs/:run/events', (c) => { c.service.run(run(c)); return c.send(200, c.service.store.state.events.filter((event) => event.runId === run(c))); }),
   route('GET', 'runs/:run/terminal', (c) => c.send(200, c.service.terminal(run(c)))),

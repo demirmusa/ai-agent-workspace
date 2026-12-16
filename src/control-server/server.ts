@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { packageResource } from '../shared/core/assets.js';
 import { DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
+import { transferLimitsFromEnv } from './service/run-transfer.js';
 import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
 import { TokenUsageMonitor, type TokenUsageOptions } from './token-usage.js';
 import { ProviderDetector, type ProviderDetectionOptions } from './provider-detection.js';
@@ -16,7 +17,7 @@ import type { DirtyRecords } from './state-changes.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
 import { Router } from './http/routes/index.js';
 import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
-import { RunTokens } from './run-tokens.js';
+import { INVALID_RUN_TOKEN, RunTokens } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
 import { Directory } from './auth/directory.js';
 import { Permissions } from './auth/permissions.js';
@@ -43,7 +44,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
-    ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}) });
+    ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
+    transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication;
   try {
@@ -95,7 +97,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     // A run token is checked against its grant (run-tokens.ts), also on a service without a control token; an ended or unknown one is refused.
     if (RunTokens.looksLike(bearer)) {
       const grant = service.runTokens.verify(bearer);
-      if (!grant) throw new ControlError('The run token is not valid: its run or process has ended, or it expired.', 401);
+      if (!grant) throw new ControlError(INVALID_RUN_TOKEN, 401);
       context.principal = { kind: 'run', grant };
     } else if (permission !== 'public') context.principal = auth.authenticate(request, method, bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
     if (!found) throw new ControlError('API endpoint not found.', 404);

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
+import { archivePath } from '../shared/core/zip-archive.js';
 import { ControlError } from './types.js';
 import { jsonObject } from './validation.js';
 
@@ -10,8 +11,6 @@ export const PLUGIN_LIMITS = { files: 1_000, fileBytes: 10 * 1024 * 1024, totalB
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/;
 /** A base64 ZIP of the largest allowed plugin, with room for the JSON around it. */
 export const PLUGIN_INSTALL_BODY_BYTES = Math.ceil(PLUGIN_LIMITS.totalBytes * 1.6);
-// Windows cannot create these names (CON, NUL, COM1...), nor names ending in a dot or space.
-const RESERVED_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$|[. ]$/i;
 const SETTING_TYPES = ['text', 'textarea', 'password', 'number', 'boolean', 'select', 'color'] as const;
 type SettingType = typeof SETTING_TYPES[number];
 /** Plain text or one text per interface language, such as { "tr": "Merhaba", "en": "Hello" }. */
@@ -37,8 +36,8 @@ function localized(value: unknown, name: string, max: number, required = false):
 /** A file path inside the plugin folder, written with forward slashes and no parent segments. */
 export function pluginRelativePath(value: unknown, name: string, extensions?: string[]): string {
   if (typeof value !== 'string' || !value || value.length > 300) return fail(`${name} must be a relative file path.`);
-  const path = value.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (isAbsolute(path) || path.startsWith('/') || path.split('/').some((part) => !part || part === '..' || part === '.' || RESERVED_NAME.test(part)) || /[\0:*?"<>|]/.test(path)) fail(`${name} must stay inside the plugin folder: ${value}`);
+  const path = archivePath(value);
+  if (!path) return fail(`${name} must stay inside the plugin folder: ${value}`);
   if (extensions && !extensions.some((extension) => path.toLowerCase().endsWith(extension))) fail(`${name} must end with ${extensions.join(' or ')}.`);
   return path;
 }

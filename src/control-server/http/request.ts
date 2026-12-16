@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { ControlError } from '../types.js';
 
 /** HTTP plumbing shared by the control server, its routes and the voice WebSocket: guards, JSON bodies and replies. */
@@ -81,6 +83,47 @@ export async function readJsonBody(request: IncomingMessage, maximum = DEFAULT_B
   if (!chunks.length) return {};
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8'), (key, value: unknown) => key === '__proto__' ? undefined : value) as unknown; }
   catch { throw new ControlError('Invalid JSON request body.'); }
+}
+
+/**
+ * Writes a binary request body of one of `types` to a new file at `path`, streaming: at most `maximum` bytes, received
+ * within `timeoutMs` in all. A larger body is refused (413), a slower one (408) and an interrupted one (400); the reply
+ * then closes the connection, and the caller removes the partial file. Returns the number of bytes written.
+ */
+export async function receiveFile(request: IncomingMessage, response: ServerResponse, path: string, options: { maximum: number; timeoutMs: number; types: readonly string[] }): Promise<number> {
+  const type = (request.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  const tooLarge = (): ControlError => new ControlError(`The upload is larger than the limit of ${Math.round(options.maximum / 1024 / 1024)} MiB.`, 413);
+  // The rest of a refused body is never read: the reply closes the connection.
+  const refuse = (error: unknown): never => { response.setHeader('Connection', 'close'); throw error; };
+  if (!options.types.includes(type)) refuse(new ControlError(`Use ${options.types.join(' or ')} for this upload.`, 415));
+  if (Number(request.headers['content-length']) > options.maximum) refuse(tooLarge());
+  const chunks = request[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+  let size = 0, timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new ControlError(`The upload did not finish within ${Math.round(options.timeoutMs / 1000)} seconds.`, 408)), options.timeoutMs); });
+  async function* body(): AsyncGenerator<Buffer> {
+    for (;;) {
+      const next = await Promise.race([chunks.next().catch(() => { throw new ControlError('The upload was interrupted.', 400); }), expired]);
+      if (next.done) return;
+      size += next.value.length;
+      if (size > options.maximum) throw tooLarge();
+      yield next.value;
+    }
+  }
+  try { await pipeline(body, createWriteStream(path, { flags: 'wx', mode: 0o600 })); return size; }
+  catch (error) { return error instanceof ControlError ? refuse(error) : Promise.reject(error); }
+  finally { clearTimeout(timer); }
+}
+/**
+ * Sends a file as the reply, streaming it from disk. Sending that takes longer than `timeoutMs` closes the connection
+ * (408); a client that goes away ends it (400). Neither is a service error.
+ */
+export async function sendFile(response: ServerResponse, path: string, size: number, headers: Record<string, string>, timeoutMs: number): Promise<void> {
+  response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(size), 'Cache-Control': 'no-store', ...headers });
+  let expired = false;
+  const timer = setTimeout(() => { expired = true; response.destroy(); }, timeoutMs);
+  try { await pipeline(createReadStream(path), response); }
+  catch { throw expired ? new ControlError(`Sending did not finish within ${Math.round(timeoutMs / 1000)} seconds.`, 408) : new ControlError('The download was interrupted.', 400); }
+  finally { clearTimeout(timer); }
 }
 
 export function sendJson(response: ServerResponse, code: number, value: unknown): void {

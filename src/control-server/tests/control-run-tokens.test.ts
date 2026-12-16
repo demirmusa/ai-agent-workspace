@@ -54,6 +54,22 @@ describe('run tokens', () => {
     const organizer = tokens.verify(tokens.forOrganizer('docker', 'organize_1', ['task_a'], MASTER, () => true));
     expect(organizer?.subject).toBe('organize_1'); expect(organizer?.runId).toBeUndefined();
   });
+  it('lets a worker that is still finishing after its run ended upload only its result', async () => {
+    let active = true, finishing = true;
+    const tokens = new RunTokens(), token = tokens.issue(grant({ active: () => active, finishing: () => finishing })), live = tokens.verify(token)!;
+    for (const [method, path] of [['GET', '/api/runs/run_a/workspace/input'], ['GET', '/api/runs/run_a/workspace/source'], ['POST', '/api/runs/run_a/workspace/result']] as const) expect(await tokenAllows(live, request(method, path)), path).toBe(true);
+    for (const [method, path] of [['GET', '/api/runs/run_b/workspace/source'], ['POST', '/api/runs/run_b/workspace/result']] as const) expect(await tokenAllows(live, request(method, path)), path).toBe(false);
+    active = false;
+    expect(tokens.verify(token)).toBe(live); expect(tokens.holds(live)).toBe(true);
+    expect(await tokenAllows(live, request('POST', '/api/runs/run_a/workspace/result'))).toBe(true);
+    for (const [method, path] of [['GET', '/api/runs/run_a'], ['GET', '/api/runs/run_a/workspace/source'], ['POST', '/api/runs/run_a/complete'], ['POST', '/api/runs/run_a/questions']] as const) expect(await tokenAllows(live, request(method, path)), path).toBe(false);
+    // The process exited: nothing is left, and a replaced token no longer holds either.
+    finishing = false;
+    expect(tokens.holds(live)).toBe(false); expect(tokens.verify(token)).toBeUndefined();
+    active = true; const first = tokens.issue(grant({ active: () => active })), firstGrant = tokens.verify(first)!;
+    tokens.issue(grant({ active: () => active }));
+    expect(tokens.holds(firstGrant)).toBe(false);
+  });
   it('allows only the run\'s own endpoints', async () => {
     const own = grant(), questions = { question_own: 'run_a', question_other: 'run_b' };
     for (const [method, path] of [['GET', '/api/runs/run_a'], ['GET', '/api/runs/run_a/prompt'], ['POST', '/api/runs/run_a/questions'], ['POST', '/api/runs/run_a/reply'], ['POST', '/api/runs/run_a/session'], ['POST', '/api/runs/run_a/complete'], ['GET', '/api/questions/question_own'], ['POST', '/api/attachments']] as const) {
@@ -140,7 +156,8 @@ describe('run tokens on the control server', () => {
     await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'), { timeout: 10_000, interval: 50 });
     expect(service.run(otherRun.id).status).toBe('waiting'); expect(service.store.state.settings.systemEnabled).toBe(true);
     expect(service.task(task.id)).toMatchObject({ title: 'Docker work', requestedActions: ['deploy'] });
-    expect(service.runTokens.size).toBe(0);
+    // After the completion the token only lets the process upload a result; it goes when the process exits.
+    await vi.waitFor(() => expect(service.runTokens.size).toBe(0), { timeout: 10_000, interval: 50 });
     // Neither token reaches the journal, the state or the data directory.
     expect(leaked(JSON.stringify(service.snapshot()))).toBe(false);
     await service.store.flush();

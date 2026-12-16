@@ -1,5 +1,5 @@
 import { ControlError, type ControlEvent, type ControlState, type Project, type TaskMessage } from '../types.js';
-import { tokenAllows } from '../run-tokens.js';
+import { INVALID_RUN_TOKEN, tokenAllows } from '../run-tokens.js';
 import type { Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
 import type { TeamRole } from './store.js';
@@ -116,8 +116,9 @@ export class Permissions implements ProjectLookup {
     if (permission === 'public') return;
     if (principal.kind === 'run') {
       const questionRun = (id: string): string | undefined => this.deps.state().questions.find((question) => question.id === id)?.runId;
-      if (!await tokenAllows(principal.grant, { method: request.method, parts: request.parts, body: () => request.body(), questionRun })) throw new ControlError('A run token reaches only its own run.', 403);
-      return;
+      if (await tokenAllows(principal.grant, { method: request.method, parts: request.parts, body: () => request.body(), questionRun })) return;
+      // A finishing worker may only upload its result; for everything else its token is no longer valid.
+      throw principal.grant.active() ? new ControlError('A run token reaches only its own run.', 403) : new ControlError(INVALID_RUN_TOKEN, 401);
     }
     if (principal.kind === 'anonymous') throw new ControlError('Sign in to continue.', 401);
     const access = this.access(principal);

@@ -115,8 +115,8 @@ A worker that runs outside the service's own account (every execution backend ex
 | Property | Detail |
 |---|---|
 | Random | `aiws_run_` followed by 32 random bytes (base64url). The prefix lets the journal redact a run token it does not know and lets secret scanners find one |
-| Scoped to one run | Reaches only `GET /api/runs/<own run>`, its `prompt`, `POST` its `questions`, `reply`, `session` and `complete`, `GET` the questions that run asked, `POST /api/attachments` (images for `aiws control ask --image`) and `PATCH /api/tasks/<own task>` with only `requestedActions` (deployment requests). Everything else is 403: the state, the event stream, settings, other runs and tasks, terminals, files, plugins, answering questions |
-| Short-lived | Revoked when its process exits and when its run ends; a new process of the run (a continuation, a resume, an answered question) gets a new token and the previous one stops working. A token is valid for 24 hours at most, even while its process keeps running |
+| Scoped to one run | Reaches only `GET /api/runs/<own run>`, its `prompt`, its [workspace transfer](#workspace-transfer) endpoints, `POST` its `questions`, `reply`, `session` and `complete`, `GET` the questions that run asked, `POST /api/attachments` (images for `aiws control ask --image`) and `PATCH /api/tasks/<own task>` with only `requestedActions` (deployment requests). Everything else is 403: the state, the event stream, settings, other runs and tasks, terminals, files, plugins, answering questions |
+| Short-lived | Revoked when its process exits and when its run ends (after the run completed or failed, a process that is still running may only upload its result until it exits); a new process of the run (a continuation, a resume, an answered question) gets a new token and the previous one stops working. A token is valid for 24 hours at most, even while its process keeps running |
 | Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every native and Docker run, and with it every token. A backend that attaches its agents again after a restart gives each a new token |
 | Refused when ended | A run token that is unknown, revoked or expired is answered with 401, also on a service without a control token. It is never treated as the control token |
 
@@ -125,6 +125,16 @@ The task queue organizer, which also runs in a worker, receives a token of the s
 Native runs keep the control token, as on the desktop: they run as your account, can read the data directory anyway, and agents use the full `aiws control` CLI there (for example to create tasks).
 
 The token reaches the worker as an environment variable (`docker run --env AIWS_CONTROL_TOKEN`, never on the command line). Docker keeps a container's environment in its configuration until the container is removed; workers run with `--rm`.
+
+### Workspace transfer
+
+A worker that shares no disk with the service downloads its source and uploads its result through the [workspace transfer](HTTP-API#workspace-transfer) endpoints with its run token. Code host credentials stay on the service: the source is a Git bundle of the task branch (commits only, no `.git/config`, remote URL or token), and the service pushes and opens the pull request with its own credentials.
+
+- A result may only move the run's own task branch forward from the commit the worker downloaded. Bundles with other refs, another branch, unknown history or a rewritten branch are refused; nothing outside the run's workspace on the server changes.
+- The service fetches the result with Git's object checks on and with Git hooks turned off, so a result cannot run code on the service.
+- `security.protectedPaths` of `.aiworkspace/config.json` lists Git glob patterns (for example `.github/workflows/**`) a remote worker's result may not change; the list is read from the base commit, so a result cannot remove its own rule. A config file that cannot be read refuses the result.
+- Size and time limits apply to every transfer, and bundles are streamed through files, not held in memory.
+- The run input ZIP refuses entries that leave their folder, absolute paths and symbolic links, on the service when it is built and on the worker when it is unpacked.
 
 ## Provider credentials and prompt injection
 

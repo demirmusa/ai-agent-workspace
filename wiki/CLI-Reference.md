@@ -126,7 +126,7 @@ aiws control tasks update task_ID --status done
 
 ## Commands agents call
 
-Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens): `ask`, `reply`, `complete` and `session` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
+Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens): `ask`, `reply`, `complete`, `session` and `transfer` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
 
 ```bash
 aiws control ask "Should the API response stay backward compatible?"
@@ -137,12 +137,16 @@ aiws control ask "Does the new layout look right?" --image before.png --image af
 aiws control reply "Apple Pay is now available at checkout."
 aiws control complete --summary "Change and test summary"
 aiws control complete --failed --summary "Could not finish"
+aiws control transfer download --workspace /workspace --input /run/aiws/input --skills /run/aiws/skills
+aiws control transfer upload --workspace /workspace
 aiws control session                       # record the provider session on the task
 aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
 ```
 
 `ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment.
+
+`transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths and symbolic links are refused. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
 
 ## Agents, skills and workflows
 

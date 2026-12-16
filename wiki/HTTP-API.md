@@ -171,6 +171,24 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/runs/:id/command` | POST | Follow-up instruction `{ "message": "..." }` |
 | `/api/runs/:id/questions` | POST | Agent question `{ "text": "..." }` |
 | `/api/runs/:id/complete`, `/reply`, `/session` | POST | Explicit completion, final answer, provider session ID |
+| `/api/runs/:id/workspace/input`, `/source` | GET | [Workspace transfer](#workspace-transfer): the run input as a ZIP; the task branch as a Git bundle |
+| `/api/runs/:id/workspace/result?base=<commit>` | POST | [Workspace transfer](#workspace-transfer): the worker's new commits as a Git bundle |
+
+### Workspace transfer
+
+A worker that shares no disk with the service (a remote execution backend, such as Kubernetes) gets its workspace from these endpoints and returns its result through them. It authenticates with its [run token](Security#run-tokens) and never receives code host credentials; the service commits, pushes and opens the pull request itself. `aiws control transfer download` and `upload` ([CLI Reference](CLI-Reference#commands-agents-call)) wrap them.
+
+| Endpoint | What it does |
+|---|---|
+| `GET .../workspace/input` | `application/zip` with `input/` (`prompt.md`, `agents.json`, `images/`) and `skills/`. At most 5000 files, 32 MiB a file and 128 MiB in all |
+| `GET .../workspace/source` | `application/x-git-bundle` of the task branch with its full history, streamed from a file. `X-AIWS-Branch` names the branch and `X-AIWS-Commit` the commit it is at: the base of the result. The bundle holds only commits, no Git configuration, remote URL or credential. 409 when the run's workspace on the server has uncommitted changes |
+| `POST .../workspace/result?base=<commit>` | A Git bundle (`application/x-git-bundle` or `application/octet-stream`) holding only `refs/heads/<task branch>`, made with `git bundle create result.bundle <base>..refs/heads/<task branch>`. The service fast-forwards the task branch to it and answers `{ runId, branch, base, head, commits }` |
+
+The result is checked before anything changes: it holds no other ref and no other branch (422), it is a valid bundle of this repository (422), `base` is where the task branch is now (409: download the source again), its commits build on `base` (422; a rewritten branch is refused), and it changes no [protected path](Security#workspace-transfer) (403). The commits are fetched with object checks on and Git hooks off, then the branch moves by fast-forward only. One upload of a run is received at a time (409).
+
+Both bundles are limited to `AIWS_CONTROL_TRANSFER_MAX_MB` (413, default 2048) and must finish within `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` (408, default 900); see [Configuration](Configuration#environment-variables). Uploads go to a file under the run's data folder, never into memory, and the file is removed afterwards.
+
+The endpoints work while the run is active. After the run completed or failed, only the result upload still works, and only until the worker's process ends: this lets the worker's finish step upload what came after its completion.
 
 ## Plugins
 

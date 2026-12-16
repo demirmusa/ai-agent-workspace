@@ -243,7 +243,8 @@ export class RunLauncher {
   /** What a provider turn of the run gets: the image, provider arguments, the control address and its own token. */
   private options(run: Run, projectId: string, accountEnv?: Record<string, string>): { options: RuntimeOptions; token: string | undefined; controlToken: string | undefined } {
     const { ctx, deps } = this, { url, token: controlToken } = deps.connection();
-    const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run));
+    // The worker's finish step may still upload its result after the run ended, until its process exits.
+    const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
     const options: RuntimeOptions = { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(projectId),
       controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };

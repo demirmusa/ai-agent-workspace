@@ -8,22 +8,28 @@ const MAX_ERROR_TEXT = 2_000;
 /** How long a request may take; slow ones (a clone) pass their own. */
 const REQUEST_TIMEOUT = 180_000;
 
-/** One JSON request to the control API; the token, when set, travels only as a bearer header. */
-export async function controlRequest(base: string, token: string | undefined, path: string, method = 'GET', body?: unknown, timeout = REQUEST_TIMEOUT): Promise<any> {
+/**
+ * One request to the control API; the token, when set, travels only as a bearer header. `timeout` covers the whole
+ * exchange, reading the reply included. A reply other than 2xx becomes an Error with the API's message.
+ */
+export async function controlFetch(base: string, token: string | undefined, path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT): Promise<Response> {
   const url = new URL(path, base.endsWith('/') ? base : `${base}/`);
-  const response = await fetch(url, {
-    method, signal: AbortSignal.timeout(timeout),
-    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }).catch((error: Error & { cause?: { code?: string } }) => {
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout), headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init.headers as Record<string, string> } }).catch((error: Error & { cause?: { code?: string } }) => {
     const reason = error.cause?.code ?? (error.name === 'TimeoutError' ? 'timed out' : error.message);
     throw new Error(`Cannot reach the AIWS control server at ${base} (${reason}). Open the desktop app or run "aiws control serve", or set its address with --url or AIWS_CONTROL_URL.`);
   });
+  if (response.ok) return response;
   const value = await response.text();
   let parsed: any;
   try { parsed = value ? JSON.parse(value) : null; } catch { parsed = value; }
-  if (!response.ok) throw new Error(typeof parsed?.error === 'string' ? parsed.error : `Control API ${response.status}: ${value.slice(0, MAX_ERROR_TEXT)}`);
-  return parsed;
+  throw new Error(typeof parsed?.error === 'string' ? parsed.error : `Control API ${response.status}: ${value.slice(0, MAX_ERROR_TEXT)}`);
+}
+
+/** One JSON request to the control API (controlFetch); the reply's JSON, or its text when it is not JSON. */
+export async function controlRequest(base: string, token: string | undefined, path: string, method = 'GET', body?: unknown, timeout = REQUEST_TIMEOUT): Promise<any> {
+  const response = await controlFetch(base, token, path, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }, timeout);
+  const value = await response.text();
+  try { return value ? JSON.parse(value) : null; } catch { return value; }
 }
 
 /** Calls the control API of the `--url` given to `aiws control`, authenticated by AIWS_CONTROL_TOKEN. */

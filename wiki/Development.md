@@ -159,6 +159,8 @@ Where agents run is an execution backend: one class implementing `ExecutionBacke
 | `cleanup(run)` (optional) | Removes what the backend kept for a run that ended for good (completed, failed, cancelled or interrupted). |
 | `assertRunFiles(dataDirectory)` (optional) | Refuses run files kept outside the data directory that cannot reach the agent (Docker with `AIWS_CONTROL_SKILLS_VOLUME` and a planning turn in a temporary folder). |
 
+A backend whose workers share no disk with the service moves the workspace through the [workspace transfer](HTTP-API#workspace-transfer) endpoints (`service/run-transfer.ts`): the worker's init step runs `aiws control transfer download`, its finish step `aiws control transfer upload`. Such a backend reports `close` only once the finish step is over: until then the worker's run token can still upload a result after the run completed. `src/control-server/tests/control-run-transfer.test.ts` runs a task through a test backend of that kind up to the pull request.
+
 The core never compares execution mode IDs: it asks `executionBackends.capabilities(mode)` (an unregistered mode, such as a run of a removed backend, can do nothing) or the run's backend. To add a backend, implement `ExecutionBackend` and register it; `src/control-server/tests/control-execution-backends.test.ts` registers a remote test backend from a test, without touching the core, and runs, stops, restarts and reattaches runs through it.
 
 ## Adding a voice provider
