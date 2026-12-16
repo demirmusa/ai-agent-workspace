@@ -5,6 +5,11 @@ import { defaultControlDataDir } from './paths.js';
 /** The port of `aiws control serve`. The desktop app keeps its own (DESKTOP_SERVICE_PORT) and is found through the service lock. */
 export const DEFAULT_CONTROL_PORT = 4317;
 export const DEFAULT_CONTROL_URL = `http://127.0.0.1:${DEFAULT_CONTROL_PORT}`;
+/**
+ * The address agents (for example Docker workers) use to reach the service, when it differs from the service's own:
+ * AIWS_CONTROL_AGENT_URL. The service also accepts its host name in the Host header (http/request.ts).
+ */
+export const configuredAgentUrl = (): string | undefined => process.env.AIWS_CONTROL_AGENT_URL || undefined;
 /** Held by the one service using a data directory; once it listens, the lock also names its address. */
 export const SERVICE_LOCK_FILE = 'service.lock';
 /** The owner touches its lock regularly; a reused PID never does, so a lock left by a crash goes stale. */

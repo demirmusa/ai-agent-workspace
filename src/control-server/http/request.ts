@@ -47,11 +47,12 @@ export function loggedUrl(url: string | undefined): string {
 /**
  * Rejects requests a browser makes on behalf of another site. On loopback the Host must be a known name (DNS rebinding
  * points a foreign name at 127.0.0.1); API calls must come from this origin (CSRF), and a browser-reported cross-site
- * fetch is refused even for reads. `publicHost` is the host name of the public URL people sign in at (behind a proxy).
+ * fetch is refused even for reads. `knownHosts` are host names of addresses the operator configured for the service:
+ * the public URL people sign in at (behind a proxy) and the agent URL Docker workers call (host.docker.internal).
  */
-export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', publicHost?: string) {
+export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', knownHosts: Array<string | undefined> = []) {
   const loopback = LOOPBACK_HOSTS.includes(listenHost);
-  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...(publicHost ? [publicHost] : [])]);
+  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...knownHosts.filter((value): value is string => Boolean(value))]);
   return {
     host(request: IncomingMessage, url: URL): void {
       if (loopback && !allowed.has(url.hostname.replace(/^\[|\]$/g, ''))) throw new ControlError('Unexpected Host header.', 403);

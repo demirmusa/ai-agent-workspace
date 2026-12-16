@@ -246,7 +246,7 @@ export class RunLauncher {
     // The worker's finish step may still upload its result after the run ended, until its process exits.
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
     const options: RuntimeOptions = { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(projectId),
-      controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
+      controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };
   }
   /** Output of a provider turn goes to the run's reader; its end decides what happens to the run. */

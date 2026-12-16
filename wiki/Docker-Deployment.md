@@ -146,8 +146,8 @@ The project folder must be visible **at the same absolute path** on the Docker h
 
 Workers join the Compose network `aiws-control_default` and reach the API at `http://control:4317` to ask questions and report completion.
 
-- If you rename the network, update `AIWS_CONTROL_DOCKER_NETWORK` and `AIWS_CONTROL_AGENT_URL` together.
-- With a native service that starts Docker workers, the agent URL can be `http://host.docker.internal:4317`, but the service must really listen on an address the container can reach. A port bound only to `127.0.0.1` on the host is not reachable from a container.
+- If you put the workers on another network, update `AIWS_CONTROL_DOCKER_NETWORK` and `AIWS_CONTROL_AGENT_URL` together.
+- With a native service that starts Docker workers, set `AIWS_CONTROL_AGENT_URL=http://host.docker.internal:<port>`. The service accepts that host name in the `Host` header (otherwise its DNS rebinding check answers 403 "Unexpected Host header"), so no `AIWS_CONTROL_ALLOWED_HOSTS` entry is needed. Docker Desktop forwards `host.docker.internal` to the host's loopback, so a service on `127.0.0.1` works there. On a Linux host it does not: the service must listen on an address the container can reach, such as the Docker bridge.
 
 ## Skills volume
 

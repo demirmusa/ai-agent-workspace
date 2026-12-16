@@ -72,7 +72,7 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
 | `AIWS_CONTROL_TRANSFER_MAX_MB`, `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` | Largest source or result bundle of a [workspace transfer](HTTP-API#workspace-transfer) (default 2048 MiB) and the longest one may take (default 900 seconds) |
-| `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service |
+| `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service. Its host name passes the loopback `Host` check, so `http://host.docker.internal:4317` needs no `AIWS_CONTROL_ALLOWED_HOSTS` entry |
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |
 | `AIWS_DEBUG_STATE_DIFF=1` | Checks every save and state broadcast against a full comparison of the state and writes a line to stderr for each record changed without a mark; see [Development](Development#saves-and-broadcasts). Costs a full comparison per save and broadcast |
 | `AIWS_UI_BUNDLE` | `off` serves the UI's separate files instead of its production bundle; see [Development](Development#ui-bundle) |

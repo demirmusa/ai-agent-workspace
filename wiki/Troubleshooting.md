@@ -23,7 +23,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 |---|---|
 | UI cannot reach the API | `AIWS_CONTROL_URL`, service port, token, and reverse proxy settings for Server-Sent Events |
 | 401 from the API | `AIWS_CONTROL_TOKEN` is set on the service; send `Authorization: Bearer <token>` or set the same variable for the CLI |
-| 403 "Unexpected Host header" | You reach a loopback service through another name; add it to `AIWS_CONTROL_ALLOWED_HOSTS` |
+| 403 "Unexpected Host header" | You reach a loopback service through another name; add it to `AIWS_CONTROL_ALLOWED_HOSTS`. For Docker workers of a native service, set `AIWS_CONTROL_AGENT_URL` (for example `http://host.docker.internal:4317`): its host is accepted |
 | `aiws` is not recognized | Run `npm link` in `src` (or run `.\run.ps1` again) and open a new terminal |
 | `aiws control` talks to the wrong service | Pass `--url`, or check `AIWS_CONTROL_URL` |
 | Project path is rejected | The path must be absolute, exist and be readable by the backend account. With a remote backend it is a path on that machine |

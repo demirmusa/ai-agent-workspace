@@ -48,7 +48,7 @@ export class ProjectTerminals {
   private entries = new Map<string, Entry>();
   private agentCache: { at: number; value: Promise<TerminalAgent[]> } | undefined;
   private closing = false;
-  constructor(private publish: TerminalPublisher = () => {}, private changed: ShellChange = () => {}, private settings: () => Pick<ControlSettings, 'providerArgs' | 'autoModeProviders'> = () => ({ providerArgs: emptyProviderArgs(), autoModeProviders: [] }), private store: TerminalStore = memoryStore(), private connection: () => { url: string; token?: string } | undefined = () => undefined) {}
+  constructor(private publish: TerminalPublisher = () => {}, private changed: ShellChange = () => {}, private settings: () => Pick<ControlSettings, 'providerArgs' | 'autoModeProviders'> = () => ({ providerArgs: emptyProviderArgs(), autoModeProviders: [] }), private store: TerminalStore = memoryStore(), private connection: () => { url: string; token?: string | undefined } | undefined = () => undefined) {}
   /** Shell metadata; output streams live and is replayed through terminal(). */
   list(projectId: string): ProjectTerminal[] {
     return [...this.entries.values()].filter(entry => entry.projectId === projectId).map(({ run: { terminalOutput: _output, ...run } }) => ({ ...run }));
