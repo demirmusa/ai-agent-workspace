@@ -1,0 +1,261 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ControlService } from '../service.js';
+import type { CodeHostChangeQuery, CodeHostProvider } from '../code-hosts.js';
+import { CONTROLLER_ID_ENV, controllerId } from '../service/code-host-claims.js';
+import { ROUTE_PERMISSIONS } from '../http/routes/permissions.js';
+import type { ProjectRule } from '../auth/permissions.js';
+import type { Project } from '../types.js';
+import { removeTempRoot } from './helpers/temp-root.js';
+
+const roots: string[] = [], services: ControlService[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(services.splice(0).map((service) => service.close()));
+  for (const root of roots.splice(0)) await removeTempRoot(root);
+});
+
+/**
+ * One organization on a fake code host that several controllers watch. `claims` is the host's own record (for GitHub:
+ * the repository variable); claiming is atomic: the check and the write happen without a wait in between, after the
+ * network wait every call makes.
+ */
+function fakeOrganization() {
+  const claims = new Map<string, string>(), calls: string[] = [];
+  const network = () => new Promise((resolve) => setTimeout(resolve, 5));
+  /** The code host as one controller's plugin sees it. */
+  const host = (controller: string) => {
+    const synced: string[] = [], polls: CodeHostChangeQuery[] = [], connected: string[] = [];
+    const provider: CodeHostProvider = {
+      id: 'fakehost', name: 'Fake Host',
+      repositories: { fromRemote: (url) => /^https:\/\/fake\.example\/([\w-]+\/[\w-]+)\.git$/.exec(url)?.[1] ?? null, detect: async () => ({ repository: null }) },
+      connections: {
+        validate: (input) => ({ ...input, host: 'fakehost', repository: String(input.repository) }),
+        connect: async (project) => { connected.push(project.name); return { host: 'fakehost', repository: `acme/${project.repositoryPath.split(/[\\/]/).at(-1)}` }; },
+      },
+      workItems: {
+        noun: 'ticket',
+        sync: async (project, tasks) => { synced.push(project.connection!.repository); return { tasks, labels: [] }; },
+        download: async () => ({ repository: '', tasks: [], labels: [], untrusted: 0 }),
+        lookup: async (_project, number) => ({ number, title: '', body: '', url: '', state: 'open' }),
+      },
+      changes: {
+        scope: (project) => project.connection!.repository.split('/')[0]!,
+        poll: async (query) => { polls.push(structuredClone(query)); return { changes: [], cursor: `cursor-${polls.length}` }; },
+      },
+      claims: {
+        read: async (project) => { await network(); calls.push(`${controller} read`); return claims.get(project.connection!.repository) ?? null; },
+        claim: async (project, id) => {
+          await network(); calls.push(`${controller} claim`);
+          const repository = project.connection!.repository, holder = claims.get(repository);
+          if (holder) return holder;
+          claims.set(repository, id); return id;
+        },
+        takeOver: async (project, id) => { await network(); calls.push(`${controller} take over`); claims.set(project.connection!.repository, id); },
+        release: async (project, id) => { await network(); calls.push(`${controller} release`); if (claims.get(project.connection!.repository) === id) claims.delete(project.connection!.repository); },
+      },
+    };
+    return { provider, synced, polls, connected };
+  };
+  return { claims, calls, host };
+}
+
+/** A controller (its own service and data folder) watching the organization. */
+function controller(organization: ReturnType<typeof fakeOrganization>, name: string, dataDir?: string) {
+  const root = mkdtempSync(join(tmpdir(), `aiws-claims-${name}-`)); roots.push(root);
+  const service = new ControlService({ dataDir: dataDir ?? join(root, 'data') }); services.push(service);
+  clearInterval((service as any).timer);
+  service.pluginEnabled = () => true;
+  const host = organization.host(name);
+  service.codeHosts.register('test.fakehost', host.provider);
+  service.updateSettings({ autoSyncSeconds: 30 });
+  const sync = (service as any).codeHostSync, feed = sync.changes;
+  const settle = async () => { for (let idle = 0; idle < 3;) { await new Promise((resolve) => setTimeout(resolve, 10)); idle = sync.syncingProjects.size === 0 && feed.automatic === 0 && ![...feed.scopes.values()].some((entry: any) => entry.polling) && feed.probing.size === 0 ? idle + 1 : 0; } await (service as any).ctx.settle(1_000); };
+  const tick = async () => { sync.tick(Date.now()); await settle(); };
+  /** A project on a folder whose Git remote names acme/<folder>, not connected yet. */
+  const project = (folder: string): Project => {
+    const path = join(root, folder); mkdirSync(path, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: path }); execFileSync('git', ['remote', 'add', 'origin', `https://fake.example/acme/${folder}.git`], { cwd: path });
+    return service.createProject({ useWorktree: false, name: `${name} ${folder}`, repositoryPath: path });
+  };
+  /** A project saved with a connection, as project settings and the CLI's manual connection do. */
+  const saved = (folder: string): Project => service.updateProject(project(folder).id, { connection: { host: 'fakehost', repository: `acme/${folder}` } });
+  const id = (service as any).codeHostSync.claims.controller as string;
+  return { service, root, host, sync, feed, tick, settle, project, saved, id };
+}
+const startTask = (service: ControlService, projectId: string) => () => service.startTask(service.createTask({ projectId, title: 'Work', provider: 'codex' }).id);
+
+describe('repository claims between controllers', () => {
+  it('claims a repository when a project connects, and refuses it to a second controller before anything changes on the host', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    expect(a.id).not.toBe(b.id);
+    const connected = await a.service.connectProject(a.project('app').id, {});
+    expect(connected.connection).toMatchObject({ repository: 'acme/app' });
+    expect(organization.claims.get('acme/app')).toBe(a.id);
+    expect(a.service.snapshot().projectClaims?.[connected.id]).toMatchObject({ owner: a.id, own: true });
+    expect(a.service.snapshot().controllerId).toBe(a.id);
+
+    const other = b.project('app');
+    await expect(b.service.connectProject(other.id, {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`claimed by another controller (${a.id})`) });
+    // Refused before the host's connect ran: no board was linked, and the project stays unconnected.
+    expect(b.host.connected).toEqual([]);
+    expect(b.service.snapshot().projects.find((item) => item.id === other.id)!.connection).toBeNull();
+    expect(organization.claims.get('acme/app')).toBe(a.id);
+  });
+
+  it('lets exactly one of two controllers that claim the same repository at once win', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    const results = await Promise.allSettled([a.service.connectProject(a.project('app').id, {}), b.service.connectProject(b.project('app').id, {})]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const winner = results[0]!.status === 'fulfilled' ? a : b;
+    expect(organization.claims.get('acme/app')).toBe(winner.id);
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ statusCode: 409 });
+  });
+
+  it('ignores a repository another controller claims in polling, webhooks, syncs, comments and runs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    const owned = await a.service.connectProject(a.project('app').id, {});
+    // Saved with a connection (no connect action): the first sync finds the claim and refuses.
+    const other = b.saved('app'), mine = b.saved('lib');
+    await b.tick();
+    expect(b.host.synced).toEqual(['acme/lib']);
+    expect(organization.claims.get('acme/lib')).toBe(b.id);
+    expect(b.service.snapshot().projectClaims).toMatchObject({ [other.id]: { owner: a.id, own: false }, [mine.id]: { owner: b.id, own: true } });
+    expect(b.service.snapshot().events.some((event) => event.type === 'fakehost.claim.refused' && event.data && (event.data as any).projectId === other.id)).toBe(true);
+    // Its scope poll no longer names the project, and a change reported for its repository flags nothing.
+    b.host.polls.length = 0; b.host.synced.length = 0;
+    vi.setSystemTime(Date.now() + 31_000);
+    await b.tick();
+    expect(b.host.polls.flatMap((query) => query.projects.map((project) => project.connection!.repository))).toEqual(['acme/lib']);
+    expect(b.feed.received(b.host.provider, [{ kind: 'workItem', repository: 'acme/app', workItem: 1 }, { kind: 'workItem', repository: 'acme/lib', workItem: 2 }])).toEqual([mine.id]);
+    await b.tick();
+    expect(new Set(b.host.synced)).toEqual(new Set(['acme/lib']));
+    // Nothing runs, and no comment goes out, for the claimed repository.
+    b.service.updateSettings({ systemEnabled: true });
+    expect(startTask(b.service, other.id)).toThrow(`acme/app is claimed by another controller (${a.id})`);
+    expect(b.sync.activeHost(b.service.store.state.projects.find((item) => item.id === other.id))).toBeUndefined();
+    // A manual sync reads the claim again and is refused the same way.
+    await expect(b.service.sync(other.id)).rejects.toMatchObject({ statusCode: 409 });
+    expect(new Set(b.host.synced)).toEqual(new Set(['acme/lib']));
+    // The owning controller works on as before.
+    await a.tick();
+    expect(a.host.synced).toContain('acme/app');
+    expect(a.feed.received(a.host.provider, [{ kind: 'workItem', repository: 'acme/app' }])).toEqual([owned.id]);
+  });
+
+  it('lets a system administrator take a repository over; the old owner stops at its next sync', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    const owned = await a.service.connectProject(a.project('app').id, {});
+    const other = b.saved('app');
+    await b.tick();
+    expect(b.host.synced).toEqual([]);
+    await expect(b.service.claimRepository(other.id, { takeOver: 'yes' })).rejects.toThrow('takeOver must be boolean');
+    await expect(b.service.claimRepository(other.id, {})).rejects.toMatchObject({ statusCode: 409 });
+    expect(await b.service.claimRepository(other.id, { takeOver: true })).toMatchObject({ owner: b.id, own: true });
+    expect(organization.claims.get('acme/app')).toBe(b.id);
+    expect(b.service.snapshot().events.some((event) => event.type === 'fakehost.claim' && event.message.includes(`Took over acme/app from controller ${a.id}`))).toBe(true);
+    await b.tick();
+    expect(b.host.synced).toEqual(['acme/app']);
+
+    a.host.synced.length = 0;
+    await expect(a.service.sync(owned.id)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining(`claimed by another controller (${b.id})`) });
+    expect(a.host.synced).toEqual([]);
+    expect(a.feed.received(a.host.provider, [{ kind: 'workItem', repository: 'acme/app' }])).toEqual([]);
+    a.service.updateSettings({ systemEnabled: true });
+    expect(startTask(a.service, owned.id)).toThrow(`claimed by another controller (${b.id})`);
+    // Taking over while connecting is the same administrator action.
+    const third = controller(organization, 'c');
+    await expect(third.service.connectProject(third.project('app').id, { takeOver: true })).resolves.toMatchObject({ connection: { repository: 'acme/app' } });
+    expect(organization.claims.get('acme/app')).toBe(third.id);
+  });
+
+  it('releases the claim when the connection is removed or the project deleted, and never another controller\'s claim', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    const one = await a.service.connectProject(a.project('one').id, {}), two = await a.service.connectProject(a.project('two').id, {});
+    expect([...organization.claims.keys()].sort()).toEqual(['acme/one', 'acme/two']);
+    a.service.updateProject(one.id, { connection: null });
+    await a.settle();
+    expect(organization.claims.has('acme/one')).toBe(false);
+    expect(a.service.snapshot().events.some((event) => event.type === 'fakehost.claim.released')).toBe(true);
+    // Released, the repository is free for the other controller.
+    await expect(b.service.connectProject(b.project('one').id, {})).resolves.toMatchObject({ connection: { repository: 'acme/one' } });
+    expect(organization.claims.get('acme/one')).toBe(b.id);
+    a.service.deleteProject(two.id);
+    await a.settle();
+    expect(organization.claims.has('acme/two')).toBe(false);
+    // A controller that lost its repository to a takeover leaves the new owner's claim alone when it disconnects.
+    const three = await a.service.connectProject(a.project('three').id, {});
+    const taken = b.saved('three');
+    await b.service.claimRepository(taken.id, { takeOver: true });
+    await expect(a.service.sync(three.id)).rejects.toMatchObject({ statusCode: 409 });
+    organization.calls.length = 0;
+    a.service.updateProject(three.id, { connection: null });
+    await a.settle();
+    expect(organization.claims.get('acme/three')).toBe(b.id);
+    expect(organization.calls).toEqual([]);
+  });
+
+  it('keeps the controller id and what it knows of claims across a restart', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    const owned = await a.service.connectProject(a.project('app').id, {});
+    const other = b.saved('app');
+    await b.tick();
+    const dataDir = join(b.root, 'data'), before = b.id;
+    await b.service.close(); services.splice(services.indexOf(b.service), 1);
+    const restarted = controller(organization, 'b', dataDir);
+    expect(restarted.id).toBe(before);
+    // Known to be claimed elsewhere before any request: no run starts, and it is not polled.
+    restarted.service.updateSettings({ systemEnabled: true });
+    expect(startTask(restarted.service, other.id)).toThrow(`claimed by another controller (${a.id})`);
+    organization.calls.length = 0;
+    await restarted.tick();
+    expect(restarted.host.polls.flatMap((query) => query.projects)).toEqual([]);
+    expect(organization.calls).toEqual([]);
+    // The owner keeps its claim across its own restart and does not claim again.
+    const dataA = join(a.root, 'data');
+    await a.service.close(); services.splice(services.indexOf(a.service), 1);
+    const again = controller(organization, 'a', dataA);
+    await again.tick();
+    expect(again.host.synced).toEqual(['acme/app']);
+    expect(organization.calls.filter((call) => call.startsWith('a '))).toEqual(['a read']);
+    expect(again.service.snapshot().projectClaims?.[owned.id]).toMatchObject({ own: true });
+  });
+
+  it('reports a claim the host refuses, and works as before with hosts that record no claims', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a');
+    a.host.provider.claims!.claim = async () => { throw new Error('Resource not accessible by integration'); };
+    const project = a.saved('app');
+    await expect(a.service.sync(project.id)).rejects.toThrow(`Fake Host could not record that this controller (${a.id}) owns acme/app: Resource not accessible by integration`);
+    expect(a.host.synced).toEqual([]);
+    expect(a.service.snapshot().projectClaims?.[project.id]).toMatchObject({ owner: null, own: false, error: 'Resource not accessible by integration' });
+    delete (a.host.provider as { claims?: unknown }).claims;
+    await expect(a.service.sync(project.id)).resolves.toMatchObject({ id: project.id });
+    expect(a.host.synced).toEqual(['acme/app']);
+    await expect(a.service.claimRepository(project.id, {})).rejects.toThrow('does not record which controller owns a repository');
+  });
+
+  it('takes the controller id from AIWS_CONTROLLER_ID, else generates one and keeps it', () => {
+    const meta = new Map<string, string>(), store = { getMeta: (key: string) => meta.get(key), setMeta: (key: string, value: string) => { meta.set(key, value); } };
+    expect(controllerId(store, { [CONTROLLER_ID_ENV]: ' prod-payments ' })).toBe('prod-payments');
+    expect(meta.size).toBe(0);
+    expect(() => controllerId(store, { [CONTROLLER_ID_ENV]: '-bad id' })).toThrow(CONTROLLER_ID_ENV);
+    const generated = controllerId(store, {});
+    expect(generated).toMatch(/^[a-z0-9][a-z0-9.-]*-[0-9a-f]{8}$/);
+    expect(controllerId(store, {})).toBe(generated);
+  });
+
+  it('needs a system administrator to take a repository over', async () => {
+    for (const route of ['POST projects/:project/connect', 'POST projects/:project/claim']) {
+      const rule = ROUTE_PERMISSIONS[route] as ProjectRule, request = (body: unknown) => ({ body: async () => body }) as never;
+      expect(await rule.system!(request({ takeOver: true }), {} as never), route).toBe(true);
+      expect(await rule.system!(request({}), {} as never), route).toBe(false);
+    }
+    expect((ROUTE_PERMISSIONS['POST projects/:project/claim'] as ProjectRule).action).toBe('run');
+  });
+});
+
+vi.setConfig({ testTimeout: 30_000 });

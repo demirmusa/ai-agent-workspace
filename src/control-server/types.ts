@@ -3,6 +3,7 @@ import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
 import type { CodeHostInfo } from './code-hosts.js';
 import type { RepositoryDiscoverySettings } from './repository-onboarding.js';
+import type { ProjectClaimStatus } from './service/code-host-claims.js';
 import type { ExecutionBackendInfo } from './execution-backends/types.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
@@ -390,6 +391,9 @@ export interface ControlState {
   resolvedProviderSettings?: Record<string, ControlSettings>;
   /** The owning team of each project, by project id; only with sign-in, where every project belongs to a team. */
   projectTeams?: Record<string, ProjectTeam>;
+  /** This service's controller id, and the repository claim of each connected project as last read (service/code-host-claims.ts); computed, never persisted. */
+  controllerId?: string;
+  projectClaims?: Record<string, ProjectClaimStatus>;
   systemStatus?: 'running' | 'draining' | 'stopped';
   schemaVersion: 1; projects: Project[]; tasks: Task[]; runs: Run[];
   questions: Question[]; events: ControlEvent[]; settings: ControlSettings;

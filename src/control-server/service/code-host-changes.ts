@@ -48,7 +48,7 @@ export interface CodeHostScopeStatus { host: string; scope: string; projects: nu
 export interface CodeHostPollingStatus { autoSyncSeconds: number; changeDetection: ChangeDetectionMode; reconcileMinutes: number; scopes: CodeHostScopeStatus[]; probed: number; pending: number }
 
 export interface CodeHostChangeDependencies {
-  /** The project's host when its plugin is on. */
+  /** The project's host when its plugin is on and no other controller claims the project's repository (CodeHostSync.activeHost). */
   activeHost(project: Project | undefined): CodeHostProvider | undefined;
   /** The full sync of a project (CodeHostSync.sync); it reports back with synced() or failed(). */
   sync(projectId: string, remoteMark: string | null): Promise<unknown>;
@@ -83,7 +83,8 @@ const validBudget = (value: unknown): value is CodeHostRateBudget => {
  * - Projects of other hosts are probed one by one (`changes.mark`, else a full sync every time) as before.
  * - Local edits synchronize whatever the mode.
  * Changes reach `received()`, which flags the projects of this controller connected to a changed repository; changes
- * of other repositories are ignored. Webhooks (code-host-webhooks.ts) hand their changes to the same place; the next
+ * of other repositories, and of repositories another controller claims (code-host-claims.ts), are ignored. Projects
+ * whose repository another controller claims are not polled or reconciled either: both go through `activeHost`. Webhooks (code-host-webhooks.ts) hand their changes to the same place; the next
  * tick (every second) starts the syncs. With change detection `webhook`, scopes of hosts that receive webhooks are
  * polled only every WEBHOOK_FALLBACK_POLL_MS, as a fallback for lost deliveries. Cursors and flagged projects are
  * kept in the store, so a restarted service neither loses nor repeats work; the work item sync itself is idempotent.
@@ -109,7 +110,7 @@ export class CodeHostChangeFeed {
     for (const projectId of this.stored.pending) this.pending.set(projectId, 0);
   }
 
-  /** The projects connected to a repository a host reported as changed; they synchronize next. Returns their ids. */
+  /** The projects connected to a repository a host reported as changed, whose repository no other controller claims; they synchronize next. Returns their ids. */
   received(host: CodeHostProvider, changes: CodeHostChange[]): string[] {
     const repositories = new Set(changes.flatMap((change) => typeof change?.repository === 'string' ? [change.repository] : []));
     if (!repositories.size) return [];
@@ -132,6 +133,8 @@ export class CodeHostChangeFeed {
     const retryAt = retryAtOf(error);
     if (retryAt !== undefined) for (const entry of this.scopes.values()) if (entry.projects.includes(projectId)) this.wait(entry, retryAt, interval);
   }
+  /** The project synchronizes at the next tick, also when its last automatic sync failed (its repository just became this controller's). */
+  resume(projectId: string): void { this.retryAt.delete(projectId); this.pending.set(projectId, Date.now()); this.save(); }
   forget(projectId: string): void {
     this.marks.delete(projectId); this.lastCheck.delete(projectId); this.retryAt.delete(projectId);
     if (this.pending.delete(projectId)) this.save();

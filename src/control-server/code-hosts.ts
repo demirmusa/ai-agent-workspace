@@ -14,7 +14,7 @@ import { ControlError, type DefaultProvider, type Project, type ProjectConnectio
  */
 
 /** The capabilities a provider may implement; `CodeHostInfo.capabilities` lists the ones it has. */
-export const CODE_HOST_CAPABILITIES = ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'webhooks', 'users', 'images', 'signIn'] as const;
+export const CODE_HOST_CAPABILITIES = ['identity', 'repositories', 'connections', 'workItems', 'labels', 'comments', 'pullRequests', 'changes', 'webhooks', 'claims', 'users', 'images', 'signIn'] as const;
 export type CodeHostCapability = typeof CODE_HOST_CAPABILITIES[number];
 
 /** The folder has no remote of this host; it can still get one with `repositories.create`. */
@@ -226,6 +226,22 @@ export interface CodeHostWebhooks {
    */
   parse(request: CodeHostWebhookRequest, projects: Project[]): CodeHostWebhookDelivery | Promise<CodeHostWebhookDelivery>;
 }
+// ── claims: which controller (AIWS service) owns the work of a repository, so two controllers never work on the same one.
+/**
+ * The host stores the claim with the repository (GitHub: a repository variable), so every controller that can read the
+ * repository sees it and it survives restarts. `controller` is the claiming service's id (RepositoryClaims.controller).
+ * `claim` must be atomic on the host: when two controllers claim an unclaimed repository at once, exactly one wins.
+ */
+export interface CodeHostClaims {
+  /** The controller that claims the project's repository now, or null when none does. */
+  read(project: Project): Promise<string | null>;
+  /** Claims the repository for `controller` unless a controller already claims it; returns the controller that claims it afterwards. */
+  claim(project: Project, controller: string): Promise<string>;
+  /** Replaces any claim with `controller` (an administrator's takeover). */
+  takeOver(project: Project, controller: string): Promise<void>;
+  /** Removes the claim when `controller` holds it, and nothing else. */
+  release(project: Project, controller: string): Promise<void>;
+}
 // ── users: the host's accounts, which administrators link to AIWS users (auth/directory.ts) so triggers run as that user.
 /**
  * An account on the host: `id` is its stable id (such as GitHub's numeric user id), which stays when the account is
@@ -268,7 +284,7 @@ export interface CodeHostProvider {
   readonly name: string;
   identity?: CodeHostIdentity; repositories?: CodeHostRepositories; connections?: CodeHostConnections; workItems?: CodeHostWorkItems;
   labels?: CodeHostLabels; comments?: CodeHostComments; pullRequests?: CodeHostPullRequests; changes?: CodeHostChanges;
-  webhooks?: CodeHostWebhooks; users?: CodeHostUsers; images?: CodeHostImages; signIn?: CodeHostSignIn;
+  webhooks?: CodeHostWebhooks; claims?: CodeHostClaims; users?: CodeHostUsers; images?: CodeHostImages; signIn?: CodeHostSignIn;
 }
 /** A registered provider as clients see it (`ControlState.codeHosts`). `enabled` is the owning plugin's switch. */
 /** `listsRepositories`: the host can list repositories to clone (`repositories.list`); `readsFiles`: it can read a repository file before cloning (`repositories.file`). */
