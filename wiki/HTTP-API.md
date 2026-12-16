@@ -86,6 +86,15 @@ Only on a multi-user service (otherwise 404). Who may see, create and revoke whi
 curl -H "Authorization: Bearer $AIWS_CONTROL_TOKEN" https://aiws.example.com/api/auth/session   # who the token is
 ```
 
+## Audit log
+
+System administrators only (single-user mode: the local user and the control token); see [Security](Security#audit-log). There is no route that changes or deletes a record.
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/audit` | GET | The newest records first: `{ items: [{ id, seq, at, category, type, source, actor: { kind, name, userId?, tokenId?, runId? }, message, projectId?, teamId?, taskId?, data? }], nextCursor? }`. Filters: `category` and `source` (comma-separated lists), `type` (a type or its prefix: `task` matches `task.started`), `actor` (a user, token or run id), `projectId`, `teamId`, `since` and `until` (ISO dates or times; `until` is exclusive, a date alone includes that day), `q` (text in the message or details), `limit` (1 to 500, default 100) and `cursor` (the previous page's `nextCursor`). Categories: `auth`, `token`, `role`, `project`, `settings`, `credential`, `task`, `answer`, `merge`, `plugin`, `catalog`, `system`. Sources: `ui`, `cli`, `api`, `agent`, `code-host`, `schedule`, `service` |
+| `/api/audit/export` | GET | Every matching record (at most 100,000), newest first, as a download: `format=json` (default) or `format=csv` (columns `at,category,type,source,actor,userId,tokenId,runId,projectId,teamId,taskId,message,data`; a cell a spreadsheet would run as a formula starts with `'`). Same filters as `/api/audit` |
+
 ## Live updates (SSE)
 
 `GET /api/events` is a Server-Sent Events stream. On connect it sends the full state, then patches. On a multi-user service each person receives only the projects of their teams and what belongs to them (see [Permissions](Security#permissions)); their state carries `access: { roles: { <projectId>: role }, actions: { <action>: lowest role } }`. The service closes a stream whose session ended or whose access changed; the browser reconnects and receives the state it now may see.
@@ -110,7 +119,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/events` | GET | SSE stream |
-| `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot; `dockerImage`, `worker` (`{ cpuRequest, cpuLimit, memoryRequest, memoryLimit, pidsLimit, timeoutMinutes }`, a PATCH changes the fields it gives) and `workerImages` (the images team admins may choose) are the [worker defaults](Configuration#worker-image-and-resources) |
+| `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot; `dockerImage`, `worker` (`{ cpuRequest, cpuLimit, memoryRequest, memoryLimit, pidsLimit, timeoutMinutes }`, a PATCH changes the fields it gives) and `workerImages` (the images team admins may choose) are the [worker defaults](Configuration#worker-image-and-resources); `auditRetentionDays` (0 to 3650, default 365, `0` keeps every record) how long the [audit log](#audit-log) keeps a record |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
 | `/api/providers/:id/models/refresh` | POST | Refresh and store the provider's model list |
 | `/api/providers/:id/accounts` | GET | Provider accounts (Claude Code: claude-swap) |

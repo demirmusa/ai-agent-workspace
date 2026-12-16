@@ -192,6 +192,7 @@ aiws control projects update project_ID --worker-image ghcr.io/acme/python-worke
 aiws control projects update project_ID --worker-memory-limit inherit   # back to the global value
 aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
+aiws control settings set --audit-retention-days 365   # days the audit log keeps a record; 0 keeps every record
 
 aiws control maintenance vacuum  # return the database's free space to the file system now
 
@@ -245,6 +246,19 @@ aiws control tokens create ci --service --team Platform --role member --scopes r
 ```
 
 `tokens create` prints `{ token, view }` once and reminds you on stderr to store it. A token cannot create tokens, and the control token has no personal tokens, so `tokens create` without `--service` works only from a browser session. The desktop app connects to a remote multi-user service with `AIWS_CONTROL_URL` and the personal token in `AIWS_CONTROL_TOKEN` (https unless the service is on this computer).
+
+## Audit log
+
+System administrators read the [audit log](Security#audit-log): sign-ins, tokens, roles, projects, settings, task runs, answers, merges and plugins, with who, when and from where. Requests the CLI sends are recorded with the source `cli`.
+
+```bash
+aiws control audit list                                     # newest 100 records; --limit up to 500, --cursor <nextCursor> for the next page
+aiws control audit list --category task,merge --project <projectId> --since 2026-12-01 --search "login page"
+aiws control audit list --source code-host --type task      # work started from issues and comments
+aiws control audit export --format csv --output audit.csv   # every matching record (at most 100,000); json by default
+```
+
+Filters: `--category`, `--source` (comma-separated), `--type` (a type or its prefix), `--actor` (user, token or run id), `--project`, `--team`, `--since`, `--until` (ISO dates or times; a date alone for `--until` includes that day) and `--search`.
 
 ## Agent skills for Codex and Claude Code
 

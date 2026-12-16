@@ -217,6 +217,7 @@ export class ControlService extends EventEmitter {
       projectExists: (projectId) => this.store.state.projects.some((project) => project.id === projectId) || projectId === GENERAL_WORKSPACE_ID,
       systemEnabled: () => this.store.state.settings.systemEnabled,
       event: (taskId, type, message, data) => ctx.event(null, taskId, type, message, data),
+      occurred: (schedule, task) => this.auditLog.record({ category: 'task', type: 'task.scheduled', source: 'schedule', actor: { kind: 'service', name: `Schedule ${schedule.name}` }, message: `Schedule ${schedule.name} queued task ${task.title}.`, projectId: task.projectId, taskId: task.id, data: { scheduleId: schedule.id } }),
       changed,
     });
     const projectsRoot = resolve(options.projectsRoot ?? join(this.store.directory, 'projects'));

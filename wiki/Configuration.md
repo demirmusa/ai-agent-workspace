@@ -8,7 +8,7 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
 <data dir>/
   control.db (+ -wal, -shm)     SQLite database: projects, tasks, runs, agents, skills,
                                 workflows, schedules, questions, events, messages,
-                                terminal replays
+                                terminal replays, the audit log
   control.db.pre-compaction     copy taken once before replays of an older version were
                                 compacted (see "Database size" below); safe to delete
   settings.json                 global settings
@@ -143,6 +143,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments. A project can start new issues without it: `projects update --auto-start-work-items true`, see [GitHub Integration](GitHub-Integration#manage-from-github) |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
 | Render terminals with the GPU | on | | Settings → General → Appearance; applies at once in every window. See [Terminals, Files and Voice](Terminals-Files-and-Voice#how-it-is-built) |
+| Audit log retention (days) | `365` | `--audit-retention-days` | Settings → General → Audit log (`auditRetentionDays`). Older [audit log](Security#audit-log) records are deleted; `0` keeps every record |
 | Replay retention (days) | `14` | `--replay-retention-days` | CLI and API only (`replayRetentionDays`). A task run that finished longer ago keeps only the last 200,000 characters of its terminal replay; `0` keeps every replay whole. See [Database size](#database-size) |
 
 ```bash
