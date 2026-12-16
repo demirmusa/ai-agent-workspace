@@ -1721,6 +1721,62 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[] }));
     } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
   });
+  it('manages a team\'s provider credentials write-only, with its key policy and usage, from the team list', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', admin:false, teams:[{ id:'team_eng', name:'Engineering', role:'admin' }] }, csrfToken:'csrf-of-the-session' };
+    const teams=[{ id:'team_eng', name:'Engineering', groups:[], isDefault:false, projectIds:[], members:[] }];
+    const view={ teamId:'team_eng', teamName:'Engineering', installationCredentials:true, providers:[
+      { id:'claude', name:'Claude Code', source:'team', variables:[{ name:'ANTHROPIC_API_KEY', set:true, hint:'…a1B2', updatedAt:'2026-12-01T10:00:00.000Z', updatedBy:'u-ada' }] },
+      { id:'codex', name:'Codex', source:'installation', variables:[{ name:'OPENAI_API_KEY', set:false }] }] };
+    const usage={ teamId:'team_eng', teamName:'Engineering', days:30, since:'2026-11-16T00:00:00.000Z', providers:[{ provider:'claude', source:'team', runs:3, inputTokens:1000, outputTokens:200, cacheReadTokens:0, cacheWriteTokens:0, totalTokens:1200, costUsd:1.5 }], total:{ runs:3, inputTokens:1000, outputTokens:200, cacheReadTokens:0, cacheWriteTokens:0, totalTokens:1200, costUsd:1.5 } };
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams')return json(teams);
+        if(String(path)==='/api/users')return json([]);
+        if(String(path).startsWith('/api/teams/team_eng/usage'))return json(usage);
+        return json(view);
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      click('#open-team-admin');
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-credentials-open="team_eng"]')).not.toBeNull());
+      click('#modal [data-team-credentials-open="team_eng"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Sağlayıcı anahtarları: Engineering'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');
+      // A set variable shows its last characters, never a value; the fields are empty password fields.
+      const row=element('#modal [data-credential-row="ANTHROPIC_API_KEY"]');
+      expect(row.textContent).toContain('…a1B2');expect(row.textContent).toContain('Ayarlı');
+      expect(element<HTMLInputElement>('#modal [data-credential-value="ANTHROPIC_API_KEY"]').type).toBe('password');
+      expect(element<HTMLInputElement>('#modal [data-credential-value="ANTHROPIC_API_KEY"]').value).toBe('');
+      expect(window.document.querySelector('#modal [data-credential-remove="OPENAI_API_KEY"]')).toBeNull();
+      expect(element('#modal').textContent).toContain('Kurulumun anahtarı');
+      // Only a system administrator may change the use of the installation's keys.
+      expect(element<HTMLInputElement>('#modal [data-credential-installation]').disabled).toBe(true);
+      // Usage by provider and source.
+      const usageRow=element('#modal .team-usage-table tbody tr');
+      expect(usageRow.textContent).toContain('Claude Code');expect(usageRow.textContent).toContain('Ekibin anahtarı');expect(usageRow.textContent).toContain('$1.50');
+      // Saving a value sends it once and clears the field.
+      input('#modal [data-credential-value="OPENAI_API_KEY"]','  sk-openai-new-value  ');
+      click('#modal [data-credential-save="OPENAI_API_KEY"]');
+      await wait(()=>expect(sent.find(request=>request.method==='PUT')).toEqual({ path:'/api/teams/team_eng/credentials/OPENAI_API_KEY', method:'PUT', body:{ value:'sk-openai-new-value' } }));
+      await wait(()=>expect(element<HTMLInputElement>('#modal [data-credential-value="OPENAI_API_KEY"]').value).toBe(''));
+      expect(element('#modal').innerHTML).not.toContain('sk-openai-new-value');
+      // Removing asks first.
+      click('#modal [data-credential-remove="ANTHROPIC_API_KEY"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Anahtar kaldırılsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.method==='DELETE'&&request.path==='/api/teams/team_eng/credentials/ANTHROPIC_API_KEY')).toBe(true));
+      // Back to the team list.
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Sağlayıcı anahtarları: Engineering'));
+      click('#modal [data-team-back]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+    } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
+  });
   it('lists, creates once and revokes API tokens from the account menu of a multi-user service', async () => {
     const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:false, method:'oidc', teams:[{ id:'team_eng', name:'Engineering', role:'admin' }] }, csrfToken:'csrf-of-the-session' };
     const listed=[{ id:'token_1', kind:'personal', name:'Laptop <CLI>', hint:'aiws_pat_…x1Yz', scopes:['read','write'], userId:'u-ada', userName:'Ada Lovelace', createdBy:'u-ada', createdAt:'2026-12-01T10:00:00.000Z', lastUsedAt:new Date().toISOString(), expired:false },

@@ -7,7 +7,7 @@ import { materializeRunSkills } from '../catalog.js';
 import { gitQuery, type GitAuthLookup } from '../git.js';
 import type { SessionHistory } from '../history.js';
 import { providerExecutionInfo } from '../provider-args.js';
-import { executionBackends, type RuntimeCallbacks, type RuntimeOptions } from '../execution-backends/index.js';
+import { executionBackends, type RunCredentials, type RuntimeCallbacks, type RuntimeOptions } from '../execution-backends/index.js';
 import { resolveWorker } from '../execution-backends/worker.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
@@ -36,6 +36,8 @@ export interface RunLauncherDependencies {
   connection(): { url: string; token: string | undefined };
   /** Issues the token of a worker outside the service's account; each process of a run gets its own. */
   runTokens: RunTokens;
+  /** The provider credentials of a run of the project (auth/provider-credentials.ts); undefined without teams: the installation's. */
+  credentials(project: Project): RunCredentials | undefined;
   /** The task was working when the system stopped, so its workflow may still advance. */
   draining(taskId: string): boolean;
   /** A session operation (continuation, handoff, transfer) of the task is in progress. */
@@ -241,13 +243,13 @@ export class RunLauncher {
     const base = this.ctx.project(this.ctx.task(run.taskId).projectId);
     return { ...base, repositoryPath: run.workspacePath ?? base.repositoryPath };
   }
-  /** What a provider turn of the run gets: the project's worker, provider arguments, the control address and its own token. */
-  private options(run: Run, projectId: string, accountEnv?: Record<string, string>): { options: RuntimeOptions; token: string | undefined; controlToken: string | undefined } {
+  /** What a provider turn of the run gets: the project's worker, provider arguments, the control address, its own token and its team's provider credentials. */
+  private options(run: Run, projectId: string, accountEnv?: Record<string, string>, credentials?: RunCredentials): { options: RuntimeOptions; token: string | undefined; controlToken: string | undefined } {
     const { ctx, deps } = this, { url, token: controlToken } = deps.connection();
     // The worker's finish step may still upload its result after the run ended, until its process exits.
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
     const options: RuntimeOptions = { worker: resolveWorker(ctx.state.settings, ctx.project(projectId)), providerArgs: deps.execution.launchProviderArgs(projectId),
-      controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
+      controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(credentials ? { credentials } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };
   }
   /** Output of a provider turn goes to the run's reader; its end decides what happens to the run. */
@@ -296,7 +298,11 @@ export class RunLauncher {
       writeFileSync(join(run.inputDirectory, 'agents.json'), JSON.stringify(run.executionSnapshot?.directory ?? [], null, 2), { mode: 0o644 });
     }
     try {
-      const { options, token, controlToken } = this.options(run, project.id, accountEnv);
+      const credentials = deps.credentials(project);
+      // Usage reports count the run for the team whose credentials it used (never a value).
+      const source = credentials?.teamId && credentials.sources[run.provider];
+      if (source) run.credentialSource = { teamId: credentials.teamId!, source }; else delete run.credentialSource;
+      const { options, token, controlToken } = this.options(run, project.id, accountEnv, credentials);
       const handle = launchRuntime(project, task, run, prompt, options, this.callbacks(run, token, controlToken));
       ctx.handles.set(run.id, handle); if (handle.pid) run.pid = handle.pid; ctx.changed({ tasks: [task] });
     } catch (error) { deps.finish(run, 'failed', 127, (error as Error).message); }

@@ -1,6 +1,7 @@
 'use strict';
 // Users and teams of a multi-user service (auth/directory.ts on the server): the administration dialog with its teams,
-// people and project ownership, and the team editor with group mappings and members. Opened from the account menu by
+// people and project ownership, and the team editor with group mappings and members (a team's provider credentials:
+// app/team-credentials.js). Opened from the account menu by
 // system administrators and team admins; the server checks every change again.
 const teamRoles=['viewer','member','admin'];
 let teamAdminData=null;
@@ -25,7 +26,7 @@ async function showTeamAdmin(tab){
   try{[teams,users]=await Promise.all([api('/teams'),api('/users')]);}catch(cause){error(cause.message);return;}
   teamAdminData={session,teams,users};
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,teamNames=new Map(teams.map(team=>[team.id,team.name]));
-  const teamRows=teams.map(team=>`<li class="team-admin-row"><div class="team-admin-main"><span class="team-admin-name">${esc(team.name)}${team.isDefault?teamAdminChip(t('Varsayılan ekip')):''}</span>${team.description?`<small>${esc(team.description)}</small>`:''}<small>${esc([f('Üye: {members} · Proje: {projects}',{members:team.members.filter(member=>member.sources.some(source=>source.kind!=='everyone')).length,projects:team.projectIds.length}),team.everyone?f('Herkes: {role}',{role:teamRoleLabel(team.everyone)}):''].filter(Boolean).join(' · '))}</small></div><button type="button" class="button small" data-team-edit="${esc(team.id)}">${esc(t('Düzenle'))}</button></li>`);
+  const teamRows=teams.map(team=>`<li class="team-admin-row"><div class="team-admin-main"><span class="team-admin-name">${esc(team.name)}${team.isDefault?teamAdminChip(t('Varsayılan ekip')):''}</span>${team.description?`<small>${esc(team.description)}</small>`:''}<small>${esc([f('Üye: {members} · Proje: {projects}',{members:team.members.filter(member=>member.sources.some(source=>source.kind!=='everyone')).length,projects:team.projectIds.length}),team.everyone?f('Herkes: {role}',{role:teamRoleLabel(team.everyone)}):''].filter(Boolean).join(' · '))}</small></div><button type="button" class="button small ghost" data-team-credentials-open="${esc(team.id)}">${esc(t('Sağlayıcı anahtarları'))}</button><button type="button" class="button small" data-team-edit="${esc(team.id)}">${esc(t('Düzenle'))}</button></li>`);
   const userRows=users.map(user=>{
     const methods=user.identities.map(identity=>signInMethodName(session,identity.method)).join(', ');
     const chips=user.teams.filter(membership=>teamNames.has(membership.teamId)).map(membership=>teamAdminChip(`${teamNames.get(membership.teamId)} · ${teamRoleLabel(membership.role)}`)).join('');

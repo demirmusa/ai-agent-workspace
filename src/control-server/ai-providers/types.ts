@@ -118,7 +118,10 @@ export interface IAIProvider {
   readonly reasoningInModelId: boolean;
   /** Suggested model IDs until the provider's own list is refreshed. */
   readonly fallbackModels: readonly string[];
-  /** API keys passed through to Docker workers. */
+  /**
+   * The environment variables that hold the provider's API keys. Runs get them from their team's provider credentials,
+   * else from the installation (auth/provider-credentials.ts); teams store values only for these names.
+   */
   readonly credentialEnv: readonly string[];
   /** Environment variable that relocates the provider's home folder. */
   readonly homeEnv: string | null;

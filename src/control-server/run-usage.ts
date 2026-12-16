@@ -18,7 +18,11 @@ export function readTokenCounts(usage: unknown, names: { input: string; output: 
   return counts.totalTokens > 0 ? counts : undefined;
 }
 
-const KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
+/** The token counts of TokenCounts, in the order reports show them. */
+export const TOKEN_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
+/** Two token counts added up. */
+export const addTokens = (a: TokenCounts, b: TokenCounts): TokenCounts => Object.fromEntries(TOKEN_KEYS.map((key) => [key, a[key] + b[key]])) as unknown as TokenCounts;
+export const NO_TOKENS: Readonly<TokenCounts> = Object.freeze({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 });
 
 /** Collects readings of one run into the numbers kept on the task; the cost here is only what the client reported. */
 export class UsageTally {
@@ -29,7 +33,7 @@ export class UsageTally {
     if (reading.total) this.reported = reading; else this.parts.set(reading.id ?? `#${this.anonymous++}`, reading);
   }
   result(): RunUsage | undefined {
-    const tokens: TokenCounts | undefined = this.reported?.tokens ?? (this.parts.size ? [...this.parts.values()].reduce<TokenCounts>((sum, part) => Object.fromEntries(KEYS.map((key) => [key, sum[key] + part.tokens[key]])) as unknown as TokenCounts, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }) : undefined);
+    const tokens: TokenCounts | undefined = this.reported?.tokens ?? (this.parts.size ? [...this.parts.values()].reduce<TokenCounts>((sum, part) => addTokens(sum, part.tokens), NO_TOKENS) : undefined);
     if (!tokens) return undefined;
     return { ...tokens, costUsd: this.cost ?? null, recordedAt: new Date().toISOString() };
   }

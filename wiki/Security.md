@@ -77,7 +77,7 @@ A multi-user service keeps its people and teams in `auth.json`. Single-user mode
 
 **One team needs no setup.** The `Default` team cannot be deleted, owns every project without another team (also the general workspace) and gives everyone the member role. Rename it, change its role for everyone, or add more teams when you need them. A team that owns projects cannot be deleted until its projects move to another team.
 
-**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. Only a system administrator may make everyone an admin of a team (role for everyone `admin`). A team admin sees every person's name and login to add them, but emails, sign-in groups and memberships only of the teams they manage. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes an [audit log](#audit-log) record: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
+**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. Only a system administrator may make everyone an admin of a team (role for everyone `admin`). A team admin sees every person's name and login to add them, but emails, sign-in groups and memberships only of the teams they manage. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes an [audit log](#audit-log) record: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team` and the [credential events](#team-provider-credentials).
 
 Manage them in the app (account menu → **Users and teams**, shown to system administrators and team admins), with [`aiws control users` and `aiws control teams`](CLI-Reference#users-and-teams) or through the [HTTP API](HTTP-API#users-and-teams).
 
@@ -93,6 +93,7 @@ Every API request passes one permission check (`src/control-server/auth/permissi
 | `merge` | Members and higher | Merge, delete and other Git commands of the Git panel; revert or stage changed files |
 | `terminal` | Members and higher | Project terminals, run scripts, writing and creating files |
 | `manage` | Team admins | The project's settings (a different repository folder, or a worker image that is neither the global one nor on the global **images projects may use** list, needs a system administrator; see [Worker image and resources](Configuration#worker-image-and-resources)), labels, code host connection |
+| `directory` | System administrators and team admins (the route checks which team) | Users and teams, [team provider credentials](#team-provider-credentials) and team usage |
 | `system` | System administrators | Global settings, providers and their accounts, plugins and plugin routes, agents, skills and workflows, adding, ordering and removing projects, folder browsing, live sessions, metrics |
 | `signed-in` | Everyone signed in | Lists such as `/api/state`, `/api/projects` and `/api/tasks`, which show only the projects the person sees |
 
@@ -101,6 +102,25 @@ Every API request passes one permission check (`src/control-server/auth/permissi
 **Changes while connected.** At every state broadcast the service checks each event stream again: a stream whose session ended is closed, and one whose access changed (a new role, a project moved to another team) is closed so that the browser reconnects with what the person now sees.
 
 **Unsaved task forms** are kept per person.
+
+### Team provider credentials
+
+A team can keep its own provider credentials (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `COPILOT_GITHUB_TOKEN`, `OPENCODE_API_KEY`: the variables the providers declare). Every provider turn of a project of the team (task runs, planning, drafting, the queue organizer) uses them. Owner: `src/control-server/auth/provider-credentials.ts`.
+
+| Topic | Behavior |
+|---|---|
+| Who | The team's admins set, replace and remove its keys and read its usage. Only a system administrator decides whether a team may also use the installation's keys (the service's environment). Members and viewers see neither. An API token needs the `admin` scope |
+| Write-only | A value is sent once and never returned: the app, the CLI and the API show only whether a variable is set, its last four characters (values of 12 characters or more), who set it and when |
+| At rest | `auth.json` (`0600`) holds each value encrypted with AES-256-GCM, bound to its team and variable, so a value copied into another team does not open. The key is `provider-credentials.key` in the data directory (`0600`, created on first start) or derived from `AIWS_CONTROL_CREDENTIALS_KEY` (32 characters or more). Back the key up with `auth.json`: with another key the values cannot be decrypted, and the team's runs fail with a message to set them again instead of falling back to the installation's keys |
+| Which key a run gets | For each provider: the team's own keys when it has one of that provider's variables; otherwise the installation's when the team may use them; otherwise none. A run gets nothing of another team: every provider variable and the credential key are removed from its environment first. The run records the team and the source (`team`, `installation`, `none`), never a value. Moving a project to another team changes the keys of its next turn |
+| Native | The values are in the agent process's environment only |
+| Docker | The values reach `docker run` through its process environment and the container by name (`--env NAME`), never in the command line. `docker inspect` of the container shows them to whoever can use the Docker socket |
+| Kubernetes | The team's values are keys of the run's own Secret (`<job>-token`, deleted with the Job), read through `secretKeyRef`; the installation's come from the operator's provider Secret only for providers the team may take from the installation. Only the run token is mounted as a file |
+| Redaction | Every team's values are redacted from events, task messages and run output like the other secrets |
+| Audit | `team.credential.set`, `team.credential.removed` and `team.credential.policy` [audit log](#audit-log) records with `teamId`, the variable, the providers and `by`/`via` (who, through which token), never the value |
+| Usage | `GET /api/teams/:team/usage` (and `aiws control teams usage`) sums the team's runs, tokens and reported cost by provider and by the source of their keys; a run counts for the team whose keys it used |
+
+Without sign-in there are no teams: the service's environment is the only source, as before.
 
 ### API tokens
 
@@ -241,7 +261,7 @@ See [Docker Deployment](Docker-Deployment).
 
 - The service needs only a Role in the runs namespace: create, get, list, watch and delete Jobs and pods, read pod logs, and create, patch and delete Secrets (the run token Secrets it creates). It cannot read Secrets. See [Kubernetes workers](Configuration#kubernetes-workers).
 - Worker pods run as a non-root user with all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile. They get no service account token, no Docker socket, no host paths and no code host credentials: the source arrives as a Git bundle through the [workspace transfer](#workspace-transfer) and the service pushes.
-- A pod receives its [run token](#run-tokens) from a Secret of its own and the provider keys from the operator's provider Secret, by the variable names the providers declare.
+- A pod receives its [run token](#run-tokens) and its team's [provider credentials](#team-provider-credentials) from a Secret of its own, and the installation's provider keys from the operator's provider Secret only for the providers its team may take from the installation, by the variable names the providers declare.
 - Workers reach the service over the network. Restrict that with a NetworkPolicy so they reach only the control Service and their providers.
 
 ## GitHub Actions runner
@@ -273,6 +293,7 @@ Use separate tokens for runner registration, repository automation and Projects.
 - A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
+- Team provider credentials are separated per run, not per operating system account: a native agent runs as the service's account and can read the environment of another team's native agent on the same host (`/proc/<pid>/environ`). Use Docker or Kubernetes workers when teams must not reach each other's keys. Project terminals run with the service's own environment and get no team keys. A PTY run's terminal replay is not redacted.
 - Team roles separate what people see and do through the service, not what runs on its host. Native agents and project terminals run as the service's account, hold the control token and can read every project's folder and the service's data; a member with a terminal or a native agent can reach other teams' projects that way. Separate teams that must not reach each other's code with Docker or Kubernetes workers and give project terminals only to people you trust with the host.
 - Plugin server code does not know who calls it, so plugin routes are for system administrators on a multi-user service, and the plugin list, settings and storage that the app's plugin code reads are visible to everyone signed in. Attachments are read by their random id; whoever has the id of another team's attachment can read it.
 - A personal or service token in `AIWS_CONTROL_TOKEN` is readable by every program running under that account, and so is the desktop app's. Give tokens the fewest scopes and the shortest expiry that work, one per computer or job, and revoke a token you no longer use. Wrong API tokens are not rate-limited: guessing 32 random bytes is not feasible.

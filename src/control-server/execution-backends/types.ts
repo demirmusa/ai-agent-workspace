@@ -1,5 +1,5 @@
 import type { ProviderInvocation } from '../ai-providers/types.js';
-import type { Project, ProviderArgs, Run, Task } from '../types.js';
+import type { CredentialSource, Project, ProviderArgs, Run, Task } from '../types.js';
 import type { WorkerSpec } from './worker.js';
 
 export interface RuntimeCallbacks {
@@ -34,6 +34,23 @@ export interface RuntimeOptions {
   providerArgs?: ProviderArgs;
   /** Environment that runs the provider as the task's account (ProviderAccounts.launchEnv). */
   accountEnv?: Record<string, string>;
+  /** The provider credentials of the project's team (auth/provider-credentials.ts); without them, the installation's. */
+  credentials?: RunCredentials;
+}
+
+/**
+ * The provider credentials one provider turn may use, resolved from the team that owns the run's project. A run never
+ * gets a variable that is in neither list, and never another team's value.
+ */
+export interface RunCredentials {
+  /** The team the project belongs to; absent without teams (single-user mode). */
+  teamId?: string;
+  /** Variables with the team's own values. */
+  team: Record<string, string>;
+  /** Variables the turn takes from the installation's defaults: the service's environment, or a Kubernetes worker's provider Secret. */
+  installation: string[];
+  /** Where each provider's credentials come from, by provider ID. */
+  sources: Record<string, CredentialSource>;
 }
 
 /** Where the agent finds its workspace and the run's files, as paths in the environment the backend runs it in. */
@@ -75,8 +92,13 @@ export interface LaunchSpec {
   options: RuntimeOptions;
   /** The provider's command line. */
   invocation: ProviderInvocation;
-  /** The provider's environment when it runs on this machine: the service's own environment and the AIWS variables. */
+  /**
+   * The provider's environment when it runs on this machine: the service's own environment without its secrets, the
+   * AIWS variables and the provider credentials of `credentials`.
+   */
   env: NodeJS.ProcessEnv;
+  /** The provider credentials of this turn; `env` already holds their values. */
+  credentials: RunCredentials;
   /** Variables the provider sets for every run (IAIProvider.runEnv). */
   providerEnv: Record<string, string>;
   /** The run's paths as the agent sees them (this backend's agentPaths). */

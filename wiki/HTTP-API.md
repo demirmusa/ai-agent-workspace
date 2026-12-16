@@ -69,6 +69,9 @@ Only on a multi-user service (otherwise 404). People are named by id, email or l
 | `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`; `admin` only by a system administrator), `groups` and `members` (`[{ userId, role }]`, the list of members added by hand); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
 | `/api/teams/:team/members/:user` | PUT, DELETE | `{ role }` adds a person by hand or changes their role; DELETE removes that membership (group memberships stay) |
 | `/api/teams/:team/projects/:project` | PUT | System administrators: the team becomes the project's owner (`project.teamId`; the default team clears it) |
+| `/api/teams/:team/credentials` | GET, PATCH | Team admins: the team's [provider credentials](Security#team-provider-credentials), write-only: `{ teamId, teamName, installationCredentials, providers: [{ id, name, source: 'team' \| 'installation' \| 'none', variables: [{ name, set, hint?, updatedBy?, updatedAt? }] }] }`. Never a value. PATCH (system administrators) `{ installationCredentials: boolean }` allows or stops the use of the installation's keys |
+| `/api/teams/:team/credentials/:variable` | PUT, DELETE | Team admins: `{ value }` sets or replaces one provider variable (one line, up to 4096 characters); DELETE removes it. Both return the view above |
+| `/api/teams/:team/usage` | GET | Team admins: `?days=30` (1 to 366): `{ teamId, teamName, days, since, providers: [{ provider, source, runs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd }], total }`, the team's runs by provider and credential source |
 
 `/api/auth/session` also returns the signed-in person's `teams` (`[{ id, name, role }]`).
 

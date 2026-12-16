@@ -3,7 +3,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { V1Container, V1EnvVar, V1Job, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { CONTROL_TOKEN_FILE_ENV } from '../../shared/core/control-endpoint.js';
-import { aiProviders } from '../ai-providers/index.js';
 import { ControlError, type Run } from '../types.js';
 import { connectKubernetes, type KubernetesClient, type KubernetesConnection } from './kubernetes-client.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle } from './types.js';
@@ -12,7 +11,7 @@ import { WORKER_PATHS, WORKER_USER, workerAgentPaths } from './worker.js';
 /** What the operator configures for Kubernetes workers (see wiki Configuration). */
 export interface KubernetesSettings {
   connection: KubernetesConnection;
-  /** The Secret whose keys are provider credential variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...); a missing Secret or key is skipped. */
+  /** The Secret whose keys are the installation's provider credential variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...); a missing Secret or key is skipped. */
   providerSecret: string;
   /** `ttlSecondsAfterFinished` of each Job: how long a finished Job the service could not remove stays. */
   ttlSeconds: number;
@@ -81,8 +80,8 @@ const newest = <T extends { metadata?: { creationTimestamp?: Date | string } }>(
  * service: its init container downloads the run's source and input through the run workspace transfer API into
  * emptyDir volumes, the agent container runs the provider in stream mode and then uploads the result. Output comes
  * from the pod log, the end and the exit code from the pod status. The pod gets its run token from a Secret of its
- * own and the provider credentials from the operator's provider Secret: no control token, code host credentials,
- * service account token or Docker socket. Stopping deletes the Job; pausing and terminals are not supported. After a
+ * own, with the provider credentials of the run's team; the installation's come from the operator's provider Secret
+ * where the team may use them. No control token, code host credentials, service account token or Docker socket. Stopping deletes the Job; pausing and terminals are not supported. After a
  * service restart, the run's Job is found by its labels and followed again with a new run token.
  */
 export class KubernetesBackend implements ExecutionBackend {
@@ -118,7 +117,8 @@ export class KubernetesBackend implements ExecutionBackend {
     const job = `aiws-${labelValue(run.id).toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${randomBytes(3).toString('hex')}`;
     const worker = this.track(new KubernetesWorker(this.client$(settings), run, job, callbacks, this.pollMs, (released) => this.release(run.id, released)));
     worker.start(async (client) => {
-      const secret: V1Secret = { metadata: { name: tokenSecret(job), labels: labels(spec, job) }, type: 'Opaque', stringData: { [TOKEN_KEY]: spec.options.token! } };
+      // The run's Secret holds its token (mounted as a file) and its team's provider credentials (only as env references).
+      const secret: V1Secret = { metadata: { name: tokenSecret(job), labels: labels(spec, job) }, type: 'Opaque', stringData: { ...spec.credentials.team, [TOKEN_KEY]: spec.options.token! } };
       await client.createSecret(secret);
       let created: V1Job;
       try { created = await client.createJob(jobManifest(spec, prepared, job, settings)); }
@@ -175,9 +175,13 @@ function labels({ run, task, project }: Pick<LaunchSpec, 'run' | 'task' | 'proje
 export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: string, settings: KubernetesSettings): V1Job {
   const { run, options } = spec, { image, ...worker } = options.worker;
   const env = (values: Record<string, string>): V1EnvVar[] => Object.entries(values).map(([name, value]) => ({ name, value }));
-  // Provider credentials come from the operator's Secret, by the names the providers declare; a missing one is skipped.
-  const credentials: V1EnvVar[] = [...new Set(aiProviders.list().flatMap((provider) => provider.credentialEnv))]
-    .map((name) => ({ name, valueFrom: { secretKeyRef: { name: settings.providerSecret, key: name, optional: true } } }));
+  // Provider credentials: the team's own from the run's Secret, the installation's from the operator's provider Secret
+  // (a missing one is skipped). Only the variables the run's team may use (auth/provider-credentials.ts) are named.
+  const { credentials: allowed } = spec;
+  const credentials: V1EnvVar[] = [
+    ...Object.keys(allowed.team).map((name) => ({ name, valueFrom: { secretKeyRef: { name: tokenSecret(job), key: name } } })),
+    ...allowed.installation.map((name) => ({ name, valueFrom: { secretKeyRef: { name: settings.providerSecret, key: name, optional: true } } })),
+  ];
   // The run's worker resources; Kubernetes has no per-pod PID limit (the kubelet's podPidsLimit sets it for every pod).
   const resources = { requests: { cpu: worker.cpuRequest, memory: worker.memoryRequest }, limits: { cpu: worker.cpuLimit, memory: worker.memoryLimit } };
   const securityContext = { allowPrivilegeEscalation: false, runAsNonRoot: true, capabilities: { drop: ['ALL'] } };

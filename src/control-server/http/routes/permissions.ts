@@ -267,6 +267,13 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'PUT teams/:team/members/:user': 'directory',
   'DELETE teams/:team/members/:user': 'directory',
   'PUT teams/:team/projects/:project': 'directory',
+  // A team's provider credentials and usage (auth/provider-credentials.ts): the team's admins; whether the team may use
+  // the installation's credentials, system administrators.
+  'GET teams/:team/credentials': 'directory',
+  'PATCH teams/:team/credentials': 'directory',
+  'PUT teams/:team/credentials/:variable': 'directory',
+  'DELETE teams/:team/credentials/:variable': 'directory',
+  'GET teams/:team/usage': 'directory',
 
   // API tokens (http/routes/tokens.ts): auth/api-tokens.ts lets each person manage their own personal tokens and
   // administrators the tokens of what they administer; a token reads the list and may revoke, but never creates one.

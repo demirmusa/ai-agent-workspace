@@ -262,6 +262,8 @@ export interface RunExecutionInfo { model?: string; reasoningEffort?: string; mo
 export interface TokenCounts { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; totalTokens: number }
 /** Tokens and cost recorded when a run ends. The cost is only what the provider's client reported (null when it reports none); it is never estimated. */
 export interface RunUsage extends TokenCounts { costUsd: number | null; recordedAt: string }
+/** Where a provider's credentials for a run come from: its team's own, the installation's defaults, or nowhere. */
+export type CredentialSource = 'team' | 'installation' | 'none';
 export interface Run {
   executionInfo?: RunExecutionInfo;
   id: string; taskId: string; status: RunStatus; provider: Provider;
@@ -283,6 +285,8 @@ export interface Run {
   reply?: string;
   /** Tokens and reported cost of this run, recorded when it finished. */
   usage?: RunUsage;
+  /** Whose provider credentials the run's provider used at its latest turn: the project's team, and their source (auth/provider-credentials.ts). Never a value. */
+  credentialSource?: { teamId: string; source: CredentialSource };
   /** The pull request this run's work was delivered through; `Task.pullRequest` only holds the latest one. */
   pullRequest?: { number: number; url?: string };
   /** This run continues the task after another agent's run was handed off. */

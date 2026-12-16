@@ -23,6 +23,7 @@ import { INVALID_RUN_TOKEN, RunTokens } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
 import { ApiTokens } from './auth/api-tokens.js';
 import { Directory } from './auth/directory.js';
+import { ProviderCredentials } from './auth/provider-credentials.js';
 import { Permissions } from './auth/permissions.js';
 import { randomSecret } from '../shared/core/hash.js';
 import { ErrorLog } from './error-log.js';
@@ -50,15 +51,20 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
   // A client connects to a multi-user service with its API token in AIWS_CONTROL_TOKEN; that value is not this service's own token.
   if (ApiTokens.looksLike(token)) throw new ControlError('AIWS_CONTROL_TOKEN holds an API token, with which the CLI and the desktop app connect to a service; a service needs a control token of its own. Unset it or give it another value to start a service.');
-  const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
+  const service = await ControlService.open({ ...options, ...(token ? { token } : {}), teams: Boolean(signIn),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
     ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
     ...(options.worktreesRoot ? {} : process.env.AIWS_CONTROL_WORKTREES_ROOT ? { worktreesRoot: process.env.AIWS_CONTROL_WORKTREES_ROOT } : {}),
     transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
   const errorLog = new ErrorLog(service.store.directory);
-  let auth: Authentication;
+  let auth: Authentication, directory: Directory | undefined, credentials: ProviderCredentials | undefined;
   try {
     auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data) });
+    // Teams' own provider credentials; without sign-in there are no teams and every run gets the installation's.
+    credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state });
+    if (directory) service.teamOf = (project) => directory!.teamOf(project);
+    service.teamCredentials = credentials;
   } catch (error) { await service.close(); throw error; }
   try {
     await syncProjectManagerSkill(options.skills?.home);
@@ -74,11 +80,9 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
-  const directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data) });
-  if (directory) service.teamOf = (project) => directory.teamOf(project);
   const permissions = new Permissions({ state: () => service.store.state, directory });
   const stream = new StateStream({ service, permissions, auth, metrics: service.metrics.recorder });
-  const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, permissions, stream, providerDetector: new ProviderDetector(options.providerDetection),
+  const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, credentials, permissions, stream, providerDetector: new ProviderDetector(options.providerDetection),
     // The plugin development skill is installed for Codex and Claude Code at user scope, like `aiws agent-skills install --skill aiws-plugin-development`.
     async pluginSkill(install, force = false) {
       const targets = agentSkillTargets('aiws-plugin-development', 'all', 'user', process.cwd(), options.skills?.home);

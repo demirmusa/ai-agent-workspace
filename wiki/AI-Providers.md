@@ -25,6 +25,8 @@ In native mode, for each provider you want to use:
 
 Provider processes can inherit the service's environment variables, and they run with permissions prepared for unattended execution. Use the backend account and its tokens only with tasks you trust. See [Security](Security).
 
+Each provider class declares the environment variables that hold its key (`credentialEnv`). On a multi-user service a team can set its own values of them; a run then gets the keys of its project's team, or the installation's where the team may use them. See [Team provider credentials](Security#team-provider-credentials).
+
 To try the run pipeline without any provider account, use a custom command:
 
 ```powershell

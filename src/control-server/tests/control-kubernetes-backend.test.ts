@@ -152,6 +152,27 @@ describe('Kubernetes execution backend', () => {
     await service.stop(run.id);
   });
 
+  it('gives the pod only its team\'s provider credentials: its own from the run\'s Secret, the installation\'s from the provider Secret', async () => {
+    const { service, task } = await fixture();
+    const team = 'sk-ant-team-alpha-0000000000000000';
+    // What auth/provider-credentials.ts resolves for a team with its own Anthropic key that may use the installation's OpenAI key.
+    service.teamCredentials = { secrets: () => [team], forProject: () => ({ teamId: 'team_alpha', team: { ANTHROPIC_API_KEY: team }, installation: ['OPENAI_API_KEY'], sources: { claude: 'team', codex: 'installation', agy: 'none', copilot: 'none', opencode: 'none' } }) };
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(cluster.jobs.size).toBe(1));
+    const job = cluster.job(), name = job.metadata!.name!, [agent] = job.spec!.template.spec!.containers;
+    const env = Object.fromEntries(agent!.env!.map((item) => [item.name, item.value ?? item.valueFrom?.secretKeyRef]));
+    expect(env.ANTHROPIC_API_KEY).toEqual({ name: `${name}-token`, key: 'ANTHROPIC_API_KEY' });
+    expect(env.OPENAI_API_KEY).toEqual({ name: 'aiws-provider-keys', key: 'OPENAI_API_KEY', optional: true });
+    // No other provider's variable is named, so the operator's Secret cannot hand the pod a key the team may not use.
+    for (const other of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'COPILOT_GITHUB_TOKEN', 'OPENCODE_API_KEY']) expect(env[other]).toBeUndefined();
+    // The value is in the run's Secret only: not in the Job, and not mounted as a file next to the token.
+    expect(JSON.stringify(job)).not.toContain(team);
+    expect(cluster.secrets.get(`${name}-token`)!.stringData).toEqual({ ANTHROPIC_API_KEY: team, token: expect.stringMatching(/^aiws_run_/) });
+    expect(job.spec!.template.spec!.volumes!.find((volume) => volume.name === 'token')!.secret!.items).toEqual([{ key: 'token', path: 'token' }]);
+    await service.stop(run.id);
+    expect(cluster.secrets.has(`${name}-token`)).toBe(false);
+  });
+
   it('streams the pod log, takes the exit code from the pod status and removes the Job and its token', async () => {
     const { service, task } = await fixture();
     const run = service.startTask(task.id);

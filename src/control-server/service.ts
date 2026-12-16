@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isPathInside } from '../shared/core/paths.js';
 import { AgentGraph } from './agent-graph.js';
 import { aiProviders } from './ai-providers/index.js';
-import { executionBackends, type AgentPaths } from './execution-backends/index.js';
+import { executionBackends, type AgentPaths, type RunCredentials } from './execution-backends/index.js';
 import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
 import { AuditLog } from './audit-log.js';
@@ -43,7 +43,7 @@ import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
 import { CodeHostSync } from './service/code-host-sync.js';
 import { Journal } from './service/journal.js';
-import { SIGN_IN_SECRET_ENV } from './auth/authentication.js';
+import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
 import { ProviderSessions } from './service/provider-sessions.js';
@@ -73,7 +73,8 @@ export { GENERAL_WORKSPACE_ID, readyQueue } from './service/common.js';
  * `worktreesRoot` holds new task worktrees; by default `wt` in the data directory (see WorktreeFolders).
  * `transfer` limits the workspace transfers of remote workers (service/run-transfer.ts).
  */
-export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; worktreesRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
+/** `teams`: the server will set `teamCredentials` (sign-in is on); until it does, provider turns are refused instead of getting the installation's credentials. */
+export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; worktreesRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions; teams?: boolean }
 
 /**
  * The control service: the public API of AI Agent Workspace over its state. Each domain
@@ -112,6 +113,12 @@ export class ControlService extends EventEmitter {
   pluginPrompt: PluginPrompt | undefined;
   /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
   pluginEnabled: ((id: string) => boolean) | undefined;
+  /**
+   * Provider credentials of the team that owns a project, and every team's values for redaction
+   * (auth/provider-credentials.ts); set by the server with sign-in. Without it every run gets the installation's.
+   */
+  teamCredentials: { forProject(project: Project): RunCredentials; secrets(): string[] } | undefined;
+  private readonly teams: boolean;
   /** Code hosts plugins registered (code-hosts.ts); built-in plugins register theirs when the service starts. */
   readonly codeHosts = new CodeHosts((id) => this.pluginEnabled?.(id) ?? false);
 
@@ -151,6 +158,7 @@ export class ControlService extends EventEmitter {
   constructor(options: ControlServiceOptions = {}) {
     super();
     this.store = new ControlStore(options.dataDir, this.metrics.recorder);
+    this.teams = options.teams === true;
     for (const plugin of BUILT_IN_PLUGINS) { plugin.migrate?.(this.store.state); const host = plugin.codeHost?.(); if (host) this.codeHosts.register(plugin.id, host); }
     this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
     const store = this.store;
@@ -159,7 +167,7 @@ export class ControlService extends EventEmitter {
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? connection() : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
-    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV], () => this.codeHosts.secrets()), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
+    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     const changed = (): void => ctx.changed();
     this.auditLog = new AuditLog(this.store, { redact: (value) => ctx.journal.redact(value), retentionDays: () => this.store.state.settings.auditRetentionDays, teamOf: (projectId) => { try { return this.teamOf(ctx.project(projectId)); } catch { return undefined; } } });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
@@ -173,7 +181,7 @@ export class ControlService extends EventEmitter {
     this.workflows = new WorkflowCatalog(this.store, changed);
     this.providerModels = new ProviderModels(options.providerModels);
 
-    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), connection, runTokens: this.runTokens });
+    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
     this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
     this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
@@ -186,7 +194,7 @@ export class ControlService extends EventEmitter {
       cancelQuestions: (runId) => this.questions.cancel(runId), runTokens: this.runTokens, takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.codeHostSync.postRunReply(task, run, status, summary) });
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
-      planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
+      planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
@@ -300,6 +308,13 @@ export class ControlService extends EventEmitter {
   get usageSource(): (() => Promise<ProviderUsage[]>) | undefined { return this.usageTriggers.source; }
   set usageSource(source: (() => Promise<ProviderUsage[]>) | undefined) { if (source) this.usageTriggers.source = source; else delete this.usageTriggers.source; }
   setConnection(url: string, token?: string): void { this.url = url; this.token = token; this.connected = true; }
+  /** The provider credentials of a provider turn in the project: its team's, or undefined (the installation's) without teams. */
+  private credentials(project: Project): RunCredentials | undefined {
+    if (this.teamCredentials) return this.teamCredentials.forProject(project);
+    // With teams, a turn never falls back to the installation's credentials only because they are not loaded yet.
+    if (this.teams) throw new ControlError('The teams\' provider credentials are not loaded yet. Try again in a moment.', 503);
+    return undefined;
+  }
   /** Writes a record of the audit log (such as `auth.sign-in`); its category follows from the type (audit-log.ts). */
   audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void {
     const projectId = typeof data?.projectId === 'string' ? data.projectId : undefined;
