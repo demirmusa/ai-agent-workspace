@@ -182,15 +182,32 @@ export interface CodeHostChanges {
   mark?(project: Project): Promise<string | null>;
 }
 
-// ── webhooks and users: declared for webhook intake and sign-in mapping; AIWS does not call them yet.
+// ── webhooks: the host calls AIWS when something changes, so automatic sync reacts at once instead of at the next poll.
+/** A webhook request exactly as it arrived: its headers (lowercase names) and its raw body, before anything parsed it. */
 export interface CodeHostWebhookRequest { headers: Record<string, string | string[] | undefined>; body: Buffer }
 /** What a webhook request reports: the same changes polling finds. */
 export type CodeHostWebhookEvent = CodeHostChange;
+/** A verified delivery: `id` is the host's id of the delivery (the same when the host sends it again), `changes` what it reports (none for events AIWS does not use). */
+export interface CodeHostWebhookDelivery { id: string; changes: CodeHostWebhookEvent[] }
+/**
+ * Webhook intake. The core receives the request at `POST /api/code-hosts/<id>/webhook` without a session, reads at most
+ * WEBHOOK_BODY_BYTES, and acts only on requests `verify` accepted: it then drops deliveries it has seen (by `id`) and
+ * hands the changes to change detection, which synchronizes the projects of the changed repositories. The host owns its
+ * webhook secret (from its own environment or secret file, never from settings or logs); include this capability only
+ * while one is configured.
+ */
 export interface CodeHostWebhooks {
-  /** Whether the request carries a valid signature for `secret`. */
-  verify(request: CodeHostWebhookRequest, secret: string): boolean;
-  parse(request: CodeHostWebhookRequest): CodeHostWebhookEvent[];
+  /** A configuration problem (such as a secret that is too short); while it is set every delivery is refused and settings show it. */
+  readonly error?: string;
+  /** Whether the raw body carries a valid signature made with the host's secret. Compare in constant time; never throw for a bad request. */
+  verify(request: CodeHostWebhookRequest): boolean;
+  /**
+   * Reads a request `verify` accepted. `projects` are the connected projects of this host on this service; name each
+   * change's `repository` as their connection does. Throw for a request that is not a delivery (no id, no JSON).
+   */
+  parse(request: CodeHostWebhookRequest, projects: Project[]): CodeHostWebhookDelivery | Promise<CodeHostWebhookDelivery>;
 }
+// ── users: declared for sign-in mapping; AIWS does not call it yet.
 export interface CodeHostUser { login: string; name?: string; email?: string; url?: string }
 export interface CodeHostUsers { lookup(login: string): Promise<CodeHostUser | null> }
 

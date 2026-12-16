@@ -113,6 +113,13 @@ export const DEFAULT_TASK_MERGE_MODE: TaskMergeMode = 'pull-request';
 /** Whether a task waiting in review keeps its execution slot ('keep') or frees it for the next task ('release'). */
 export type ReviewSlotMode = 'keep' | 'release';
 export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
+/**
+ * How automatic sync learns about changes on code hosts that can send webhooks: `polling` asks every interval;
+ * `webhook` reacts to deliveries and polls only as a slow fallback; `both` does both at full speed.
+ */
+export const CHANGE_DETECTION_MODES = ['polling', 'webhook', 'both'] as const;
+export type ChangeDetectionMode = typeof CHANGE_DETECTION_MODES[number];
+export const DEFAULT_CHANGE_DETECTION: ChangeDetectionMode = 'polling';
 export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
@@ -315,6 +322,8 @@ export interface ControlSettings {
   systemEnabled: boolean;
   defaultProvider: DefaultProvider;
   maxConcurrent: number; executionMode: ExecutionMode; autoSyncSeconds: number;
+  /** How automatic sync learns about changes on hosts with webhooks; absent means DEFAULT_CHANGE_DETECTION. */
+  changeDetection?: ChangeDetectionMode;
   /** The worker image of every project that names none. */
   dockerImage: string;
   /** The worker resources of every project that does not set its own. */

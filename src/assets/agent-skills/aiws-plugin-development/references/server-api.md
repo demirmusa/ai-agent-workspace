@@ -135,7 +135,8 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `changes` | `scope(project)` → the account one poll covers (such as the organization) or null; `poll({ scope, projects, cursor })` → `{ changes: [{ kind, repository, workItem? }], cursor, budget?: [{ resource, limit, remaining, resetAt }] }`; or per project `mark(project)` → a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval, a full sync only of projects whose repository changed (plus one per project every 15 minutes); `mark` is asked per project when there is no `poll` |
 | `images` | `allows(url)`, `headers?(url)` | Downloading images in work item bodies |
 | `signIn` | `authorizationUrl({ redirectUri, state, codeChallenge })` → URL string; `complete({ redirectUri, code, codeVerifier })` → `{ subject, login, name?, email?, emailVerified?, groups? }` (`subject` = the host's stable user id, `groups` = organizations/teams). AIWS owns state, PKCE (S256), sessions and the allow list; register it only while your OAuth app is configured, and never keep or log the user's token | The sign-in dialog of a multi-user service whose `AIWS_AUTH_CODE_HOST` names your host |
-| `webhooks`, `users` | `verify`/`parse` (→ the same changes as `changes.poll`); `lookup(login)` | Declared; AIWS does not call them yet |
+| `webhooks` | `verify(request)` → boolean (signature over the raw body, constant-time, never throws); `parse(request, projects)` → `{ id, changes: [{ kind, repository, workItem? }] }` (or a promise); `error?` (a configuration problem: every delivery is refused and settings show it). `request` is `{ headers, body: Buffer }` | `POST /api/code-hosts/<id>/webhook` (no session or token): AIWS checks `verify` first, drops a delivery whose `id` it has seen, and hands the changes to the same place as `changes.poll`. Offered while the change detection mode is `webhook` or `both` and automatic sync is on |
+| `users` | `lookup(login)` | Declared; AIWS does not call it yet |
 
 `sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
 item; give new tasks an id such as `task_<uuid>`); AIWS keeps local edits made meanwhile and applies the rest. Never
@@ -155,6 +156,15 @@ does; only projects of this service connected to a changed repository synchroniz
 stores the cursor, so put no secret in it. Throw an error with a numeric `retryAt` (ms, when to try again) when the
 host asks to wait, and return `budget` from the poll so settings show the requests left. Each project still
 runs a full sync every 15 minutes for what a poll cannot see.
+
+Webhooks: keep the secret in your plugin (from an environment variable or a secret file, never from settings, logs or
+storage) and include `webhooks` only while one is configured; with a broken configuration include it with `error` so
+the problem shows. `verify` gets the raw body before anything parses it: compare the signature in constant time
+(`crypto.timingSafeEqual`) and return false for anything wrong. `parse` runs only after `verify` accepted; `id` is the
+host's delivery id (the same on a redelivery), `changes` name repositories as the given `projects`' connections do
+(drop the rest), and events you do not use give no changes. AIWS reads at most 1 MiB, answers 401 alike for every
+refused delivery, and in mode `webhook` still polls each scope every 5 minutes as a fallback. A delivery only makes
+projects synchronize sooner: never put its content into tasks yourself, the sync reads the host.
 
 The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
 settings); the host's connection form, status rows and texts come from the plugin's browser module with

@@ -3,7 +3,7 @@ import { executionBackends } from '../execution-backends/index.js';
 import { validateWorkerImage, validateWorkerImages, validateWorkerResources } from '../execution-backends/worker.js';
 import { validateAutoModeProviders, validateCustomProviders, validateDisabledProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
 import { validateModelAutoMerge } from '../provider-settings.js';
-import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
+import { CHANGE_DETECTION_MODES, ControlError, DEFAULT_CHANGE_DETECTION, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { MAX_AUDIT_RETENTION_DAYS } from '../audit-log.js';
 import type { ControlContext } from './context.js';
@@ -29,6 +29,7 @@ export class SettingsManager {
     const dockerImage = validateWorkerImage(settings.dockerImage, 'dockerImage'), worker = validateWorkerResources(value.worker, current.worker), workerImages = validateWorkerImages(settings.workerImages ?? []);
     if (!Number.isInteger(settings.autoSyncSeconds) || settings.autoSyncSeconds < 0 || settings.autoSyncSeconds > 3600) throw new ControlError('autoSyncSeconds must be 0 to 3600.');
     if (settings.autoSyncSeconds > 0 && settings.autoSyncSeconds < 10) throw new ControlError('Automatic sync must be at least 10 seconds apart.');
+    if (settings.changeDetection !== undefined && !CHANGE_DETECTION_MODES.includes(settings.changeDetection)) throw new ControlError(`changeDetection must be ${CHANGE_DETECTION_MODES.join(', ')}.`);
     if ('useWorktree' in value || 'mainBranch' in value) throw new ControlError('Worktree settings belong to a project.');
     if (settings.taskMergeMode !== undefined && !isTaskMergeMode(settings.taskMergeMode)) throw new ControlError('Invalid taskMergeMode.');
     if (settings.reviewSlot !== undefined && !isReviewSlotMode(settings.reviewSlot)) throw new ControlError('reviewSlot must be keep or release.');
@@ -47,7 +48,7 @@ export class SettingsManager {
     if (!Number.isInteger(settings.auditRetentionDays) || settings.auditRetentionDays < 0 || settings.auditRetentionDays > MAX_AUDIT_RETENTION_DAYS) throw new ControlError(`auditRetentionDays must be a whole number of days from 0 to ${MAX_AUDIT_RETENTION_DAYS}.`);
     if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
     else if (settings.systemEnabled) this.drainingTasks.clear();
-    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays };
+    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays };
     this.refreshInheritedProviders();
     this.ctx.changed(); return structuredClone(this.ctx.state.settings);
   }

@@ -191,6 +191,7 @@ aiws control settings set --worker-images 'ghcr.io/acme/python-worker:3.13,regis
 aiws control projects update project_ID --worker-image ghcr.io/acme/python-worker:3.13 --worker-memory-limit 16Gi
 aiws control projects update project_ID --worker-memory-limit inherit   # back to the global value
 aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
+aiws control settings set --change-detection webhook   # polling (default), webhook or both; see GitHub Integration → Webhooks
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
 aiws control settings set --audit-retention-days 365   # days the audit log keeps a record; 0 keeps every record
 
@@ -200,7 +201,7 @@ aiws control code-hosts list         # code hosts plugins provide, their capabil
 aiws control code-hosts status       # account and missing access of the first code host (or: status github)
 aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
 aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone)
-aiws control code-hosts polling      # what automatic sync watches: each organization polled, waits, remaining request budget
+aiws control code-hosts polling      # what automatic sync watches: each organization polled, waits, remaining request budget, webhook deliveries
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development
 aiws control plugins list        # also: show, enable, disable, settings, logs, remove, pack, skill

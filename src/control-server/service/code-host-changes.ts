@@ -1,5 +1,5 @@
 import { retryAtOf, type CodeHostChange, type CodeHostProvider, type CodeHostRateBudget, type CodeHosts } from '../code-hosts.js';
-import type { Project } from '../types.js';
+import { DEFAULT_CHANGE_DETECTION, type ChangeDetectionMode, type ControlSettings, type Project } from '../types.js';
 import { now } from './common.js';
 import type { ControlContext } from './context.js';
 
@@ -14,6 +14,8 @@ export const FULL_SYNC_MS = 5 * 60_000;
  * work items, milestones and external blockers.
  */
 export const RECONCILE_MS = 15 * 60_000;
+/** With change detection `webhook`, a scope of a host that receives webhooks is still polled this often (or every interval, if longer), for deliveries that never arrived. */
+export const WEBHOOK_FALLBACK_POLL_MS = 5 * 60_000;
 /** Most automatic syncs that run at once, so a burst of changes (or a board many projects share) is spread out. */
 export const MAX_AUTOMATIC_SYNCS = 4;
 /** Below this share of a budget left, a scope polls LOW_BUDGET_SLOWDOWN times less often and skips reconciles until the budget resets. */
@@ -32,6 +34,8 @@ interface Stored { scopes: Record<string, { cursor: string | null; polledAt: num
 interface ScopeState {
   key: string; host: CodeHostProvider; scope: string; projects: string[]; cursor: string | null;
   polling: boolean; nextPoll: number; lastPollAt?: number; failures: number; error?: string | undefined;
+  /** The next poll was scheduled at the slow webhook fallback pace; leaving webhook mode brings it forward. */
+  slowed?: boolean;
   /** The host asked to wait until then: no polls and no automatic syncs of the scope's projects. */
   waitingUntil?: number;
   /** A budget is low until then: no reconciles. */
@@ -41,7 +45,7 @@ interface ScopeState {
 /** One scope as `GET /api/code-hosts/polling` shows it. */
 export interface CodeHostScopeStatus { host: string; scope: string; projects: number; lastPollAt?: string; nextPollAt?: string; waitingUntil?: string; error?: string; budget?: CodeHostRateBudget[] }
 /** `probed`: projects whose host has no scope polling and is asked per project. `pending`: projects a change was found for that have not synchronized yet. */
-export interface CodeHostPollingStatus { autoSyncSeconds: number; reconcileMinutes: number; scopes: CodeHostScopeStatus[]; probed: number; pending: number }
+export interface CodeHostPollingStatus { autoSyncSeconds: number; changeDetection: ChangeDetectionMode; reconcileMinutes: number; scopes: CodeHostScopeStatus[]; probed: number; pending: number }
 
 export interface CodeHostChangeDependencies {
   /** The project's host when its plugin is on. */
@@ -59,6 +63,12 @@ function reconcileOffset(project: Project): number {
   return (hash >>> 0) % RECONCILE_MS;
 }
 const iso = (time: number): string => new Date(time).toISOString();
+/** The change detection mode the settings choose. */
+export const changeDetection = (settings: ControlSettings): ChangeDetectionMode => settings.changeDetection ?? DEFAULT_CHANGE_DETECTION;
+/** Whether AIWS takes webhook deliveries from the host: automatic sync is on, the mode includes webhooks and the host can verify them. */
+export function receivesWebhooks(settings: ControlSettings, host: CodeHostProvider): boolean {
+  return settings.autoSyncSeconds > 0 && changeDetection(settings) !== 'polling' && !!host.webhooks && !host.webhooks.error;
+}
 const validBudget = (value: unknown): value is CodeHostRateBudget => {
   const budget = value as CodeHostRateBudget;
   return !!budget && typeof budget.resource === 'string' && Number.isFinite(budget.limit) && budget.limit > 0 && Number.isFinite(budget.remaining) && typeof budget.resetAt === 'string' && !Number.isNaN(Date.parse(budget.resetAt));
@@ -73,7 +83,9 @@ const validBudget = (value: unknown): value is CodeHostRateBudget => {
  * - Projects of other hosts are probed one by one (`changes.mark`, else a full sync every time) as before.
  * - Local edits synchronize whatever the mode.
  * Changes reach `received()`, which flags the projects of this controller connected to a changed repository; changes
- * of other repositories are ignored. Webhooks hand their changes to the same place. Cursors and flagged projects are
+ * of other repositories are ignored. Webhooks (code-host-webhooks.ts) hand their changes to the same place; the next
+ * tick (every second) starts the syncs. With change detection `webhook`, scopes of hosts that receive webhooks are
+ * polled only every WEBHOOK_FALLBACK_POLL_MS, as a fallback for lost deliveries. Cursors and flagged projects are
  * kept in the store, so a restarted service neither loses nor repeats work; the work item sync itself is idempotent.
  */
 export class CodeHostChangeFeed {
@@ -145,7 +157,10 @@ export class CodeHostChangeFeed {
     this.probed = probed;
     for (const [key, entry] of this.scopes) {
       if (!entry.projects.length) { this.scopes.delete(key); continue; }
-      if (!entry.polling && current >= entry.nextPoll && current >= (entry.waitingUntil ?? 0)) void this.poll(entry, interval);
+      // Webhooks report changes as they happen; the poll then only catches deliveries that never arrived.
+      const pollInterval = changeDetection(this.ctx.state.settings) === 'webhook' && receivesWebhooks(this.ctx.state.settings, entry.host) ? Math.max(interval, WEBHOOK_FALLBACK_POLL_MS) : interval;
+      if (entry.slowed && pollInterval === interval) { entry.slowed = false; entry.nextPoll = Math.min(entry.nextPoll, (entry.lastPollAt ?? 0) + interval); }
+      if (!entry.polling && current >= entry.nextPoll && current >= (entry.waitingUntil ?? 0)) { entry.slowed = pollInterval > interval; void this.poll(entry, pollInterval); }
     }
     for (const { project, entry } of scoped) this.syncIfDue(project, entry, current, interval);
   }
@@ -155,7 +170,7 @@ export class CodeHostChangeFeed {
     const scopes = [...this.scopes.values()].map((entry): CodeHostScopeStatus => ({ host: entry.host.id, scope: entry.scope, projects: entry.projects.length,
       ...(entry.lastPollAt !== undefined ? { lastPollAt: iso(entry.lastPollAt) } : {}), ...(entry.polling ? {} : { nextPollAt: iso(Math.max(entry.nextPoll, entry.waitingUntil ?? 0, entry.lastPollAt ?? 0)) }),
       ...(entry.waitingUntil !== undefined && entry.waitingUntil > current ? { waitingUntil: iso(entry.waitingUntil) } : {}), ...(entry.error ? { error: entry.error } : {}), ...(entry.budget ? { budget: entry.budget } : {}) }));
-    return { autoSyncSeconds: this.ctx.state.settings.autoSyncSeconds, reconcileMinutes: RECONCILE_MS / 60_000, scopes, probed: this.probed, pending: this.pending.size };
+    return { autoSyncSeconds: this.ctx.state.settings.autoSyncSeconds, changeDetection: changeDetection(this.ctx.state.settings), reconcileMinutes: RECONCILE_MS / 60_000, scopes, probed: this.probed, pending: this.pending.size };
   }
 
   /** A project of a scope synchronizes when a change was reported for it, when it changed locally, or at its reconcile moment. */

@@ -7,6 +7,7 @@ import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, 
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
 import { CodeHostChangeFeed } from './code-host-changes.js';
+import { CodeHostWebhookIntake } from './code-host-webhooks.js';
 import type { ControlContext } from './context.js';
 import type { AuditActor, AuditLog } from '../audit-log.js';
 
@@ -47,8 +48,11 @@ export class CodeHostSync {
   private leftOut = new Map<string, string>();
   /** Change detection: polling by scope or per project, and the changes webhooks report. */
   readonly changes: CodeHostChangeFeed;
+  /** Webhook deliveries, verified and handed to `changes`. */
+  readonly webhooks: CodeHostWebhookIntake;
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostSyncDependencies) {
     this.changes = new CodeHostChangeFeed(ctx, hosts, { activeHost: (project) => this.activeHost(project), sync: (projectId, remoteMark) => this.sync(projectId, remoteMark), syncing: (projectId) => this.syncing(projectId) });
+    this.webhooks = new CodeHostWebhookIntake(ctx, hosts, this.changes);
   }
 
   /** The project's host when its plugin is on, so its sync work may run. */

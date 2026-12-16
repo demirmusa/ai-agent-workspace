@@ -10,7 +10,7 @@ src/
   desktop-app/      Electron main process, tray, IPC, preload
   control-server/   Control service
     http/           request guards, static assets, SSE, routes/*
-    service/        tasks, runs, delivery, questions, conversations, code host sync and change detection
+    service/        tasks, runs, delivery, questions, conversations, code host sync, change detection and webhooks
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
     execution-backends/  where agents run: one ExecutionBackend class per execution mode (native, docker), registered in ExecutionBackendsService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)

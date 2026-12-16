@@ -77,18 +77,24 @@ export function requestPath(url: URL): string {
   try { return decodeURIComponent(url.pathname); } catch { throw new ControlError('Invalid request path.', 400); }
 }
 
-/** A JSON request body of at most `maximum` bytes; `__proto__` keys are dropped so a body can never reach a prototype. */
-export async function readJsonBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<unknown> {
-  const type = request.headers['content-type'];
-  if (type && !type.startsWith('application/json')) throw new ControlError('Use application/json for API requests.', 415);
+/** The request body as it arrived, at most `maximum` bytes; a larger one is refused (413) without reading the rest. */
+export async function readRawBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<Buffer> {
   if (Number(request.headers['content-length']) > maximum) throw new ControlError('Request body is too large.', 413);
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of request) {
     const buffer = Buffer.from(chunk as Uint8Array); size += buffer.length;
     if (size > maximum) throw new ControlError('Request body is too large.', 413); chunks.push(buffer);
   }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8'), (key, value: unknown) => key === '__proto__' ? undefined : value) as unknown; }
+  return Buffer.concat(chunks);
+}
+
+/** A JSON request body of at most `maximum` bytes; `__proto__` keys are dropped so a body can never reach a prototype. */
+export async function readJsonBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<unknown> {
+  const type = request.headers['content-type'];
+  if (type && !type.startsWith('application/json')) throw new ControlError('Use application/json for API requests.', 415);
+  const body = await readRawBody(request, maximum);
+  if (!body.length) return {};
+  try { return JSON.parse(body.toString('utf8'), (key, value: unknown) => key === '__proto__' ? undefined : value) as unknown; }
   catch { throw new ControlError('Invalid JSON request body.'); }
 }
 

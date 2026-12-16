@@ -1,0 +1,20 @@
+{
+  "action": "closed",
+  "number": 7,
+  "pull_request": {
+    "url": "https://api.github.com/repos/acme/app/pulls/7",
+    "id": 1987654321,
+    "node_id": "PR_kwDOLx0aBc52aBcD",
+    "html_url": "https://github.com/acme/app/pull/7",
+    "number": 7,
+    "state": "closed",
+    "title": "Task: add dark mode",
+    "user": { "login": "aiws-app[bot]", "id": 4004, "type": "Bot" },
+    "merged": true,
+    "merged_at": "2026-12-16T10:00:00Z",
+    "head": { "ref": "aiws/task_1", "sha": "0123456789abcdef0123456789abcdef01234567" },
+    "base": { "ref": "main", "sha": "89abcdef0123456789abcdef0123456789abcdef" }
+  },
+  "repository": { "id": 812345678, "name": "app", "full_name": "acme/app", "private": true, "owner": { "login": "acme", "id": 2002, "type": "Organization" } },
+  "sender": { "login": "musa", "id": 1001, "type": "User" }
+}

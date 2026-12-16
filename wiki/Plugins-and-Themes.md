@@ -193,7 +193,8 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | `changes` | Change detection for automatic sync: `scope(project)` names the account (such as the organization) one poll covers and `poll({ scope, projects, cursor })` returns `{ changes: [{ kind, repository, workItem? }], cursor, budget? }`; or, without scopes, `mark(project)`, a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval; only projects connected to a changed repository synchronize. See [Change detection](#change-detection) |
 | `images` | Which image URLs tasks may download, with which headers | Task images |
 | `signIn` | People sign in to a multi-user service with their account on the host: `authorizationUrl({ redirectUri, state, codeChallenge })` and `complete({ redirectUri, code, codeVerifier })` returning `{ subject, login, name?, email?, emailVerified?, groups? }`. The service owns state, PKCE, sessions and who may sign in; include it only while the host's OAuth app is configured | The sign-in dialog when `AIWS_AUTH_CODE_HOST` names the host, see [Security](Security#sign-in-multi-user-mode) |
-| `webhooks`, `users` | Verify and parse webhook requests into the same changes `changes.poll` reports; look up users | Declared for later work; not called yet |
+| `webhooks` | `verify(request)` checks the signature of a delivery over its raw body (`{ headers, body: Buffer }`); `parse(request, projects)` returns `{ id, changes }`, the same changes `changes.poll` reports; `error` names a configuration problem. Include it only while the host has a webhook secret (from its own environment or secret file) | `POST /api/code-hosts/<id>/webhook`, see [Webhooks](#webhooks) |
+| `users` | Look up users | Declared for later work; not called yet |
 
 #### Change detection
 
@@ -215,8 +216,25 @@ for every host. A host with `changes.scope` and `changes.poll` is polled once pe
 - A host without `poll` is asked per project: `mark(project)` every interval, and a full sync when the mark or local
   tasks changed, or after 5 minutes; without `mark`, a full sync every interval.
 
-Webhook payloads (`webhooks.parse`) describe the same changes (`CodeHostWebhookEvent` is `CodeHostChange`), so they will
-feed the same place.
+#### Webhooks
+
+A host that can call AIWS when something changes offers `webhooks`; the core owns the endpoint
+(`src/control-server/service/code-host-webhooks.ts`), the plugin owns the secret and the format:
+
+- `POST /api/code-hosts/<id>/webhook` needs no session, token or CSRF header (it is the only `public` route that changes
+  something). It answers 404 unless the host's plugin is on, the host offers `webhooks` without `error`, automatic sync
+  is on and the change detection mode (`changeDetection` setting) is `webhook` or `both`.
+- AIWS reads at most 1 MiB of raw body and calls `verify(request)` first; a false answer or an exception gets `401
+  Unauthorized.`, the same for every reason. Only then `parse(request, projects)` reads the delivery: `id` is the
+  host's delivery id and `changes` (`CodeHostWebhookEvent` is `CodeHostChange`) name repositories as the given
+  connected projects do.
+- A delivery id seen before (the last 10,000 are kept) is acknowledged with `duplicate: true` and changes nothing.
+  Otherwise the changes go to the same entry as polling (`CodeHostChangeFeed.received`): projects of other
+  repositories are ignored, and the flagged ones synchronize on the next tick.
+- In mode `webhook` a scope of such a host is polled every 5 minutes (or every interval, when longer) instead of every
+  interval, to catch lost deliveries; `both` keeps polling at full speed. The 15-minute full sync runs in every mode.
+- `GET /api/code-hosts/polling` lists each host's endpoint (`path`, `url` with `AIWS_CONTROL_PUBLIC_URL`), whether it
+  is `active`, its `error` and the deliveries `accepted`, `duplicates` and `refused` since the service started.
 
 `identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL (system or global configuration; a repository's own is ignored), Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials). A host that mints short-lived tokens (the GitHub host as a [GitHub App](GitHub-Integration#github-app)) returns `expiresAt` and lists the tokens it holds in `identity.secrets()` (replaced ones until they expire), so the journal, task messages and posted comments redact them.
 

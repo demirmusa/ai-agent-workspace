@@ -41,7 +41,8 @@ export interface GitHubAppInstallation { id: number; account: string; accountTyp
 export interface InstallationToken { token: string; expiresAt: string; installation: number; permissions: Record<string, string> }
 
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const blank = (value: string | undefined): string | undefined => value?.trim() || undefined;
+/** An environment value without surrounding whitespace; empty counts as unset. */
+export const blank = (value: string | undefined): string | undefined => value?.trim() || undefined;
 
 /**
  * The app the environment configures, or undefined when none is. A wrong configuration throws a ControlError that never
@@ -211,6 +212,8 @@ export class GitHubApp {
 
   /** Drops a token GitHub refused (the installation was suspended or its permissions changed), so the next call mints a new one. */
   forget(installation: number): void { this.retire(installation); this.relist(); }
+  /** A webhook reported that installations changed (added, removed, suspended, repositories or permissions changed): the list is read again on next use, and a named installation gets a new token. */
+  installationsChanged(installation?: number): void { if (installation === undefined) this.relist(); else this.forget(installation); }
   /** Every token GitHub may still accept: the ones in use and replaced ones until they expire, so logs and the journal can redact them. */
   secrets(): string[] {
     const now = this.now();
