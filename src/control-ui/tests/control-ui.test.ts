@@ -1322,6 +1322,9 @@ describe('control center renderer with the real local API', () => {
     window.eval("openRepositoryOnboarding('scan')");
     click('[data-action="repository-discovery"]');
     expect(element('#modal-title').textContent).toBe('Otomatik depo keşfi');expect(element<HTMLButtonElement>('#discovery-scan').disabled).toBe(true);
+    // The dialog preselects the host it was opened for. happy-dom selects the wrong option of a parsed select with three
+    // or more options (the built-in GitHub and Azure DevOps hosts list repositories too), so the test reads the markup.
+    expect(element('#discovery-host option[selected]').getAttribute('value')).toBe('scan');element<HTMLSelectElement>('#discovery-host').value='scan';
     element<HTMLInputElement>('#discovery-enabled').checked=true;input('#discovery-interval','15');input('#discovery-topic','aiws');
     submit('#modal form');
     await wait(()=>expect(server.service.snapshot().settings.repositoryDiscovery).toEqual({host:'scan',intervalMinutes:15,topic:'aiws'}));
