@@ -1,4 +1,4 @@
-import { ControlError, type Question, type Run } from '../types.js';
+import { ControlError, terminalSize, type Question, type Run } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { accumulateTime, now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
@@ -139,7 +139,7 @@ export class RunControls {
   }
   terminal(runId: string): { mode: string; output: string; end: number; cols: number; rows: number; resizes: { offset: number; cols: number; rows: number }[]; interactive: boolean } {
     const run = this.ctx.run(runId), output = this.ctx.store.terminalOutput(run);
-    return { mode: run.terminalMode ?? 'pty', output, end: run.terminalLength ?? output.length, cols: run.cols ?? 100, rows: run.rows ?? 30, resizes: run.terminalResizes ?? [], interactive: run.terminalMode === 'pty' && this.ctx.handles.has(runId) && !runEnded(run) };
+    return { mode: run.terminalMode ?? 'pty', output, end: run.terminalLength ?? output.length, ...terminalSize(run), resizes: run.terminalResizes ?? [], interactive: run.terminalMode === 'pty' && this.ctx.handles.has(runId) && !runEnded(run) };
   }
   input(runId: string, input: unknown): void {
     const run = this.ctx.run(runId); const data = text(jsonObject(input).data, 'data', 65536);
@@ -166,7 +166,7 @@ export class RunControls {
     const run = this.ctx.run(runId), handle = this.ctx.handles.get(runId); if (run.terminalMode !== 'pty' || !handle?.resize) throw new ControlError('Run has no interactive terminal.', 409);
     if (run.cols === cols && run.rows === rows) return;
     handle.resize(cols, rows);
-    const resizes = run.terminalResizes ??= [{ offset: 0, cols: run.cols ?? 100, rows: run.rows ?? 30 }], offset = run.terminalLength ?? 0;
+    const resizes = run.terminalResizes ??= [{ offset: 0, ...terminalSize(run) }], offset = run.terminalLength ?? 0;
     // Resizes at the same offset collapse; keep the history bounded for long sessions.
     if (resizes.at(-1)!.offset === offset) resizes.pop();
     resizes.push({ offset, cols, rows }); if (resizes.length > 200) resizes.splice(1, resizes.length - 200);

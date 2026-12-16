@@ -3,7 +3,7 @@ import { homedir, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Project, ProviderArgs, Run, Task } from './types.js';
-import { ControlError } from './types.js';
+import { ControlError, terminalSize } from './types.js';
 import { effectiveProviderArgs } from './provider-args.js';
 import { aiProviders, DIRECT_PROMPT_LIMIT, type LaunchContext, type ProviderInvocation } from './ai-providers/index.js';
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
@@ -242,7 +242,7 @@ export function launchPty(project: Project, run: Run, executable: string, args: 
     if (message.type === 'paused') { pauseResolve?.(message.mode); pauseResolve = undefined; }
   });
   const send = (message: unknown): void => { if (!child.connected) throw new ControlError('Terminal process is not connected.', 409); child.send(message as any, (error) => { if (error) { callbacks.output('stderr', error.message); finish(127, error.message); } }); };
-  send({ type: 'start', executable, args, env, cwd: placement.cwd ?? project.repositoryPath, cols: run.cols ?? 100, rows: run.rows ?? 30, cursor: placement.cursor });
+  send({ type: 'start', executable, args, env, cwd: placement.cwd ?? project.repositoryPath, ...terminalSize(run), cursor: placement.cursor });
   return { pid: child.pid, input: (data) => send({ type: 'input', data }), resize: (cols, rows) => send({ type: 'resize', cols, rows }), clear: () => send({ type: 'clear' }),
     stop: async () => {
       if (!closed) { if (run.executionMode === 'docker') await dockerControl(['rm', '--force', `aiws-control-${run.id}`]); else send({ type: 'stop' }); }

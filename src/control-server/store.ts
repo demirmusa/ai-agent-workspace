@@ -1,22 +1,40 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, utimesSync, fsyncSync, readdirSync, chmodSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, fsyncSync, readdirSync, chmodSync, rmSync } from 'node:fs';
+import { resolve, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { deflateSync, inflateSync } from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ControlEvent, ControlSettings, ControlState, ProjectLabel, Run, TaskMessage } from './types.js';
 import type { ServiceMetrics } from './metrics.js';
 import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
+import { ErrorLog } from './error-log.js';
+import { runEnded } from './service/common.js';
+import { replayCut } from './replay-cut.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], githubTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], githubTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;
+/** Replay a finished task run keeps once it is older than `replayRetentionDays`. Project terminals keep the full limit: their restore after a restart reads it. */
+export const RETAINED_REPLAY_LIMIT = 200_000;
+/**
+ * A finished replay is stored as one zlib deflate row. On real agent output (about 1 MB of ANSI text) deflate decodes
+ * slightly faster than brotli (1.6 against 1.8 ms per MB) at a 14x ratio, and a replay is read far more often than written.
+ */
+export const REPLAY_ENCODING = 'deflate';
+export function encodeReplay(text: string): Uint8Array { return deflateSync(Buffer.from(text, 'utf8')); }
+export function decodeReplay(encoding: string, data: Uint8Array): string {
+  if (encoding !== REPLAY_ENCODING) throw new Error(`Unknown terminal replay encoding: ${encoding}`);
+  return inflateSync(data).toString('utf8');
+}
+/** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
+const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
 /** Appends a PTY chunk to the run's in-memory replay and returns the chunk's offset in the run's terminal stream. */
 export function appendReplay(run: Run, previous: string, data: string): number {
   const offset = run.terminalLength ?? previous.length;
@@ -50,9 +68,13 @@ const collectionNames = Object.keys(collections) as Collection[];
 // Top-level state values that are neither collections, journal, settings nor computed.
 const listedKeys = new Set<string>([...collectionNames, 'events', 'messages', 'settings', 'systemStatus', 'agentAvailability', 'resolvedProviderSettings']);
 
+// auto_vacuum must precede the first table: a new database starts in incremental mode, an older one keeps its mode until its one full VACUUM (see prepareStorage).
+// The WAL is cut back to 64 MB after a checkpoint, so one large write (a VACUUM) does not leave a large file behind.
 const schema = `
+PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA journal_size_limit = 67108864;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS records (collection TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, parent_id TEXT, status TEXT, data TEXT NOT NULL, PRIMARY KEY (collection, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS records_parent ON records (collection, parent_id);
@@ -62,7 +84,58 @@ CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, task_id TEXT, run_id TEXT, created_at TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_task ON messages (task_id, seq);
 CREATE TABLE IF NOT EXISTS terminal_chunks (run_id TEXT NOT NULL, offset INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, offset)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS terminal_replays (run_id TEXT PRIMARY KEY, offset INTEGER NOT NULL, length INTEGER NOT NULL, encoding TEXT NOT NULL, data BLOB NOT NULL);
 `;
+/**
+ * Replays: a live run appends its PTY output as chunks (terminal_chunks). Once it has finished, the maintenance below
+ * rewrites its replay as one compressed row (terminal_replays: the stream offset and length of the text, its encoding
+ * and the data). A run that starts again (a restarted terminal, a resumed run) appends new chunks after that row.
+ */
+const MB = 1024 * 1024;
+/** Meta key naming the copy of the database taken before replays written by older versions were first rewritten. */
+const BACKUP_META = 'replay-backup';
+/** Wait after a run finishes before its replay is compacted: a closing PTY may still flush output. */
+const COMPACT_GRACE_MS = 60_000;
+/** How often stored replays are checked against their owner and the retention setting. */
+const REPLAY_CHECK_MS = 60 * 60_000;
+/** Maintenance timing: the first step after startup (terminals are restored first), the pause between steps while work is left, and the pause when there is none. */
+const MAINTENANCE_START_MS = 10_000, MAINTENANCE_BUSY_MS = 500, MAINTENANCE_IDLE_MS = 30_000;
+/** Work one maintenance step may do before it yields; one replay can take longer (10-20 ms for 1 MB, measured), so a step does about one large replay or several small ones. */
+export const MAINTENANCE_STEP_MS = 10;
+/** Pages one incremental vacuum statement returns to the file system: about 1 MB, a few milliseconds. */
+const VACUUM_STEP_PAGES = 256;
+
+/** Limits of the database maintenance; tests lower them. */
+export const storageMaintenance = {
+  /** A full VACUUM at startup pays off only for a large file with much free space. */
+  vacuumMinBytes: 100 * MB, vacuumMinFreeRatio: 0.2,
+  /** Free space below this stays in the file for reuse; above it, idle steps return it to the file system. */
+  idleVacuumMinBytes: 4 * MB,
+  /** Free bytes of the file system that holds `path`. */
+  freeDiskBytes(path: string): number { const stats = statfsSync(path); return Number(stats.bavail) * Number(stats.bsize); },
+};
+export interface PageInfo { autoVacuum: number; pageSize: number; pageCount: number; freelistCount: number; fileBytes: number }
+/**
+ * Whether the one full VACUUM that turns on incremental vacuum should run now. At startup it runs only for a file over
+ * 100 MB with more than 20% free pages; `requested` (aiws control maintenance vacuum) skips those two thresholds. It never
+ * runs without enough free disk: the VACUUM writes a temporary copy and a WAL of the live pages, so it needs twice their size, and at least the file's size.
+ */
+export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requested = false): { run: boolean; reason: 'incremental' | 'small' | 'few free pages' | 'disk' | null; neededBytes: number } {
+  const neededBytes = Math.max(info.fileBytes, 2 * (info.pageCount - info.freelistCount) * info.pageSize);
+  if (info.autoVacuum === 2) return { run: false, reason: 'incremental', neededBytes };
+  if (!requested && info.fileBytes <= storageMaintenance.vacuumMinBytes) return { run: false, reason: 'small', neededBytes };
+  if (!requested && info.freelistCount <= info.pageCount * storageMaintenance.vacuumMinFreeRatio) return { run: false, reason: 'few free pages', neededBytes };
+  if (freeDiskBytes() < neededBytes) return { run: false, reason: 'disk', neededBytes };
+  return { run: true, reason: null, neededBytes };
+}
+/**
+ * What one maintenance step did: replays compacted, trimmed to their retention and removed with their run, and free pages
+ * returned to the file system. `waiting` is set while a cut replay is rendered off the step (see replayCut); it settles
+ * once the cut is ready, and the next step writes it.
+ */
+export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
+export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
+const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 /** The SQLite database of a control data directory. */
 export const CONTROL_DATABASE_FILE = 'control.db';
@@ -80,16 +153,23 @@ function openDatabase(path: string, readOnly = false): DatabaseSync {
     return new Database(path, { readOnly });
   } finally { process.emitWarning = emit; }
 }
+/** The first column of a one-row query, such as a PRAGMA or COUNT(*). */
+const scalar = (db: DatabaseSync, sql: string): number => Number(Object.values(db.prepare(sql).get() ?? {})[0] ?? 0);
 
 export interface DatabaseStatistics {
   path: string; fileBytes: number; walBytes: number;
   pageSize: number; pageCount: number; freelistCount: number; freeBytes: number;
+  /** none, full or incremental (PRAGMA auto_vacuum); missing in snapshots taken before it was reported. */
+  autoVacuum?: 'none' | 'full' | 'incremental';
   /** Rows and on-disk bytes of each table's own pages and of its indexes; bytes are null when SQLite has no dbstat table. */
   tables: Array<{ name: string; rows: number; bytes: number | null; indexBytes: number | null }>;
   /** State records per collection and the bytes of their JSON. */
   collections: Array<{ name: string; rows: number; bytes: number }>;
-  /** Stored terminal replays: how many there are, whose they are (a run, a terminal, or neither any more) and the largest one. */
-  replays: { count: number; runs: number; terminals: number; orphaned: number; chunks: number; bytes: number; largest: { id: string; owner: 'runs' | 'terminals' | null; chunks: number; bytes: number } | null };
+  /**
+   * Stored terminal replays: how many there are, whose they are (a run, a terminal, or neither any more) and the largest
+   * one. `bytes` counts what is stored: chunk text and compressed rows; `compressed` replays have such a row.
+   */
+  replays: { count: number; runs: number; terminals: number; orphaned: number; chunks: number; compressed?: number; bytes: number; largest: { id: string; owner: 'runs' | 'terminals' | null; chunks: number; bytes: number } | null };
 }
 
 /** Statistics of a control database, read in one read-only transaction: safe while the service runs, and it takes no lock. */
@@ -97,7 +177,7 @@ export function databaseStatistics(path: string): DatabaseStatistics {
   const db = openDatabase(path, true), size = (file: string): number => existsSync(file) ? statSync(file).size : 0;
   try {
     db.exec('BEGIN');
-    const number = (sql: string): number => Number(Object.values(db.prepare(sql).get() ?? {})[0] ?? 0);
+    const number = (sql: string): number => scalar(db, sql);
     const pageSize = number('PRAGMA page_size'), pageCount = number('PRAGMA page_count'), freelistCount = number('PRAGMA freelist_count');
     let pages: Array<{ table: string; own: number; bytes: number }> | undefined;
     try { pages = db.prepare("SELECT s.tbl_name AS \"table\", s.type = 'table' AS own, SUM(d.pgsize) AS bytes FROM dbstat d JOIN sqlite_schema s ON s.name = d.name GROUP BY 1, 2").all() as typeof pages; } catch { /* SQLite built without dbstat. */ }
@@ -106,13 +186,22 @@ export function databaseStatistics(path: string): DatabaseStatistics {
       .map(({ name }) => ({ name, rows: number(`SELECT COUNT(*) FROM "${name.replaceAll('"', '""')}"`), bytes: bytes(name, true), indexBytes: bytes(name, false) }));
     const collections = db.prepare('SELECT collection AS name, COUNT(*) AS rows, SUM(length(CAST(data AS BLOB))) AS bytes FROM records GROUP BY collection ORDER BY bytes DESC').all() as DatabaseStatistics['collections'];
     const owners = new Map((db.prepare("SELECT id, collection FROM records WHERE collection IN ('runs', 'terminals')").all() as Array<{ id: string; collection: 'runs' | 'terminals' }>).map((row) => [row.id, row.collection]));
-    const replays: DatabaseStatistics['replays'] = { count: 0, runs: 0, terminals: 0, orphaned: 0, chunks: 0, bytes: 0, largest: null };
-    for (const replay of db.prepare('SELECT run_id AS id, COUNT(*) AS chunks, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id').all() as Array<{ id: string; chunks: number; bytes: number }>) {
+    // A database no service of this version has opened yet has no compressed replays.
+    const stored = new Map<string, { id: string; chunks: number; bytes: number }>();
+    for (const replay of db.prepare('SELECT run_id AS id, COUNT(*) AS chunks, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id').all() as Array<{ id: string; chunks: number; bytes: number }>) stored.set(replay.id, replay);
+    let compressed = 0;
+    if (tables.some((table) => table.name === 'terminal_replays')) for (const replay of db.prepare('SELECT run_id AS id, length(data) AS bytes FROM terminal_replays').all() as Array<{ id: string; bytes: number }>) {
+      compressed++; const known = stored.get(replay.id);
+      if (known) known.bytes += replay.bytes; else stored.set(replay.id, { id: replay.id, chunks: 0, bytes: replay.bytes });
+    }
+    const replays: DatabaseStatistics['replays'] = { count: 0, runs: 0, terminals: 0, orphaned: 0, chunks: 0, compressed, bytes: 0, largest: null };
+    for (const replay of stored.values()) {
       const owner = owners.get(replay.id) ?? null;
       replays.count++; replays[owner ?? 'orphaned']++; replays.chunks += replay.chunks; replays.bytes += replay.bytes;
       if (!replays.largest || replay.bytes > replays.largest.bytes) replays.largest = { ...replay, owner };
     }
-    return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, tables, collections, replays };
+    const autoVacuum = (['none', 'full', 'incremental'] as const)[number('PRAGMA auto_vacuum')] ?? 'none';
+    return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, autoVacuum, tables, collections, replays };
   } finally { db.close(); }
 }
 function writeAtomically(path: string, data: string): void {
@@ -136,11 +225,14 @@ function normalizeSettings(settings: Partial<ControlSettings> | undefined): Cont
 /**
  * One service owns a directory. The control state lives in an SQLite database
  * (control.db): one row per project, task, run and catalog entry, an append-only
- * event and message journal, and terminal replays as appended chunks. Settings
- * stay in a small, human-readable settings.json.
+ * event and message journal, and terminal replays (appended chunks while a run is
+ * live, one compressed row once it has finished). Settings stay in a small,
+ * human-readable settings.json.
  *
  * The service keeps working on the in-memory state; a save writes only the rows
- * that changed since the previous save, in one transaction.
+ * that changed since the previous save, in one transaction. While the service is
+ * idle, maintain() compacts finished replays, applies the replay retention and
+ * returns free pages to the file system, a little at a time.
  */
 export class ControlStore {
   readonly directory: string;
@@ -168,6 +260,20 @@ export class ControlStore {
   private importedTerminalLogs: string[] = [];
   private insertsSincePrune = 0;
   private statements: Record<string, StatementSync> = {};
+  private maintenanceTimer: NodeJS.Timeout | undefined;
+  /** Replays may be rewritten once a backup exists or none was needed (see backUp). */
+  private replaysWritable = false;
+  /** The run whose chunks the maintenance looked at last; the next step continues after it, so a restart simply starts over. */
+  private chunkCursor = '';
+  /** Compressed replays left to check against their owner and the retention, and when the next check starts. */
+  private replayChecks: string[] = [];
+  private replayCheckDue = 0;
+  /** Replays that could not be decoded; they are left as they are. */
+  private damagedReplays = new Set<string>();
+  /** Totals of the current maintenance pass, logged when it did much. */
+  private pass = { compacted: 0, trimmed: 0, removed: 0, started: 0 };
+  /** The cut replay being rendered (see compact): the run, the stored end offset and the limit it is for, and the result once ready. */
+  private cut: { runId: string; end: number; limit: number; replay?: string; ready: Promise<void> } | undefined;
   constructor(directory = defaultControlDataDir(), private readonly metrics?: ServiceMetrics) {
     this.directory = resolve(directory);
     this.path = join(this.directory, CONTROL_DATABASE_FILE); this.settingsPath = join(this.directory, 'settings.json'); this.legacyPath = join(this.directory, 'state.json');
@@ -185,6 +291,7 @@ export class ControlStore {
       else { this.state = this.load(); this.normalize(); }
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
+      this.prepareStorage(fresh);
     } catch (error) { this.closed = true; this.close(true); throw error; }
   }
   private acquire(): void {
@@ -219,6 +326,15 @@ export class ControlStore {
       trimChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ? AND offset + length(data) <= ?'),
       deleteChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ?'),
       readChunks: db.prepare('SELECT offset, data FROM terminal_chunks WHERE run_id = ? ORDER BY offset'),
+      // The next run with chunks after a given one: a seek on the primary key, never a scan of the chunk text.
+      nextChunkRun: db.prepare('SELECT run_id FROM terminal_chunks WHERE run_id > ? ORDER BY run_id LIMIT 1'),
+      readReplay: db.prepare('SELECT offset, length, encoding, data FROM terminal_replays WHERE run_id = ?'),
+      replayEnd: db.prepare('SELECT offset + length AS end FROM terminal_replays WHERE run_id = ?'),
+      lastChunk: db.prepare('SELECT offset, data FROM terminal_chunks WHERE run_id = ? ORDER BY offset DESC LIMIT 1'),
+      writeReplay: db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET offset = excluded.offset, length = excluded.length, encoding = excluded.encoding, data = excluded.data'),
+      trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
+      deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
+      replayLengths: db.prepare('SELECT run_id, length FROM terminal_replays'),
       setMeta: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
       deleteMeta: db.prepare('DELETE FROM meta WHERE key = ?'),
       getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
@@ -294,16 +410,30 @@ export class ControlStore {
   getMeta(key: string): string | undefined { return this.db && !this.closed ? (this.statements.getMeta!.get(key) as { value: string } | undefined)?.value : undefined; }
   setMeta(key: string, value: string): void { if (this.db && !this.closed) this.statements.setMeta!.run(key, value); }
   deleteMeta(key: string): void { if (this.db && !this.closed) this.statements.deleteMeta!.run(key); }
-  /** Replay for a run, loaded from the database on first use. */
+  /** Replay for a run, loaded from the database on first use: its compressed row, if any, then its chunks. */
   terminalOutput(run: Run): string {
     if (typeof run.terminalOutput !== 'string') {
-      const chunks = this.db && !this.closed ? this.statements.readChunks!.all(run.id) as Array<{ offset: number; data: string }> : [];
+      const stored = this.db && !this.closed ? this.storedReplay(run.id).text : '';
       const pending = this.terminalPending.get(run.id);
-      const output = (chunks.map((chunk) => chunk.data).join('') + (pending?.data ?? '')).slice(-TERMINAL_REPLAY_LIMIT);
-      if (!run.finishedAt && !['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) run.terminalOutput = output;
+      const output = (stored + (pending?.data ?? '')).slice(-TERMINAL_REPLAY_LIMIT);
+      if (!replayFinished(run)) run.terminalOutput = output;
       return output;
     }
     return run.terminalOutput;
+  }
+  /**
+   * A run's stored replay: the compressed row followed by the chunks written after it, and the stream offset where it
+   * ends. A row that cannot be decoded is left out (`damaged`) rather than failing the run's terminal.
+   */
+  private storedReplay(runId: string): { text: string; end: number; damaged: boolean } {
+    const replay = this.statements.readReplay!.get(runId) as { offset: number; length: number; encoding: string; data: Uint8Array } | undefined;
+    let text = '', end = 0, damaged = false;
+    if (replay) {
+      try { text = decodeReplay(replay.encoding, replay.data); end = replay.offset + replay.length; }
+      catch (error) { damaged = true; if (!this.damagedReplays.has(runId)) { this.damagedReplays.add(runId); process.emitWarning(`AIWS terminal replay of ${runId} could not be read: ${(error as Error).message}`); } }
+    }
+    for (const chunk of this.statements.readChunks!.all(runId) as Array<{ offset: number; data: string }>) { text += chunk.data; end = chunk.offset + chunk.data.length; }
+    return { text, end, damaged };
   }
   /** Appends a PTY chunk and returns its offset in the run's terminal stream. */
   appendTerminal(run: Run, data: string): number {
@@ -351,7 +481,7 @@ export class ControlStore {
       }
       // A deleted task takes its journal and replays with it.
       for (const taskId of removedTasks) { statements.deleteTaskEvents!.run(taskId); statements.deleteTaskMessages!.run(taskId); }
-      for (const runId of removedRuns) { statements.deleteChunks!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
+      for (const runId of removedRuns) { statements.deleteChunks!.run(runId); statements.deleteReplay!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
       const events = this.unsaved(this.state.events, this.lastEventId);
       for (const event of events) statements.insertEvent!.run(event.id, event.taskId, event.runId, event.type, event.createdAt, JSON.stringify(event));
       if (events.length) this.lastEventId = events.at(-1)!.id;
@@ -359,14 +489,7 @@ export class ControlStore {
       const messages = this.unsaved(this.state.messages, this.lastMessageId);
       for (const message of messages) statements.upsertMessage!.run(message.id, message.taskId, message.runId, message.createdAt, JSON.stringify(message));
       if (messages.length) this.lastMessageId = messages.at(-1)!.id;
-      for (const [runId, chunk] of this.terminalPending) {
-        statements.insertChunk!.run(runId, chunk.offset, chunk.data);
-        // Keep about one replay of history per run; trim in quarter-replay steps.
-        const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
-        if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) { statements.trimChunks!.run(runId, keepFrom); this.terminalTrimmed.set(runId, keepFrom); }
-      }
-      this.terminalPending.clear();
-      for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && (run.finishedAt || ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status))) delete run.terminalOutput;
+      this.writeTerminal();
       const meta = new Map<string, string>();
       for (const [key, value] of Object.entries(state)) if (!listedKeys.has(key) && value !== undefined) meta.set(`state.${key}`, JSON.stringify(value));
       for (const [key, value] of meta) if (this.persistedMeta.get(key) !== value) { statements.setMeta!.run(key, value); this.persistedMeta.set(key, value); }
@@ -400,16 +523,29 @@ export class ControlStore {
     this.saveDue = due;
     this.saveTimer = setTimeout(() => { this.saveTimer = undefined; try { if (!this.dirty && this.terminalPending.size) this.saveTerminal(); else this.save(); } catch (error) { process.emitWarning(`AIWS control state could not be saved: ${(error as Error).message}`); this.schedule(1000); } }, delay);
   }
+  /**
+   * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about
+   * one replay of history, trimmed in quarter-replay steps; a compressed row that falls out of it goes too. The cached
+   * replay of a finished run is dropped: it is read from the database when needed.
+   */
+  private writeTerminal(): string[] {
+    const statements = this.statements, written = [...this.terminalPending.keys()];
+    for (const [runId, chunk] of this.terminalPending) {
+      statements.insertChunk!.run(runId, chunk.offset, chunk.data);
+      const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
+      if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) { statements.trimChunks!.run(runId, keepFrom); statements.trimReplay!.run(runId, keepFrom); this.terminalTrimmed.set(runId, keepFrom); }
+    }
+    this.terminalPending.clear();
+    for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
+    return written;
+  }
   /** Writes pending terminal chunks and their run offsets without re-serializing unrelated collections. */
   private saveTerminal(): void {
     if (this.closed || !this.db || !this.terminalPending.size) return;
     const started = performance.now(), db = this.db, statements = this.statements;
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const [runId, chunk] of this.terminalPending) {
-        statements.insertChunk!.run(runId, chunk.offset, chunk.data);
-        const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
-        if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) { statements.trimChunks!.run(runId, keepFrom); this.terminalTrimmed.set(runId, keepFrom); }
+      for (const runId of this.writeTerminal()) {
         // The chunk belongs to a task run or a project terminal; its row carries the new stream length.
         for (const name of ['runs', 'terminals'] as const) {
           const items = this.state[name] as unknown as Keyed[], known = this.persisted.get(name), position = items.findIndex((item) => item.id === runId);
@@ -422,8 +558,6 @@ export class ControlStore {
           }
         }
       }
-      this.terminalPending.clear();
-      for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && (run.finishedAt || ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status))) delete run.terminalOutput;
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
@@ -437,13 +571,249 @@ export class ControlStore {
     if (this.saveTimer || this.dirty || this.terminalPending.size) this.save();
     return Promise.resolve();
   }
+  /**
+   * Runs maintain() while the service is idle: soon again while work is left, rarely when there is none; a step waiting
+   * for a cut replay is followed by one once the cut is ready. The service starts it; a store a tool opens does not.
+   */
+  startMaintenance(): void {
+    if (this.maintenanceTimer || this.closed) return;
+    const next = (delay: number): void => {
+      this.maintenanceTimer = setTimeout(() => {
+        let step: MaintenanceStep | undefined;
+        try { step = this.maintain(); } catch (error) { process.emitWarning(`AIWS database maintenance failed: ${(error as Error).message}`); }
+        if (this.closed) return;
+        if (step?.waiting) void step.waiting.then(() => { if (!this.closed) next(MAINTENANCE_BUSY_MS); });
+        else next(step?.more ? MAINTENANCE_BUSY_MS : MAINTENANCE_IDLE_MS);
+      }, delay);
+      this.maintenanceTimer.unref();
+    };
+    next(MAINTENANCE_START_MS);
+  }
+  /**
+   * One bounded step of maintenance. The chunks of a finished run or terminal (also those older versions left) become
+   * one compressed row; chunks whose run is gone are dropped. Compressed replays are checked hourly: a task run past its
+   * retention keeps its last RETAINED_REPLAY_LIMIT characters, a replay whose run is gone is dropped. Then free pages go
+   * back to the file system. A live run's replay is never touched. The step stops once `budgetMs` is spent (after at
+   * least one replay), or at a replay that waits for its cut (see compact), and tells whether work is left; after a
+   * restart the walk simply starts over.
+   */
+  maintain(budgetMs = MAINTENANCE_STEP_MS, now = Date.now()): MaintenanceStep {
+    const step: MaintenanceStep = { compacted: 0, trimmed: 0, removed: 0, vacuumedPages: 0, more: false };
+    if (this.closed || !this.db) return step;
+    const started = performance.now(), spent = (): boolean => performance.now() - started >= budgetMs, statements = this.statements;
+    if (this.replaysWritable) {
+      const owners = new Map<string, { run: Run; terminal: boolean }>();
+      for (const run of this.state.runs) owners.set(run.id, { run, terminal: false });
+      for (const run of this.state.terminals) owners.set(run.id, { run, terminal: true });
+      this.pass.started ||= now;
+      const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
+        const owner = owners.get(runId);
+        return !owner ? 'removed' : this.settled(owner.run, now) ? this.compact(owner.run, this.replayLimit(owner, now)) : 'skipped';
+      };
+      while (!step.more) {
+        const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
+        if (runId === undefined) { this.chunkCursor = ''; break; }
+        this.chunkCursor = runId;
+        const result = handle(runId);
+        // The walk goes on from this replay once its cut is ready.
+        if (result === 'waiting') { this.chunkCursor = cursor; step.waiting = this.cut!.ready; step.more = true; break; }
+        if (result === 'removed') { statements.deleteChunks!.run(runId); step.removed++; }
+        else if (result === 'compacted') step.compacted++;
+        else continue;
+        step.more = spent();
+      }
+      if (!step.more && !this.replayChecks.length && now >= this.replayCheckDue) {
+        this.replayCheckDue = now + REPLAY_CHECK_MS;
+        this.replayChecks = (statements.replayLengths!.all() as Array<{ run_id: string; length: number }>)
+          .filter(({ run_id: runId, length }) => { const owner = owners.get(runId); return !owner || length > this.replayLimit(owner, now); }).map((row) => row.run_id);
+      }
+      while (!step.more && this.replayChecks.length) {
+        const runId = this.replayChecks.at(-1)!, result = handle(runId);
+        if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
+        this.replayChecks.pop();
+        if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
+        else if (result === 'compacted') step.trimmed++;
+        else continue;
+        step.more = spent();
+      }
+      const pass = this.pass; pass.compacted += step.compacted; pass.trimmed += step.trimmed; pass.removed += step.removed;
+      if (!step.more) {
+        // A whole pass is done; one that converted much (the first after an upgrade) is logged.
+        if (pass.compacted + pass.trimmed + pass.removed >= 20) {
+          const info = this.pageInfo();
+          this.log(`Terminal replays: ${pass.compacted} compacted, ${pass.trimmed} trimmed to their retention and ${pass.removed} without a run removed in ${Math.round((now - pass.started) / 1000)} s. ${CONTROL_DATABASE_FILE} is ${megabytes(info.fileBytes)} with ${megabytes(info.freelistCount * info.pageSize)} free${info.autoVacuum === 2 ? ', which idle steps return to the file system' : ''}.`);
+        }
+        this.pass = { compacted: 0, trimmed: 0, removed: 0, started: 0 };
+      }
+    }
+    if (!step.more) { const vacuumed = this.vacuumIdle(spent); step.vacuumedPages = vacuumed.pages; step.more = vacuumed.more; }
+    return step;
+  }
+  /** A finished run whose output has settled: a closing PTY had time to flush, and nothing waits to be saved. */
+  private settled(run: Run, now: number): boolean {
+    const finished = Date.parse(run.finishedAt ?? '');
+    return replayFinished(run) && !this.terminalPending.has(run.id) && !this.damagedReplays.has(run.id) && (Number.isNaN(finished) || now - finished >= COMPACT_GRACE_MS);
+  }
+  /** Characters a replay keeps: the full limit, or the retained tail for a task run that finished longer than replayRetentionDays ago (0 keeps every replay whole). */
+  private replayLimit({ run, terminal }: { run: Run; terminal: boolean }, now: number): number {
+    const days = this.state.settings.replayRetentionDays, finished = Date.parse(run.finishedAt ?? run.startedAt);
+    return !terminal && days > 0 && replayFinished(run) && now - (Number.isNaN(finished) ? 0 : finished) > days * 86_400_000 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
+  }
+  /**
+   * Rewrites a run's stored replay as one compressed row of at most `limit` characters. A longer replay is cut by
+   * replayCut(), which renders the dropped part in a terminal emulator outside the maintenance step, one replay at a time:
+   * until the cut is ready this returns 'waiting', and a later call writes it, unless the stored replay grew or the limit
+   * changed meanwhile. A replay that cannot be decoded is left alone.
+   */
+  private compact(run: Run, limit: number): 'compacted' | 'waiting' | 'skipped' {
+    const cut = this.cut;
+    if (cut && cut.replay === undefined) return 'waiting';
+    this.cut = undefined;
+    if (cut?.runId === run.id && cut.limit === limit && cut.end === this.storedEnd(run.id)) return this.writeReplay(run.id, cut.replay!, cut.end);
+    const { text, end, damaged } = this.storedReplay(run.id);
+    if (damaged) return 'skipped';
+    if (text.length <= limit) return this.writeReplay(run.id, text, end);
+    const next: NonNullable<ControlStore['cut']> = { runId: run.id, end, limit, ready: Promise.resolve() };
+    next.ready = replayCut(text, end - text.length, limit, run).then((replay) => { next.replay = replay; });
+    this.cut = next;
+    return 'waiting';
+  }
+  /** Where a run's stored replay ends in its terminal stream: at its last chunk, else at its compressed row. */
+  private storedEnd(runId: string): number {
+    const chunk = this.statements.lastChunk!.get(runId) as { offset: number; data: string } | undefined;
+    return chunk ? chunk.offset + chunk.data.length : (this.statements.replayEnd!.get(runId) as { end: number } | undefined)?.end ?? 0;
+  }
+  /** Stores `replay`, which ends at stream offset `end`, as a run's one compressed row in place of its chunks, in one short transaction. */
+  private writeReplay(runId: string, replay: string, end: number): 'compacted' {
+    const db = this.db!, statements = this.statements, data = replay ? encodeReplay(replay) : undefined;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (data) statements.writeReplay!.run(runId, end - replay.length, replay.length, REPLAY_ENCODING, data);
+      else statements.deleteReplay!.run(runId);
+      statements.deleteChunks!.run(runId);
+      db.exec('COMMIT');
+      return 'compacted';
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
+      throw error;
+    }
+  }
+  private vacuuming = false;
+  /** In incremental mode, returns free pages to the file system a step at a time once more than storageMaintenance.idleVacuumMinBytes are free, until none are left. */
+  private vacuumIdle(spent: () => boolean): { pages: number; more: boolean } {
+    const info = this.pageInfo();
+    let free = info.freelistCount, pages = 0;
+    if (info.autoVacuum !== 2 || (!this.vacuuming && free * info.pageSize < storageMaintenance.idleVacuumMinBytes)) return { pages, more: false };
+    this.vacuuming = true;
+    while (free > 0) {
+      this.db!.exec(`PRAGMA incremental_vacuum(${VACUUM_STEP_PAGES})`);
+      const left = this.scalar('PRAGMA freelist_count');
+      pages += free - left;
+      if (left >= free) break;
+      free = left;
+      if (spent()) break;
+    }
+    if (free === 0) { this.vacuuming = false; this.checkpoint(); }
+    return { pages, more: this.vacuuming };
+  }
+  /**
+   * `aiws control maintenance vacuum`: returns every free page to the file system now. A database that is not in
+   * incremental mode yet gets its one full VACUUM, which needs free disk space and blocks the service while it runs.
+   */
+  async vacuum(): Promise<VacuumReport> {
+    if (this.closed || !this.db) throw new ControlError('The control database is closed.', 409);
+    // The WAL goes into the file first, so the sizes before and after compare the whole database.
+    const started = performance.now(); this.checkpoint();
+    const before = this.pageInfo();
+    let mode: VacuumReport['mode'] = 'incremental';
+    if (before.autoVacuum !== 2) {
+      const plan = fullVacuumPlan(before, () => storageMaintenance.freeDiskBytes(this.directory), true);
+      if (!plan.run) throw new ControlError(`Not enough free disk space to compact ${CONTROL_DATABASE_FILE}: it needs about ${megabytes(plan.neededBytes)}.`, 409);
+      mode = 'full';
+      try { this.fullVacuum(before); } catch (error) { throw new ControlError(`Compacting ${CONTROL_DATABASE_FILE} failed: ${(error as Error).message}`, 409); }
+    } else {
+      // Steps with pauses between them, so saves and requests go on meanwhile.
+      for (let free = before.freelistCount; free > 0;) {
+        this.db.exec(`PRAGMA incremental_vacuum(${VACUUM_STEP_PAGES * 4})`);
+        const left = this.scalar('PRAGMA freelist_count');
+        if (left >= free) break;
+        free = left;
+        await new Promise((resolve) => setImmediate(resolve));
+        if (this.closed || !this.db) throw new ControlError('The control database was closed during the vacuum.', 409);
+      }
+      this.vacuuming = false; this.checkpoint();
+    }
+    const after = this.pageInfo(), wal = `${this.path}-wal`;
+    return { mode, durationMs: Math.round(performance.now() - started), before: { fileBytes: before.fileBytes, freeBytes: before.freelistCount * before.pageSize },
+      after: { fileBytes: after.fileBytes, freeBytes: after.freelistCount * after.pageSize, walBytes: existsSync(wal) ? statSync(wal).size : 0 } };
+  }
+  /**
+   * At startup, before the service listens: the first start of this version copies the database before replays an older
+   * version wrote are rewritten, then a large file with much free space gets the one full VACUUM that turns on
+   * incremental vacuum. Both are skipped when the disk is too full, and tried again at the next start.
+   */
+  private prepareStorage(fresh: boolean): void {
+    if (this.getMeta(BACKUP_META) !== undefined) this.replaysWritable = true;
+    // A new database, or one without chunks, holds nothing an older version wrote.
+    else if (fresh || !this.statements.nextChunkRun!.get('')) { this.setMeta(BACKUP_META, JSON.stringify({ at: new Date().toISOString(), file: null })); this.replaysWritable = true; }
+    else this.replaysWritable = this.backUp();
+    const info = this.pageInfo();
+    if (info.autoVacuum === 2) return;
+    const plan = fullVacuumPlan(info, () => storageMaintenance.freeDiskBytes(this.directory));
+    if (plan.reason === 'disk') this.log(`Skipped the one-time compaction of ${CONTROL_DATABASE_FILE} (${megabytes(info.fileBytes)}, ${megabytes(info.freelistCount * info.pageSize)} free in it): it needs about ${megabytes(plan.neededBytes)} of free disk space. It is tried again at the next start.`);
+    if (plan.run) { try { this.fullVacuum(info); } catch { /* Logged; the database is unchanged. */ } }
+  }
+  /** Copies the database, without its free pages, to control.db.pre-compaction. Returns whether the copy exists; without one, stored replays stay as they are. */
+  private backUp(): boolean {
+    const target = `${this.path}.pre-compaction`, temporary = `${target}.tmp`, info = this.pageInfo(), needed = (info.pageCount - info.freelistCount) * info.pageSize + 64 * MB;
+    let free = Infinity;
+    try { free = storageMaintenance.freeDiskBytes(this.directory); } catch { /* Unknown: a full disk fails the copy instead. */ }
+    if (free < needed) { this.log(`Stored terminal replays are not compacted yet: the backup of ${CONTROL_DATABASE_FILE} taken first needs about ${megabytes(needed)} of free disk space. It is tried again at the next start.`); return false; }
+    const started = performance.now(), partial = [temporary, `${temporary}-journal`];
+    try {
+      // What an interrupted copy left behind.
+      for (const file of partial) rmSync(file, { force: true });
+      this.db!.prepare('VACUUM INTO ?').run(temporary);
+      try { chmodSync(temporary, 0o600); } catch { /* A file system without POSIX modes. */ }
+      renameSync(temporary, target);
+      this.setMeta(BACKUP_META, JSON.stringify({ at: new Date().toISOString(), file: basename(target) }));
+      this.log(`Backed up ${CONTROL_DATABASE_FILE} to ${basename(target)} (${megabytes(statSync(target).size)} in ${((performance.now() - started) / 1000).toFixed(1)} s) before compacting the stored terminal replays. Delete it once the app works as expected.`);
+      return true;
+    } catch (error) {
+      try { for (const file of partial) rmSync(file, { force: true }); } catch { /* Removed at the next attempt. */ }
+      this.log(`Stored terminal replays are not compacted yet: backing up ${CONTROL_DATABASE_FILE} failed (${(error as Error).message}). It is tried again at the next start.`);
+      return false;
+    }
+  }
+  /** The one full VACUUM that turns on incremental vacuum. It blocks the service while it runs: seconds for a large file. A failure leaves the database as it was. */
+  private fullVacuum(before: PageInfo): void {
+    const started = performance.now();
+    this.log(`Compacting ${CONTROL_DATABASE_FILE} once to turn on incremental vacuum: ${megabytes(before.fileBytes)}, of which ${megabytes(before.freelistCount * before.pageSize)} free.`);
+    try { this.db!.exec('PRAGMA auto_vacuum = INCREMENTAL; VACUUM'); this.checkpoint(); }
+    catch (error) { this.log(`Compacting ${CONTROL_DATABASE_FILE} failed, so it stays as it was: ${(error as Error).message}`); throw error; }
+    this.log(`Compacted ${CONTROL_DATABASE_FILE} in ${((performance.now() - started) / 1000).toFixed(1)} s: ${megabytes(before.fileBytes)} to ${megabytes(statSync(this.path).size)}.`);
+  }
+  /** Moves the WAL into the database and empties it; a reader still using the WAL just leaves it for a later checkpoint. */
+  private checkpoint(): void { this.db!.exec('PRAGMA wal_checkpoint(TRUNCATE)'); }
+  private scalar(sql: string): number { return scalar(this.db!, sql); }
+  private pageInfo(): PageInfo {
+    return { autoVacuum: this.scalar('PRAGMA auto_vacuum'), pageSize: this.scalar('PRAGMA page_size'), pageCount: this.scalar('PRAGMA page_count'), freelistCount: this.scalar('PRAGMA freelist_count'), fileBytes: statSync(this.path).size };
+  }
+  /** Maintenance notices go to the service log (logs/errors.log) and to stderr, which `aiws control serve` shows. */
+  private log(message: string): void {
+    new ErrorLog(this.directory).write({ source: 'server', message });
+    process.stderr.write(`AIWS: ${message}\n`);
+  }
   /** The state as stored on disk (database and settings file). */
   readPersisted(): ControlState { if (!this.db) throw new Error('Control store is closed.'); return this.load(false); }
   /** The raw stored content, for verifying that an operation wrote nothing. */
   persistedSnapshot(): string {
     if (!this.db) return '';
     const tables = ['meta', 'records', 'events', 'messages', 'terminal_chunks'].map((table) => this.db!.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all());
-    return JSON.stringify([tables, existsSync(this.settingsPath) ? readFileSync(this.settingsPath, 'utf8') : null]);
+    // Compressed replays appear as their text, so a check for some output finds it in either form.
+    const replays = (this.db.prepare('SELECT run_id, offset, length, encoding, data FROM terminal_replays ORDER BY run_id').all() as Array<{ encoding: string; data: Uint8Array }>)
+      .map(({ data, ...row }) => ({ ...row, text: decodeReplay(row.encoding, data) }));
+    return JSON.stringify([tables, replays, existsSync(this.settingsPath) ? readFileSync(this.settingsPath, 'utf8') : null]);
   }
   snapshot(): ControlState { return structuredClone(this.state); }
   close(failed = false): void {
@@ -451,6 +821,7 @@ export class ControlStore {
     this.closed = true;
     if (this.lockTimer) { clearInterval(this.lockTimer); this.lockTimer = undefined; }
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
+    if (this.maintenanceTimer) { clearTimeout(this.maintenanceTimer); this.maintenanceTimer = undefined; }
     try { this.db?.close(); } catch { /* Already closed. */ }
     this.db = undefined;
     try {

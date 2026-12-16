@@ -262,6 +262,8 @@ export interface Run {
   /** This run continues the task after another agent's run was handed off. */
   handoff?: { fromRunId: string; fromProvider: Provider; fromAgentName: string; mode: AgentHandoffMode; reason?: string; summaryModel?: string };
 }
+/** A run's PTY size: the size it was last resized to, or the size every terminal starts with. */
+export const terminalSize = (run: Pick<Run, 'cols' | 'rows'>): { cols: number; rows: number } => ({ cols: run.cols ?? 100, rows: run.rows ?? 30 });
 /** A native CLI dialog read from the terminal screen: what it asks, about which command, and its choices. */
 export interface TerminalPrompt {
   title?: string; question: string; context: string[]; command?: string;
@@ -304,6 +306,8 @@ export interface ControlSettings {
   usageFooter?: UsageFooterSettings;
   /** Terminals draw with xterm's WebGL renderer (GPU) while shown; false keeps every terminal on the DOM renderer. */
   terminalGpu: boolean;
+  /** Days after which a finished task run keeps only the end of its terminal replay (RETAINED_REPLAY_LIMIT in store.ts); 0 keeps replays whole. */
+  replayRetentionDays: number;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }

@@ -27,8 +27,9 @@ process.on('message', (raw: unknown) => {
       const command = windowsLauncher(message.executable as string, message.args as string[], { ...message.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' });
       // A shell carrying on below earlier output: ConPTY keeps the screen instead of clearing it, and asks once where the cursor is.
       let cursor = message.cursor as { row: number; col: number } | undefined;
-      // The bundled ConPTY (not the system's) honours ClearPseudoConsole, which the console's clear button relies on.
-      startedAt = Date.now(); terminal = spawnPty(command.executable, command.args, { name: 'xterm-256color', cols: message.cols ?? 100, rows: message.rows ?? 30, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
+      // The bundled ConPTY (not the system's) honours ClearPseudoConsole, which the console's clear button relies on. The
+      // runner always sends the size (terminalSize in types.ts); this helper imports nothing from the server.
+      startedAt = Date.now(); terminal = spawnPty(command.executable, command.args, { name: 'xterm-256color', cols: message.cols as number, rows: message.rows as number, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
       terminal.onData((data) => {
         if (cursor && data.includes('\x1b[6n')) { terminal?.write(`\x1b[${cursor.row};${cursor.col}R`); cursor = undefined; data = data.replace('\x1b[6n', ''); }
         send({ type: 'output', data });

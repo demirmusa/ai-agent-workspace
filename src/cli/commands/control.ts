@@ -5,6 +5,7 @@ import { startControlServer } from '../../control-server/index.js';
 import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
 import { registerAgentCommands } from './control/agents.js';
 import { print, request } from './control/client.js';
+import { registerMaintenanceCommands } from './control/maintenance.js';
 import { registerMilestoneCommands } from './control/milestones.js';
 import { registerPluginCommands } from './control/plugins.js';
 import { registerProjectCommands } from './control/projects.js';
@@ -38,6 +39,7 @@ export function registerControlCommands(program: Command): void {
   registerWorkflowCommands(control);
   registerSkillCommands(control);
   registerSettingsCommands(control);
+  registerMaintenanceCommands(control);
   registerProjectCommands(control);
   registerPluginCommands(control);
   registerTaskCommands(control);

@@ -7,7 +7,10 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
 ```text
 <data dir>/
   control.db (+ -wal, -shm)     SQLite database: projects, tasks, runs, agents, skills,
-                                workflows, schedules, questions, events, messages
+                                workflows, schedules, questions, events, messages,
+                                terminal replays
+  control.db.pre-compaction     copy taken once before replays of an older version were
+                                compacted (see "Database size" below); safe to delete
   settings.json                 global settings
   service.lock                  single-writer lock
   runs/<runId>/skills/...       skill snapshot of each run
@@ -32,6 +35,27 @@ Only one service may open a data directory at a time. A second one fails with "C
 ### Backup
 
 Stop the service (exit the desktop app from its tray menu), then copy the whole data directory. Include `runs/` if you want to keep skill snapshots. Runs that were active when the service stopped show up as interrupted after a restart.
+
+### Database size
+
+The terminal output of every run and project terminal is kept as a replay, so the Agent Console and the Terminal tab show it again later. A replay holds up to 1,000,000 characters (older output is dropped from the front).
+
+- **While a run or terminal is live**, its output is appended to the database as small chunks, about one per second.
+- **Once it has finished**, the service rewrites its replay as one compressed row (zlib deflate, about 14 times smaller for agent output) within a few minutes. A terminal or run that starts again appends new chunks after that row. The Agent Console and the Terminal tab read both forms.
+- **Retention**: a task run that finished longer ago than `replayRetentionDays` (default 14) keeps only the last 200,000 characters of its replay. Project terminals always keep the full replay, because a restart reopens them from it. Trimmed output cannot be brought back. Deleting a task, run or terminal deletes its replay.
+- **A cut replay** (a task run past its retention, or a replay over 1,000,000 characters) starts with the screen the dropped part left, followed by the newest output from an escape sequence or line start. The service draws that screen with the terminal emulator the Agent Console uses (xterm.js, without a window) and keeps both screens with their colors and hyperlinks, which one is active, the cursor, the scroll region, the terminal modes, and the text style and hyperlink the newest output goes on printing with. A full-screen agent CLI therefore still shows the frame, input box and status line it drew only once. Output that had already scrolled out of view before the cut is gone. A run's recorded terminal resizes stay where they belong: the cut moves past any resize that would fall inside the restored screen. Drawing the screen takes some tens of milliseconds per replay; the service does it in the background, one replay at a time, and stores the result only if the replay did not change in the meantime.
+- **Free space** goes back to the file system: the database uses incremental vacuum, and the service returns free pages in small steps while it is idle, once more than 4 MB are free. `aiws control maintenance vacuum` does it at once.
+
+This work runs in small steps while the service is idle, at most a few runs at a time, so it never holds up the app for long. A restart simply continues it.
+
+**Upgrading from a version without compressed replays.** The first start of this version does two things once, before the app opens:
+
+1. If the database holds replays an older version wrote, it copies the database (without its free space) to `control.db.pre-compaction` in the data directory. Replays are only rewritten after this copy exists. Once the app works as expected, delete the file. To go back, stop the service and replace `control.db` with it (delete `control.db-wal` and `control.db-shm` first).
+2. If the file is larger than 100 MB and more than 20% of it is free space, it runs one full `VACUUM`, which turns on incremental vacuum. On a 900 MB database this took about 4 seconds. A smaller database gets it at a later start, once it qualifies, or from `aiws control maintenance vacuum`.
+
+Both steps are skipped, and tried again at the next start, when the disk has too little free space: the copy needs the size of the database's data, the `VACUUM` twice that and at least the size of the file. Without the copy, old replays stay as they are. Progress and sizes are written to `logs/errors.log` (and to the console of `aiws control serve`). If the app is closed during either step, nothing is lost: the database stays as it was and the step runs again at the next start.
+
+An older version of AIWS can still open the database, but it does not show the replays that were compressed.
 
 ## Environment variables
 
@@ -72,11 +96,13 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | GitHub AI trigger | `/ai` | `--github-trigger` | Word that addresses the agent in issues and comments |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
 | Render terminals with the GPU | on | | Settings → General → Appearance; applies at once in every window. See [Terminals, Files and Voice](Terminals-Files-and-Voice#how-it-is-built) |
+| Replay retention (days) | `14` | `--replay-retention-days` | CLI and API only (`replayRetentionDays`). A task run that finished longer ago keeps only the last 200,000 characters of its terminal replay; `0` keeps every replay whole. See [Database size](#database-size) |
 
 ```bash
 aiws control settings set --max-concurrent 5 --default-provider claude
 aiws control settings set --task-merge-mode branch
 aiws control settings set --auto-sync-seconds 0
+aiws control settings set --replay-retention-days 30
 ```
 
 ### Provider settings

@@ -1,7 +1,7 @@
 import { detectInputRequest } from '../input-request.js';
 import { UsageTally } from '../run-usage.js';
 import { TerminalScreen } from '../terminal-screen.js';
-import type { Question, Run, RunUsage, Task, TaskSession, TerminalPrompt } from '../types.js';
+import { terminalSize, type Question, type Run, type RunUsage, type Task, type TaskSession, type TerminalPrompt } from '../types.js';
 import type { StateBroadcaster } from './broadcaster.js';
 import { now } from './common.js';
 import type { ControlContext } from './context.js';
@@ -101,8 +101,9 @@ export class RunOutput {
     this.deps.broadcaster.terminal(run.id, this.ctx.store.appendTerminal(run, value), value);
     const [screen, recent] = [this.screens, this.recentScreens].map((screens) => {
       let screen = screens.get(run.id);
-      if (!screen) { screen = new TerminalScreen(run.rows ?? 30); screens.set(run.id, screen); }
-      screen.resize(run.cols ?? 100, run.rows ?? 30);
+      const { cols, rows } = terminalSize(run);
+      if (!screen) { screen = new TerminalScreen(rows); screens.set(run.id, screen); }
+      screen.resize(cols, rows);
       screen.write(value);
       return screen;
     }) as [TerminalScreen, TerminalScreen];
@@ -116,7 +117,7 @@ export class RunOutput {
     const resizedAt = run.terminalResizes?.at(-1)?.offset ?? 0;
     const repainting = nativePrompt && resizedAt >= (this.promptOffsets.get(run.id) ?? Infinity) && (run.terminalLength ?? 0) - resizedAt < REPAINT_SPAN;
     if ((pending.length && !nativePrompt) || repainting) return;
-    const shown = detectInputRequest(lines, { cols: run.cols ?? 100, rows: run.rows ?? 30 });
+    const shown = detectInputRequest(lines, terminalSize(run));
     if (shown) this.shownRequests.set(run.id, shown.text); else this.shownRequests.delete(run.id);
     if (shown?.text !== this.dismissedRequests.get(run.id)) this.dismissedRequests.delete(run.id);
     const request = shown && !this.dismissedRequests.has(run.id) ? shown : null;
