@@ -68,6 +68,7 @@ describe('API tokens (unit)', () => {
     await expect(tokens.create(mia, { name: 'ci', kind: 'service', team: 'default' }, roles)).rejects.toMatchObject({ statusCode: 403 });
     await expect(tokens.create({ kind: 'control-token' }, { name: 'ci', kind: 'service', team: 'default', scopes: ['admin'] }, roles)).rejects.toMatchObject({ statusCode: 400 });
     await expect(tokens.create({ kind: 'control-token' }, { name: 'ci', kind: 'service', team: 'default', role: 'owner' }, roles)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(tokens.create({ kind: 'control-token' }, { name: 'ci', kind: 'service' }, roles)).rejects.toMatchObject({ statusCode: 400 });
     const service = await tokens.create({ kind: 'control-token' }, { name: 'ci', kind: 'service', team: 'default', role: 'viewer', scopes: ['write'] }, roles);
     expect(service.token.startsWith(SERVICE_TOKEN_PREFIX)).toBe(true);
     expect(service.view).toMatchObject({ kind: 'service', teamId: 'default', teamName: 'Default', role: 'viewer', scopes: ['read', 'write'], createdBy: null });

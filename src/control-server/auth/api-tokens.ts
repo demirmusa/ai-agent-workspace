@@ -102,7 +102,8 @@ export class ApiTokens {
       if (this.store.tokens.filter((token) => token.userId === user.id).length >= MAX_PERSONAL_TOKENS) throw new ControlError(`A person has at most ${MAX_PERSONAL_TOKENS} personal tokens; revoke one first.`, 409);
       owner.userId = user.id;
     } else {
-      const team = roles.findTeam(typeof value.team === 'string' ? value.team : '');
+      if (typeof value.team !== 'string' || !value.team) throw new ControlError('A service token needs a team: its id or name.');
+      const team = roles.findTeam(value.team);
       if (roles.roleIn(principal, team.id) !== 'admin') throw new ControlError(`Only an admin of team ${team.name} may create its service tokens.`, 403);
       const role = value.role ?? 'member';
       if (!isTeamRole(role)) throw new ControlError('role must be viewer, member or admin.');
