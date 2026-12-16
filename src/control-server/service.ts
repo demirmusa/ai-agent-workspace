@@ -41,6 +41,7 @@ import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
 import { CodeHostSync } from './service/code-host-sync.js';
 import { Journal } from './service/journal.js';
+import { SIGN_IN_SECRET_ENV } from './auth/authentication.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
 import { ProviderSessions } from './service/provider-sessions.js';
@@ -141,7 +142,7 @@ export class ControlService extends EventEmitter {
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: () => store.scheduleSave() }, () => this.connected ? { url: process.env.AIWS_CONTROL_AGENT_URL ?? this.url, ...(this.token ? { token: this.token } : {}) } : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
-    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => this.codeHosts.credentialEnv()), (change) => this.broadcaster.changed(change));
+    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV]), (change) => this.broadcaster.changed(change));
     const changed = (): void => ctx.changed();
     const connection = (): { url: string; token: string | undefined } => ({ url: this.url, token: this.token });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
@@ -265,6 +266,8 @@ export class ControlService extends EventEmitter {
   get usageSource(): (() => Promise<ProviderUsage[]>) | undefined { return this.usageTriggers.source; }
   set usageSource(source: (() => Promise<ProviderUsage[]>) | undefined) { if (source) this.usageTriggers.source = source; else delete this.usageTriggers.source; }
   setConnection(url: string, token?: string): void { this.url = url; this.token = token; this.connected = true; }
+  /** Writes a service-level event (such as `auth.sign-in`) to the journal. */
+  audit(type: string, message: string, data?: Record<string, unknown>): void { this.ctx.event(null, null, type, message, data); this.ctx.changed(); }
 
   // State
   snapshot(): ControlState { return structuredClone(this.view()); }
