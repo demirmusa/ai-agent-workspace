@@ -97,8 +97,8 @@ export function signInOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Sign
   };
 }
 
-/** The public URL's origin; sign-in needs it to build redirect addresses. */
-function publicOrigin(value: string): URL {
+/** The public URL's origin; sign-in needs it to build redirect addresses, and settings show code hosts the webhook address under it. */
+export function publicOrigin(value: string): URL {
   let url: URL | undefined;
   try { url = new URL(value); } catch { url = undefined; }
   if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new ControlError('Sign-in needs AIWS_CONTROL_PUBLIC_URL: the http(s) origin people open, such as https://aiws.example.com, without a path.');

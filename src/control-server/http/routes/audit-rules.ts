@@ -69,6 +69,8 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   'POST providers/:provider/accounts/:account/switch': rule('credential', 'provider.account.switched', 'switched the account of provider'),
   'DELETE providers/:provider/accounts/:account': rule('credential', 'provider.account.removed', 'removed an account of provider'),
   'POST code-hosts/:host/authorize': rule('credential', 'code-host.authorized', 'started the sign-in of code host'),
+  // A webhook delivery only flags projects to synchronize; the syncs and the requests they start are recorded with the code host as their source.
+  'POST code-hosts/:host/webhook': null,
   'POST providers/:provider/models/refresh': null,
   'POST client-errors': null,
   'PUT task-draft': null,

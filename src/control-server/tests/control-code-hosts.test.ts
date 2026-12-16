@@ -108,7 +108,7 @@ describe('code host extension point', () => {
     expect(hosts.find((host) => host.id === 'fakehost')).toMatchObject({ pluginId: 'acme.fakehost', enabled: true, workItemNoun: 'ticket', capabilities: ['identity', 'repositories', 'connections', 'workItems', 'comments', 'pullRequests'] });
     expect(service.snapshot().codeHosts?.map((host) => host.id)).toEqual(['github', 'fakehost']);
     expect((await call('/api/code-hosts/fakehost/auth')).body).toMatchObject({ authenticated: true, login: 'aiws-bot' });
-    expect((await call('/api/code-hosts/polling')).body).toEqual({ autoSyncSeconds: 0, reconcileMinutes: 15, scopes: [], probed: 0, pending: 0 });
+    expect((await call('/api/code-hosts/polling')).body).toEqual({ autoSyncSeconds: 0, changeDetection: 'polling', reconcileMinutes: 15, scopes: [], probed: 0, pending: 0, webhooks: [] });
 
     // The folder's remote names the host, which connects the project.
     expect((await call('/api/repository/detect', 'POST', { path: repository })).body).toMatchObject({ host: 'fakehost', repository: 'acme/app' });

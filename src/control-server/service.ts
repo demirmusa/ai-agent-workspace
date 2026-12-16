@@ -9,7 +9,7 @@ import { Attachments } from './attachments.js';
 import { AuditLog } from './audit-log.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
 import { ContextWindows } from './context-window.js';
-import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostRepository } from './code-hosts.js';
+import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostProvider, type CodeHostRepository, type CodeHostWebhookRequest } from './code-hosts.js';
 import { ErrorLog } from './error-log.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
@@ -43,6 +43,7 @@ import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
 import { CodeHostSync } from './service/code-host-sync.js';
 import type { CodeHostPollingStatus } from './service/code-host-changes.js';
+import type { CodeHostWebhookStatus, WebhookReceipt } from './service/code-host-webhooks.js';
 import { Journal } from './service/journal.js';
 import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { MilestoneManager } from './service/milestones.js';
@@ -503,8 +504,12 @@ export class ControlService extends EventEmitter {
   /** Starts the code host's sign-in on this computer. */
   authorizeCodeHost(hostId: string): Promise<CodeHostAuthorization> { return this.codeHostSync.authorize(hostId); }
   sync(projectId: string): Promise<Project> { return this.codeHostSync.sync(projectId); }
-  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget. */
-  codeHostPolling(): CodeHostPollingStatus { return this.codeHostSync.changes.status(); }
+  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget, and the webhook endpoints. */
+  codeHostPolling(): CodeHostPollingStatus & { webhooks: CodeHostWebhookStatus[] } { return { ...this.codeHostSync.changes.status(), webhooks: this.codeHostSync.webhooks.status() }; }
+  /** The code host taking webhook deliveries at this id, or 404; checked before the delivery's body is read. */
+  codeHostWebhookHost(hostId: string): CodeHostProvider { return this.codeHostSync.webhooks.host(hostId); }
+  /** One webhook delivery: verified over its raw body, deduplicated, then handed to change detection. */
+  receiveCodeHostWebhook(host: CodeHostProvider, request: CodeHostWebhookRequest): Promise<WebhookReceipt> { return this.codeHostSync.webhooks.receive(host, request); }
   /** Imports the repository's work items the project has no task for; works without a connection. */
   downloadWorkItems(projectId: string): Promise<{ imported: number; repository: string }> { return this.codeHostSync.downloadWorkItems(projectId); }
 

@@ -4,6 +4,8 @@ import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
 import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import { GENERAL_WORKSPACE_ID } from '../../service/common.js';
+import { WEBHOOK_BODY_BYTES } from '../../service/code-host-webhooks.js';
+import { readRawBody } from '../request.js';
 import { personOf } from '../../auth/permissions.js';
 import { route, type Route, type RouteContext } from './context.js';
 
@@ -74,6 +76,15 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'code-hosts/:host/auth', async (c) => c.send(200, await c.service.codeHostAuth(c.args.host!))),
   route('POST', 'code-hosts/:host/authorize', async (c) => { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.args.host!)); }),
   route('GET', 'code-hosts/:host/repositories', async (c) => c.send(200, await c.service.codeHostRepositories(c.args.host!))),
+  /**
+   * A code host's webhook delivery. Public (no session, token or CSRF header): the host's signature over the raw body is
+   * the only credential, checked before anything reads the body as JSON. The host is checked before the body is read.
+   */
+  route('POST', 'code-hosts/:host/webhook', async (c) => {
+    const host = c.service.codeHostWebhookHost(c.args.host!);
+    const body = await readRawBody(c.request, WEBHOOK_BODY_BYTES);
+    return c.send(202, { ok: true, ...await c.service.receiveCodeHostWebhook(host, { headers: { ...c.request.headers }, body }) });
+  }),
   route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
   route('GET', 'questions/:question', (c) => c.send(200, c.service.publicState(false).questions.find((item) => item.id === c.args.question) ?? (() => { throw new ControlError('Question not found.', 404); })())),
   route('POST', 'questions/:question/answer', async (c) => c.send(200, c.service.answer(c.args.question!, await c.body()))),
