@@ -3308,7 +3308,9 @@ describe('control center renderer with the real local API', () => {
     expect(element<HTMLImageElement>('#voice-panel .voice-provider .provider-icon img').getAttribute('src')).toBe('/icons/codex.svg');
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');expect(element<HTMLSelectElement>('#field-reviewSlot').value).toBe('release');
     // The execution modes are the service's registered execution backends.
-    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','Bu sistem (native)'],['docker','Docker container']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','Bu sistem (native)'],['docker','Docker container'],['kubernetes','Kubernetes Job']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
+    // The worker image is marked unused while agents run on this system.
+    expect(element('#field-dockerImage').getAttribute('aria-describedby')).toBe('docker-image-hint');
     await createProject();
     const project = server.service.snapshot().projects[0]!;
     const task = server.service.createTask({ projectId: project.id, title: 'Finite process', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("done")'] } });
