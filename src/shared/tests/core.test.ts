@@ -125,6 +125,11 @@ describe('safe serialization helpers', () => {
     expect(source.githubToken).toBe('ghp_value');
   });
 
+  it('redacts secrets recognised by their shape next to explicit ones', () => {
+    const redacted = redactSecrets({ line: 'a tok_123456 and s3cret, not tok_12' }, { secrets: ['s3cret'], patterns: [/tok_\d{6}/g], replacement: '[x]' });
+    expect(redacted).toEqual({ line: 'a [x] and [x], not tok_12' });
+  });
+
   it('quotes arbitrary POSIX shell arguments', () => {
     expect(quotePosixShell('')).toBe("''");
     expect(quotePosixShell("it's safe")).toBe("'it'\"'\"'s safe'");

@@ -5,6 +5,8 @@ const DEFAULT_SECRET_KEY_PATTERN =
 
 export interface RedactOptions {
   secrets?: readonly string[];
+  /** Secrets known by their shape rather than their value, such as run tokens. */
+  patterns?: readonly RegExp[];
   replacement?: string;
   sensitiveKeyPattern?: RegExp;
 }
@@ -22,10 +24,8 @@ export function redactSecrets<T>(value: T, optionsOrSecrets: RedactOptions | rea
   const secrets = [...(options.secrets ?? [])]
     .filter((secret) => secret.length > 0)
     .sort((left, right) => right.length - left.length);
-  const explicitSecretPattern =
-    secrets.length === 0
-      ? undefined
-      : new RegExp(secrets.map((secret) => escapeRegExp(secret)).join('|'), 'g');
+  const sources = [...secrets.map((secret) => escapeRegExp(secret)), ...(options.patterns ?? []).map((pattern) => pattern.source)];
+  const explicitSecretPattern = sources.length === 0 ? undefined : new RegExp(sources.join('|'), 'g');
   const visited = new WeakMap<object, unknown>();
 
   const redact = (current: unknown, sensitive = false): unknown => {
