@@ -1,7 +1,7 @@
 'use strict';
 // Bulk repository onboarding (service/onboarding.ts): many repositories of a code host become projects at once. The
 // dialog lists the host's repositories to pick from, takes the defaults every new project gets (a repository's own
-// .aiws.yml wins), then follows the job: repositories that already are projects are skipped, failures are reported one by
+// .aiws.yml may only narrow them), then follows the job: repositories that already are projects are skipped, failures are reported one by
 // one, and running it again finishes what failed. Opt-in discovery (a .aiws.yml or a topic) is set up in its own dialog.
 const onboardingStatusLabel=status=>globalThis.AIWSI18n.text({queued:'Sırada',running:'Klonlanıyor',created:'Eklendi',skipped:'Zaten proje',failed:'Başarısız',cancelled:'İptal edildi'}[status]||status);
 /** Repositories (lowercase owner/name) the projects of `hostId` are connected to; the server also checks each folder's remote. */
@@ -24,7 +24,7 @@ function openRepositoryOnboarding(hostId){
 <div class="form-field" id="onboarding-team-field" hidden><label for="onboarding-team">${esc(t('Ekip'))}</label><select id="onboarding-team" name="team"><option value="">${esc(t('Varsayılan ekip'))}</option></select></div></div>
 ${switchRow('onboarding-autoStart','autoStartWorkItems',t('Yeni iş kayıtlarını otomatik başlat'),t('Yazma izni olanların açtığı yeni iş kayıtları tetik kelimesi olmadan Hazır olur.'))}
 ${switchRow('onboarding-connect','connect',t('Projeleri kod barındırıcıyla bağla'),t('Her proje deponun bağlı panosuna bağlanır; bağlanamayan proje yine eklenir ve uyarı gösterilir.'))}
-<small class="form-hint">${esc(f('Deponun kökündeki {file} bu varsayılanların yerine geçer.',{file:'.aiws.yml'}))}</small></details>
+<small class="form-hint">${esc(f('Deponun kökündeki {file} bu varsayılanları yalnız daraltabilir: sınırları düşürebilir, otomatik başlatmayı kapatabilir.',{file:'.aiws.yml'}))}</small></details>
 ${formFooter(t('Seçilenleri ekle'),`<button type="button" class="button ghost" data-action="repository-discovery">${esc(t('Otomatik keşif…'))}</button>`)}</form>`;
   showModal(t('Depoları toplu ekle'),body,async(data,form)=>{
     if(!chosen.size)throw new Error(t('En az bir depo seç.'));

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { startControlServer } from '../server.js';
 import { createProgram } from '../../cli/index.js';
-import { AIWS_FILE, onboardingFields, parseAiwsFile, validateRepositoryDiscovery } from '../repository-onboarding.js';
+import { AIWS_FILE, onboardingDefaults, onboardingFields, parseAiwsFile, validateRepositoryDiscovery } from '../repository-onboarding.js';
+import { DEFAULT_WORKER_RESOURCES } from '../execution-backends/worker.js';
 import { RepositoryOnboarding, type OnboardingJob } from '../service/onboarding.js';
 import type { CodeHostProvider, CodeHostRepository } from '../code-hosts.js';
 import { ControlGitHub, githubCodeHost } from '../../plugins/github/index.js';
@@ -124,12 +125,57 @@ describe('.aiws.yml and onboarding defaults', () => {
   });
 
   it('merge the file over the defaults and keep a worker image only when team administrators could choose it', () => {
-    const settings = { dockerImage: 'aiws-control-worker:local', workerImages: ['registry.example/team/*'] };
+    const settings = { dockerImage: 'aiws-control-worker:local', workerImages: ['registry.example/team/*'], maxConcurrent: 8, worker: DEFAULT_WORKER_RESOURCES };
     const merged = onboardingFields({ maxConcurrent: 4, labels: [{ name: 'Team-A' }, { name: 'ui', color: '000000' }], worker: { memoryLimit: '2Gi', image: 'registry.example/base:1' } },
-      { maxConcurrent: 2, labels: [{ name: 'UI', color: 'ffffff' }], worker: { cpuLimit: '2', image: 'evil.example/miner:1' } }, settings);
-    expect(merged.fields).toEqual({ maxConcurrent: 2, labels: [{ name: 'UI', color: 'ffffff' }, { name: 'Team-A' }], worker: { memoryLimit: '2Gi', image: 'registry.example/base:1', cpuLimit: '2' } });
+      { maxConcurrent: 2, labels: [{ name: 'UI', color: 'ffffff' }], worker: { cpuLimit: '1', image: 'evil.example/miner:1' } }, settings);
+    expect(merged.fields).toEqual({ maxConcurrent: 2, labels: [{ name: 'UI', color: 'ffffff' }, { name: 'Team-A' }], worker: { memoryLimit: '2Gi', image: 'registry.example/base:1', cpuLimit: '1' } });
+    expect(merged.warnings).toHaveLength(1);
     expect(merged.warnings[0]).toContain('evil.example/miner:1');
     expect(onboardingFields({}, { worker: { image: 'registry.example/team/worker:2' } }, settings)).toEqual({ fields: { worker: { image: 'registry.example/team/worker:2' } }, warnings: [] });
+  });
+
+  it('a file cannot raise what the defaults allow: limits are lowered to them, each with a warning', () => {
+    const settings = { dockerImage: 'aiws-control-worker:local', workerImages: [], maxConcurrent: 8, worker: { ...DEFAULT_WORKER_RESOURCES, timeoutMinutes: 120 } };
+    const defaults = { maxConcurrent: 1, worker: { cpuLimit: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi', pidsLimit: 128 } };
+    const merged = onboardingFields(defaults, { maxConcurrent: 50, worker: { cpuRequest: '4', cpuLimit: '16', memoryRequest: '128Mi', memoryLimit: '64Gi', pidsLimit: 65_536, timeoutMinutes: 10_080 } }, settings);
+    // The defaults' values (and the global ones for what the defaults leave out); a lower value of the file stays.
+    expect(merged.fields).toEqual({ maxConcurrent: 1, worker: { cpuRequest: '250m', cpuLimit: '500m', memoryRequest: '128Mi', memoryLimit: '1Gi', pidsLimit: 128, timeoutMinutes: 120 } });
+    expect(merged.warnings).toEqual([
+      `${AIWS_FILE}: maxConcurrent 50 was lowered to 1: the file cannot go above the limit of the onboarding defaults.`,
+      `${AIWS_FILE}: worker.cpuRequest 4 was lowered to 250m: the file cannot go above the global worker setting.`,
+      `${AIWS_FILE}: worker.cpuLimit 16 was lowered to 500m: the file cannot go above the value of the onboarding defaults.`,
+      `${AIWS_FILE}: worker.memoryLimit 64Gi was lowered to 1Gi: the file cannot go above the value of the onboarding defaults.`,
+      `${AIWS_FILE}: worker.pidsLimit 65536 was lowered to 128: the file cannot go above the value of the onboarding defaults.`,
+      `${AIWS_FILE}: worker.timeoutMinutes 10080 was lowered to 120: the file cannot go above the global worker setting.`,
+    ]);
+    // Without a limit in the defaults, the global limit and the team's limit still apply.
+    expect(onboardingFields({}, { maxConcurrent: 20 }, settings).fields).toEqual({ maxConcurrent: 8 });
+    expect(onboardingFields({}, { maxConcurrent: 20 }, settings, { teamMaxConcurrent: 3 })).toEqual({ fields: { maxConcurrent: 3 }, warnings: [`${AIWS_FILE}: maxConcurrent 20 was lowered to 3: the file cannot go above the team's agent limit.`] });
+    expect(onboardingFields({}, { maxConcurrent: 2 }, settings, { teamMaxConcurrent: 3 })).toEqual({ fields: { maxConcurrent: 2 }, warnings: [] });
+    // Clearing a value of the defaults would lift it, so it is dropped too.
+    const cleared = onboardingFields(defaults, { maxConcurrent: null, worker: { memoryLimit: '', cpuRequest: null } }, settings);
+    expect(cleared.fields).toEqual({ maxConcurrent: 1, worker: { cpuLimit: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi', pidsLimit: 128, cpuRequest: null } });
+    expect(cleared.warnings).toEqual([`${AIWS_FILE}: maxConcurrent was ignored because it would remove the agent limit of the onboarding defaults.`, `${AIWS_FILE}: worker.memoryLimit was ignored because it would remove the value of the onboarding defaults.`]);
+    expect(onboardingFields(defaults, { worker: null }, settings)).toEqual({ fields: defaults, warnings: [`${AIWS_FILE}: worker was ignored because it would remove the worker settings of the onboarding defaults.`] });
+  });
+
+  it('a file may turn automatic start off but never on, and cannot change the defaults\' start label', () => {
+    const settings = { dockerImage: 'aiws-control-worker:local', workerImages: [], maxConcurrent: 8, worker: DEFAULT_WORKER_RESOURCES };
+    const off = `${AIWS_FILE}: autoStartWorkItems was ignored because only the onboarding defaults can turn automatic start on.`;
+    expect(onboardingFields({ autoStartWorkItems: false }, { autoStartWorkItems: true }, settings)).toEqual({ fields: { autoStartWorkItems: false }, warnings: [off] });
+    expect(onboardingFields({}, { autoStartWorkItems: true, autoStartLabel: 'aiws' }, settings)).toEqual({ fields: { autoStartLabel: 'aiws' }, warnings: [off] });
+    expect(onboardingFields({ autoStartWorkItems: true }, { autoStartWorkItems: false }, settings)).toEqual({ fields: { autoStartWorkItems: false }, warnings: [] });
+    expect(onboardingFields({ autoStartWorkItems: true }, { autoStartWorkItems: true }, settings)).toEqual({ fields: { autoStartWorkItems: true }, warnings: [] });
+    const label = onboardingFields({ autoStartWorkItems: true, autoStartLabel: 'aiws-ready' }, { autoStartLabel: 'bug' }, settings);
+    expect(label).toEqual({ fields: { autoStartWorkItems: true, autoStartLabel: 'aiws-ready' }, warnings: [`${AIWS_FILE}: autoStartLabel was ignored because the onboarding defaults start only work items labeled aiws-ready.`] });
+    expect(onboardingFields({ autoStartWorkItems: true, autoStartLabel: 'aiws-ready' }, { autoStartLabel: null }, settings).fields.autoStartLabel).toBe('aiws-ready');
+  });
+
+  it('merge settings in the file are ignored with a warning; the defaults may carry them', () => {
+    const parsed = parseAiwsFile('autoMerge: true\ntaskMergeMode: direct\nmaxConcurrent: 1\n');
+    expect(parsed.fields).toEqual({ maxConcurrent: 1 });
+    expect(parsed.warnings).toEqual([`${AIWS_FILE}: autoMerge was ignored: only an administrator decides how agent work is merged.`, `${AIWS_FILE}: taskMergeMode was ignored: only an administrator decides how agent work is merged.`]);
+    expect(onboardingDefaults({ autoMerge: true, taskMergeMode: 'pull-request' })).toEqual({ autoMerge: true, taskMergeMode: 'pull-request' });
   });
 
   it('discovery settings name a host, an interval and optionally a topic', () => {
@@ -145,23 +191,27 @@ describe('Bulk repository onboarding', () => {
   it('clones each repository through the clone path, applies defaults and .aiws.yml, and reports every outcome', async () => {
     const { service, server, served, projectsRoot, repository } = await setup();
     repository('api');
-    repository('web', { [AIWS_FILE]: 'name: Web app\nmaxConcurrent: 2\nautoStartWorkItems: true\nautoStartLabel: aiws\nlabels:\n  - name: ui\nworker:\n  cpuLimit: "2"\n  image: evil.example/miner:1\nunknownKey: 1\n' });
+    repository('web', { [AIWS_FILE]: 'name: Web app\nmaxConcurrent: 9\nautoStartWorkItems: true\nautoStartLabel: aiws\nautoMerge: true\nlabels:\n  - name: ui\nworker:\n  cpuLimit: "1"\n  memoryLimit: 64Gi\n  image: evil.example/miner:1\nunknownKey: 1\n' });
     repository('broken', { [AIWS_FILE]: 'maxConcurrent: [' });
     // Listed, but gone on the server.
     repository('missing'); rmSync(join(served, 'missing.git'), { recursive: true, force: true });
     const started = await service.onboarding.start({ host: 'forge', repositories: ['acme/api', 'acme/web', 'acme/broken', 'acme/missing', 'acme/nope', 'ACME/api'], concurrency: 2,
-      defaults: { maxConcurrent: 4, labels: [{ name: 'team-a' }], worker: { memoryLimit: '2Gi' } } });
+      defaults: { maxConcurrent: 2, labels: [{ name: 'team-a' }], worker: { memoryLimit: '2Gi' } } });
     expect(started).toMatchObject({ host: 'forge', source: 'request', status: 'running', concurrency: 2, name: '5 repositories from Forge' });
     const job = await finished(service, started), items = byRepository(job);
     expect(job.status).toBe('done');
     expect(job.counts).toMatchObject({ created: 2, failed: 3, skipped: 0, queued: 0, running: 0 });
 
     const projects = service.snapshot().projects, api = projects.find((item) => item.id === items['acme/api']!.projectId)!, web = projects.find((item) => item.id === items['acme/web']!.projectId)!;
-    expect(api).toMatchObject({ name: 'api', maxConcurrent: 4, labels: [expect.objectContaining({ name: 'team-a' })], worker: { memoryLimit: '2Gi' }, repositoryPath: join(projectsRoot, 'api'), mainBranch: 'main', useWorktree: true });
-    expect(web).toMatchObject({ name: 'Web app', maxConcurrent: 2, autoStartWorkItems: true, autoStartLabel: 'aiws', worker: { memoryLimit: '2Gi', cpuLimit: '2' } });
+    expect(api).toMatchObject({ name: 'api', maxConcurrent: 2, labels: [expect.objectContaining({ name: 'team-a' })], worker: { memoryLimit: '2Gi' }, repositoryPath: join(projectsRoot, 'api'), mainBranch: 'main', useWorktree: true });
+    // The file narrows the defaults but cannot raise them, turn automatic start on or merge on its own.
+    expect(web).toMatchObject({ name: 'Web app', maxConcurrent: 2, autoStartLabel: 'aiws', worker: { memoryLimit: '2Gi', cpuLimit: '1' } });
+    expect(web.autoStartWorkItems).toBeUndefined();
+    expect(web.autoMerge).toBe(api.autoMerge);
     expect(web.worker?.image).toBeUndefined();
     expect(web.labels!.map((label) => label.name)).toEqual(['ui', 'team-a']);
-    expect(items['acme/web']!.warnings).toEqual([expect.stringContaining('unknownKey is not a project setting'), expect.stringContaining('evil.example/miner:1, which is not on the images team administrators may choose')]);
+    expect(items['acme/web']!.warnings).toEqual([expect.stringContaining('autoMerge was ignored'), expect.stringContaining('unknownKey is not a project setting'), expect.stringContaining('maxConcurrent 9 was lowered to 2: the file cannot go above the limit of the onboarding defaults'),
+      expect.stringContaining('autoStartWorkItems was ignored'), expect.stringContaining('evil.example/miner:1, which is not on the images team administrators may choose'), expect.stringContaining('worker.memoryLimit 64Gi was lowered to 2Gi')]);
     expect(items['acme/broken']).toMatchObject({ status: 'failed' });
     expect(items['acme/broken']!.message).toMatch(/\.aiws\.yml is not valid YAML[\s\S]*Check the repository's \.aiws\.yml/);
     expect(items['acme/missing']!.message).toContain('Could not clone');
@@ -248,8 +298,11 @@ describe('Opt-in discovery', () => {
     repository('fresh', { [AIWS_FILE]: 'autoStartWorkItems: true\n' });
     const second = await service.onboarding.scan();
     expect(fileReads).toEqual(['acme/fresh']);
-    expect((await finished(service, second.job!)).items.map((item) => item.repository)).toEqual(['acme/fresh']);
-    expect(service.snapshot().projects.find((project) => project.name === 'fresh')?.autoStartWorkItems).toBe(true);
+    const fresh = await finished(service, second.job!);
+    expect(fresh.items.map((item) => item.repository)).toEqual(['acme/fresh']);
+    // Discovery has no defaults that turn automatic start on, so the file cannot either; the job says so.
+    expect(fresh.items[0]!.warnings).toEqual([expect.stringContaining('autoStartWorkItems was ignored')]);
+    expect(service.snapshot().projects.find((project) => project.name === 'fresh')?.autoStartWorkItems).toBeUndefined();
 
     // A file added by a push (a new pushedAt) is read again; nothing new means no job.
     push('plain', { [AIWS_FILE]: 'name: Plain\n' }, '2026-12-02T00:00:00Z');

@@ -50,9 +50,11 @@ export interface OnboardingDependencies {
   repositories(hostId: string): Promise<CodeHostRepository[]>;
   /** CodeHostSync.connectProject. */
   connect(projectId: string, input: Record<string, unknown>): Promise<Project>;
+  /** The agent limit of the team a new project ends up in (the default team when `teamId` is undefined); caps a repository's `.aiws.yml`. */
+  teamLimit(teamId: string | undefined): number | undefined;
 }
 /** What the request adds that the service cannot decide itself: moving each new project to a team (auth/directory.ts checks who may). */
-export interface OnboardingOptions { assignTeam?(projectId: string): Promise<unknown> | unknown }
+export interface OnboardingOptions { assignTeam?(projectId: string): Promise<unknown> | unknown; /** The team assignTeam moves each project to. */ teamId?: string }
 
 /** Most repositories one request onboards. */
 export const MAX_ONBOARDING_REPOSITORIES = 500;
@@ -70,7 +72,7 @@ const FIRST_SCAN_DELAY = 60_000;
 
 interface Entry {
   job: OnboardingJob; host: CodeHostProvider; origin: AuditOrigin;
-  defaults: Record<string, unknown>; connect?: Record<string, unknown>; assignTeam?: OnboardingOptions['assignTeam'];
+  defaults: Record<string, unknown>; connect?: Record<string, unknown>; assignTeam?: OnboardingOptions['assignTeam']; teamId?: string | undefined;
   /** The repository key (host id and lowercase name) and, for discovery, the pushedAt it was found with. */
   keys: Map<OnboardingItem, { key: string; pushedAt?: string }>;
   cancelled: boolean;
@@ -102,7 +104,7 @@ export class RepositoryOnboarding {
 
   /**
    * Starts onboarding `repositories` of `host`: names the host lists (owner/name), or `{url, repository?}` entries.
-   * `defaults` are project fields every new project gets (a repository's `.aiws.yml` overrides them); `connect` connects
+   * `defaults` are project fields every new project gets (a repository's `.aiws.yml` may only narrow them); `connect` connects
    * each project to the host (true, or the host's connect options); `concurrency` clones at once (1 to 8, default 3).
    */
   async start(input: unknown, options: OnboardingOptions = {}): Promise<OnboardingJob> {
@@ -130,7 +132,7 @@ export class RepositoryOnboarding {
       const url = object.url.trim(), named = host.repositories?.fromRemote(url) ?? (typeof object.repository === 'string' ? object.repository.slice(0, 300) : url);
       items.push({ item: { repository: named, url, status: 'queued' } });
     }
-    return this.enqueue(host, items, { source: 'request', defaults, ...(connect ? { connect } : {}), concurrency: concurrency as number, assignTeam: options.assignTeam });
+    return this.enqueue(host, items, { source: 'request', defaults, ...(connect ? { connect } : {}), concurrency: concurrency as number, assignTeam: options.assignTeam, teamId: options.teamId });
   }
 
   /** Stops a job: repositories still queued are not onboarded; the ones being cloned finish. */
@@ -218,7 +220,7 @@ export class RepositoryOnboarding {
     return repository ? `${host.id}\n${lower(repository)}` : null;
   }
 
-  private enqueue(host: CodeHostProvider, items: Array<{ item: OnboardingItem; pushedAt?: string }>, options: { source: OnboardingJob['source']; defaults: Record<string, unknown>; connect?: Record<string, unknown>; concurrency: number; assignTeam?: OnboardingOptions['assignTeam'] }): OnboardingJob {
+  private enqueue(host: CodeHostProvider, items: Array<{ item: OnboardingItem; pushedAt?: string }>, options: { source: OnboardingJob['source']; defaults: Record<string, unknown>; connect?: Record<string, unknown>; concurrency: number; assignTeam?: OnboardingOptions['assignTeam']; teamId?: string | undefined }): OnboardingJob {
     const keys = new Map<OnboardingItem, { key: string; pushedAt?: string }>(), seen = new Set<string>(), queued: OnboardingItem[] = [];
     for (const { item, pushedAt } of items) {
       if (item.status !== 'queued') { queued.push(item); continue; }
@@ -231,7 +233,7 @@ export class RepositoryOnboarding {
     const count = queued.length;
     const job: OnboardingJob = { id: newId('onboarding'), name: `${count} ${count === 1 ? 'repository' : 'repositories'} from ${host.name}`, host: host.id, source: options.source, status: 'running', createdAt: now(),
       concurrency: options.concurrency, connect: !!options.connect, counts: emptyCounts(), items: queued };
-    const entry: Entry = { job, host, origin: this.deps.audit.origin(), defaults: options.defaults, ...(options.connect ? { connect: options.connect } : {}), ...(options.assignTeam ? { assignTeam: options.assignTeam } : {}), keys, cancelled: false };
+    const entry: Entry = { job, host, origin: this.deps.audit.origin(), defaults: options.defaults, ...(options.connect ? { connect: options.connect } : {}), ...(options.assignTeam ? { assignTeam: options.assignTeam, teamId: options.teamId } : {}), keys, cancelled: false };
     this.entries.unshift(entry);
     this.prune();
     this.ctx.event(null, null, 'onboarding.started', `Onboarding ${job.name}.`, { jobId: job.id, host: host.id, source: job.source });
@@ -277,7 +279,7 @@ export class RepositoryOnboarding {
         const text = readAiwsFile(path);
         if (text === null) return {};
         fileRead = true;
-        const file = parseAiwsFile(text), merged = onboardingFields(entry.defaults, file.fields, settings);
+        const file = parseAiwsFile(text), merged = onboardingFields(entry.defaults, file.fields, settings, { teamMaxConcurrent: this.deps.teamLimit(entry.teamId) });
         warnings.push(...file.warnings, ...merged.warnings);
         return merged.fields;
       });

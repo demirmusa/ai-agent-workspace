@@ -2344,7 +2344,7 @@ window.AIWSTranslationsEn = {
   "Yazma izni olanların açtığı yeni iş kayıtları tetik kelimesi olmadan Hazır olur.": "New work items opened by people with write access become Ready without the trigger word.",
   "Projeleri kod barındırıcıyla bağla": "Connect the projects to the code host",
   "Her proje deponun bağlı panosuna bağlanır; bağlanamayan proje yine eklenir ve uyarı gösterilir.": "Each project is connected to the board linked to its repository; a project that cannot be connected is still added, with a warning.",
-  "Deponun kökündeki {file} bu varsayılanların yerine geçer.": "A {file} at the root of a repository overrides these defaults.",
+  "Deponun kökündeki {file} bu varsayılanları yalnız daraltabilir: sınırları düşürebilir, otomatik başlatmayı kapatabilir.": "A {file} at the root of a repository can only narrow these defaults: lower the limits or turn automatic start off.",
   "Seçilenleri ekle": "Add selected",
   "Otomatik keşif…": "Automatic discovery…",
   "Depoları toplu ekle": "Add repositories in bulk",

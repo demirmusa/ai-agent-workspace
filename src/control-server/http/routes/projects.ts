@@ -9,12 +9,12 @@ import { route, type Route, type RouteContext } from './context.js';
 /** Project API: projects and their terminals, files, Git panel, provider sessions, labels, milestones and planning. */
 const project = (c: RouteContext): string => c.args.project!;
 /** Moves each onboarded project to `team` (id or name) as the requester: the directory checks the team now and who may move projects for each one. */
-function teamAssignment(c: RouteContext, team: unknown): (projectId: string) => Promise<unknown> {
+function teamAssignment(c: RouteContext, team: unknown): { assignTeam(projectId: string): Promise<unknown>; teamId: string } {
   const directory = c.app.directory;
   if (!directory) throw new ControlError('Teams exist only with sign-in: set AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST.', 404);
   if (typeof team !== 'string' || team.length > 200) throw new ControlError('team must be a team id or name.');
   const { id } = directory.findTeam(team), principal = c.principal;
-  return (projectId) => directory.setProjectTeam(principal, id, projectId);
+  return { assignTeam: (projectId) => directory.setProjectTeam(principal, id, projectId), teamId: id };
 }
 
 /** A project terminal route: the project must exist; `terminal` is `:terminal` of the path. */
@@ -98,7 +98,7 @@ export const projectRoutes: readonly Route[] = [
   // Bulk onboarding (service/onboarding.ts): many repositories of a code host become projects; `team` moves each to a team.
   route('POST', 'onboarding', async (c) => {
     const { team, ...input } = jsonObject(await c.body());
-    return c.send(202, await c.service.onboarding.start(input, team === undefined || team === null || team === '' ? {} : { assignTeam: teamAssignment(c, team) }));
+    return c.send(202, await c.service.onboarding.start(input, team === undefined || team === null || team === '' ? {} : teamAssignment(c, team)));
   }),
   route('GET', 'onboarding', (c) => c.send(200, c.service.onboarding.overview())),
   route('POST', 'onboarding/scan', async (c) => { await c.body(); return c.send(200, await c.service.onboarding.scan()); }),
