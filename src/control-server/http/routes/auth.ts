@@ -52,7 +52,9 @@ export const authRoutes: Record<string, RouteHandler> = {
     if (c.method === 'GET' && c.id === 'config' && !c.action) return c.send(200, auth.config());
     if (c.method === 'GET' && c.id === 'session' && !c.action) {
       const found = auth.session(c.request);
-      return c.send(200, { ...auth.config(), user: found ? { id: found.user.id, name: found.user.name, ...(found.user.email ? { email: found.user.email } : {}), ...(found.user.login ? { login: found.user.login } : {}), admin: found.user.admin, method: found.session.method } : null,
+      // `teams` lets the UI offer team administration; route permissions are checked on the server.
+      const teams = found && c.app.directory ? c.app.directory.teamRoles(found.user) : [];
+      return c.send(200, { ...auth.config(), user: found ? { id: found.user.id, name: found.user.name, ...(found.user.email ? { email: found.user.email } : {}), ...(found.user.login ? { login: found.user.login } : {}), admin: found.user.admin, method: found.session.method, teams } : null,
         ...(found ? { csrfToken: found.session.csrf, expiresAt: new Date(found.session.expiresAt).toISOString() } : {}) });
     }
     if (c.method === 'POST' && c.id === 'token' && !c.action) {

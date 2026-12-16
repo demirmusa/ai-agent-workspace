@@ -1,57 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startControlServer, type RunningControlServer } from '../server.js';
 import { Authentication, BOOTSTRAP_TOKEN_FILE, CSRF_HEADER, signInOptionsFromEnv, type SignInOptions } from '../auth/authentication.js';
 import { AUTH_FILE } from '../auth/store.js';
 import { loggedUrl } from '../http/request.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import { githubSignIn, githubSignInSettings } from '../../plugins/github/sign-in.js';
-import { MockOidcProvider } from './helpers/mock-oidc.js';
+import type { MockOidcProvider } from './helpers/mock-oidc.js';
+import { BOOTSTRAP, BREAK_GLASS, MASTER, PUBLIC_URL, browserSignIn, cookies, oidcOptions as options, signInTestKit, signedIn } from './helpers/sign-in.js';
 
-const MASTER = 'master-control-token-for-sign-in-tests';
-const BREAK_GLASS = 'break-glass-token-for-tests-0123456789abcdef';
-const BOOTSTRAP = 'bootstrap-token-for-tests-0123456789abcdefgh';
-const PUBLIC_URL = 'http://127.0.0.1:49999';
-const servers: RunningControlServer[] = [], roots: string[] = [], providers: MockOidcProvider[] = [];
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => server.close())); await Promise.all(providers.splice(0).map((provider) => provider.close()));
-  vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-});
-const temporary = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-sign-in-')); roots.push(root); return root; };
-async function provider(): Promise<MockOidcProvider> { const idp = await new MockOidcProvider().start(); providers.push(idp); return idp; }
-const options = (idp: MockOidcProvider, extra: Partial<SignInOptions> = {}): SignInOptions => ({ publicUrl: PUBLIC_URL, oidc: { issuer: idp.issuer, clientId: idp.clientId, clientSecret: idp.clientSecret, name: 'Test IdP' }, allowed: ['domain:example.com'], bootstrapToken: BOOTSTRAP, ...extra });
-async function boot(signIn: SignInOptions | null, token?: string): Promise<{ server: RunningControlServer; data: string }> {
-  const data = join(temporary(), 'data');
-  const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: data, signIn, ...(token ? { token } : {}) }); servers.push(server);
-  return { server, data };
-}
-/** `name=value` of each Set-Cookie header, and the full headers. */
-function cookies(response: Response): { values: Record<string, string>; headers: string[] } {
-  const headers = response.headers.getSetCookie();
-  return { headers, values: Object.fromEntries(headers.map((header) => { const pair = header.split(';')[0]!; const split = pair.indexOf('='); return [pair.slice(0, split), pair.slice(split + 1)]; })) };
-}
-/** Runs a browser sign-in: the login redirect, the provider's approval and the callback; returns the callback response. */
-async function browserSignIn(server: RunningControlServer, idp: MockOidcProvider, claims: Record<string, unknown> = {}, change?: (login: { state: string; code: string; cookie: string }) => { state: string; code: string; cookie: string }): Promise<{ response: Response; authorization: URL }> {
-  const login = await fetch(`${server.url}/auth/login/oidc`, { redirect: 'manual' });
-  expect(login.status).toBe(302);
-  const authorization = new URL(login.headers.get('location')!), state = authorization.searchParams.get('state')!;
-  let step = { state, code: idp.approve(authorization, claims), cookie: `aiws-login=${cookies(login).values['aiws-login']}` };
-  if (change) step = change(step);
-  const response = await fetch(`${server.url}/auth/callback/oidc?code=${encodeURIComponent(step.code)}&state=${encodeURIComponent(step.state)}`, { redirect: 'manual', headers: step.cookie ? { cookie: step.cookie } : {} });
-  return { response, authorization };
-}
-async function signedIn(server: RunningControlServer, idp: MockOidcProvider, claims: Record<string, unknown> = {}): Promise<{ cookie: string; csrf: string; session: any }> {
-  const { response } = await browserSignIn(server, idp, claims);
-  expect(response.status).toBe(302); expect(response.headers.get('location')).toBe('/');
-  const cookie = `aiws-session=${cookies(response).values['aiws-session']}`;
-  const session = await (await fetch(`${server.url}/api/auth/session`, { headers: { cookie } })).json() as any;
-  return { cookie, csrf: session.csrfToken, session };
-}
+const { temporary, provider, boot, start, stop } = signInTestKit();
 const fakeRequest = (headers: Record<string, string>): IncomingMessage => ({ headers, socket: { remoteAddress: '127.0.0.1' } }) as unknown as IncomingMessage;
 
 describe('sign-in configuration', () => {
@@ -210,8 +170,8 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     expect((await browserSignIn(server, idp, { email: 'admin@elsewhere.example' })).response.headers.get('location')).toBe('/');
     expect((await browserSignIn(server, idp, { sub: 'user-2', email: 'other@elsewhere.example' })).response.headers.get('location')).toBe('/?sign-in-error=not-allowed');
     // A restart does not ask for a bootstrap token again.
-    await server.close(); servers.splice(servers.indexOf(server), 1);
-    const restarted = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: data, signIn: options(idp, { bootstrapToken: undefined, allowed: ['group:nobody'] }), token: MASTER }); servers.push(restarted);
+    await stop(server);
+    const restarted = await start(data, options(idp, { bootstrapToken: undefined, allowed: ['group:nobody'] }), MASTER);
     expect((await (await fetch(`${restarted.url}/api/auth/config`)).json() as any).bootstrap).toBe(false); expect(existsSync(file)).toBe(false);
     expect((await fetch(`${restarted.url}/api/state`, { headers: { cookie } })).status).toBe(200);
   });
@@ -328,7 +288,7 @@ describe('credentials stay out of logs', () => {
     const idp = await provider(), { server, data } = await boot(options(idp), MASTER);
     const { cookie } = await signedIn(server, idp);
     const value = cookie.split('=')[1]!, exchange = idp.tokenRequests.at(-1)!;
-    await server.close(); servers.splice(servers.indexOf(server), 1);
+    await stop(server);
     const files = readdirSync(data, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
     for (const file of files) {
       const text = readFileSync(file).toString('latin1');

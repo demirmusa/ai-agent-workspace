@@ -261,4 +261,33 @@ describe('Control CLI', () => {
     await expect(run('schedules', 'create', 'project_a', 'Two', '--every', '1h', '--cron', '0 * * * *')).rejects.toThrow(/Choose one of/);
     await expect(run('schedules', 'create', 'project_a', 'Bad', '--every', 'often')).rejects.toThrow(/--every/);
   });
+  it('manages users, teams, roles, group mappings and project ownership of a multi-user service', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aiws-teams-cli-')); directories.push(directory);
+    const token = 'control-token-of-the-teams-cli-test';
+    vi.stubEnv('AIWS_CONTROL_TOKEN', token);
+    const running = await startControlServer({ port: 0, dataDir: join(directory, 'data'), token, signIn: { publicUrl: 'https://aiws.example.com', oidc: { issuer: 'https://idp.example.com', clientId: 'aiws' }, allowed: ['*'] } });
+    try {
+      const ada = await running.auth.store!.signedIn({ identity: { method: 'oidc', issuer: 'https://idp.example.com', subject: 'ada', login: 'ada' }, name: 'Ada', email: 'ada@example.com', emailVerified: true, groups: ['leads'] }, false);
+      const project = running.service.createProject({ name: 'Owned', repositoryPath: directory });
+      let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed = String(value); return true; });
+      const run = async (...args: string[]) => { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, ...args]); return JSON.parse(printed); };
+      expect((await run('teams', 'list')).map((team: any) => team.name)).toEqual(['Default']);
+      const team = await run('teams', 'create', 'Platform', '--description', 'Runs the platform', '--everyone', 'viewer');
+      expect(team).toMatchObject({ name: 'Platform', description: 'Runs the platform', everyone: 'viewer' });
+      expect((await run('teams', 'add-member', 'Platform', 'ada@example.com', '--role', 'member')).members).toEqual([{ userId: ada.id, role: 'member', sources: [{ kind: 'everyone', role: 'viewer' }, { kind: 'manual', role: 'member' }] }]);
+      expect((await run('teams', 'map-group', 'Platform', 'oidc', 'leads', '--role', 'admin')).groups).toEqual([{ method: 'oidc', group: 'leads', role: 'admin' }]);
+      expect((await run('users', 'list'))[0].teams.find((membership: any) => membership.teamId === team.id).role).toBe('admin');
+      expect((await run('teams', 'unmap-group', 'Platform', 'oidc', 'leads')).groups).toEqual([]);
+      await expect(run('teams', 'unmap-group', 'Platform', 'oidc', 'leads')).rejects.toThrow(/not mapped/);
+      expect((await run('teams', 'remove-member', 'Platform', 'ada')).members[0].sources).toEqual([{ kind: 'everyone', role: 'viewer' }]);
+      expect((await run('teams', 'update', 'Platform', '--name', 'Platform team', '--everyone', 'none')).members).toEqual([]);
+      expect((await run('teams', 'assign-project', 'Platform team', project.id)).projectIds).toEqual([project.id]);
+      await expect(run('teams', 'delete', 'Platform team')).rejects.toThrow(/owns 1 project/);
+      expect((await run('users', 'admin', 'ada', 'true')).admin).toBe(true);
+      await expect(run('users', 'admin', 'ada', 'false')).rejects.toThrow(/last administrator/);
+      await expect(run('users', 'admin', 'ada', 'maybe')).rejects.toThrow(/true or false/);
+      await run('teams', 'assign-project', 'default', project.id); await run('teams', 'delete', 'Platform team');
+      expect((await run('teams', 'show', 'default')).projectIds).toEqual([project.id]);
+    } finally { await running.close(); vi.unstubAllEnvs(); }
+  });
 });

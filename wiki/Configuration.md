@@ -20,7 +20,7 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   workspace/                    the general workspace folder
   plugins/<id>/, plugins.json   installed plugins, their state, settings and storage
   logs/errors.log               service errors with stack traces
-  auth.json                     multi-user mode only: signed-in users and session digests (0600)
+  auth.json                     multi-user mode only: signed-in users, teams and session digests (0600)
   auth-bootstrap-token          multi-user mode only: the first-run token, until the first
                                 administrator has signed in (0600)
 ```
@@ -105,6 +105,8 @@ Without these variables the service is single-user, as it always was: the deskto
 | `AIWS_AUTH_BREAK_GLASS_TOKEN` | Optional (32+ characters): opens a one-hour administrator session when the identity provider is unreachable |
 
 Both methods can be set at once; the sign-in dialog then offers both. `aiws control serve` prints the sign-in methods and, on the first run, the path of the bootstrap token file.
+
+Teams and roles need no configuration: a default team owns every project and everyone who signs in is a member of it. Administrators add teams, members and group mappings in the app or with the CLI; see [Users, teams and roles](Security#users-teams-and-roles).
 
 ```bash
 AIWS_CONTROL_HOST=0.0.0.0 \

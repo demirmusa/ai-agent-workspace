@@ -5,11 +5,14 @@ import type { TokenUsageMonitor } from '../../token-usage.js';
 import type { ProviderDetector } from '../../provider-detection.js';
 import type { ErrorLog } from '../../error-log.js';
 import type { Authentication, Principal } from '../../auth/authentication.js';
+import type { Directory } from '../../auth/directory.js';
 import { readJsonBody, sendJson } from '../request.js';
 
 /** What the API routes work with; built once by the server. */
 export interface RouteServices {
   service: ControlService; plugins: PluginManager; tokenUsage: TokenUsageMonitor; providerDetector: ProviderDetector; errorLog: ErrorLog; auth: Authentication;
+  /** Users, teams and roles; only with sign-in (multi-user mode). */
+  directory: Directory | undefined;
   /** Reports, or with `install` installs, the bundled plugin development skill. */
   pluginSkill(install: boolean, force?: boolean): Promise<unknown>;
 }

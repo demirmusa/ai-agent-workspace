@@ -294,6 +294,7 @@ export class ControlService extends EventEmitter {
   // Projects
   createProject(input: unknown): Project { return this.projects.create(input); }
   updateProject(projectId: string, input: unknown): Project { return this.projects.update(projectId, input); }
+  setProjectTeam(projectId: string, teamId: string | undefined): Project { return this.projects.setTeam(projectId, teamId); }
   deleteProject(projectId: string): void { this.projects.delete(projectId); }
   /** Stores the projects in the given order; projects missing from the list keep their relative order after it. */
   reorderProjects(input: unknown): Project[] { return this.projects.reorder(input); }

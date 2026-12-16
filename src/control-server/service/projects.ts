@@ -69,6 +69,12 @@ export class ProjectManager {
     }
     this.ctx.changed(); return structuredClone(project);
   }
+  /** Moves a project to a team; `undefined` is the default team. Only the user and team directory calls it, after its checks. */
+  setTeam(projectId: string, teamId: string | undefined): Project {
+    const project = this.ctx.project(projectId);
+    if (teamId) project.teamId = teamId; else delete project.teamId;
+    project.updatedAt = now(); this.ctx.changed(); return structuredClone(project);
+  }
   /** Stores the projects in the given order; projects missing from the list keep their relative order after it. */
   reorder(input: unknown): Project[] {
     const value = jsonObject(input);

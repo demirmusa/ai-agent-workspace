@@ -36,15 +36,19 @@ function showSignInChoices(config){
   }:undefined);
 }
 
-// The account menu: who is signed in, and signing out. Shown only on a multi-user service.
+// The account menu: who is signed in, team administration and signing out. Shown only on a multi-user service.
+/** System administrators and team admins may open the users and teams dialog (team-admin.js). */
+const canAdministerTeams=user=>!!user&&(user.admin||(user.teams||[]).some(team=>team.role==='admin'));
 function accountInitials(name){return String(name||'?').trim().split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()||'?';}
 function renderAccount(session){
   const user=session?.user,box=$('#account');box.hidden=!user;if(!user)return;
   const t=globalThis.AIWSI18n,label=t.format('Hesap: {name}',{name:user.name});
   $('#account-initials').textContent=accountInitials(user.name);$('#account-button').setAttribute('aria-label',label);$('#account-button').title=label;
   $('#account-name').textContent=user.name;$('#account-detail').textContent=[user.email||user.login,user.admin?t.text('Yönetici'):''].filter(Boolean).join(' · ');
+  $('#open-team-admin').hidden=!canAdministerTeams(user);
 }
-function openAccountMenu(){const menu=$('#account-menu');menu.hidden=false;$('#account-button').setAttribute('aria-expanded','true');$('[role=menuitem]',menu)?.focus({preventScroll:true});}
+const accountMenuItems=()=>[...$('#account-menu').querySelectorAll('[role=menuitem]:not([hidden])')];
+function openAccountMenu(){$('#account-menu').hidden=false;$('#account-button').setAttribute('aria-expanded','true');accountMenuItems()[0]?.focus({preventScroll:true});}
 function closeAccountMenu(returnFocus=false){$('#account-menu').hidden=true;const button=$('#account-button');button.setAttribute('aria-expanded','false');if(returnFocus)button.focus({preventScroll:true});}
 async function signOut(){
   closeAccountMenu();
@@ -52,7 +56,7 @@ async function signOut(){
   location.reload();
 }
 $('#account-button').addEventListener('click',()=>{if($('#account-menu').hidden)openAccountMenu();else closeAccountMenu();});
-$('#account').addEventListener('keydown',event=>{if($('#account-menu').hidden)return;if(event.key==='Escape'){event.stopPropagation();closeAccountMenu(true);return;}window.AIWSUI.menuNavigate(event,$('#account-menu'));});
+$('#account').addEventListener('keydown',event=>{if($('#account-menu').hidden)return;if(event.key==='Escape'){event.stopPropagation();closeAccountMenu(true);return;}window.AIWSUI.menuNavigate(event,$('#account-menu'),accountMenuItems());});
 document.addEventListener('click',event=>{if(!$('#account-menu').hidden&&!$('#account').contains(event.target))closeAccountMenu();});
 $('#sign-out').addEventListener('click',()=>void signOut());
 void authSession().then(renderAccount);
