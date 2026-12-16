@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { ControlError, type Run, type Task } from './types.js';
 import type { CodeHostProvider } from './code-hosts.js';
 import { PLUGIN_API_VERSION, PLUGIN_LIMITS, fail, type PluginManifest } from './plugin-manifest.js';
+import { matchPath, patternParts } from './http/route-pattern.js';
 
 /**
  * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
@@ -37,17 +38,7 @@ interface ServerRuntime { routes: { method: string; pattern: string; parts: stri
 
 function routeParts(pattern: string): string[] {
   if (typeof pattern !== 'string' || !/^\/[A-Za-z0-9/_:.*-]*$/.test(pattern) || pattern.length > 200) fail(`Plugin route ${String(pattern)} must start with / and use letters, digits, :params and *.`);
-  return pattern.split('/').filter(Boolean);
-}
-function matchRoute(parts: string[], path: string[]): Record<string, string> | null {
-  const params: Record<string, string> = {};
-  for (let index = 0; index < parts.length; index++) {
-    const part = parts[index]!;
-    if (part === '*') { params['*'] = path.slice(index).join('/'); return params; }
-    const segment = path[index]; if (segment === undefined) return null;
-    if (part.startsWith(':')) params[part.slice(1)] = segment; else if (part !== segment) return null;
-  }
-  return parts.length === path.length ? params : null;
+  return patternParts(pattern);
 }
 const logText = (part: unknown): string => { try { return typeof part === 'string' ? part : part instanceof Error ? part.stack ?? part.message : JSON.stringify(part) ?? String(part); } catch { return String(part); } };
 
@@ -138,10 +129,10 @@ export class PluginServerRuntimes {
   /** Runs a plugin's own API route: /api/plugins/:id/routes/... */
   async route(id: string, method: string, path: string, request: Omit<PluginRouteRequest, 'method' | 'path' | 'params'>): Promise<PluginResponse> {
     const runtime = this.runtimes.get(id) ?? fail('This plugin has no running server code. Enable it or check its logs.', 404);
-    const segments = path.split('/').filter(Boolean);
+    const segments = patternParts(path);
     for (const route of runtime.routes) {
       if (route.method !== method) continue;
-      const params = matchRoute(route.parts, segments); if (!params) continue;
+      const params = matchPath(route.parts, segments); if (!params) continue;
       try {
         const result = await route.handler({ ...request, method, path: `/${segments.join('/')}`, params });
         return result instanceof PluginResponse ? result : new PluginResponse(result === undefined ? 204 : 200, result ?? null);
