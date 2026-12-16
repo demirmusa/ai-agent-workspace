@@ -133,14 +133,15 @@ export class ProjectTerminals {
         if (entry.handle !== handle) return;
         clearInterval(entry.watch);
         // A terminal the service shut down is interrupted: the next start opens it again.
-        run.status = this.closing ? 'interrupted' : code === 0 ? 'completed' : 'failed'; run.exitCode = code; run.finishedAt = new Date().toISOString();
+        run.status = this.closing ? 'interrupted' : code === 0 ? 'completed' : 'failed'; run.exitCode = code; run.finishedAt = new Date().toISOString(); delete run.pid;
         if (error) this.append(run, `\r\n${error}\r\n`);
         this.update(project.id);
         // The account is registered once the CLI has exited, whether AIWS or the user closed it.
         if (login) void login.finish().then(({ added, message }) => { if (entry.handle === handle && run.status !== 'running') run.status = added ? 'completed' : 'failed'; this.append(run, `\r\n\r\nAIWS: ${message}\r\n`); this.update(project.id); });
       },
     }, command.placement);
-    entry.handle = handle;
+    // The process AIWS started for this terminal: live-session discovery takes its session as known (see LiveSessions).
+    entry.handle = handle; if (handle.pid) run.pid = handle.pid; else delete run.pid;
     if (login) { entry.login = login; entry.watch = setInterval(() => void this.watchLogin(entry, handle), LOGIN_POLL_MS); }
     if (line !== undefined) handle.input?.(`${line}\r`);
   }
@@ -243,7 +244,8 @@ export class ProjectTerminals {
       const owner = typeof run.projectId === 'string' ? project(run.projectId) : undefined;
       if (!owner || this.entries.has(run.id)) continue;
       const entry: Entry = { projectId: owner.id, project: { ...owner, repositoryPath: run.workspacePath ?? owner.repositoryPath }, run };
-      this.entries.set(run.id, entry); kept.push(run);
+      // A process of the previous service run is not this service's any more; a terminal that carries on gets its new one.
+      delete run.pid; this.entries.set(run.id, entry); kept.push(run);
       if (run.status === 'running' || run.status === 'interrupted') resumed.push(entry);
     }
     if (kept.length !== this.store.terminals.length) { this.store.terminals.splice(0, this.store.terminals.length, ...kept); this.store.scheduleSave(); }

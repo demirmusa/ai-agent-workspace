@@ -68,11 +68,12 @@ export const systemRoutes: Record<string, RouteHandler> = {
     }
     return false;
   },
+  /** ?scope=managed: only the service's own runs (their provider session names), without the machine-wide scan for sessions started outside the app. */
   async 'live-sessions'(c) {
     if (c.method !== 'GET') return false;
     const { service } = c;
-    if (!c.id) return c.send(200, await service.liveSessionsPage());
-    const state = service.store.state, source = await service.liveSessions.scope(c.id, state.projects, state.runs, state.tasks);
+    if (!c.id) return c.send(200, await service.liveSessionsPage(c.query.get('scope') !== 'managed'));
+    const source = await service.liveSessions.scope(c.id);
     if (!c.action) return c.send(200, { ...await service.history.readPointer(source.pointer, c.params()), session: source.item });
     if (c.action === 'agents' && !c.parts[4]) return c.send(200, await service.agentGraph.tree(source.project, { sourceId: c.id }));
     if (c.action === 'agents' && c.parts[5] === 'transcript') return c.send(200, await service.agentGraph.transcript(source.project, { sourceId: c.id }, c.parts[4]!, c.params()));

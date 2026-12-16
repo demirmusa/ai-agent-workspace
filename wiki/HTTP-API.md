@@ -61,7 +61,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
 | `/api/state` | GET | Full state; `?journal=0` leaves out the event log |
-| `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans and running PTYs. See [Development](Development#service-metrics) |
+| `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/events` | GET | SSE stream |
 | `/api/settings` | GET, PATCH | Global settings |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
@@ -76,7 +76,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/github/auth`, `/api/github/authorize` | GET / POST | GitHub account state; start authorization |
 | `/api/workspace` | GET | The general workspace (`project_general`) |
 | `/api/agent-templates` | GET | Bundled community agent templates |
-| `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only |
+| `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
 | `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | Question record; answer with `{ "answer": "..." }` |
 
 ## Library
