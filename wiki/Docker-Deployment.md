@@ -81,7 +81,8 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_IMAGE` | Server image Compose runs. Default `aiws-control:local` (the local build) |
 | `AIWS_CONTROL_DOCKER_IMAGE` | Worker image for task runs. Default `aiws-control-worker:local` (the local build) |
 | `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required. Compose also makes it the projects root (`AIWS_CONTROL_PROJECTS_ROOT`), so repositories cloned from a URL land there |
-| `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
+| `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token (or a GitHub App) is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
+| `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE`, `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication instead of (or next to) the token; mount the private key as a secret file, see below and [GitHub App](GitHub-Integration#github-app) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Provider credentials, forwarded to workers |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot (fine-grained token with Copilot Requests permission) |
 | `AIWS_CONTROL_DOCKER_NETWORK` | Network the workers join |
@@ -89,6 +90,24 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_SKILLS_VOLUME` | Volume that carries skill snapshots to workers |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the folder picker. Limit it to the project roots you mean to expose |
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET` | Multi-user sign-in with an identity provider or GitHub; empty keeps single-user mode. See [Configuration](Configuration#sign-in) |
+
+To act as a GitHub App, keep the private key in a file outside the repository and mount it as a Compose secret with a
+small override file next to your `.env`, for example `compose.github-app.yaml`:
+
+```yaml
+services:
+  control:
+    secrets: [github-app-key]
+    environment:
+      AIWS_GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app-key
+secrets:
+  github-app-key:
+    file: /srv/aiws/github-app.private-key.pem
+```
+
+Set `AIWS_GITHUB_APP_ID` (and optionally `AIWS_GITHUB_APP_INSTALLATIONS`) in `.env` and start with both files:
+`docker compose -f src/control-server/docker/compose.control.yaml -f compose.github-app.yaml up -d control`. The key
+stays in the server container; worker containers never receive it.
 
 The sample Compose file forwards API keys to workers. It does not mount subscription sign-in files from the host. OpenCode credentials depend on the provider you select; `OPENCODE_API_KEY` is not a universal key.
 

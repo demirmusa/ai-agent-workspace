@@ -9,6 +9,7 @@ import { ATTACHMENT_BRANCH } from './images.js';
 import { COMMENT_MARKER, remoteLabels, taskMarker, trustedAuthor } from './issues.js';
 import { ControlGitHub } from './client.js';
 import { GITHUB_OAUTH_ENV, githubSignIn, githubSignInSettings } from './sign-in.js';
+import { GITHUB_APP_ENV, githubAppSettings, type GitHubAppSettings } from './app.js';
 import type { BuiltInPlugin } from '../index.js';
 
 /**
@@ -37,6 +38,7 @@ function validateConnection(input: Record<string, unknown>): GitHubConnection {
 /** Opens the GitHub CLI device login on this computer, requesting repository and Projects access. */
 async function authorize(github: ControlGitHub): Promise<{ launched: boolean; command: string; message: string }> {
   const status = await github.authStatus();
+  if (status.source === 'app') return { launched: false, command: '', message: status.app ? `GitHub access comes from the GitHub App ${status.app.name}. Install it on more accounts at ${status.app.installUrl}.` : status.message ?? 'GitHub access comes from a GitHub App.' };
   if (status.source === 'environment' || status.source === 'service') return { launched: false, command: '', message: 'GitHub access comes from a configured token. Grant it repo and project access, or remove it to use gh auth.' };
   const scopes = REQUIRED_SCOPES.join(',');
   const command = status.authenticated ? `gh auth refresh -h github.com -s ${scopes}` : `gh auth login -h github.com -w -s ${scopes}`;
@@ -79,9 +81,9 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
   let checkedImageToken = false;
   return {
     id: GITHUB_HOST, name: 'GitHub',
-    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret],
-      // Only a service token is given to Git; a desktop keeps gh's or its own credential helper.
-      ...(github.gitCredentials() ? { gitCredentials: async () => github.gitCredentials() } : {}) },
+    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret, GITHUB_APP_ENV.privateKey], secrets: () => github.secrets(),
+      // Only the GitHub App's installation tokens or a service token are given to Git; a desktop keeps gh's or its own credential helper.
+      ...(github.hasGitCredentials() ? { gitCredentials: (repository: string) => github.gitCredentials(repository) } : {}) },
     repositories: {
       fromRemote: (url) => githubRepositoryFromRemote(url),
       detect: async (path) => ({ ...await github.detect(path) }),
@@ -172,6 +174,12 @@ export const githubPlugin: BuiltInPlugin = {
   id: GITHUB_PLUGIN_ID,
   migrate: migrateGitHubFields,
   // AIWS_GITHUB_TOKEN is the token configured for the service; GH_TOKEN and GITHUB_TOKEN count as the environment's.
-  codeHost: () => { const token = process.env.AIWS_GITHUB_TOKEN, signIn = githubSignInSettings(); return githubCodeHost(new ControlGitHub(token), token, signIn && githubSignIn(signIn)); },
+  // A GitHub App (AIWS_GITHUB_APP_*) acts for the accounts it is installed on; a wrong app configuration is reported, never ignored.
+  codeHost: () => {
+    const token = process.env.AIWS_GITHUB_TOKEN, signIn = githubSignInSettings();
+    let app: GitHubAppSettings | Error | undefined;
+    try { app = githubAppSettings(); } catch (error) { app = error as Error; }
+    return githubCodeHost(new ControlGitHub(token, fetch, app), token, signIn && githubSignIn(signIn));
+  },
 };
 export { ControlGitHub } from './client.js';

@@ -43,26 +43,94 @@ aiws control projects sync project_ID
 
 The token is resolved in this order and stays on the backend. You never enter a GitHub token in the UI.
 
-1. A token given to the service
-2. `AIWS_GITHUB_TOKEN`
-3. `GH_TOKEN`
-4. `GITHUB_TOKEN`
-5. `gh auth token`
+1. The [GitHub App](#github-app)'s installation token, for the accounts the app acts for
+2. A token given to the service
+3. `AIWS_GITHUB_TOKEN`
+4. `GH_TOKEN`
+5. `GITHUB_TOKEN`
+6. `gh auth token`
 
 | Token type | Needs |
 |---|---|
 | Classic PAT | `repo` and `project` (`read:project` is enough for read-only queries) |
-| Fine-grained token or GitHub App | Repository **Issues** read/write, **Projects** read/write for the user or organization, access to the repository |
+| Fine-grained token | Repository **Issues** read/write, **Projects** read/write for the user or organization, access to the repository |
+| GitHub App | See [GitHub App](#github-app) |
 
 Organization SSO and policies still apply. The Docker image has no `gh`; pass the token through the environment there.
+
+### GitHub App
+
+A personal token acts as a person and shares that person's rate limit across every repository. On a server for a team,
+let AIWS act as a GitHub App instead: each installation (an organization or user account the app is installed on) has
+its own rate limit (at least 5,000 requests an hour), and the issues, comments and pull requests AIWS writes show the
+app's bot (`<app-slug>[bot]`) as their author. The personal token and `gh auth` keep working next to it, for desktops
+and for accounts the app is not installed on.
+
+**1. Create the app.** On GitHub open **Settings → Developer settings → GitHub Apps → New GitHub App** (for an
+organization: the organization's **Settings → Developer settings → GitHub Apps**).
+
+- Name and homepage URL: anything, for example `AIWS <your team>` and your AIWS address.
+- Webhook: clear **Active**. AIWS polls; it needs no webhook.
+- Repository permissions:
+
+  | Permission | Access | Used for |
+  |---|---|---|
+  | Contents | Read and write | Pushing task branches, the image branch, merging pull requests, deleting merged branches |
+  | Issues | Read and write | Issues, comments, reactions, labels and milestones |
+  | Pull requests | Read and write | Opening, reading and merging task pull requests |
+  | Metadata | Read-only | Required by GitHub |
+  | Workflows | Read and write | Only if agents change files under `.github/workflows` |
+
+- Organization permissions: **Projects** read and write, for the organization's Projects boards.
+- Where can this GitHub App be installed: **Only on this account** is enough for one organization.
+
+Create it, note the **App ID** (or the Client ID) on its page, and under **Private keys** choose **Generate a private
+key**. GitHub downloads a `.pem` file; it is the only copy.
+
+**2. Install it.** On the app's page choose **Install App**, pick the organization (or user) and choose **All
+repositories** or the repositories AIWS should work on. Repeat for every account AIWS works in.
+
+**3. Configure AIWS.** Give the service:
+
+| Variable | Value |
+|---|---|
+| `AIWS_GITHUB_APP_ID` | The App ID (or Client ID) |
+| `AIWS_GITHUB_APP_PRIVATE_KEY_FILE` | Path of the `.pem` file, for example a Docker or Kubernetes secret mounted at `/run/secrets/github-app.pem` |
+| `AIWS_GITHUB_APP_PRIVATE_KEY` | Instead of the file: the PEM itself (line breaks may be written as `\n`). AIWS removes it from its environment once read, so agents and terminals never inherit it |
+| `AIWS_GITHUB_APP_INSTALLATIONS` | Optional. The accounts the app acts for, comma-separated, each as `login` or `login=installationId` (the number at the end of the installation's settings URL). Without it, the app acts for every account it is installed on |
+
+Restart the service and check: `aiws control code-hosts status github` (or **Check GitHub access** in the project
+settings) shows `source: app`, the bot login and the accounts the app is installed on. A wrong ID, an unreadable key or a
+key GitHub refuses is reported there, and every GitHub call fails with that message until it is fixed: AIWS never falls
+back to a personal token because of a broken app configuration.
+
+How it works:
+
+- Each call goes to the installation of the account that owns the repository (or the Projects board) it acts on. A
+  repository whose owner has no installation, or is left out of `AIWS_GITHUB_APP_INSTALLATIONS`, uses the token order
+  above instead.
+- AIWS signs a JWT with the private key (RS256, dated one minute back for clock skew, valid nine minutes) and exchanges it
+  for the installation's access token. Tokens live an hour; AIWS keeps them in memory only and mints a new one five
+  minutes before expiry. The key and the tokens are never written to the data folder, the journal, `.git/config`, a log
+  or an API response, and the journal, task messages and posted comments redact the tokens.
+- The service's own Git (fetch, push, clone) gets the installation token the same way as a service token, see
+  [Git credentials](#git-credentials).
+- Keep the server's clock synchronized (NTP): GitHub refuses the JWT when the clock is more than about a minute off.
+
+Limits: GitHub gives apps no access to Projects boards owned by a personal account, so a board of a user account needs a
+personal token (leave that account out of `AIWS_GITHUB_APP_INSTALLATIONS`). Creating a new repository from AIWS
+(**Create and connect a new GitHub repository**) and downloading images attached on github.com still use the personal
+token. In native execution mode agents run as the same operating system user as the service and could read the key file;
+Docker execution keeps it out of the worker containers.
 
 ### Git credentials
 
 The service runs Git itself: it fetches the base branch when a task starts, pushes task branches for pull requests,
 deletes merged branches, runs fetch, pull and push from the Git panel, and clones repositories added with
-[Clone from URL](Core-Concepts#clone-from-a-url). Over HTTPS, `AIWS_GITHUB_TOKEN` (the token
-configured for the service) authenticates these commands as well, so a server or container needs no `gh` and no
-credential helper. Pushing needs **Contents** read/write on the repository (classic PAT: `repo`).
+[Clone from URL](Core-Concepts#clone-from-a-url). Over HTTPS, the [GitHub App](#github-app)'s installation token for
+the repository's owner, else `AIWS_GITHUB_TOKEN` (the token configured for the service), authenticates these commands as
+well, so a server or container needs no `gh` and no credential helper. Pushing needs **Contents** read/write on the
+repository (classic PAT: `repo`).
 
 - The token is handed to each Git command through an askpass helper and that command's environment only. It is never
   written to `.git/config`, the remote URL, the command line, the activity log or an error message, and Git's own
@@ -70,7 +138,7 @@ credential helper. Pushing needs **Contents** read/write on the repository (clas
 - It is given only to `https://github.com` remotes, never to another server, an SSH remote or a URL that names its own user.
 - Where Git already has a credential helper for the URL (Git Credential Manager, `gh auth setup-git`, a configured
   `credential.helper`), Git keeps using it, so a desktop works as before. `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
-  are used for API calls only; without `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
+  are used for API calls only; without a GitHub App or `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
 - The clone picker of the new project dialog (and `aiws control code-hosts repositories github`) lists the repositories
   the GitHub token can reach: owned, as a collaborator and through organization membership, at most 2,000.
 

@@ -19,6 +19,10 @@ services:
       AIWS_CONTROL_PROJECTS_ROOT: "${AIWS_WORKSPACE_ROOT}"
       AIWS_CONTROL_TOKEN: "${AIWS_CONTROL_TOKEN:?Set AIWS_CONTROL_TOKEN in your shell or .env}"
       AIWS_GITHUB_TOKEN: "${AIWS_GITHUB_TOKEN:-}"
+      # GitHub App (wiki: GitHub Integration → GitHub App); mount the private key as a secret and name its path here.
+      AIWS_GITHUB_APP_ID: "${AIWS_GITHUB_APP_ID:-}"
+      AIWS_GITHUB_APP_PRIVATE_KEY_FILE: "${AIWS_GITHUB_APP_PRIVATE_KEY_FILE:-}"
+      AIWS_GITHUB_APP_INSTALLATIONS: "${AIWS_GITHUB_APP_INSTALLATIONS:-}"
       AIWS_CONTROL_AGENT_URL: "${AIWS_CONTROL_AGENT_URL:-http://control:4317}"
       AIWS_CONTROL_DOCKER_NETWORK: aiws-control_default
       AIWS_CONTROL_EXECUTION_MODE: docker
