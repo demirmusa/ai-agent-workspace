@@ -95,7 +95,8 @@ export class DiscoveryHelper {
   private read(chunk: string): void {
     this.output += chunk;
     for (let end = this.output.indexOf('\n'); end >= 0 && this.child; end = this.output.indexOf('\n')) {
-      const line = this.output.slice(0, end).replace(/^﻿/, '').trim(); this.output = this.output.slice(end + 1);
+      // trim() also drops a byte order mark in front of the first answer.
+      const line = this.output.slice(0, end).trim(); this.output = this.output.slice(end + 1);
       if (line) this.answer(line);
     }
     if (this.output.length > MAXIMUM_LINE) this.stop(new Error('Native process discovery returned a malformed answer.'));
