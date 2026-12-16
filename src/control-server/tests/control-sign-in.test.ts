@@ -71,17 +71,21 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     const me = await (await fetch(`${server.url}/api/auth/session`, { headers: { cookie } })).json() as any;
     expect(me.user).toMatchObject({ name: 'Ada Lovelace', email: 'ada@example.com', admin: false, method: 'oidc' }); expect(me.csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     // State-changing requests of a session need its CSRF token; reads do not.
-    const patch = (headers: Record<string, string>) => fetch(`${server.url}/api/settings`, { method: 'PATCH', headers: { cookie, 'content-type': 'application/json', ...headers }, body: '{}' });
+    const patch = (headers: Record<string, string>) => fetch(`${server.url}/api/task-draft`, { method: 'PUT', headers: { cookie, 'content-type': 'application/json', ...headers }, body: '{"title":"","description":""}' });
     expect((await patch({})).status).toBe(403);
     expect((await patch({ [CSRF_HEADER]: 'wrong' })).status).toBe(403);
     expect((await patch({ [CSRF_HEADER]: me.csrfToken })).status).toBe(200);
+    // Signed in is not yet allowed to change everything: global settings are for system administrators.
+    expect((await fetch(`${server.url}/api/settings`, { method: 'PATCH', headers: { cookie, 'content-type': 'application/json', [CSRF_HEADER]: me.csrfToken }, body: '{}' })).status).toBe(403);
     // Another site's page cannot send the request at all.
     expect((await patch({ [CSRF_HEADER]: me.csrfToken, origin: 'https://evil.example' })).status).toBe(403);
     // The control token keeps working for the CLI and native agents; another bearer does not.
     expect((await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).status).toBe(200);
     expect((await fetch(`${server.url}/api/state`, { headers: { authorization: 'Bearer guess', cookie } })).status).toBe(401);
-    const state = await (await fetch(`${server.url}/api/state`, { headers: { cookie } })).json() as any;
+    const state = await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any;
     expect(state.events.find((event: any) => event.type === 'auth.sign-in').message).toBe('Ada Lovelace signed in with Test IdP.');
+    // Service-wide journal entries (who signed in) are for system administrators, not for every member.
+    expect((await (await fetch(`${server.url}/api/state`, { headers: { cookie } })).json() as any).events.some((event: any) => event.type.startsWith('auth.'))).toBe(false);
     // Only the session's digest is stored.
     const stored = readFileSync(join(data, AUTH_FILE), 'utf8');
     expect(stored).not.toContain(set.values['aiws-session']); expect(stored).toContain('"email": "ada@example.com"');

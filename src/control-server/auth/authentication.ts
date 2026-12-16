@@ -20,9 +20,9 @@ import { AuthStore, type AuthUser, type Session, type SignInProfile } from './st
  * while the identity provider is unreachable.
  */
 
-/** What a request authenticated as; routes read it from RouteContext.principal (permission checks of later steps build on it). */
+/** What a request authenticated as; routes read it from RouteContext.principal, and auth/permissions.ts decides what it may do. */
 export type Principal =
-  /** A public sign-in request (`PUBLIC_AUTH_REQUESTS`), before anyone is known. */
+  /** A public sign-in request (route permission `public`), before anyone is known. */
   | { kind: 'anonymous' }
   /** Single-user mode without a control token: loopback, the desktop app and the local CLI. */
   | { kind: 'local' }
@@ -185,6 +185,16 @@ export class Authentication {
     const csrf = request.headers[CSRF_HEADER];
     if (!SAFE_METHODS.has(method) && !tokenMatches(typeof csrf === 'string' ? csrf : undefined, found.session.csrf)) throw new ControlError('The request has no valid CSRF token. Reload the page.', 403);
     return { kind: 'user', ...found };
+  }
+  /**
+   * The principal as it is now, for a long-lived connection (the event stream): a person with their current account and
+   * roles, or undefined when their session ended or their account was removed. Other principals do not change.
+   */
+  current(principal: Principal): Principal | undefined {
+    if (principal.kind !== 'user') return principal;
+    if (!this.store?.isLive(principal.session)) return undefined;
+    const user = principal.user.id === BREAK_GLASS_USER.id ? BREAK_GLASS_USER : this.store.user(principal.user.id);
+    return user && { ...principal, user };
   }
   /** The live session of the request's cookie and its user. */
   session(request: IncomingMessage): { user: AuthUser; session: Session } | undefined {

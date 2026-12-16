@@ -129,6 +129,8 @@ export class AuthStore {
     if (at - this.lastWrite > TOUCH_WRITE_MS) this.saveLater();
     return session;
   }
+  /** Whether a session found earlier is still live: not signed out, removed or expired. Does not count as a use. */
+  isLive(session: Session): boolean { return this.data.sessions.includes(session) && this.live(session, this.now()); }
   async endSession(id: string): Promise<boolean> {
     const digest = sha256(id), before = this.data.sessions.length;
     this.data.sessions = this.data.sessions.filter((session) => session.digest !== digest);

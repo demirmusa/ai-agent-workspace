@@ -358,6 +358,11 @@ export interface ControlState {
   codeHosts?: CodeHostInfo[];
   /** Registered execution backends, the valid execution modes; computed, never persisted. */
   executionBackends?: ExecutionBackendInfo[];
+  /**
+   * Only in the state of a signed-in person who may not do everything (auth/permissions.ts): their team role in each
+   * project they see, and the lowest role each project action needs. The interface hides what they cannot do.
+   */
+  access?: { roles: Record<string, string>; actions: Record<string, string> };
 }
 /** Relative 1–5 tiers of a model family: higher speed answers sooner, higher quality takes on harder work, higher cost spends more. */
 export interface ModelProfile { speed: number; quality: number; cost: number }

@@ -1,6 +1,6 @@
 import { ControlError } from '../../types.js';
 import type { Directory } from '../../auth/directory.js';
-import type { RouteContext, RouteHandler } from './context.js';
+import { route, type Route, type RouteContext } from './context.js';
 
 /** /api/users and /api/teams: people, teams, roles and project ownership of a multi-user service (auth/directory.ts checks who may change what). */
 function directory(c: RouteContext): Directory {
@@ -8,32 +8,16 @@ function directory(c: RouteContext): Directory {
   return c.app.directory;
 }
 
-export const directoryRoutes: Record<string, RouteHandler> = {
-  async users(c) {
-    const users = directory(c), id = c.id;
-    if (!id && c.method === 'GET') return c.send(200, users.users(c.principal));
-    if (!id || c.action) return false;
-    if (c.method === 'PATCH') { const body = await c.body() as { admin?: unknown } | null; return c.send(200, await users.setAdmin(c.principal, id, body?.admin)); }
-    if (c.method === 'DELETE') { await users.removeUser(c.principal, id); return c.ok(); }
-    return false;
-  },
-  async teams(c) {
-    const teams = directory(c), id = c.id, item = c.parts[4];
-    if (!id) {
-      if (c.method === 'GET') return c.send(200, teams.teams(c.principal));
-      if (c.method === 'POST') return c.send(201, await teams.createTeam(c.principal, await c.body()));
-      return false;
-    }
-    if (!c.action) {
-      if (c.method === 'GET') return c.send(200, teams.team(c.principal, id));
-      if (c.method === 'PATCH') return c.send(200, await teams.updateTeam(c.principal, id, await c.body()));
-      if (c.method === 'DELETE') { await teams.deleteTeam(c.principal, id); return c.ok(); }
-      return false;
-    }
-    if (!item || c.parts[5]) return false;
-    if (c.action === 'members' && c.method === 'PUT') { const body = await c.body() as { role?: unknown } | null; return c.send(200, await teams.setMember(c.principal, id, item, body?.role)); }
-    if (c.action === 'members' && c.method === 'DELETE') return c.send(200, await teams.setMember(c.principal, id, item, null));
-    if (c.action === 'projects' && c.method === 'PUT') { await c.body(); return c.send(200, await teams.setProjectTeam(c.principal, id, item)); }
-    return false;
-  },
-};
+export const directoryRoutes: readonly Route[] = [
+  route('GET', 'users', (c) => c.send(200, directory(c).users(c.principal))),
+  route('PATCH', 'users/:user', async (c) => { const users = directory(c), body = await c.body() as { admin?: unknown } | null; return c.send(200, await users.setAdmin(c.principal, c.args.user!, body?.admin)); }),
+  route('DELETE', 'users/:user', async (c) => { await directory(c).removeUser(c.principal, c.args.user!); return c.ok(); }),
+  route('GET', 'teams', (c) => c.send(200, directory(c).teams(c.principal))),
+  route('POST', 'teams', async (c) => { const teams = directory(c); return c.send(201, await teams.createTeam(c.principal, await c.body())); }),
+  route('GET', 'teams/:team', (c) => c.send(200, directory(c).team(c.principal, c.args.team!))),
+  route('PATCH', 'teams/:team', async (c) => { const teams = directory(c); return c.send(200, await teams.updateTeam(c.principal, c.args.team!, await c.body())); }),
+  route('DELETE', 'teams/:team', async (c) => { await directory(c).deleteTeam(c.principal, c.args.team!); return c.ok(); }),
+  route('PUT', 'teams/:team/members/:user', async (c) => { const teams = directory(c), body = await c.body() as { role?: unknown } | null; return c.send(200, await teams.setMember(c.principal, c.args.team!, c.args.user!, body?.role)); }),
+  route('DELETE', 'teams/:team/members/:user', async (c) => c.send(200, await directory(c).setMember(c.principal, c.args.team!, c.args.user!, null))),
+  route('PUT', 'teams/:team/projects/:project', async (c) => { const teams = directory(c); await c.body(); return c.send(200, await teams.setProjectTeam(c.principal, c.args.team!, c.args.project!)); }),
+];
