@@ -67,14 +67,24 @@ export class TaskDelivery {
     const connected = this.deps.codeHosts.ofProject(project);
     return connected?.pullRequests ? connected : this.remoteHost(project.repositoryPath) ?? undefined;
   }
+  /**
+   * The host that handles a pull request delivery: the project's, else the only code host that has pull requests (an explicit
+   * pull request number on a task of a folder without a known remote goes there, and that host reports a missing remote).
+   */
+  private deliveryHost(project: Project): CodeHostProvider | undefined {
+    const host = this.pullRequestHost(project);
+    if (host) return host;
+    const candidates = this.deps.codeHosts.list().filter((provider) => provider.pullRequests);
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
   /** The host and its pull requests for a delivery that needs them. */
   private pullRequests(project: Project): { host: CodeHostProvider; pullRequests: NonNullable<CodeHostProvider['pullRequests']> } {
-    const host = this.pullRequestHost(project);
+    const host = this.deliveryHost(project);
     if (!host?.pullRequests) throw new ControlError('No code host plugin can open pull requests for this repository. Add a remote of a supported code host, or merge task branches locally.', 409);
     return { host, pullRequests: host.pullRequests };
   }
   /** Journal events of a project's delivery carry its code host's id, such as `github.merge`. */
-  private eventPrefix(project: Project): string { return this.pullRequestHost(project)?.id ?? 'delivery'; }
+  private eventPrefix(project: Project): string { return this.deliveryHost(project)?.id ?? 'delivery'; }
   /**
    * Read by the once-a-second task loop, so Git is asked only when the answer is unknown. A host remote once found stays
    * known; "none" (a failed Git call counts as none) holds until the next task boundary asks again.
@@ -195,7 +205,7 @@ export class TaskDelivery {
           const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
           if (task.worktree) task.worktree.mergeRequested = true;
           if (task.pullRequest) task.pullRequest.mergeRequested = true;
-          task.queuedContinuation = { instruction: pullRequestConflictInstruction(this.pullRequestHost(project)?.name ?? 'the code host', branch, mainBranch, task.pullRequest?.url), confirmationRequired: false, mergeRecovery: true };
+          task.queuedContinuation = { instruction: pullRequestConflictInstruction(this.deliveryHost(project)?.name ?? 'the code host', branch, mainBranch, task.pullRequest?.url), confirmationRequired: false, mergeRecovery: true };
           task.status = 'ready'; task.updatedAt = now();
           ctx.addMessage(task.id, 'system', 'The pull request has merge conflicts. The agent that did the work is asked to resolve them in the task branch; the pull request is merged afterwards.');
           ctx.event(task.currentRunId, task.id, `${events}.merge.recovery`, message); ctx.changed(); return;
@@ -204,7 +214,7 @@ export class TaskDelivery {
       const retry = requested || !!task.pullRequest?.merged;
       if (error instanceof LocalMainPullFailure && ctx.state.tasks.includes(task)) {
         const project = ctx.project(task.projectId), repository = task.worktree?.repositoryPath ?? project.repositoryPath, main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
-        if (this.recoverWithAgent(task, localMainPullInstruction(this.pullRequestHost(project)?.name ?? 'the code host', repository, main, message), `Local ${main} could not be pulled after the merge. The agent is asked to resolve it; the task finishes once local ${main} contains origin/${main}.`, `${events}.merge.recovery`, message, true)) return;
+        if (this.recoverWithAgent(task, localMainPullInstruction(this.deliveryHost(project)?.name ?? 'the code host', repository, main, message), `Local ${main} could not be pulled after the merge. The agent is asked to resolve it; the task finishes once local ${main} contains origin/${main}.`, `${events}.merge.recovery`, message, true)) return;
       } else if (ctx.state.tasks.includes(task)) {
         if (this.retriesRemoteFailure(task, error)) {
           if (retry) this.requestDeliveryRetry(task);
@@ -356,7 +366,7 @@ export class TaskDelivery {
     const main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
     await gitAsync(repository, ['fetch', 'origin', `refs/heads/${main}:refs/remotes/origin/${main}`], 120_000);
     try { git(repository, 'merge-base', '--is-ancestor', mergedSha, `refs/remotes/origin/${main}`); }
-    catch { throw new ControlError(`Commit ${mergedSha.slice(0, 7)} is not in origin/${main} yet. If it was merged into ${main} locally, push ${main} to origin; if it was squash or rebase merged, retry once ${this.pullRequestHost(project)?.name ?? 'the code host'} reports the merge commit.`, 409); }
+    catch { throw new ControlError(`Commit ${mergedSha.slice(0, 7)} is not in origin/${main} yet. If it was merged into ${main} locally, push ${main} to origin; if it was squash or rebase merged, retry once ${this.deliveryHost(project)?.name ?? 'the code host'} reports the merge commit.`, 409); }
     try { return await this.pullLocalMain(task, repository, main); }
     catch (error) { throw new LocalMainPullFailure((error as Error).message, 409); }
   }

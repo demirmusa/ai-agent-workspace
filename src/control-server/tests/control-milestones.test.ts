@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { milestoneDate, validateMilestoneFields } from '../milestones.js';
 import type { Project, ProjectMilestone, Task } from '../types.js';
 
@@ -76,33 +76,33 @@ describe('project milestones', () => {
 
   it('keeps local edits made while a sync ran and deletes linked milestones on GitHub at the next sync', async () => {
     const { service, project } = await setup();
-    service.updateProject(project.id, { github: { repository: 'owner/repo', owner: 'owner', number: 1 } });
+    service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = milestoneOf(service.createMilestone(project.id, { title: 'Local' }), 'Local');
     const task = service.createTask({ projectId: project.id, title: 'Task' });
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
     vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (synced) => {
       // The user renames the milestone while GitHub requests are in flight.
       service.updateMilestone(project.id, local.id, { title: 'Renamed here' });
-      const linked = { ...synced.milestones![0]!, github: { number: 3, baseline: { title: 'Local', description: '', dueOn: null, state: 'open' as const } } };
-      const imported: ProjectMilestone = { id: 'milestone_remote', title: 'From GitHub', description: '', dueOn: null, state: 'open', createdAt: '', updatedAt: '', github: { number: 4, baseline: { title: 'From GitHub', description: '', dueOn: null, state: 'open' } } };
+      const linked = { ...synced.milestones![0]!, remote: { number: 3, baseline: { title: 'Local', description: '', dueOn: null, state: 'open' as const } } };
+      const imported: ProjectMilestone = { id: 'milestone_remote', title: 'From GitHub', description: '', dueOn: null, state: 'open', createdAt: '', updatedAt: '', remote: { number: 4, baseline: { title: 'From GitHub', description: '', dueOn: null, state: 'open' } } };
       return { project: synced, tasks: [{ ...task, milestoneId: 'milestone_remote' }], labels: [], milestones: { milestones: [linked, imported], deleted: [], errors: [] } };
     });
     await service.sync(project.id);
     const after = service.project(project.id);
-    expect(milestoneOf(after, 'Renamed here').github?.number).toBe(3);
+    expect(milestoneOf(after, 'Renamed here').remote?.number).toBe(3);
     expect(milestoneOf(after, 'From GitHub').id).toBe('milestone_remote');
     expect(service.task(task.id).milestoneId).toBe('milestone_remote');
     service.deleteMilestone(project.id, local.id);
     expect(service.project(project.id).milestoneDeletions).toEqual([3]);
     // Disconnecting keeps milestones as local ones.
-    service.updateProject(project.id, { github: null });
-    expect(service.project(project.id).milestones?.[0]?.github).toBeUndefined();
+    service.updateProject(project.id, { connection: null });
+    expect(service.project(project.id).milestones?.[0]?.remote).toBeUndefined();
     expect(service.project(project.id).milestoneDeletions).toBeUndefined();
   });
 });
 
 describe('GitHub milestone synchronization', () => {
-  const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
+  const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
   const base: Task = { id: 't1', projectId: 'p1', title: 'Task', description: 'Body', status: 'ready', provider: 'codex', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '' };
   const remoteMilestone = (number: number, title: string, overrides: any = {}) => ({ number, title, description: '', due_on: null, state: 'open', html_url: `https://github.com/owner/repo/milestone/${number}`, closed_at: null, ...overrides });
   function fake(items: any[], milestones: any[]) {
@@ -133,17 +133,17 @@ describe('GitHub milestone synchronization', () => {
     const result = await new ControlGitHub('token', remote.request).sync({ ...project, milestones: [local({ dueOn: '2026-11-30' })] }, [{ ...base, milestoneId: 'm_local' }]);
     expect(remote.calls.find((call) => call.path === 'repos/owner/repo/milestones' && call.method === 'POST')?.body).toEqual({ title: 'v1', description: '', due_on: '2026-11-30T12:00:00Z', state: 'open' });
     const milestones = result.milestones!.milestones, imported = milestones.find((entry) => entry.title === 'Remote release')!;
-    expect(milestones.find((entry) => entry.id === 'm_local')?.github).toMatchObject({ number: 20, baseline: { title: 'v1', dueOn: '2026-11-30' } });
-    expect(imported).toMatchObject({ dueOn: '2026-12-01', github: { number: 5 } });
+    expect(milestones.find((entry) => entry.id === 'm_local')?.remote).toMatchObject({ number: 20, baseline: { title: 'v1', dueOn: '2026-11-30' } });
+    expect(imported).toMatchObject({ dueOn: '2026-12-01', remote: { number: 5 } });
     expect(remote.calls.find((call) => call.path === 'repos/owner/repo/issues' && call.method === 'POST')?.body.milestone).toBe(20);
-    expect(result.tasks.find((task) => task.github?.issueNumber === 9)?.milestoneId).toBe(imported.id);
-    expect(result.tasks.find((task) => task.id === 't1')).toMatchObject({ milestoneId: 'm_local', github: { baseline: { milestone: 20 } } });
+    expect(result.tasks.find((task) => task.workItem?.number === 9)?.milestoneId).toBe(imported.id);
+    expect(result.tasks.find((task) => task.id === 't1')).toMatchObject({ milestoneId: 'm_local', workItem: { baseline: { milestone: 20 } } });
   });
 
   it('pushes local milestone edits, pulls remote ones and follows deletions on both sides', async () => {
     const baseline = { title: 'v1', description: '', dueOn: null, state: 'open' as const };
-    const linked = local({ title: 'v1.0', github: { number: 3, baseline } });
-    const gone = local({ id: 'm_gone', title: 'Old', github: { number: 8, baseline: { ...baseline, title: 'Old' } } });
+    const linked = local({ title: 'v1.0', remote: { number: 3, baseline } });
+    const gone = local({ id: 'm_gone', title: 'Old', remote: { number: 8, baseline: { ...baseline, title: 'Old' } } });
     const remote = fake([], [remoteMilestone(3, 'v1', { description: 'From GitHub', state: 'closed', closed_at: '2026-11-01T00:00:00Z' }), remoteMilestone(6, 'Deleted here')]);
     const result = await new ControlGitHub('token', remote.request).sync({ ...project, milestones: [linked, gone], milestoneDeletions: [6] }, []);
     // The local title wins; GitHub's description and closed state are taken.
@@ -154,9 +154,9 @@ describe('GitHub milestone synchronization', () => {
   });
 
   it('pushes a task milestone changed here and pulls one changed on GitHub', async () => {
-    const milestones = [local({ github: { number: 3, baseline: { title: 'v1', description: '', dueOn: null, state: 'open' } } }), local({ id: 'm_two', title: 'v2', github: { number: 4, baseline: { title: 'v2', description: '', dueOn: null, state: 'open' } } })];
+    const milestones = [local({ remote: { number: 3, baseline: { title: 'v1', description: '', dueOn: null, state: 'open' } } }), local({ id: 'm_two', title: 'v2', remote: { number: 4, baseline: { title: 'v2', description: '', dueOn: null, state: 'open' } } })];
     const remoteMilestones = [remoteMilestone(3, 'v1'), remoteMilestone(4, 'v2')];
-    const synced = { ...base, milestoneId: 'm_local', github: { issueNumber: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' as const, labels: [], milestone: 3 } } };
+    const synced = { ...base, milestoneId: 'm_local', workItem: { number: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' as const, labels: [], milestone: 3 } } };
     let remote = fake([issue(3)], remoteMilestones);
     await new ControlGitHub('token', remote.request).sync({ ...project, milestones }, [synced]);
     expect(remote.calls.some((call) => call.path.startsWith('repos/owner/repo/issues/') && call.method === 'PATCH')).toBe(false);
@@ -169,6 +169,6 @@ describe('GitHub milestone synchronization', () => {
     remote = fake([issue(null)], remoteMilestones);
     const pulled = await new ControlGitHub('token', remote.request).sync({ ...project, milestones }, [synced]);
     expect(pulled.tasks[0]?.milestoneId).toBeUndefined();
-    expect(pulled.tasks[0]?.github?.baseline?.milestone).toBeNull();
+    expect(pulled.tasks[0]?.workItem?.baseline?.milestone).toBeNull();
   });
 });

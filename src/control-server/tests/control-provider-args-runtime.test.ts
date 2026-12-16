@@ -72,7 +72,7 @@ describe('provider CLI argument execution', () => {
   it('passes configured arguments through a real native PTY and keeps terminal input interactive', async () => {
     const { root, workspace, bin } = fixture(), proof = join(workspace, 'pty.json');
     providerShim(bin, `require('node:fs').writeFileSync(${JSON.stringify(proof)},JSON.stringify({args:process.argv.slice(2),inputTTY:process.stdin.isTTY,outputTTY:process.stdout.isTTY}));process.stdin.setRawMode(true);process.stdout.write('ARG-PTY-READY\\r\\n');process.stdin.on('data',data=>{if(data.toString().includes('q'))process.exit(0)});setInterval(()=>{},1000);`);
-    const at = new Date().toISOString(), project: Project = { id: 'project-pty', name: 'PTY', description: '', repositoryPath: workspace, github: null, createdAt: at, updatedAt: at };
+    const at = new Date().toISOString(), project: Project = { id: 'project-pty', name: 'PTY', description: '', repositoryPath: workspace, connection: null, createdAt: at, updatedAt: at };
     const task: Task = { id: 'task-pty', projectId: project.id, title: 'PTY', description: '', provider: 'codex', status: 'ready', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     const run: Run = { id: 'run-pty', taskId: task.id, provider: 'codex', terminalMode: 'pty', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'native', inputDirectory: root, pendingCommands: [], continuation: 0 };
     let output = '', exit: number | undefined;
@@ -84,7 +84,7 @@ describe('provider CLI argument execution', () => {
 
   it('keeps provider extras after the Docker image, preserves original resume identity and leaves command argv separate', () => {
     const { workspace } = fixture(), at = new Date().toISOString(), id = randomUUID();
-    const project: Project = { id: 'project', name: 'Offline', description: '', repositoryPath: workspace, github: null, createdAt: at, updatedAt: at };
+    const project: Project = { id: 'project', name: 'Offline', description: '', repositoryPath: workspace, connection: null, createdAt: at, updatedAt: at };
     const task: Task = { id: 'task', projectId: project.id, title: 'Task', description: '', provider: 'codex', status: 'ready', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     const run: Run = { id: 'run', taskId: task.id, provider: 'codex', terminalMode: 'stream', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0 };
     const options = { image: 'fixture-worker:local', controlUrl: 'http://control:4317', providerArgs: { codex: ['--yolo'], claude: ['--verbose'], opencode: ['--log-level', 'debug'] } };

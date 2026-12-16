@@ -51,7 +51,7 @@ describe('provider settings', () => {
 
   it('loads settings files written before providers could be disabled and repairs invalid provider settings', async () => {
     const directory = root(); const dataDir = join(directory, 'data'); mkdirSync(dataDir, { recursive: true });
-    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ systemEnabled: true, defaultProvider: 'opencode', maxConcurrent: 2, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: { codex: [], claude: [], opencode: [], agy: [] }, githubTrigger: '/ai' }));
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ systemEnabled: true, defaultProvider: 'opencode', maxConcurrent: 2, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: { codex: [], claude: [], opencode: [], agy: [] }, agentTrigger: '/ai' }));
     let service = await ControlService.open({ dataDir }); services.push(service);
     expect(service.snapshot().settings).toMatchObject({ defaultProvider: 'opencode', maxConcurrent: 2, disabledProviders: [], customProviders: [] });
     await service.close(); services.splice(services.indexOf(service), 1);

@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync 
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { TASK_PRIORITY, type Task } from '../types.js';
 
 const servers: RunningControlServer[] = []; const roots: string[] = [];
@@ -22,7 +22,7 @@ describe('task intake, dependency search and deletion', () => {
     const created = service.createTask({ projectId: project.id, title: 'Digits only' });
     // A short key is the start of a random id, so it is all digits now and then: AIWS-300324.
     const digits = { ...service.task(created.id), id: 'task_30032402-343a-44a3-bf98-52ab32ce0000' }; service.store.state.tasks.push(digits);
-    const numbered = service.createTask({ projectId: project.id, title: 'Issue 300324' }); service.task(numbered.id).github = { issueNumber: 300324 };
+    const numbered = service.createTask({ projectId: project.id, title: 'Issue 300324' }); service.task(numbered.id).workItem = { number: 300324 };
     const ids = async (q: string): Promise<string[]> => (await request(`tasks/search?projectId=${project.id}&q=${encodeURIComponent(q)}`).then((response) => response.json())).items.map((item: { id: string }) => item.id);
     for (const q of ['300324', 'AIWS-300324', '30032402']) expect(await ids(q)).toContain(digits.id);
     expect(await ids('300324')).toContain(numbered.id);
@@ -32,8 +32,8 @@ describe('task intake, dependency search and deletion', () => {
     const { server, project, request, root } = await setup(); const service = server.service;
     const first = service.createTask({ projectId: project.id, title: 'Alpha first', priority: -22 });
     const second = service.createTask({ projectId: project.id, title: 'Alpha second', priority: 120 });
-    const third = service.createTask({ projectId: project.id, title: 'Alpha third' }); service.task(first.id).github = { issueNumber: 42 };
-    const otherProject = service.createProject({ name: 'Other', repositoryPath: root }); const other = service.createTask({ projectId: otherProject.id, title: 'Alpha elsewhere' }); service.task(other.id).github = { issueNumber: 42 };
+    const third = service.createTask({ projectId: project.id, title: 'Alpha third' }); service.task(first.id).workItem = { number: 42 };
+    const otherProject = service.createProject({ name: 'Other', repositoryPath: root }); const other = service.createTask({ projectId: otherProject.id, title: 'Alpha elsewhere' }); service.task(other.id).workItem = { number: 42 };
     const issue = await request(`tasks/search?projectId=${project.id}&q=%2342`).then((response) => response.json());
     expect(issue.items.map((item: any) => item.id)).toEqual([first.id]); expect(issue.items[0].code).toBe('#42');
     const prefix = await request(`tasks/search?projectId=${project.id}&q=${second.id.slice(0, 22)}`).then((response) => response.json()); expect(prefix.items[0].id).toBe(second.id); expect(prefix.items[0].reference).toBe(second.id);
@@ -82,17 +82,17 @@ describe('task intake, dependency search and deletion', () => {
 
   it('looks up remote issues without side effects and imports only read-only blockers on a valid explicit Save', async () => {
     const { server, project, request } = await setup(); const service = server.service;
-    service.updateProject(project.id, { github: { repository: 'owner/repo', owner: 'owner', number: 1 } });
+    service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const lookup = vi.spyOn(ControlGitHub.prototype, 'lookupIssue').mockResolvedValue({ number: 77, title: 'Existing external issue', body: 'Owned by another workflow', url: 'https://github.com/owner/repo/issues/77', state: 'open', nodeId: 'I_77' });
     const before = service.snapshot().tasks.length;
     const search = await request(`tasks/search?projectId=${project.id}&q=%2377`).then((response) => response.json()); expect(search.items[0]).toMatchObject({ id: null, reference: '#77', remote: true }); expect(service.snapshot().tasks).toHaveLength(before);
     expect((await request('tasks', 'POST', { projectId: project.id, title: '', dependencyRefs: ['#77'] })).status).toBe(400); expect(service.snapshot().tasks).toHaveLength(before);
     const saved = await request('tasks', 'POST', { projectId: project.id, title: 'Explicitly saved task', dependencyRefs: ['#77'] }).then((response) => response.json()) as Task;
     expect(service.snapshot().tasks).toHaveLength(before + 2); const blocker = service.task(saved.dependsOn[0]!);
-    expect(blocker.externalDependency).toBe(true); expect(blocker.status).toBe('backlog'); expect(blocker.github?.issueNumber).toBe(77);
+    expect(blocker.externalDependency).toBe(true); expect(blocker.status).toBe('backlog'); expect(blocker.workItem?.number).toBe(77);
     expect(() => service.startTask(blocker.id)).toThrow(/only tracks an external/); expect(() => service.startTask(saved.id)).toThrow(/dependencies/);
     expect((await request(`tasks/${blocker.id}`, 'DELETE')).status).toBe(200); expect(service.task(saved.id).dependsOn).toEqual([]);
-    expect(service.snapshot().ignoredGitHubIssues?.[project.id]).toBeUndefined(); expect(lookup).toHaveBeenCalled();
+    expect(service.snapshot().ignoredWorkItems?.[project.id]).toBeUndefined(); expect(lookup).toHaveBeenCalled();
   });
 
   it('uses a real read-only provider process to fill a draft while leaving task/run/chat state and disk unchanged until Save', async () => {

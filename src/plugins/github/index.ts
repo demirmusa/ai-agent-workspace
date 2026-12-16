@@ -72,8 +72,9 @@ async function downloadIssues(github: ControlGitHub, project: Project, tasks: Ta
 }
 
 /** GitHub as a code host; every call goes through one ControlGitHub client. */
-export function githubCodeHost(github: ControlGitHub): CodeHostProvider {
-  let imageToken = GITHUB_TOKEN_ENV.map((name) => process.env[name]).find((value) => value !== undefined), checkedImageToken = false;
+/** `imageToken` authenticates image downloads from github.com; without it the gh login is read once, when first needed. */
+export function githubCodeHost(github: ControlGitHub, imageToken?: string): CodeHostProvider {
+  let checkedImageToken = false;
   return {
     id: GITHUB_HOST, name: 'GitHub',
     identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: GITHUB_TOKEN_ENV },
@@ -165,6 +166,6 @@ export const githubPlugin: BuiltInPlugin = {
   id: GITHUB_PLUGIN_ID,
   migrate: migrateGitHubFields,
   // AIWS_GITHUB_TOKEN is the token configured for the service; GH_TOKEN and GITHUB_TOKEN count as the environment's.
-  codeHost: () => githubCodeHost(new ControlGitHub(process.env.AIWS_GITHUB_TOKEN)),
+  codeHost: () => { const token = process.env.AIWS_GITHUB_TOKEN; return githubCodeHost(new ControlGitHub(token), token); },
 };
 export { ControlGitHub } from './client.js';

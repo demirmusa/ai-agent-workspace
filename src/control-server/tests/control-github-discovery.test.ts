@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
-import { ControlGitHub, githubRepositoryFromRemote } from '../github.js';
+import { ControlGitHub, githubRepositoryFromRemote } from '../../plugins/github/client.js';
 import type { Project, Task } from '../types.js';
-const project: Project = { id: 'p', name: 'Project', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 1 }, autoMerge: true, createdAt: '', updatedAt: '' };
+const project: Project = { id: 'p', name: 'Project', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 }, autoMerge: true, createdAt: '', updatedAt: '' };
 const task: Task = { id: 'task_verified', projectId: 'p', title: 'Task', description: '', provider: 'codex', status: 'review', priority: 0, autoStart: false, currentRunId: null, dependsOn: [], pullRequest: { number: 9, headSha: 'head123' }, createdAt: '', updatedAt: '' };
 describe('GitHub discovery and verified task pull requests', () => {
   it('recognizes GitHub HTTPS, SSH and scp remotes without returning embedded credentials', () => {
@@ -76,10 +76,10 @@ describe('GitHub discovery and verified task pull requests', () => {
       execFileSync('git', ['init', '-q', directory]);
       execFileSync('git', ['-C', directory, 'remote', 'add', 'origin', 'git@github.com:owner/repo.git']);
       const { github, mutations } = merger();
-      await expect(github.mergePullRequest({ ...project, github: null, repositoryPath: directory }, task)).resolves.toMatchObject({ merged: true, number: 9 });
+      await expect(github.mergePullRequest({ ...project, connection: null, repositoryPath: directory }, task)).resolves.toMatchObject({ merged: true, number: 9 });
       expect(mutations).toHaveLength(1);
       execFileSync('git', ['-C', directory, 'remote', 'set-url', 'origin', 'https://example.com/owner/repo']);
-      await expect(github.mergePullRequest({ ...project, github: null, repositoryPath: directory }, task)).rejects.toThrow('github.com remote');
+      await expect(github.mergePullRequest({ ...project, connection: null, repositoryPath: directory }, task)).rejects.toThrow('github.com remote');
       expect(mutations).toHaveLength(1);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });

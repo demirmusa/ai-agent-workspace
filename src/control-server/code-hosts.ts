@@ -64,6 +64,8 @@ export interface CodeHostRepositories {
   detect(path: string): Promise<RepositoryDiscovery>;
   /** The URL Git clones a repository of the host from. AIWS does not call it yet. */
   cloneUrl?(repository: string): string;
+  /** Repositories the signed-in identity can reach, for a repository picker. AIWS does not call it yet. */
+  list?(): Promise<Array<{ repository: string; url: string; private?: boolean }>>;
 }
 
 // ── connections: linking a project to a repository and to where its work items are tracked.
