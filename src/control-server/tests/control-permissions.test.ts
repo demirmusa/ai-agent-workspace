@@ -171,6 +171,25 @@ describe('authorization on a multi-user service', () => {
     expect(await status(call(server, 'token', '/system/metrics'))).toBe(200);
   });
 
+  it('lets team admins change worker resources and pick only the worker images a system administrator allows', async () => {
+    const { server, pa, mia, ada } = await teams();
+    await ok(call(server, 'token', '/settings', 'PATCH', { dockerImage: 'ghcr.io/acme/worker:1', workerImages: ['ghcr.io/acme/python-worker:3.13', 'registry.acme.test/team-a/*'] }));
+    expect(await status(call(server, mia, `/projects/${pa}`, 'PATCH', { worker: { cpuLimit: '4' } }))).toBe(403);
+    expect(await status(call(server, ada, `/projects/${pa}`, 'PATCH', { worker: { cpuLimit: '4', memoryLimit: '8Gi', timeoutMinutes: 120 } }))).toBe(200);
+    // Listed images, images under a listed prefix and the global image need no system administrator.
+    for (const image of ['ghcr.io/acme/python-worker:3.13', 'registry.acme.test/team-a/rust:1.80', 'ghcr.io/acme/worker:1']) {
+      expect(await status(call(server, ada, `/projects/${pa}`, 'PATCH', { worker: { image } })), image).toBe(200);
+    }
+    for (const image of ['docker.io/library/ubuntu:latest', 'ghcr.io/acme/python-worker:latest', 'registry.acme.test/team-b/rust:1']) {
+      expect(await status(call(server, ada, `/projects/${pa}`, 'PATCH', { worker: { image } })), image).toBe(403);
+    }
+    // A system administrator may set any image; the team admin may then keep it and change the rest, or clear it.
+    expect((await ok(call(server, 'token', `/projects/${pa}`, 'PATCH', { worker: { image: 'docker.io/library/ubuntu:24.04' } }))).worker).toEqual({ image: 'docker.io/library/ubuntu:24.04', cpuLimit: '4', memoryLimit: '8Gi', timeoutMinutes: 120 });
+    expect(await status(call(server, ada, `/projects/${pa}`, 'PATCH', { worker: { image: 'docker.io/library/ubuntu:24.04', pidsLimit: 1024 } }))).toBe(200);
+    expect((await ok(call(server, ada, `/projects/${pa}`, 'PATCH', { worker: { image: null } }))).worker).toEqual({ cpuLimit: '4', memoryLimit: '8Gi', pidsLimit: 1024, timeoutMinutes: 120 });
+    expect(await status(call(server, ada, '/settings', 'PATCH', { workerImages: ['*'] }))).toBe(403);
+  });
+
   it('streams each person only their teams\' records and reconnects them when their access changes', async () => {
     const { server, pa, pb, b, vic, ta, tb } = await teams();
     const stream = await openStream(server, { cookie: vic.cookie });

@@ -36,7 +36,7 @@ function dockerResources(worker: WorkerSpec): string[] {
  * Stops the worker once it has run `minutes` (paused time does not count) and reports the timeout as its error.
  * Docker has no run deadline of its own, and its workers do not outlive the service, so the service keeps the time.
  */
-function withTimeout(minutes: number, callbacks: RuntimeCallbacks, start: (callbacks: RuntimeCallbacks) => RuntimeHandle): RuntimeHandle {
+export function withRunTimeout(minutes: number, callbacks: RuntimeCallbacks, start: (callbacks: RuntimeCallbacks) => RuntimeHandle): RuntimeHandle {
   let timer: NodeJS.Timeout | undefined, left = minutes * 60_000, since = 0, expired = false, ended = false;
   const message = `The worker ran longer than its run timeout (${minutes} minutes) and was stopped.`;
   const count = (): void => {
@@ -111,7 +111,7 @@ export class DockerBackend implements ExecutionBackend {
     return { executable: 'docker', args, input: invocation.input, env };
   }
   launch({ project, run, options }: LaunchSpec, prepared: PreparedLaunch, callbacks: RuntimeCallbacks): RuntimeHandle {
-    return withTimeout(options.worker.timeoutMinutes, callbacks, (guarded) => run.terminalMode === 'pty'
+    return withRunTimeout(options.worker.timeoutMinutes, callbacks, (guarded) => run.terminalMode === 'pty'
       ? launchPty(project, run, prepared.executable, prepared.args, prepared.env, guarded, {}, containerControl(run))
       : launchStream(project.repositoryPath, prepared, guarded, containerControl(run)));
   }
