@@ -63,7 +63,9 @@ routes.get('/report.csv', () => context.response(200, 'a,b\n1,2\n', { 'Content-T
 - Served at `/api/plugins/<plugin id>/routes/<pattern>` with the same authentication as the AIWS API (the browser helper
   `aiws.http.route('items/42')` adds the token; external callers send `Authorization: Bearer $AIWS_CONTROL_TOKEN` when the
   server has a token). A run token, which agents in Docker workers hold instead of the control token, does not reach
-  plugin routes (403).
+  plugin routes (403). On a multi-user service (sign-in) the handler does not know who calls, so plugin routes and storage
+  writes are for system administrators (others get 403); everyone signed in may read the plugin list and storage. Do not
+  return data of projects from a route on the assumption that the caller may see them.
 - Pattern segments: literal, `:name` (one segment) and a final `*`. Methods: GET, POST, PUT, PATCH, DELETE.
 - Handler request: `{ method, path, params, query, body, headers }`. Bodies must be JSON (`Content-Type: application/json`).
   `headers` never contains `Authorization` or `Cookie`.
