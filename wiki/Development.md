@@ -119,7 +119,28 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
 | Runner runtime | `src/runtime`, `src/templates`, `src/assets` | `aiws init` and `aiws up` |
 
-State lives in SQLite (`store.ts`) plus `settings.json`; a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts` in the shared PTY host (`pty-hosts.ts` on the service side, `pty-host.ts` the host process; one for every terminal), directly as a stream, or as a Docker worker. One watchdog (`process-supervisor.ts`) ends what the service started outside the PTY host when the service dies. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcasts](#saves-and-broadcasts)); a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts` in the shared PTY host (`pty-hosts.ts` on the service side, `pty-host.ts` the host process; one for every terminal), directly as a stream, or as a Docker worker. One watchdog (`process-supervisor.ts`) ends what the service started outside the PTY host when the service dies. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+
+### Saves and broadcasts
+
+The service keeps the whole state in memory and changes it in place. After a change it calls `ctx.changed()` (the broadcaster's `changed`, which also calls the store's `scheduleSave`): a save follows 150 ms later and a state broadcast within 40 ms. Neither serializes the whole state again. The store's change journal (`StateChanges` in `control-server/state-changes.ts`) records which records changed, and each consumer, the scheduled save and the broadcast's patch (`http/state-patches.ts`), serializes only those and keeps the JSON of the others from before.
+
+Pass the records the code changed in place to `changed()`:
+
+| Call | Means |
+|---|---|
+| `ctx.changed({ tasks: [task] })` | The task changed, with its runs and questions. Code that acts on one task uses this form |
+| `ctx.changed({ runs: [run], projects: [projectId] })` | Exactly these records, by record or id. Every collection with ids (`projects`, `tasks`, `runs`, `terminals`, `questions`, `agents`, `skills`, `workflows`, `plannerMessages`, `schedules`) can be listed |
+| `ctx.changed({})` | No record changed in place: only the journal (events, messages), a top-level value such as `settings`, or records that were added or removed |
+| `ctx.changed()`, `ctx.changed({ full: true })` | Anything may have changed: the next save and broadcast compare the whole state, as before this journal existed. Always correct; use it when the records are not known, and for rare operations |
+
+- Added, removed and reordered records need no mark: the consumers compare the ids.
+- Top-level values that are not collections are small and always compared.
+- The store's `scheduleSave(change)` takes the same argument. Its `changes.mark(change)` only records a change, without a save or a broadcast; typing into a terminal uses it.
+- A run's growing terminal stream marks the run by itself.
+- An explicit `store.save()` and the save on close compare everything.
+
+A forgotten mark does not lose data. Each save and broadcast also re-serializes a rotating 1/32 of the records, so an unmarked change still goes out after at most 32 saves or broadcasts, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save and broadcast also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`.
 
 ## Adding a voice provider
 
