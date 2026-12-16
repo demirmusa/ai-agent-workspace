@@ -151,7 +151,8 @@ export class PtyHosts extends EventEmitter {
       // Only once nothing of the old process is left does its owner open it again, so a resumed session finds no
       // previous process still holding it.
       void this.leftovers(host, session.pid, session.startedAt).then(() => {
-        if (recover) session.listener.lost(message); else session.listener.exit(1, message);
+        if (recover) session.listener.lost(message);
+        else session.listener.exit(1, `${message} It stopped too often to be opened again by itself: restart the terminal (or its task) to open it again.`);
       });
     }
   }

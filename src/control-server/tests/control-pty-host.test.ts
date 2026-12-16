@@ -160,7 +160,11 @@ const write=()=>{while(n<120000){if(!process.stdout.write(lines()))return proces
       expect(alive(pids.self)).toBe(false); expect(alive(pids.attached)).toBe(false);
       if (process.platform === 'win32') expect(alive(pids.detached)).toBe(false); else process.kill(pids.detached, 'SIGKILL');
       if (round <= 3) expect(opened.lost).toMatch(/^The terminal host stopped unexpectedly/);
-      else { expect(opened.lost).toBeUndefined(); expect(opened.exited).toMatchObject({ code: 1, error: expect.stringMatching(/^The terminal host stopped unexpectedly/) }); }
+      else {
+        expect(opened.lost).toBeUndefined();
+        // The terminal fails with a note that says how to open it again.
+        expect(opened.exited).toMatchObject({ code: 1, error: expect.stringMatching(/^The terminal host stopped unexpectedly.*restart the terminal/) });
+      }
     }
     expect(problems).toHaveLength(4);
     expect(problems.at(-1)).toContain('are not opened again');
