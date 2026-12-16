@@ -3,6 +3,7 @@ import type { UsageReading } from '../run-usage.js';
 import type { ContextReading } from '../context-window.js';
 import type { ProviderUsage, UsageContext, UsageWindow } from './usage.js';
 import type { VoiceSource } from './voice.js';
+import type { AgentPaths } from '../execution-backends/types.js';
 
 export interface ProviderInvocation { executable: string; args: string[]; input: string }
 
@@ -15,6 +16,8 @@ export interface LaunchContext {
   /** Short instruction for interactive terminals that points the agent at prompt.md. */
   nativePrompt: string;
   readOnly: boolean;
+  /** The run's workspace and files as the agent sees them in its execution backend. */
+  paths: AgentPaths;
 }
 
 /** Options a provider CLI accepts from work settings, and which of them change its permissions. */

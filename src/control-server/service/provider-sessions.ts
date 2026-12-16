@@ -1,5 +1,6 @@
 import { compactedContext } from '../agent-handoff.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import { compactConversation } from '../history-compact.js';
 import type { HistoricalSession, HistoryProvider, Project, Run, Task, TerminalMode } from '../types.js';
 import { ControlError } from '../types.js';
@@ -55,7 +56,7 @@ export class ProviderSessions {
     const { ctx, deps } = this, state = ctx.state;
     const value = jsonObject(input); const project = ctx.project(projectId); const pointer = await deps.history.resolve(project, sourceId);
     if (ctx.closing) throw new ControlError('Service is shutting down.', 409);
-    if (state.settings.executionMode === 'docker') throw new ControlError('Historical host sessions can currently resume in native execution mode. Switch execution mode to native on the machine that owns this provider history.', 409);
+    if (!executionBackends.capabilities(state.settings.executionMode).host) throw new ControlError('Historical host sessions can currently resume in native execution mode. Switch execution mode to native on the machine that owns this provider history.', 409);
     const message = text(value.message, 'message', 100000, '').trim(); const terminalMode = value.terminalMode ?? 'pty';
     if (!['pty', 'stream'].includes(String(terminalMode))) throw new ControlError('terminalMode must be stream or pty.');
     if (terminalMode === 'stream' && !message) throw new ControlError('A new message is required to continue a session in stream mode. Use native terminal mode to open it without starting a new turn.');
@@ -113,7 +114,7 @@ export class ProviderSessions {
     const { ctx, deps } = this, run = ctx.run(runId), task = ctx.task(run.taskId);
     if (!run.sessionId || !aiProviders.has(run.provider)) throw new ControlError('This run has no provider session to open.', 409);
     if (['running', 'waiting', 'paused'].includes(run.status)) throw new ControlError('The agent is still using this session. Stop the run first.', 409);
-    if (ctx.state.settings.executionMode === 'docker') throw new ControlError('Sessions open in a terminal in native execution mode only.', 409);
+    if (!executionBackends.capabilities(ctx.state.settings.executionMode).host) throw new ControlError('Sessions open in a terminal in native execution mode only.', 409);
     const title = `${aiProviders.require(run.provider).name} · ${run.sessionId.slice(0, 8)}`;
     return deps.projectTerminals.create(ctx.project(task.projectId), { kind: 'agent', provider: run.provider, title, ...(task.account ? { account: task.account } : {}) }, { sessionId: run.sessionId, workspacePath: ctx.runProject(run).repositoryPath });
   }
@@ -123,7 +124,7 @@ export class ProviderSessions {
     if (terminal.terminalKind !== 'agent' || !aiProviders.isHistoryProvider(provider)) throw new ControlError(`Only ${aiProviders.list().filter((item) => item.history).map((item) => item.name).join(' or ')} terminals can become tasks.`, 409);
     if (terminal.resumeSessionId) throw new ControlError('This terminal reopens an existing session; continue its task instead.', 409);
     if (terminal.status !== 'running') throw new ControlError('The agent in this terminal has exited. Restart it or continue the session from project Sessions.', 409);
-    if (ctx.state.settings.executionMode === 'docker') throw new ControlError('Terminal sessions can become tasks in native execution mode only.', 409);
+    if (!executionBackends.capabilities(ctx.state.settings.executionMode).host) throw new ControlError('Terminal sessions can become tasks in native execution mode only.', 409);
     const pointer = await this.terminalSession(project, terminal, provider);
     await deps.projectTerminals.remove(projectId, terminalId); deps.liveSessions.invalidate();
     return this.resumeSession(projectId, pointer.session.id, { message: TERMINAL_TASK_MESSAGE, terminalMode: 'pty', title: pointer.session.title.slice(0, 200), ...(terminal.account ? { account: terminal.account } : {}) });

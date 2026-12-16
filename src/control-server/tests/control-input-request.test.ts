@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { detectInputRequest } from '../input-request.js';
 import { ControlService } from '../service.js';
-import type { RuntimeCallbacks } from '../runner.js';
+import type { RuntimeCallbacks } from '../execution-backends/index.js';
 
 const runtime = vi.hoisted(() => ({ callbacks: null as RuntimeCallbacks | null, input: vi.fn() }));
 vi.mock('../runner.js', () => ({ launchRuntime: (_p: unknown, _t: unknown, _r: unknown, _prompt: unknown, _options: unknown, callbacks: RuntimeCallbacks) => {

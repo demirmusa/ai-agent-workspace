@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { launchRuntime, type RuntimeHandle } from './runner.js';
+import { launchRuntime } from './runner.js';
+import { executionBackends, type RuntimeHandle } from './execution-backends/index.js';
 import { materializeRunSkills } from './catalog.js';
 import { parsePlanningJson, providerFinalText } from './assistant-output.js';
 import { organizePrompt, planningPrompt, type PlanningMode } from './assistant-prompts.js';
 import { parsePlanOutput, validateIntakeDraft, validateWorkspaceDrafts, type IntakeResult, type PlanContext, type PlanResult, type WorkspaceDraftResult } from './assistant-validation.js';
-import { ControlError, type AgentDefinition, type DefaultProvider, type ExecutionSnapshot, type PlannerMessage, type Project, type Provider, type ProviderArgs, type Run, type SkillDefinition, type Task } from './types.js';
+import { ControlError, type AgentDefinition, type DefaultProvider, type ExecutionMode, type ExecutionSnapshot, type PlannerMessage, type Project, type Provider, type ProviderArgs, type Run, type SkillDefinition, type Task } from './types.js';
 
 /** Bounded, non-interactive provider turns for planning, task intake, workspace drafting and queue organization. */
 export { planningActivity } from './assistant-output.js';
@@ -18,7 +19,7 @@ export interface PlanOptions extends PlanContext {
   defaultProvider?: DefaultProvider;
   defaultModels?: Partial<Record<DefaultProvider, string>>;
   timeoutMs?: number;
-  executionMode?: 'native' | 'docker'; image?: string; controlUrl?: string; token?: string;
+  executionMode?: ExecutionMode; image?: string; controlUrl?: string; token?: string;
   onOutput?: (stream: 'stdout' | 'stderr', text: string) => void; signal?: AbortSignal;
   dataDir?: string;
   providerArgs?: ProviderArgs;
@@ -43,7 +44,8 @@ export async function draftTasks(project: Project, agent: AgentDefinition | null
 
 async function planningTurn(project: Project, agent: AgentDefinition | null, skills: SkillDefinition[], messages: PlannerMessage[], options: PlanOptions, mode: PlanningMode = 'plan'): Promise<string> {
   if (agent && !agent.enabled) throw new ControlError('Planning agent is disabled.', 409);
-  if (options.executionMode === 'docker' && process.env.AIWS_CONTROL_SKILLS_VOLUME && !options.dataDir && skills.length) throw new ControlError('Docker planning skills require the control data directory.');
+  const backend = executionBackends.require(options.executionMode ?? 'native');
+  if (skills.length) backend.assertRunFiles?.(Boolean(options.dataDir));
   const directory = options.dataDir ?? await mkdtemp(join(tmpdir(), 'aiws-planning-'));
   const timestamp = new Date().toISOString(); const runId = `planner_${randomUUID()}`;
   const provider = options.choice?.provider ?? agent?.provider ?? options.defaultProvider ?? 'codex';
@@ -55,7 +57,7 @@ async function planningTurn(project: Project, agent: AgentDefinition | null, ski
   const run: Run = { id: runId, taskId: runId, provider, status: 'running', startedAt: timestamp, finishedAt: null, exitCode: null, executionMode: options.executionMode ?? 'native', pendingCommands: [], continuation: 0, executionSnapshot: snapshot, terminalMode: 'stream' };
   const root = materializeRunSkills(directory, run.id, snapshot); if (root) run.skillsDirectory = root;
   const task: Task = { id: runId, projectId: project.id, title: snapshot.task.title, description: '', provider, status: 'backlog', priority: 0, dependsOn: [], autoStart: false, currentRunId: runId, createdAt: timestamp, updatedAt: timestamp };
-  const selectedPrompt = planningPrompt(mode, project, agent, skills, messages, options, run.executionMode === 'docker' ? '/run/aiws/skills' : root);
+  const selectedPrompt = planningPrompt(mode, project, agent, skills, messages, options, root && backend.agentPaths(run, project).skills);
   return await providerTurn(project, task, run, selectedPrompt, options, { readOnly: true, controlUrl: '' }, { subject: 'Planning', timeoutNote: ' No tasks were created.', cleanup: options.dataDir ? join(directory, 'runs', run.id) : directory });
 }
 

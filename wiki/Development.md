@@ -12,6 +12,7 @@ src/
     http/           request guards, static assets, SSE, routes/*
     service/        tasks, runs, delivery, questions, conversations, code host sync
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
+    execution-backends/  where agents run: one ExecutionBackend class per execution mode (native, docker), registered in ExecutionBackendsService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
     code-hosts.ts   code host extension point (repositories, work items, comments, pull requests)
     docker/         server/worker Dockerfile and Compose
@@ -119,7 +120,7 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
 | Runner runtime | `src/runtime`, `src/templates`, `src/assets` | `aiws init` and `aiws up` |
 
-State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcasts](#saves-and-broadcasts)); a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts` in the shared PTY host (`pty-hosts.ts` on the service side, `pty-host.ts` the host process; one for every terminal), directly as a stream, or as a Docker worker. One watchdog (`process-supervisor.ts`) ends what the service started outside the PTY host when the service dies. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcasts](#saves-and-broadcasts)); a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts`, which builds the provider's command line and hands it to the run's execution backend (see [Execution backends](#execution-backends)): the native backend runs it in the shared PTY host (`pty-hosts.ts` on the service side, `pty-host.ts` the host process; one for every terminal) or directly as a stream, the Docker backend in a worker container. One watchdog (`process-supervisor.ts`) ends what the service started outside the PTY host when the service dies. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
 
 ### Saves and broadcasts
 
@@ -142,6 +143,24 @@ Pass the records the code changed in place to `changed()`:
 
 A forgotten mark does not lose data. Each save and broadcast also re-serializes a rotating 1/32 of the records, so an unmarked change still goes out after at most 32 saves or broadcasts, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save and broadcast also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`.
 
+## Execution backends
+
+Where agents run is an execution backend: one class implementing `ExecutionBackend` (`src/control-server/execution-backends/types.ts`), registered in `ExecutionBackendsService` (`execution-backends/service.ts`). The registry is the only list of execution modes: settings validation, `AIWS_CONTROL_EXECUTION_MODE`, the execution mode list in **Settings → Execution** (`state.executionBackends`) and `aiws control settings set --execution-mode` read it. A backend's `name` is the English name the API and CLI show; its `label` is the Turkish source text that Settings → Execution translates through `AIWSI18n.text`, so a new backend adds its label's English entry to `src/control-ui/translations-en.js`. A run keeps the ID of the backend that started it in `Run.executionMode`. Built in are `native` (`native.ts`: the provider runs on this machine as the service's user) and `docker` (`docker.ts`: each provider turn in its own `docker run --rm` worker container).
+
+| Part | What it does |
+|---|---|
+| `capabilities.host` | The agent runs on this machine as the service's user. Only then does a run keep the control token instead of a [run token](Security#run-tokens), resume or open host provider sessions, use provider accounts, get its session ID up front, take part in live sessions and share the main checkout's installed dependencies. |
+| `capabilities.pause` | Runs can pause and resume; otherwise pausing is refused. |
+| `capabilities.pty` | Runs can use an interactive terminal; otherwise every run streams its output. |
+| `agentPaths(run, project)` | The workspace, input folder (`prompt.md`, `agents.json`, `images/`) and skills folder as the agent sees them. Prompts, provider arguments (`LaunchContext.paths`), image attachments and the run's working directory use these. Docker: `/workspace`, `/run/aiws/input`, `/run/aiws/skills`. |
+| `prepare(spec)` | Wraps the provider's command line and environment (`LaunchSpec`) into the command that starts on this machine: the provider itself (native) or `docker run ...`. |
+| `launch(spec, prepared, callbacks)` | Starts it in stream or PTY mode and returns a `RuntimeHandle` (`stop`, `pause`, `resume`, terminal `input`/`resize`). Output and the end come back through the callbacks. `execution-backends/processes.ts` has the local primitives (`launchStream`, `launchPty`); a backend that drives a container passes a `ContainerControl`, so stop, pause and resume act on the container and the watchdog removes it if the service dies. |
+| `reattach(spec, callbacks)` (optional) | After a service restart, attaches a run whose agent kept working elsewhere again, with a new run token. A backend without it loses its agents with the service: their runs are interrupted and continue as after any restart. When the service closes, a handle with `detach()` of such a backend is let go instead of stopped. |
+| `cleanup(run)` (optional) | Removes what the backend kept for a run that ended for good (completed, failed, cancelled or interrupted). |
+| `assertRunFiles(dataDirectory)` (optional) | Refuses run files kept outside the data directory that cannot reach the agent (Docker with `AIWS_CONTROL_SKILLS_VOLUME` and a planning turn in a temporary folder). |
+
+The core never compares execution mode IDs: it asks `executionBackends.capabilities(mode)` (an unregistered mode, such as a run of a removed backend, can do nothing) or the run's backend. To add a backend, implement `ExecutionBackend` and register it; `src/control-server/tests/control-execution-backends.test.ts` registers a remote test backend from a test, without touching the core, and runs, stops, restarts and reattaches runs through it.
+
 ## Adding a voice provider
 
 Voice dictation sends microphone audio (16 kHz, mono, 16-bit PCM) from the browser to `/api/voice`, where `VoiceRelay` (`src/control-server/voice.ts`) forwards it to the selected provider's own speech service. To add a provider:
@@ -155,6 +174,7 @@ The provider's credentials are read only on the server and never reach the brows
 ## Adding things
 
 - **A provider:** add one class under `src/control-server/ai-providers/` and register it; settings, model lists, detection, usage, the CLI and the UI read from the registry.
+- **An execution backend:** add one class under `src/control-server/execution-backends/` and register it in `ExecutionBackendsService`; see [Execution backends](#execution-backends).
 - **A UI feature:** a new file under `src/control-ui/app/` (and a stylesheet under `styles/`), placed in `index.html` after the files it depends on.
 - **A built-in plugin:** a folder under `src/assets/plugins`; server code compiled with AIWS (such as a code host) goes under `src/plugins/<name>` and is listed in `src/plugins/index.ts`.
 - **A code host:** implement `CodeHostProvider` (`src/control-server/code-hosts.ts`) and register it from a plugin's server code with `context.codeHosts.register`; see [Plugins and Themes](Plugins-and-Themes#code-hosts).

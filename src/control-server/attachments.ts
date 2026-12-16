@@ -3,6 +3,7 @@ import { access, mkdir, readFile, writeFile, copyFile, chmod } from 'node:fs/pro
 import { join } from 'node:path';
 import { ControlError } from './types.js';
 import type { CodeHostImages } from './code-hosts.js';
+import type { AgentPaths } from './execution-backends/types.js';
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Uploaded files have no product limit; this ceiling only keeps one request from exhausting the server's memory. */
@@ -10,6 +11,8 @@ export const MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 /** The JSON request body of an upload: base64 grows the file by a third, plus room for the other fields. */
 export const MAX_ATTACHMENT_BODY = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 + 64 * 1024;
 const validId = /^[a-f0-9]{64}\.[a-z0-9]{1,16}$/;
+/** Where the agent finds image `id` of its run: in the input folder's images/, which materialize fills. */
+export const agentImagePath = (paths: AgentPaths, id: string): string => paths.join(paths.input, 'images', id);
 const mime: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 /** Images are recognised by content; any other file keeps a sanitized extension from its name. */
 function extension(data: Buffer, name?: string): string {
@@ -78,7 +81,8 @@ export class Attachments implements ImageStore {
   }
   /** Images a task description references that this store can supply. */
   imageSources(description: string): string[] { return imageSources(description, this.imageHosts); }
-  async materialize(description: string, inputDirectory: string, docker: boolean): Promise<string> {
+  /** Copies the description's images into the run's input folder; the description then names each by its path in `paths`, as the agent sees it. */
+  async materialize(description: string, inputDirectory: string, paths: AgentPaths): Promise<string> {
     const sources = this.imageSources(description);
     if (sources.length > 20) throw new ControlError('At most 20 images can be supplied to one run.');
     let text = description;
@@ -90,7 +94,7 @@ export class Attachments implements ImageStore {
       await copyFile(path, join(inputDirectory, 'images', image.id));
       // The read-only input mount may be opened by a different worker UID.
       await chmod(join(inputDirectory, 'images', image.id), 0o644);
-      const localPath = docker ? '/run/aiws/input/images/' + image.id : join(inputDirectory, 'images', image.id);
+      const localPath = agentImagePath(paths, image.id);
       // Each image appears once, as its local path, in place of the markdown/HTML reference.
       for (const variant of new Set([source, source.replace(/&/g, '&amp;')])) {
         const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

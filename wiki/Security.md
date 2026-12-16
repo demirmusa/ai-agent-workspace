@@ -89,14 +89,14 @@ For remote access, keep the service on loopback and use an SSH port forward or a
 
 ### Run tokens
 
-A worker that runs outside the service's own account (every execution backend except native, today Docker) never receives the control token. Each process of a run gets its own **run token** in `AIWS_CONTROL_TOKEN` instead:
+A worker that runs outside the service's own account (every execution backend except native, today Docker; see [Development](Development#execution-backends)) never receives the control token. Each process of a run gets its own **run token** in `AIWS_CONTROL_TOKEN` instead:
 
 | Property | Detail |
 |---|---|
 | Random | `aiws_run_` followed by 32 random bytes (base64url). The prefix lets the journal redact a run token it does not know and lets secret scanners find one |
 | Scoped to one run | Reaches only `GET /api/runs/<own run>`, its `prompt`, `POST` its `questions`, `reply`, `session` and `complete`, `GET` the questions that run asked, `POST /api/attachments` (images for `aiws control ask --image`) and `PATCH /api/tasks/<own task>` with only `requestedActions` (deployment requests). Everything else is 403: the state, the event stream, settings, other runs and tasks, terminals, files, plugins, answering questions |
 | Short-lived | Revoked when its process exits and when its run ends; a new process of the run (a continuation, a resume, an answered question) gets a new token and the previous one stops working. A token is valid for 24 hours at most, even while its process keeps running |
-| Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every run, and with it every token |
+| Never stored | The service keeps only the SHA-256 digest in memory and compares digests in constant time. Tokens are not written to the data directory, the journal or the state; a service restart ends every native and Docker run, and with it every token. A backend that attaches its agents again after a restart gives each a new token |
 | Refused when ended | A run token that is unknown, revoked or expired is answered with 401, also on a service without a control token. It is never treated as the control token |
 
 The task queue organizer, which also runs in a worker, receives a token of the same kind that may only change the dependencies, priority and Ready/Backlog status of the backlog tasks it was given; it is revoked when the organizer finishes. Planning and drafting turns receive no token at all.

@@ -104,7 +104,7 @@ export class CopilotProvider extends AIProvider {
     let args = [...invocation.args];
     // The prompt is an argument; a long one would exceed the Windows command line, so it reads prompt.md.
     const promptFile = run.inputDirectory && join(run.inputDirectory, 'prompt.md');
-    if (run.terminalMode !== 'pty' && context.prompt.length > DIRECT_PROMPT_LIMIT && promptFile && existsSync(promptFile)) args[args.length - 1] = `Read and follow the task instructions in ${run.executionMode === 'docker' ? '/run/aiws/input/prompt.md' : promptFile}. Perform the work in the current project.`;
+    if (run.terminalMode !== 'pty' && context.prompt.length > DIRECT_PROMPT_LIMIT && promptFile && existsSync(promptFile)) args[args.length - 1] = `Read and follow the task instructions in ${context.paths.join(context.paths.input, 'prompt.md')}. Perform the work in the current project.`;
     // Like Claude, a fresh session gets its ID up front.
     if (run.sessionId && !context.readOnly) args = [...args.slice(0, -2), '--session-id', run.sessionId, ...args.slice(-2)];
     return { ...invocation, args };

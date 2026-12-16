@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONNECTION_CONTINUE_MESSAGE, connectionErrorReason, rejectedRequestReason } from '../connection-recovery.js';
 import { ControlService } from '../service.js';
-import type { RuntimeCallbacks } from '../runner.js';
+import type { RuntimeCallbacks } from '../execution-backends/index.js';
 
 const runtime = vi.hoisted(() => ({ callbacks: null as RuntimeCallbacks | null, input: vi.fn(), stop: vi.fn(async () => {}) }));
 vi.mock('../runner.js', () => ({ launchRuntime: (_p: unknown, _t: unknown, _r: unknown, _prompt: unknown, _options: unknown, callbacks: RuntimeCallbacks) => {

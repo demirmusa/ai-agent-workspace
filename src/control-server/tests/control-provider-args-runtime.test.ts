@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ControlService } from '../service.js';
-import { launchRuntime, prepareRuntime, type RuntimeHandle } from '../runner.js';
+import { launchRuntime, prepareRuntime } from '../runner.js';
+import type { RuntimeHandle } from '../execution-backends/index.js';
 import type { Project, ProviderArgs, Run, Task } from '../types.js';
 
 const roots: string[] = [], services: ControlService[] = [], handles: RuntimeHandle[] = [];
