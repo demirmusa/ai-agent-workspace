@@ -62,7 +62,7 @@ export interface AuditStorage {
 }
 
 /** Categories of the events the auth modules write, by type prefix. */
-const AUDIT_TYPE_CATEGORIES: ReadonlyArray<readonly [string, AuditCategory]> = [['auth.', 'auth'], ['token.', 'token'], ['team.', 'role'], ['user.', 'role'], ['project.team', 'role']];
+const AUDIT_TYPE_CATEGORIES: ReadonlyArray<readonly [string, AuditCategory]> = [['auth.', 'auth'], ['token.', 'token'], ['team.credential.', 'credential'], ['team.', 'role'], ['user.', 'role'], ['project.team', 'role']];
 export function auditCategory(type: string): AuditCategory {
   return AUDIT_TYPE_CATEGORIES.find(([prefix]) => type.startsWith(prefix))?.[1] ?? 'system';
 }

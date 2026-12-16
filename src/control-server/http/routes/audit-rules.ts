@@ -43,7 +43,7 @@ const GIT_COMMANDS: Record<string, Pick<AuditRule, 'category' | 'type' | 'verb'>
 };
 
 export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
-  // Sign-in, users, teams and tokens: auth/authentication.ts, auth/directory.ts and auth/api-tokens.ts record them with their details.
+  // Sign-in, users, teams and tokens: auth/authentication.ts, auth/directory.ts, auth/provider-credentials.ts and auth/api-tokens.ts record them with their details.
   'POST auth/token': null,
   'POST auth/logout': null,
   'PATCH users/:user': null,
@@ -54,6 +54,9 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   'PUT teams/:team/members/:user': null,
   'DELETE teams/:team/members/:user': null,
   'PUT teams/:team/projects/:project': null,
+  'PATCH teams/:team/credentials': null,
+  'PUT teams/:team/credentials/:variable': null,
+  'DELETE teams/:team/credentials/:variable': null,
   'POST tokens': null,
   'DELETE tokens/:token': null,
 

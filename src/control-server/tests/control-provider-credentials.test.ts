@@ -168,7 +168,7 @@ describe('team provider credentials', () => {
     expect((await call(server, ada, `/teams/${alpha.id}/credentials/ANTHROPIC_API_KEY`, 'PUT', { value: 'sk-a\nsk-b-00000000000' })).status).toBe(400);
     expect((await call(server, ada, `/teams/${alpha.id}/credentials/GEMINI_API_KEY`, 'DELETE')).status).toBe(404);
     // Every change is audited with who made it and never the value.
-    const audits = server.service.store.state.events.filter((event) => event.type.startsWith('team.credential.'));
+    const audits = server.service.auditLog.query({ categories: ['credential'] }, 500).items.filter((record) => record.type.startsWith('team.credential.')).sort((a, b) => a.seq - b.seq);
     expect(audits.map((event) => event.type)).toEqual(['team.credential.set', 'team.credential.set', 'team.credential.set', 'team.credential.policy', 'team.credential.set']);
     expect(audits.at(-1)).toMatchObject({ message: 'Ada set OPENAI_API_KEY (Codex) of team Alpha.', data: { teamId: alpha.id, name: 'OPENAI_API_KEY', providers: ['codex'], replaced: false, by: ada.session.user.id } });
     expect(audits[3]).toMatchObject({ data: { teamId: beta.id, installationCredentials: false } });
