@@ -1,0 +1,25 @@
+{{- if .Values.runs.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "aiws.runsNamespace" . }}
+  labels:
+    {{- include "aiws.labels" (list . "runs") | nindent 4 }}
+    {{- with .Values.runs.podSecurity }}
+    pod-security.kubernetes.io/enforce: {{ . }}
+    pod-security.kubernetes.io/warn: {{ . }}
+    {{- end }}
+{{- end }}
+{{- if .Values.runs.resourceQuota.enabled }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "aiws.fullname" . }}-runs
+  namespace: {{ include "aiws.runsNamespace" . }}
+  labels:
+    {{- include "aiws.labels" (list . "runs") | nindent 4 }}
+spec:
+  hard:
+    {{- toYaml .Values.runs.resourceQuota.hard | nindent 4 }}
+{{- end }}

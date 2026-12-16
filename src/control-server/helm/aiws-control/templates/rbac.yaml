@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "aiws.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "control") | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+# Only the service's pod mounts the token (automountServiceAccountToken in the Deployment).
+automountServiceAccountToken: false
+---
+# The service's only rights: Jobs, their pods and logs, and the run token Secrets it creates, in the runs namespace.
+# It cannot read or list Secrets, and it has no rights in its own namespace or the cluster. Keep these rules equal to
+# the Role in wiki/Configuration.md (Kubernetes workers); a test compares them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "aiws.fullname" . }}-runs
+  namespace: {{ include "aiws.runsNamespace" . }}
+  labels:
+    {{- include "aiws.labels" (list . "runs") | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "aiws.fullname" . }}-runs
+  namespace: {{ include "aiws.runsNamespace" . }}
+  labels:
+    {{- include "aiws.labels" (list . "runs") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "aiws.fullname" . }}-runs
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "aiws.fullname" . }}
+    namespace: {{ .Release.Namespace }}

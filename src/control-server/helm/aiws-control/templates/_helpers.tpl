@@ -1,0 +1,83 @@
+{{- define "aiws.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Every object is named after the release (aiws-control, aiws-payments, ...), unless fullnameOverride is set. */}}
+{{- define "aiws.fullname" -}}
+{{- default .Release.Name .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Labels the control pod is selected by. */}}
+{{- define "aiws.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "aiws.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: control
+{{- end -}}
+
+{{/* Labels of every object; called with (list $ "control") or (list $ "runs"), the part of the release it belongs to. */}}
+{{- define "aiws.labels" -}}
+{{- $ := index . 0 -}}
+helm.sh/chart: {{ printf "%s-%s" $.Chart.Name $.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/name: {{ include "aiws.name" $ }}
+app.kubernetes.io/instance: {{ $.Release.Name }}
+app.kubernetes.io/component: {{ index . 1 }}
+app.kubernetes.io/version: {{ $.Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ $.Release.Service }}
+app.kubernetes.io/part-of: ai-agent-workspace
+{{- if eq $.Values.mode "per-team" }}
+aiws/team: {{ $.Values.team }}
+{{- end }}
+{{- end -}}
+
+{{/* Namespace of the task Jobs: runs.namespace, else <release namespace>-runs. */}}
+{{- define "aiws.runsNamespace" -}}
+{{- default (printf "%s-runs" .Release.Namespace) .Values.runs.namespace | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "aiws.controlTokenSecret" -}}
+{{- default (printf "%s-control-token" (include "aiws.fullname" .)) .Values.controlToken.existingSecret -}}
+{{- end -}}
+
+{{- define "aiws.image" -}}
+{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- end -}}
+
+{{/* The default worker image: worker.image, else the published worker image with the service's tag. */}}
+{{- define "aiws.workerImage" -}}
+{{- default (printf "%s-worker:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag)) .Values.worker.image -}}
+{{- end -}}
+
+{{/* The address workers call the service at. */}}
+{{- define "aiws.agentUrl" -}}
+{{- printf "http://%s.%s.svc.%s:%v" (include "aiws.fullname" .) .Release.Namespace .Values.clusterDomain .Values.service.port -}}
+{{- end -}}
+
+{{/* Environment variables the chart sets itself; `env` may not set them. */}}
+{{- define "aiws.ownedEnv" -}}
+AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+{{- end -}}
+
+{{/* Refuses values that would deploy something broken or put a secret in plain sight. */}}
+{{- define "aiws.validate" -}}
+{{- if not (has .Values.mode (list "single-controller" "per-team")) -}}
+{{- fail (printf "mode must be single-controller or per-team, not %q" .Values.mode) -}}
+{{- end -}}
+{{- if and (eq .Values.mode "per-team") (not .Values.team) -}}
+{{- fail "per-team mode needs `team`: the team this release serves (a DNS label)" -}}
+{{- end -}}
+{{- if and .Values.team (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" .Values.team)) -}}
+{{- fail (printf "team must be a DNS label (lower-case letters, digits and -), not %q" .Values.team) -}}
+{{- end -}}
+{{- if eq (include "aiws.runsNamespace" .) .Release.Namespace -}}
+{{- fail "runs.namespace must differ from the release namespace: worker pods are isolated per namespace" -}}
+{{- end -}}
+{{- $owned := splitList " " (include "aiws.ownedEnv" .) -}}
+{{- range $name, $value := .Values.env -}}
+{{- if has $name $owned -}}
+{{- fail (printf "env.%s is set by the chart; use the chart's own value for it" $name) -}}
+{{- end -}}
+{{- if regexMatch "(?i)(TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY)" $name -}}
+{{- fail (printf "env.%s looks like a secret: put it in controlSecrets (or providerKeys for provider credentials), not in env" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

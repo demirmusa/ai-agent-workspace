@@ -1,0 +1,138 @@
+# AI Agent Workspace control service on Kubernetes. Every task turn runs as a Job in the runs namespace; the service
+# keeps its data on a volume and is the only thing workers can reach inside the cluster. See wiki/Kubernetes-Deployment.md.
+
+# How this release is used:
+#   single-controller  one release serves many teams; teams, roles and sign-in live inside AI Agent Workspace.
+#   per-team           one release per team, each in its own namespace with its own data, runs namespace and quota.
+mode: single-controller
+# The team this release serves; required in per-team mode (a DNS label, such as `payments`). It labels every object.
+team: ""
+
+nameOverride: ""
+fullnameOverride: ""
+# DNS domain of the cluster's Services; workers reach the service at <service>.<namespace>.svc.<clusterDomain>.
+clusterDomain: cluster.local
+
+image:
+  repository: ghcr.io/demirmusa/aiws-control
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+worker:
+  # The default worker image of task Jobs (setting "Worker image"); projects may name their own. Empty: the published
+  # worker image with the same tag as the service. A private image needs an imagePullSecret on the runs namespace's
+  # default ServiceAccount.
+  image: ""
+  # How long a finished Job the service could not delete stays (ttlSecondsAfterFinished).
+  jobTtlSeconds: 600
+
+runs:
+  # Namespace of the task Jobs, their pods and run token Secrets. Empty: <release namespace>-runs. It must differ from
+  # the release namespace.
+  namespace: ""
+  # Create the runs namespace with this release (it is then deleted with the release, with every Job in it).
+  createNamespace: true
+  # Pod Security Admission level enforced on a namespace the chart creates; worker pods meet `restricted`.
+  podSecurity: restricted
+  # Limits for everything that runs in the runs namespace together; every worker pod declares requests and limits.
+  resourceQuota:
+    enabled: false
+    hard:
+      pods: "10"
+      requests.cpu: "4"
+      requests.memory: 8Gi
+      limits.cpu: "16"
+      limits.memory: 32Gi
+      count/jobs.batch: "20"
+
+# Provider credentials (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...) for worker pods: a Secret in the runs namespace whose
+# keys are credential variable names. The service itself never reads it.
+providerKeys:
+  secretName: aiws-provider-keys
+  # When not empty, the chart creates the Secret from these keys. Pass them at install time from a values file you
+  # keep out of Git or with --set-string; never commit them. Empty: create the Secret yourself (kubectl, an external
+  # secret operator).
+  values: {}
+
+# Secrets of the service: code host credentials (for GitHub: AIWS_GITHUB_TOKEN, AIWS_GITHUB_APP_ID,
+# AIWS_GITHUB_APP_PRIVATE_KEY, ...) and sign-in secrets (AIWS_AUTH_OIDC_CLIENT_SECRET, AIWS_AUTH_BREAK_GLASS_TOKEN, ...).
+# Every key of these Secrets becomes an environment variable of the service.
+controlSecrets:
+  # Secrets in the release namespace you created yourself.
+  existingSecrets: []
+  # When not empty, the chart creates the Secret <fullname>-env from these keys (same rule as providerKeys.values).
+  values: {}
+
+# The service's own access token (AIWS_CONTROL_TOKEN): the CLI and API use it as the operator.
+controlToken:
+  # A Secret in the release namespace with the key `token`. Empty: the chart generates one at install and keeps it
+  # across upgrades.
+  existingSecret: ""
+
+# Further settings of the service that are not secret, as environment variables, such as AIWS_CONTROL_PUBLIC_URL,
+# AIWS_AUTH_ALLOWED, AIWS_AUTH_OIDC_ISSUER, AIWS_AUTH_OIDC_CLIENT_ID, AIWS_AUTH_CODE_HOST, AIWS_GIT_USER_NAME and
+# AIWS_GIT_USER_EMAIL. Names that look like secrets are refused here: put them in controlSecrets.
+env: {}
+
+persistence:
+  # The data directory (/data): database, settings, logs, cloned repositories and task worktrees.
+  existingClaim: ""
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 20Gi
+  # Keep the volume when the release is uninstalled; a new install with the same name uses it again.
+  keepOnUninstall: true
+
+service:
+  type: ClusterIP
+  port: 4317
+
+ingress:
+  enabled: false
+  className: ""
+  # The UI streams state over server-sent events: turn off response buffering in your ingress controller.
+  annotations: {}
+  host: ""
+  tls:
+    # A TLS Secret in the release namespace; empty serves plain HTTP.
+    secretName: ""
+
+networkPolicy:
+  enabled: true
+  # Who may reach the service's port besides the workers, as NetworkPolicy peers (for example the ingress controller's
+  # namespace). Empty: any client may reach that port; no other port is open.
+  controlIngressFrom: []
+  # The cluster DNS that workers may query.
+  dns:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  # Addresses outside the cluster workers may reach (provider APIs, package registries). Private, link-local and
+  # carrier-grade NAT ranges are left out, so nothing else in the cluster or the cloud metadata service is reachable.
+  # IPv4 only; a dual-stack or IPv6 cluster adds its public IPv6 range here (wiki: Kubernetes Deployment).
+  workerEgress:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+
+serviceAccount:
+  # Annotations of the service's ServiceAccount (for example a cloud workload identity).
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
