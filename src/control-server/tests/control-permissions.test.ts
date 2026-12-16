@@ -219,6 +219,12 @@ describe('authorization on a multi-user service', () => {
     const seen: string[] = [];
     while (!seen.some((text) => text.includes(shown.id))) { const text = await stream.next(); expect(text).toBeDefined(); seen.push(text!); }
     expect(seen.join('\n')).not.toContain(hidden.id); expect(seen.join('\n')).not.toContain('Hidden from Vic');
+    // A change in place of a visible record reaches Vic as a patch of the marked record; one of team B does not.
+    await server.service.saveTask({ title: 'Beta renamed' }, tb.id); await server.service.saveTask({ title: 'Alpha renamed' }, ta.id);
+    const patched: string[] = [];
+    while (!patched.some((text) => text.includes('Alpha renamed'))) { const text = await stream.next(); expect(text).toBeDefined(); patched.push(text!); }
+    expect(JSON.parse(patched.find((text) => text.includes('Alpha renamed'))!).patch.collections.tasks.upsert.map((task: any) => task.id)).toEqual([ta.id]);
+    expect(patched.join('\n')).not.toContain('Beta renamed');
     // Moving the project to team B ends Vic's stream; reconnecting gives a state without it.
     await ok(call(server, 'token', `/teams/${b.id}/projects/${pa}`, 'PUT', {}));
     await stream.ended;
