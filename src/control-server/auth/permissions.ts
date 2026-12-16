@@ -34,7 +34,12 @@ export const isProjectAction = (value: unknown): value is ProjectAction => typeo
 /** What a permission check knows about a request (a RouteContext): its path's segments, its route's named segments, query and (read once) body. */
 export interface PermissionRequest { method: string; parts: readonly string[]; args: Readonly<Record<string, string>>; query: URLSearchParams; body(): Promise<unknown> }
 /** Finds the project of a record the request names; undefined when there is no such record. */
-export interface ProjectLookup { project(id: string): Project | undefined; taskProject(taskId: string): string | undefined }
+export interface ProjectLookup {
+  project(id: string): Project | undefined;
+  taskProject(taskId: string): string | undefined;
+  /** The project that owns a workflow; null for a workflow shared by every project, undefined when there is no such workflow. */
+  workflowProject(workflowId: string): string | null | undefined;
+}
 
 /** A project action whose project the request body or query names, or that needs a system administrator for some inputs. */
 export interface ProjectRule {
@@ -43,6 +48,8 @@ export interface ProjectRule {
   projects?(request: PermissionRequest, lookup: ProjectLookup): Promise<readonly (string | undefined)[]>;
   /** Whether this request also needs a system administrator, such as one that moves a project to another folder. */
   system?(request: PermissionRequest, lookup: ProjectLookup): Promise<boolean>;
+  /** Whether the request acts on a record no project owns (shared by every project, such as a workflow for every project): then anyone signed in may make it. */
+  shared?(request: PermissionRequest, lookup: ProjectLookup): Promise<boolean>;
 }
 /**
  * Who may call a route:
@@ -125,6 +132,7 @@ export class Permissions implements ProjectLookup {
     if (access.unrestricted || permission === 'signed-in' || permission === 'directory') return;
     if (permission === 'system') throw new ControlError('Only a system administrator may do this.', 403);
     const rule: ProjectRule = typeof permission === 'string' ? { action: permission } : permission;
+    if (rule.shared && await rule.shared(request, this)) return;
     const projects = rule.projects ? await rule.projects(request, this) : [this.projectOfPath(request.args)];
     if (!projects.length) throw new ControlError('The request names no project.', 400);
     for (const projectId of projects) {
@@ -139,6 +147,7 @@ export class Permissions implements ProjectLookup {
     return state.projects.find((project) => project.id === id) ?? (state.generalWorkspace?.id === id ? state.generalWorkspace : undefined);
   }
   taskProject(taskId: string): string | undefined { return this.deps.state().tasks.find((task) => task.id === taskId)?.projectId; }
+  workflowProject(workflowId: string): string | null | undefined { return this.deps.state().workflows.find((workflow) => workflow.id === workflowId)?.projectId; }
   /** The project of the first record the path names (PROJECT_ARGS); undefined when that record does not exist. */
   projectOfPath(args: Readonly<Record<string, string>>): string | undefined {
     const state = this.deps.state();

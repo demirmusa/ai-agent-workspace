@@ -87,7 +87,7 @@ Every API request passes one permission check (`src/control-server/auth/permissi
 
 | Permission | Who may | Routes, for example |
 |---|---|---|
-| `view` | Viewers and higher of the project's team | The project, its tasks, runs, questions, journal, history, changes, branches, Git panel and files (reading) |
+| `view` | Viewers and higher of the project's team | The project, its tasks, runs, questions, journal, history, changes, branches, Git panel, files and workflows (reading); a workflow shared by every project is read by everyone signed in |
 | `run` | Members and higher | Create, change, run, stop, archive, fork and delete tasks; messages; schedules; milestones; planning and drafting; sync; provider sessions |
 | `answer` | Members and higher | Answer an agent's question or approval |
 | `merge` | Members and higher | Merge, delete and other Git commands of the Git panel; revert or stage changed files |

@@ -239,6 +239,26 @@ describe('authorization on a multi-user service', () => {
     await mine.ended;
   });
 
+  it('shows a workflow of a project only to who sees that project; a shared workflow to everyone signed in', async () => {
+    const { server, pa, pb, vic, carl } = await teams();
+    const agent = server.service.catalog.createAgent({ name: 'Worker' });
+    const workflow = (projectId: string | null) => server.service.workflows.create({ name: `Flow ${projectId}`, projectId, steps: [{ name: 'Work', agentId: agent.id }] });
+    const alpha = workflow(pa), beta = workflow(pb), shared = workflow(null);
+    expect((await ok(call(server, vic, `/workflows/${alpha.id}`))).id).toBe(alpha.id);
+    expect((await ok(call(server, vic, `/workflows/${shared.id}`))).id).toBe(shared.id);
+    expect((await ok(call(server, carl, `/workflows/${beta.id}`))).id).toBe(beta.id);
+    // Team A cannot read team B's project workflow, nor tell it from a missing one.
+    expect(await status(call(server, vic, `/workflows/${beta.id}`))).toBe(404);
+    expect(await status(call(server, carl, `/workflows/${alpha.id}`))).toBe(404);
+    expect(await status(call(server, vic, '/workflows/workflow_missing'))).toBe(404);
+    expect((await ok(call(server, vic, '/workflows'))).map((item: any) => item.id).sort()).toEqual([alpha.id, shared.id].sort());
+    // Changing or removing a workflow stays with system administrators, also in the person's own project.
+    for (const [path, method, body] of [[`/workflows/${alpha.id}`, 'PATCH', { name: 'x' }], [`/workflows/${alpha.id}`, 'DELETE'], [`/workflows/${beta.id}`, 'PATCH', { name: 'x' }], [`/workflows/${shared.id}`, 'DELETE']] as const) {
+      expect(await status(call(server, vic, path, method, body)), `${method} ${path}`).toBe(403);
+    }
+    expect((await ok(call(server, 'token', `/workflows/${beta.id}`))).id).toBe(beta.id);
+  });
+
   it('keeps each person\'s unsaved task form apart', async () => {
     const { server, vic, mia } = await teams();
     await ok(call(server, vic, '/task-draft', 'PUT', { title: 'Vic draft', description: '' }));
