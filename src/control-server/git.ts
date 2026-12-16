@@ -1,12 +1,16 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { redactSecrets } from '../shared/core/redact.js';
 import { redactUrlCredentials } from '../shared/core/url-credentials.js';
+import { gitSafety, gitSafetySync, privateFolder, type GitSafety } from './git-safety.js';
 import { ControlError } from './types.js';
 
-/** Every Git command the control server runs; nothing else in the service spawns Git. Asynchronous commands never wait on a credential prompt. */
+/**
+ * Every Git command the control server runs; nothing else in the service spawns Git. Commands never wait on a credential
+ * prompt, and none runs what an agent may have planted in the repository's `.git` (hooks, configuration that runs a
+ * program): see git-safety.ts.
+ */
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** Windows rejects paths over 260 characters ("Filename too long") when Git checks out or removes deep worktree files. */
 const LONG_PATHS = ['-c', 'core.longpaths=true'];
@@ -54,24 +58,34 @@ case "$1" in
   *) exit 1 ;;
 esac
 `;
-let askpassFile: string | undefined;
-/** The helper's file, written once per process into a private temporary folder (again if a temp cleaner removed it). */
+/** The helper's file in the process's private temporary folder, written again if a temp cleaner removed it. Without credentials it answers nothing. */
 function askpassHelper(): string {
-  if (askpassFile && existsSync(askpassFile)) return askpassFile;
-  if (!askpassFile) process.once('exit', () => { if (askpassFile) rmSync(dirname(askpassFile), { recursive: true, force: true }); });
-  const file = join(mkdtempSync(join(tmpdir(), 'aiws-git-')), 'askpass.sh');
-  writeFileSync(file, ASKPASS_SCRIPT, { mode: 0o700 });
-  return askpassFile = file;
+  const file = join(privateFolder(), 'askpass.sh');
+  if (!existsSync(file)) writeFileSync(file, ASKPASS_SCRIPT, { mode: 0o700 });
+  return file;
 }
 /** Git never waits on a terminal or credential-manager prompt; a command that needs credentials it was not given fails instead. */
-function commandEnv(auth?: GitAuth): NodeJS.ProcessEnv {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-  if (!auth) return env;
+const baseEnv = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+function authEnv(auth: GitAuth | undefined): Record<string, string> {
+  if (!auth) return {};
   const [scheme, authority] = auth.url.split('://');
-  return { ...env, GIT_ASKPASS: askpassHelper(), AIWS_GIT_ASKPASS_URL: auth.url, AIWS_GIT_ASKPASS_USER_URL: `${scheme}://${auth.username}@${authority}`, AIWS_GIT_ASKPASS_USERNAME: auth.username, AIWS_GIT_ASKPASS_PASSWORD: auth.password };
+  return { GIT_ASKPASS: askpassHelper(), AIWS_GIT_ASKPASS_URL: auth.url, AIWS_GIT_ASKPASS_USER_URL: `${scheme}://${auth.username}@${authority}`, AIWS_GIT_ASKPASS_USERNAME: auth.username, AIWS_GIT_ASKPASS_PASSWORD: auth.password };
 }
-/** With credentials, Git's own credential helpers are off for the command, so they neither answer first nor store the token. */
-const commandArgs = (args: string[], auth?: GitAuth): string[] => [...LONG_PATHS, ...(auth ? ['-c', 'credential.helper='] : []), ...args];
+/** How one command runs in `cwd`: the arguments and environment git-safety.ts gives it, and the credentials. Throws a ControlError for a repository it refuses. */
+interface Command { args: string[]; env: NodeJS.ProcessEnv }
+const command = (base: NodeJS.ProcessEnv, safety: GitSafety, auth: GitAuth | undefined): Command => ({
+  // With credentials, Git's own credential helpers are off for the command, so they neither answer first nor store the token.
+  args: [...LONG_PATHS, ...(auth ? ['-c', 'credential.helper='] : []), ...safety.args],
+  env: { ...base, ...safety.env, ...authEnv(auth) },
+});
+function commandSync(cwd: string, args: string[], auth?: GitAuth): Command {
+  const base = baseEnv();
+  return command(base, gitSafetySync(cwd, args, base, askpassHelper), auth);
+}
+async function commandAsync(cwd: string, args: string[], auth?: GitAuth): Promise<Command> {
+  const base = baseEnv();
+  return command(base, await gitSafety(cwd, args, base, askpassHelper), auth);
+}
 /** Git's output for an error, without credentials: neither ones embedded in URLs nor the ones the command was given. */
 const clean = (text: string, auth?: GitAuth): string => auth ? redactSecrets(redactUrlCredentials(text), [auth.password]) : redactUrlCredentials(text);
 const diagnostics = (auth: GitAuth | undefined, ...output: Array<string | Buffer | undefined>): string => clean(output.map((value) => value?.toString().trim()).filter(Boolean).join('\n'), auth);
@@ -81,7 +95,8 @@ const ownHelperQuery = (url: string): string[] => ['config', '--get-urlmatch', '
 /** Synchronous Git for quick local commands; a failure becomes a ControlError carrying Git's own output. */
 export function git(cwd: string, ...args: string[]): string { return gitSync(cwd, args); }
 function gitSync(cwd: string, args: string[], auth?: GitAuth): string {
-  try { return execFileSync('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'], env: commandEnv(auth) }).trim(); }
+  const run = commandSync(cwd, args, auth);
+  try { return execFileSync('git', run.args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'], env: run.env }).trim(); }
   catch (error) {
     const failure = error as Error & { stdout?: Buffer | string; stderr?: Buffer | string };
     throw new ControlError(`Git: ${diagnostics(auth, failure.stdout, failure.stderr) || clean(failure.message, auth)}`, 409);
@@ -117,7 +132,7 @@ export function latestBaseRef(repository: string, branch: string, auth?: GitAuth
 
 /** Output of a read-only Git query, or '' when it fails (not a repository, unknown ref, Git missing). */
 export function gitQuery(cwd: string, args: string[], timeout = 5000): string {
-  try { return execFileSync('git', commandArgs(args), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'], env: commandEnv() }).trim(); }
+  try { const run = commandSync(cwd, args); return execFileSync('git', run.args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'], env: run.env }).trim(); }
   catch { return ''; }
 }
 
@@ -126,9 +141,10 @@ export function gitQuery(cwd: string, args: string[], timeout = 5000): string {
  * `auth` Git authenticates through the askpass helper; the output never contains the password. `input` is written to
  * Git's standard input.
  */
-export function gitResult(cwd: string, args: string[], timeout = 30_000, auth?: GitAuth, options: { input?: string | undefined; maxBuffer?: number } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+export async function gitResult(cwd: string, args: string[], timeout = 30_000, auth?: GitAuth, options: { input?: string | undefined; maxBuffer?: number } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+  const run = await commandAsync(cwd, args, auth);
   return new Promise((done, reject) => {
-    const child = execFile('git', commandArgs(args, auth), { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: options.maxBuffer ?? MAX_BUFFER, env: commandEnv(auth) }, (error, stdout, stderr) => {
+    const child = execFile('git', run.args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: options.maxBuffer ?? MAX_BUFFER, env: run.env }, (error, stdout, stderr) => {
       if (error && typeof (error as NodeJS.ErrnoException).code !== 'number') { reject(new ControlError(`Git: ${diagnostics(auth, stderr) || clean(error.message, auth)}`, 409)); return; }
       // Output of an authenticated command loses the password; other output stays as Git wrote it (remote URLs are parsed).
       const own = (text: string | Buffer) => auth ? clean(text.toString(), auth) : text.toString();
@@ -174,6 +190,6 @@ export async function gitClone(url: string, target: string, resolve: GitAuthReso
 /** Git accepts the name for a branch, and it cannot be mistaken for an option or a reflog selector. */
 export function isBranchName(value: string): boolean {
   if (!value || value.startsWith('-') || value.includes('@{')) return false;
-  try { execFileSync('git', ['check-ref-format', '--branch', value], { windowsHide: true, stdio: 'ignore', timeout: 10_000 }); return true; }
+  try { gitSync(privateFolder(), ['check-ref-format', '--branch', value]); return true; }
   catch { return false; }
 }

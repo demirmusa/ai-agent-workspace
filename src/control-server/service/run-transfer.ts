@@ -107,7 +107,7 @@ export class RunTransfer {
     if (typeof base !== 'string' || !COMMIT.test(base)) throw new ControlError('Name the commit the result is based on (the source download\'s commit) as ?base=<commit>.');
     if (this.receiving.has(run.id)) fail('A result of this run is already being received.');
     this.receiving.add(run.id);
-    const folder = this.folder(run), path = join(folder, `result-${randomUUID()}.bundle`), noHooks = ['-c', `core.hooksPath=${join(folder, 'no-hooks')}`];
+    const folder = this.folder(run), path = join(folder, `result-${randomUUID()}.bundle`);
     try {
       await receive(path);
       const heads = (await gitAsync(workspace, ['bundle', 'list-heads', path], this.limits.timeoutMs).catch(() => { throw new ControlError('The upload is not a Git bundle.', 422); })).split('\n').filter(Boolean).map((line) => line.split(' '));
@@ -118,7 +118,7 @@ export class RunTransfer {
       const current = git(workspace, 'rev-parse', '--verify', `${ref}^{commit}`);
       if (current !== base) fail(`The task branch is at ${short(current)}, but the result starts from ${short(base)}. Download the source again and redo the work on top of it.`);
       if (head === base) return { runId: run.id, branch, base, head, commits: 0 };
-      await gitAsync(workspace, [...noHooks, '-c', 'transfer.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', path, ref], this.limits.timeoutMs);
+      await gitAsync(workspace, ['-c', 'transfer.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', path, ref], this.limits.timeoutMs);
       if ((await gitResult(workspace, ['merge-base', '--is-ancestor', base, head])).code) throw new ControlError(`The result does not build on ${short(base)}, the commit the source download held: only new commits on top of it are accepted.`, 422);
       await this.assertProtectedPaths(workspace, base, head);
       const commits = Number(await gitAsync(workspace, ['rev-list', '--count', `${base}..${head}`]));
@@ -126,7 +126,7 @@ export class RunTransfer {
       if (!holds() || !this.accepts(run)) fail('The run ended before its result arrived.');
       if (gitQuery(workspace, ['symbolic-ref', '--short', 'HEAD']) !== branch) fail(`The run workspace on the server is no longer on ${branch}.`);
       if (git(workspace, 'rev-parse', '--verify', `${ref}^{commit}`) !== base) fail('The task branch changed while the result was being checked. Download the source again.');
-      git(workspace, ...noHooks, 'merge', '--ff-only', '--no-stat', head);
+      git(workspace, 'merge', '--ff-only', '--no-stat', head);
       const task = this.ctx.task(run.taskId);
       this.ctx.event(run.id, task.id, 'transfer.result', `Applied the worker's result to ${branch}: ${commits} new commit${commits === 1 ? '' : 's'} (${short(base)}..${short(head)}).`, { base, head, commits });
       this.ctx.changed({ runs: [run] });
