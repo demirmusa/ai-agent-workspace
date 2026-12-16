@@ -20,6 +20,9 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   workspace/                    the general workspace folder
   plugins/<id>/, plugins.json   installed plugins, their state, settings and storage
   logs/errors.log               service errors with stack traces
+  auth.json                     multi-user mode only: signed-in users and session digests (0600)
+  auth-bootstrap-token          multi-user mode only: the first-run token, until the first
+                                administrator has signed in (0600)
 ```
 
 Outside the data directory:
@@ -62,7 +65,8 @@ An older version of AIWS can still open the database, but it does not show the r
 | Variable | Effect |
 |---|---|
 | `AIWS_CONTROL_HOST`, `AIWS_CONTROL_PORT` | Listen address, default `127.0.0.1:4317` |
-| `AIWS_CONTROL_TOKEN` | API token; required when listening on a non-loopback address |
+| `AIWS_CONTROL_TOKEN` | API token; required when listening on a non-loopback address unless [sign-in](#sign-in) is configured |
+| `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*` | Multi-user sign-in, see [Sign-in](#sign-in) |
 | `AIWS_CONTROL_ALLOWED_HOSTS` | Extra allowed `Host` names on loopback (comma-separated), for example behind a reverse proxy |
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
@@ -80,7 +84,38 @@ An older version of AIWS can still open the database, but it does not show the r
 
 Agent processes inherit the environment of the service. Start the service from an account and shell that only hold credentials you are willing to give to agents.
 
-Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run.
+Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are removed from the environment of runs.
+
+## Sign-in
+
+Without these variables the service is single-user, as it always was: the desktop app and the local CLI need no sign-in, and a remote service uses `AIWS_CONTROL_TOKEN`. Setting `AIWS_AUTH_OIDC_ISSUER` or `AIWS_AUTH_CODE_HOST` turns on multi-user mode: the UI asks people to sign in, and the service keeps a session for each of them. Any other `AIWS_AUTH_*` variable without one of these two stops the service from starting, so a typo never leaves it open. How it is secured: [Security](Security#sign-in-multi-user-mode).
+
+| Variable | Effect |
+|---|---|
+| `AIWS_CONTROL_PUBLIC_URL` | Required. The origin people open, such as `https://aiws.example.com` (no path). Redirect addresses are `<origin>/auth/callback/<method>`; https makes the cookies `Secure`. Its host name is also accepted in the `Host` header |
+| `AIWS_AUTH_ALLOWED` | Required. Who may sign in, comma-separated: `*` (everyone the provider authenticates), `email:<address>`, `domain:<domain>` (verified emails only), `group:<name>` (an IdP group, a code host organization `acme` or team `acme/devs`) |
+| `AIWS_AUTH_OIDC_ISSUER` | OpenID Connect issuer, such as `https://login.microsoftonline.com/<tenant>/v2.0`, `https://accounts.google.com`, `https://<org>.okta.com`, `https://<host>/realms/<realm>` (Keycloak) |
+| `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_OIDC_CLIENT_SECRET` | The app registered at the provider (a web app with redirect URI `<public URL>/auth/callback/oidc`). The secret is optional for a public client; PKCE is always used |
+| `AIWS_AUTH_OIDC_SCOPES` | Default `openid profile email`; add `groups` or the provider's scope for group claims |
+| `AIWS_AUTH_OIDC_NAME` | Button label, such as `Okta` (default "Single sign-on") |
+| `AIWS_AUTH_OIDC_GROUPS_CLAIM` | ID token claim with the person's groups, default `groups` |
+| `AIWS_AUTH_CODE_HOST` | Id of the code host whose sign-in is offered, such as `github`. GitHub needs an OAuth app: see [GitHub Integration](GitHub-Integration#sign-in-with-github) |
+| `AIWS_AUTH_SESSION_HOURS`, `AIWS_AUTH_IDLE_MINUTES` | Session maximum age (default 12 hours) and idle time (default 120 minutes) |
+| `AIWS_AUTH_BOOTSTRAP_TOKEN` | First-run token (32+ characters) that makes the first person who signs in with it the administrator. Without it the service writes a random one to `<data dir>/auth-bootstrap-token` until then |
+| `AIWS_AUTH_BREAK_GLASS_TOKEN` | Optional (32+ characters): opens a one-hour administrator session when the identity provider is unreachable |
+
+Both methods can be set at once; the sign-in dialog then offers both. `aiws control serve` prints the sign-in methods and, on the first run, the path of the bootstrap token file.
+
+```bash
+AIWS_CONTROL_HOST=0.0.0.0 \
+AIWS_CONTROL_PUBLIC_URL=https://aiws.example.com \
+AIWS_AUTH_OIDC_ISSUER=https://example.okta.com AIWS_AUTH_OIDC_NAME=Okta \
+AIWS_AUTH_OIDC_CLIENT_ID=0oa... AIWS_AUTH_OIDC_CLIENT_SECRET=... \
+AIWS_AUTH_ALLOWED=domain:example.com \
+aiws control serve
+```
+
+Put a TLS reverse proxy in front of it; without https the session cookie is not `Secure`.
 
 ## Global settings
 

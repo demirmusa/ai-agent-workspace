@@ -4,7 +4,8 @@ AI Agent Workspace runs coding agents with real access to your files, your shell
 
 | Boundary | Trusted | Not trusted |
 |---|---|---|
-| Control service | The operator holding the token, the service process, server code of installed plugins | Other websites (through your browser), agent output, task and issue content, provider transcripts |
+| Control service | The operator holding the token, people signed in through the configured identity provider or code host (multi-user mode), the service process, server code of installed plugins | Other websites (through your browser), agent output, task and issue content, provider transcripts |
+| Identity provider | The configured OpenID Connect provider or code host OAuth app, for who a person is | Everything else the browser brings back to the callback (it is checked: state, PKCE, ID token signature and claims) |
 | Agent run | The provider CLI you selected | Repository content, prompt injection |
 | Desktop app | The main process and the origin of its own service | Other origins, subframes, webviews |
 | Actions runner | The scripts shipped in `/opt/aiws/bin`, workflows on the default branch | Issue and PR comments, fork PRs, the agent container |
@@ -15,10 +16,10 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 
 | Threat | Control |
 |---|---|
-| Remote access without authorization | Listening on a non-loopback address requires `AIWS_CONTROL_TOKEN`; the server will not start without it. Tokens are compared in constant time |
+| Remote access without authorization | Listening on a non-loopback address requires `AIWS_CONTROL_TOKEN` or [sign-in](#sign-in-multi-user-mode); the server will not start without one of them. Tokens are compared in constant time |
 | DNS rebinding | On loopback the `Host` header must be a known name or listed in `AIWS_CONTROL_ALLOWED_HOSTS` |
 | Cross-site requests | `Origin` must match the host; `Sec-Fetch-Site` must be `same-origin` or `none`, for reads too |
-| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run and GitHub tokens and provider credentials are redacted in events, task messages and GitHub comments |
+| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run and GitHub tokens, sign-in secrets and provider credentials are redacted in events, task messages and GitHub comments. Error log lines leave out the values of `code`, `state` and `token` parameters |
 | A worker controlling other runs or projects | Docker workers receive a run token instead of the control token; see [Run tokens](#run-tokens) |
 | Framing and foreign scripts | `X-Frame-Options: DENY` and a strict Content Security Policy (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) |
 | Memory exhaustion | 2 MiB JSON bodies, upload cap, early `Content-Length` rejection, slow SSE clients are dropped |
@@ -27,9 +28,39 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 | Data files read by other users | Data directory `0700`; `control.db`, `settings.json` and the lock `0600` |
 | Renderer gaining privileges (Electron) | `sandbox`, `contextIsolation`, no Node integration, navigation limited to the service origin, IPC only from the main frame |
 
+## Sign-in (multi-user mode)
+
+By default the service has no user accounts: the desktop app and the local CLI use it on loopback without a credential, and a remote service uses one shared `AIWS_CONTROL_TOKEN`. Setting a sign-in method turns on **multi-user mode**: people sign in in the browser with their own account and get a server-side session. Configuration: [Configuration](Configuration#sign-in).
+
+| Method | How it works |
+|---|---|
+| OpenID Connect | Any provider with a discovery document: Microsoft Entra ID, Google, Okta, Keycloak, Dex and others (`AIWS_AUTH_OIDC_*`). Authorization code flow with S256 PKCE, `state` and `nonce`. AIWS only calls the provider (discovery, JWKS, token endpoint); the provider never calls AIWS |
+| Code host | The sign-in of a code host plugin, for installations without an identity provider (`AIWS_AUTH_CODE_HOST=github` with a GitHub OAuth app). Same flow, state and PKCE; the plugin turns the code into the user, with organizations and teams as groups |
+
+| Threat | Control |
+|---|---|
+| Forged or replayed callback (login CSRF) | `state` is random, kept by the service for ten minutes and used once, and must equal the HttpOnly `aiws-login` cookie of the browser that started the sign-in |
+| Stolen authorization code | PKCE (S256): the code is useless without the verifier, which never leaves the service. The client secret travels only to the token endpoint (`client_secret_basic`) |
+| Forged ID token | The signature is checked against the provider's JWKS (RSA, RSA-PSS, EC, EdDSA; `none` and HMAC are refused; the JWKS is read again at most once a minute for an unknown key). `iss` must be the configured issuer, `aud` must contain the client id (and `azp` be it when present), `exp`, `iat` and `nbf` are checked with two minutes of clock skew, and `nonce` must be this sign-in's. The discovery document must name the configured issuer; its endpoints must use https (http only on loopback, for test providers) |
+| Anyone with an account at the provider | Only people `AIWS_AUTH_ALLOWED` lets in may sign in: `email:` and `domain:` entries count only for emails the provider verified (`email_verified`; GitHub's verified primary email), `group:` entries match IdP group claims or code host organizations (`acme`) and teams (`acme/devs`). The service refuses to start without the setting; `*` lets in everyone the provider authenticates |
+| Stolen session | The session id is 32 random bytes in an HttpOnly, `SameSite=Lax` cookie, `Secure` and `__Host-` prefixed when `AIWS_CONTROL_PUBLIC_URL` is https. `auth.json` (0600) keeps only its SHA-256 digest. Sessions end after `AIWS_AUTH_IDLE_MINUTES` without use (default 120) and after `AIWS_AUTH_SESSION_HOURS` in any case (default 12), and on sign-out |
+| Cross-site requests with the cookie | Besides the `Origin` and `Sec-Fetch-Site` checks, every state-changing request (anything but GET and HEAD) of a session must carry the session's CSRF token in `X-AIWS-CSRF`; the UI reads it from `/api/auth/session` |
+| Tokens in URLs and logs | The provider's code and state appear only in the callback URL, which answers with a redirect; log lines leave them out, and the journal records only who signed in or why a sign-in failed. A code host's user token is used to read the profile and then revoked |
+| Guessing the first-run or break-glass token | Both are compared in constant time; after ten wrong tokens from one address in fifteen minutes the service answers 429 |
+
+**First administrator.** Until someone is an administrator, the service needs a first-run **bootstrap token**: `AIWS_AUTH_BOOTSTRAP_TOKEN`, or a random one it writes to `<data dir>/auth-bootstrap-token` (0600; `aiws control serve` prints the path, never the token). Entering it in the sign-in dialog starts a sign-in whose person becomes the administrator, even if `AIWS_AUTH_ALLOWED` does not name them; then the token stops working and the file is deleted. An administrator may always sign in again.
+
+**Break-glass access.** `AIWS_AUTH_BREAK_GLASS_TOKEN` (32 characters or more) opens an administrator session for at most one hour (15 minutes idle) when the identity provider is unreachable. Every use writes an `auth.break-glass` event. Keep the token offline and rotate it after use.
+
+**The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
+
+**What a signed-in person may do.** Until roles arrive, every signed-in person has the operator's full access (the same as the control token, see below). Restrict sign-in with `AIWS_AUTH_ALLOWED` and assign the app only to the people who should operate the service.
+
+Single sign-on: signing out ends the AIWS session only, not the session at the identity provider, so the next sign-in may not ask for a password.
+
 ### What the token grants
 
-The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. There are no operator accounts, roles or approval policies. Native agents receive the control token (see below); Docker workers do not.
+The control token is equivalent to local file access and command execution on the service host: whoever holds it can create tasks, open terminals, read and write project files and start agents. There are no roles or approval policies yet; signed-in people have the same access. Native agents receive the control token (see below); Docker workers do not.
 
 For remote access, keep the service on loopback and use an SSH port forward or a TLS reverse proxy. Never put the token in a URL you share or log.
 
@@ -131,6 +162,8 @@ Use separate tokens for runner registration, repository automation and Projects.
 - A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
+- In multi-user mode every signed-in person has full access until roles exist; `AIWS_AUTH_ALLOWED` is the only limit. Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.
+- Group entries of `AIWS_AUTH_ALLOWED` rely on what the provider reports: an IdP group claim must be configured to be sent, and GitHub lists only organizations that let the OAuth app read membership.
 - In runner mode the agent reads the issue an allowed actor starts, whoever wrote it. Read an outsider's issue before you label it or run the command on it.
 - On Windows, POSIX file modes are best effort. Protect `~/.aiws` with NTFS permissions, disk encryption and a separate account where it matters.
 

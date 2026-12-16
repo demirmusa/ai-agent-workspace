@@ -17,15 +17,16 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 | Rule | Detail |
 |---|---|
 | Token | When `AIWS_CONTROL_TOKEN` is set, every `/api/*` request except `/api/health` needs `Authorization: Bearer <token>` |
-| Non-loopback bind | Listening on anything other than `127.0.0.1`, `localhost` or `::1` requires a token; the server refuses to start without one |
+| Non-loopback bind | Listening on anything other than `127.0.0.1`, `localhost` or `::1` requires a token or sign-in; the server refuses to start without one |
+| Session (multi-user mode) | With [sign-in](Security#sign-in-multi-user-mode) configured, a browser sends its HttpOnly session cookie instead of a token; every request but GET and HEAD then needs the session's CSRF token in `X-AIWS-CSRF` (403 otherwise). The control token keeps working as a bearer; any other bearer is 401. Requests without either are 401 |
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
 | Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
-| Host check | On loopback, the `Host` header must be a loopback name, the listen address or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
+| Host check | On loopback, the `Host` header must be a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
 | Origin check | `Origin`, when present, must match the host; `Sec-Fetch-Site` must be `same-origin` or `none` |
 | Body | Writes need `Content-Type: application/json` (415 otherwise); the body limit is 2 MiB (413 beyond it) |
 | Errors | `{ "error": "..." }` with the matching status code; JSON responses carry `Cache-Control: no-store` |
 
-The token grants local file and command execution on the service host. There are no per-user roles; only workers outside the service's account get per-run tokens. See [Security](Security).
+The token grants local file and command execution on the service host. There are no roles yet (signed-in people have the same access); only workers outside the service's account get per-run tokens. See [Security](Security).
 
 ```bash
 curl http://127.0.0.1:4317/api/health
@@ -40,6 +41,17 @@ curl -X POST http://127.0.0.1:4317/api/tasks \
 curl -X POST http://127.0.0.1:4317/api/questions/question_ID/answer \
   -H "Content-Type: application/json" -d '{"answer":"Keep v1 clients working."}'
 ```
+
+## Sign-in
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/auth/config` | GET | Public. `{ mode: 'local' \| 'token' \| 'sign-in', methods: [{ id, name, available }], bootstrap, breakGlass }` |
+| `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method }` or `null`), `csrfToken` and `expiresAt` of the request's session |
+| `/api/auth/token` | POST | Public. `{ token, method? }`: the first-run bootstrap token answers `{ redirect }` (the provider's sign-in address for `method`) and sets the login cookie; the break-glass token sets a session cookie and answers `{ signedIn: true }`. 401 for a wrong token, 429 after ten wrong tokens in fifteen minutes |
+| `/api/auth/logout` | POST | Ends the session and clears its cookie (needs `X-AIWS-CSRF`) |
+| `/auth/login/:method` | GET | Browser navigation, outside `/api`: starts a sign-in with `oidc` or a code host id and redirects to the provider |
+| `/auth/callback/:method` | GET | The provider's redirect back (`code`, `state`); redirects to `/`, or to `/?sign-in-error=<expired\|denied\|invalid\|not-allowed\|unavailable>` |
 
 ## Live updates (SSE)
 

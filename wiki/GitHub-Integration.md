@@ -56,6 +56,15 @@ The token is resolved in this order and stays on the backend. You never enter a 
 
 Organization SSO and policies still apply. The Docker image has no `gh`; pass the token through the environment there.
 
+## Sign in with GitHub
+
+A multi-user service without an identity provider can let people sign in with their GitHub account (see [Configuration](Configuration#sign-in)). It works whether or not the GitHub plugin's sync is turned on.
+
+1. Create an OAuth app (GitHub → Settings → Developer settings → OAuth Apps, or the organization's settings) with the callback URL `<AIWS_CONTROL_PUBLIC_URL>/auth/callback/github`.
+2. Start the service with `AIWS_AUTH_CODE_HOST=github`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET`, `AIWS_CONTROL_PUBLIC_URL` and `AIWS_AUTH_ALLOWED`, for example `group:acme` for the members of the `acme` organization or `group:acme/platform` for one team.
+
+The sign-in asks for `read:user`, `user:email` and `read:org` and uses PKCE. AIWS reads the user's id, login, name, verified primary email, organizations and teams, then revokes the token; the session does not keep GitHub access. People are matched by their GitHub user id, so renaming a login keeps the account. An organization that restricts OAuth apps lists its membership only after an owner approves the app; until then `group:` entries for it do not match. The client secret is redacted from the journal like the GitHub token.
+
 ## What syncs
 
 1. A local task without an issue gets one: the issue is created in the repository, added to the board and its status is set.
