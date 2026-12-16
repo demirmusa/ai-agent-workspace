@@ -113,9 +113,11 @@ export class Directory {
     this.requireTeamAdmin(principal, team);
     const next = structuredClone(team);
     this.apply(next, value);
+    const changed = (['name', 'description', 'everyone', 'groups', 'members'] as const).filter((key) => JSON.stringify(team[key]) !== JSON.stringify(next[key]));
+    if (!changed.length) return this.teamView(team);
     next.updatedAt = new Date().toISOString();
     await this.store.update(({ teams }) => { teams[teams.indexOf(team)] = next; });
-    this.audit(principal, 'team.changed', `changed team ${next.name} (${Object.keys(value).filter((key) => ['name', 'description', 'everyone', 'groups', 'members'].includes(key)).join(', ')})`, { teamId: next.id });
+    this.audit(principal, 'team.changed', `changed ${changed.join(', ')} of team ${next.name}`, { teamId: next.id, changed });
     return this.teamView(next);
   }
   async deleteTeam(principal: Principal, reference: string): Promise<void> {

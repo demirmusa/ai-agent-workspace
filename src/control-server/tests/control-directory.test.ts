@@ -124,7 +124,7 @@ describe('users, teams and roles', () => {
     expect((await fetch(`${server.url}/api/state`, { headers: { cookie: bob.cookie } })).status).toBe(401);
     expect((await ok(call(server, ada, `/teams/${team.id}`))).members.map((member: any) => member.userId)).toEqual([adaId]);
     const events = server.service.snapshot().events.map((event) => [event.type, event.message]);
-    expect(events).toEqual(expect.arrayContaining([['team.created', 'The control token created team Platform.'], ['team.member', 'The control token gave Ada the admin role in team Platform.'], ['user.admin', 'The control token made Ada a system administrator.'], ['project.team', 'Ada moved project beta to team Platform.'], ['user.removed', 'Ada removed the account of Bob.']]));
+    expect(events).toEqual(expect.arrayContaining([['team.created', 'The control token created team Platform.'], ['team.member', 'The control token gave Ada the admin role in team Platform.'], ['team.changed', 'Ada changed everyone, members of team Platform.'], ['user.admin', 'The control token made Ada a system administrator.'], ['project.team', 'Ada moved project beta to team Platform.'], ['user.removed', 'Ada removed the account of Bob.']]));
     // Teams, roles and ownership survive a restart.
     await stop(server);
     const restarted = await start(data, oidcOptions(idp), MASTER);

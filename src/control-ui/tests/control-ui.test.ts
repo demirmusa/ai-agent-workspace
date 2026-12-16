@@ -1657,7 +1657,7 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
       assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
       expect([...window.document.querySelectorAll('#modal [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Ekipler','Kullanıcılar','Projeler']);
-      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('1 üye · 0 proje');
+      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('Üye: 1 · Proje: 0');
       // People: their teams and roles, and the system administrator switch.
       click('#modal [data-settings-subtab="users"]');
       const bobRow=element('#modal [data-user-admin="u-bob"]').closest('li')!;
