@@ -252,6 +252,29 @@ Each of `written` and `frame` gives the count, p50, p95 and max. Keys typed toge
 
 A key travels this path: an HTTP `POST .../input` from `control-ui/terminal.js`, the PTY host (`pty-host.ts`), and back through `StateBroadcaster.terminal` as a `terminal` event on the SSE stream `/api/events`. The PTY host and the broadcaster both send a quiet terminal's first output chunk at once. Output that follows within their interval (10 ms in the PTY host, 16 ms in the broadcaster) goes out together in one message. A plain trailing timer is wrong here: on Windows a 16 ms timer fires after about 31 ms, because timers wake in steps of 15.6 ms. Before December 2026 the broadcaster used one, and it added 28-31 ms to every echo.
 
+Three more delays sat outside the transport:
+
+- **Chromium's deferral after input.** After a key press Chromium holds a page's network results (fetch, SSE and WebSocket alike) back until it has produced the next frame (the `DeferRendererTasksAfterInput` feature). Every echo waited up to a frame, 8 ms on average, even though the service had sent it in about 3 ms. The desktop app turns the feature off (`desktop-app/main.ts`). A browser tab keeps the deferral; the echo there arrives one frame later.
+- **Saving a flood.** The store wrote a terminal's output since its last save as one database row, about once a second. A 50 MB `cat` produced a 25 MB row whose write blocked the service for about 600 ms, and every other terminal's keys and echoes waited for it. The store now keeps only the last replay's worth of a flood (see [Database size](Configuration#database-size)).
+- **Parsing a flood.** All terminals of a window share its main thread, and xterm.js parses everything it has been given in slices of up to 12 ms. During a flood a key and its echo each waited for a slice. `terminal.js` now hands xterm a large write in pieces of 32,768 characters, one per task (`WRITE_PIECE`), and gives smaller output to xterm at once.
+
+A WebSocket for terminal I/O would not have helped: in the same window a key's round trip over POST + SSE and over a WebSocket differ by about 0.5 ms, and both wait for the frame after a key press.
+
+These numbers were measured in December 2026 on Windows 11, in an Electron window with the 8 terminals of the reference scenario:
+
+- The before and desktop app idle and load cells each have 400 keys, from two interleaved rounds.
+- Each `cat` cell has two runs. It shows the echo of keys typed into another terminal while the `cat` ran.
+- The browser tab column is the same build with Chromium's deferral left on, measured in one round.
+
+All times are in ms.
+
+| keydown → echo written | before | after, desktop app | after, browser tab |
+|---|---|---|---|
+| idle p50 / p95 | 26.9 / 36.0 | 2.3 / 3.2 | 14.0 / 14.6 |
+| reference load p50 / p95 | 26.6 / 31.1 | 2.2 / 3.0 | 13.9 / 14.7 |
+| other terminal during a 50 MB `cat`, p50 / p95 | 30.6 / 278.5 | 3.9 / 6.8 | 11.1 / 16.9 |
+| 50 MB `cat` written in xterm | 1429, 1460 | 1477, 1405 | 1543 |
+
 ### Startup
 
 The page sets the performance mark `aiws:first-state` when the first state has arrived and rendered (the `firstState` promise in `app/live-state.js`). DevTools shows it in the Performance panel's Timings track, and `performance.getEntriesByName('aiws:first-state')[0].startTime` is the time from navigation start to the first rendered state. Startup changes are measured as the median of 5 cold starts of the desktop app (quit and start again), read from that mark.
