@@ -1,26 +1,37 @@
 import { Option, type Command } from 'commander';
 import { aiProviders } from '../../../control-server/ai-providers/index.js';
-import { print, request } from './client.js';
+import { print, request, segment } from './client.js';
 
-/** Control-service settings, the GitHub account it uses and the general workspace. */
+/** Control-service settings, the code host accounts it uses and the general workspace. */
 export function registerSettingsCommands(control: Command): void {
-  const settings = control.command('settings').description('Configure worker execution and GitHub polling.');
+  const settings = control.command('settings').description('Configure worker execution and code host polling.');
   settings.command('show').action(async (_options, command) => print((await request(command, '/api/state')).settings));
   settings.command('set').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
     .addOption(new Option('--execution-mode <mode>').choices(['native', 'docker']))
     .addOption(new Option('--default-provider <provider>').choices(aiProviders.ids()))
-    .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>').option('--github-trigger <word>', 'word that addresses the agent in GitHub issues and comments, for example /ai')
+    .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>').option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
     .action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
       ...(options.taskMergeMode ? { taskMergeMode: options.taskMergeMode } : {}),
       ...(options.defaultProvider ? { defaultProvider: options.defaultProvider } : {}),
       ...(options.executionMode ? { executionMode: options.executionMode } : {}), ...(options.dockerImage ? { dockerImage: options.dockerImage } : {}),
       ...(options.maxConcurrent !== undefined ? { maxConcurrent: Number(options.maxConcurrent) } : {}), ...(options.autoSyncSeconds !== undefined ? { autoSyncSeconds: Number(options.autoSyncSeconds) } : {}),
-      ...(options.githubTrigger !== undefined ? { githubTrigger: options.githubTrigger } : {}),
+      ...(options.agentTrigger !== undefined ? { agentTrigger: options.agentTrigger } : {}),
       ...(options.replayRetentionDays !== undefined ? { replayRetentionDays: Number(options.replayRetentionDays) } : {}),
     })));
   control.command('workspace').description('Show the general workspace: a folder for automations outside any repository.').action(async (_options, command) => print(await request(command, '/api/workspace')));
-  const github = control.command('github').description('GitHub access used for repositories, Projects and issue comments.');
-  github.command('status').description('Show the GitHub account and missing repo/project scopes.').action(async (_options, command) => print(await request(command, '/api/github/auth')));
-  github.command('authorize').description('Open gh device login on the control-center computer with repo and project scopes.').action(async (_options, command) => print(await request(command, '/api/github/authorize', 'POST', {})));
+  const hosts = control.command('code-hosts').description('Code hosts (such as GitHub) that plugins provide: repositories, work items, comments and pull requests.');
+  hosts.command('list').description('List the registered code hosts, their capabilities and whether their plugin is on.').action(async (_options, command) => print(await request(command, '/api/code-hosts')));
+  hosts.command('status [host]').description('Show the account a code host uses and the access it lacks (default: the first code host).')
+    .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/auth`)));
+  hosts.command('authorize [host]').description('Start the code host sign-in on the control-center computer (GitHub: gh device login with repo and project scopes).')
+    .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/authorize`, 'POST', {})));
+}
+
+/** The named code host, or the first one the service registered. */
+async function codeHostId(command: Command, host: string | undefined): Promise<string> {
+  if (host) return host;
+  const [first] = await request(command, '/api/code-hosts') as Array<{ id: string }>;
+  if (!first) throw new Error('No code host is registered.');
+  return first.id;
 }
