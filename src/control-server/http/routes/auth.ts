@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Authentication } from '../../auth/authentication.js';
+import { OIDC_METHOD, type Authentication } from '../../auth/authentication.js';
 import type { AuthUser } from '../../auth/store.js';
 import { SignInError } from '../../auth/oidc.js';
 import { bearerToken, readCookie, setCookie } from '../request.js';
@@ -18,8 +18,8 @@ function sessionCookie(auth: Authentication, response: ServerResponse, id: strin
 function redirect(response: ServerResponse, location: string): void {
   response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' }); response.end();
 }
-/** A failed sign-in returns to the app with only a reason code, which the sign-in dialog explains. */
-const failure = (error: unknown): string => `/?sign-in-error=${error instanceof SignInError ? error.reason : 'invalid'}`;
+/** A failed sign-in (or account link) returns to the app with only a reason code, which the sign-in dialog (or the app) explains. */
+const failure = (error: unknown, parameter = 'sign-in-error'): string => `/?${parameter}=${error instanceof SignInError ? error.reason : 'invalid'}`;
 
 /** Handles /auth/login/<method> and /auth/callback/<method>; false for any other path. */
 export async function authNavigation(auth: Authentication, request: IncomingMessage, response: ServerResponse, url: URL, path: string): Promise<boolean> {
@@ -34,13 +34,14 @@ export async function authNavigation(auth: Authentication, request: IncomingMess
     } catch (error) { auth.failed(method, error); redirect(response, failure(error)); }
     return true;
   }
-  const state = readCookie(request, auth.loginCookie);
+  const state = readCookie(request, auth.loginCookie), current = auth.session(request)?.user;
   setCookie(response, auth.loginCookie, '', { secure: auth.secure, maxAgeSeconds: 0 });
   try {
-    const { id } = await auth.complete(method, url.searchParams, state);
-    sessionCookie(auth, response, id);
-    redirect(response, '/');
-  } catch (error) { auth.failed(method, error); redirect(response, failure(error)); }
+    const result = await auth.complete(method, url.searchParams, state, current);
+    // A linked account keeps the person's session; the app says which account was linked.
+    if ('linked' in result) redirect(response, `/?account-linked=${encodeURIComponent(result.linked)}`);
+    else { sessionCookie(auth, response, result.id); redirect(response, '/'); }
+  } catch (error) { auth.failed(method, error); redirect(response, failure(error, current ? 'account-link-error' : 'sign-in-error')); }
   return true;
 }
 
@@ -50,7 +51,9 @@ export const authRoutes: readonly Route[] = [
   route('GET', 'auth/session', (c) => {
     const auth = c.app.auth;
     // `teams` lets the UI offer team administration; route permissions are checked on the server.
-    const person = (user: AuthUser, method: string) => ({ id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin, method, teams: c.app.directory ? c.app.directory.teamRoles(user) : [] });
+    // `accounts`: the person's linked code host accounts, which the account menu lists.
+    const person = (user: AuthUser, method: string) => ({ id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin, method, teams: c.app.directory ? c.app.directory.teamRoles(user) : [],
+      accounts: user.identities.filter((identity) => identity.method !== OIDC_METHOD).map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}) })) });
     // The CLI and the desktop app connect with an API token as a bearer: who it acts for, without a cookie or CSRF token.
     const bearer = bearerToken(c.request), verified = bearer === undefined ? undefined : auth.tokens?.verify(bearer);
     if (verified) {
@@ -67,6 +70,12 @@ export const authRoutes: readonly Route[] = [
     if ('start' in result) { setCookie(c.response, auth.loginCookie, result.start.state, { secure: auth.secure, maxAgeSeconds: LOGIN_COOKIE_SECONDS }); return c.send(200, { redirect: result.start.location }); }
     sessionCookie(auth, c.response, result.session);
     return c.send(200, { signedIn: true });
+  }),
+  // Linking a code host account starts like a sign-in with the host, from the signed-in person's session (with its CSRF token).
+  route('POST', 'auth/link/:method', async (c) => {
+    const auth = c.app.auth, start = await auth.startLink(c.principal, c.args.method!);
+    setCookie(c.response, auth.loginCookie, start.state, { secure: auth.secure, maxAgeSeconds: LOGIN_COOKIE_SECONDS });
+    return c.send(200, { redirect: start.location });
   }),
   route('POST', 'auth/logout', async (c) => {
     await c.app.auth.signOut(c.request);

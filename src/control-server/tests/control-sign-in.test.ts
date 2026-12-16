@@ -215,7 +215,7 @@ describe('session expiry', () => {
     const auth = new Authentication(options(idp, { sessionHours: 1, idleMinutes: 10 }), { directory, controlToken: MASTER, codeHost: () => undefined, audit: () => undefined, now: () => now });
     const signIn = async (): Promise<string> => {
       const { location, state } = await auth.start('oidc'), code = idp.approve(new URL(location));
-      return (await auth.complete('oidc', new URLSearchParams({ code, state }), state)).id;
+      return (await auth.complete('oidc', new URLSearchParams({ code, state }), state) as { id: string }).id;
     };
     const check = (id: string) => () => auth.authenticate(fakeRequest({ cookie: `aiws-session=${id}` }), 'GET', undefined);
     const idle = await signIn();

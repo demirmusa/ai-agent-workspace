@@ -21,6 +21,9 @@ export const directoryRoutes: readonly Route[] = [
   route('GET', 'users', (c) => c.send(200, directory(c).users(c.principal))),
   route('PATCH', 'users/:user', async (c) => { const users = directory(c), body = await c.body() as { admin?: unknown } | null; return c.send(200, await users.setAdmin(c.principal, c.args.user!, body?.admin)); }),
   route('DELETE', 'users/:user', async (c) => { await directory(c).removeUser(c.principal, c.args.user!); return c.ok(); }),
+  // A person's linked code host accounts (auth/directory.ts): a system administrator links one by its login; the person or an administrator unlinks it.
+  route('PUT', 'users/:user/accounts/:host', async (c) => { const users = directory(c); return c.send(200, await users.linkAccount(c.principal, c.args.user!, c.args.host!, await c.body())); }),
+  route('DELETE', 'users/:user/accounts/:host', async (c) => c.send(200, await directory(c).unlinkAccount(c.principal, c.args.user!, c.args.host!))),
   route('GET', 'teams', (c) => c.send(200, directory(c).teams(c.principal))),
   route('POST', 'teams', async (c) => { const teams = directory(c); return c.send(201, await teams.createTeam(c.principal, await c.body())); }),
   route('GET', 'teams/:team', (c) => c.send(200, directory(c).team(c.principal, c.args.team!))),

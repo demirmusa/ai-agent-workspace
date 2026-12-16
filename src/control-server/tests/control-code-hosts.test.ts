@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
@@ -8,90 +7,18 @@ import { CodeHosts, type CodeHostProvider } from '../code-hosts.js';
 import { ControlError, type ControlState, type Task } from '../types.js';
 import { githubPlugin } from '../../plugins/github/index.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { fake, fakeHostFixture, forgetFakeHost, waitFor } from './helpers/fake-code-host.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
   for (const root of roots.splice(0)) removeTempRoot(root);
-  delete (globalThis as { __fakeCodeHost?: unknown }).__fakeCodeHost;
+  forgetFakeHost();
 });
-
-/**
- * An installed plugin whose server code registers a code host for https://fake.test/<owner>/<repo> remotes. It keeps
- * its work items, comments and pull requests in memory, on globalThis so the test can play the people on the host.
- */
-const FAKE_HOST_SERVER = String.raw`
-import { randomUUID } from 'node:crypto';
-export function activate(context) {
-  const host = globalThis.__fakeCodeHost = { items: [], comments: [], posted: [], reactions: [], created: [], merged: [], deleted: [], nextComment: 1000 };
-  const url = (number) => 'https://fake.test/acme/app/tickets/' + number;
-  const now = () => new Date().toISOString();
-  context.codeHosts.register({
-    id: 'fakehost', name: 'Fake Host',
-    identity: { status: async () => ({ authenticated: true, source: 'test', login: 'aiws-bot', scopes: [], missing: [] }) },
-    repositories: {
-      fromRemote: (remote) => /^https:\/\/fake\.test\/([^/]+\/[^/.]+)(?:\.git)?$/.exec(remote)?.[1] ?? null,
-      detect: async () => ({ repository: 'acme/app', defaultBranch: 'main' }),
-    },
-    connections: {
-      validate: (input) => ({ host: 'fakehost', repository: String(input.repository) }),
-      connect: async () => ({ host: 'fakehost', repository: 'acme/app' }),
-    },
-    workItems: {
-      noun: 'ticket',
-      // Tickets of people without write access (trusted: false) never become tasks; the ones opened since the connection are reported as opened.
-      async sync(project, tasks, options) {
-        const result = tasks.map((task) => ({ ...task })), untrusted = [], opened = [];
-        for (const item of host.items) {
-          if (result.some((task) => task.workItem?.number === item.number) || options.ignored?.includes(item.number)) continue;
-          if (item.trusted === false) { untrusted.push(item.number); continue; }
-          result.push({ id: 'task_' + randomUUID(), projectId: project.id, title: item.title, description: item.body, status: 'backlog', tags: item.labels ?? [],
-            ...(item.command ? { provider: 'command', command: item.command } : { provider: options.defaultProvider }),
-            priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: now(), updatedAt: now(), workItem: { number: item.number, url: url(item.number) } });
-          if ((item.createdAt ?? now()) >= options.connectedAt) opened.push(item.number);
-        }
-        return { tasks: result, labels: [], untrusted, opened };
-      },
-      download: async () => ({ repository: 'acme/app', tasks: [], labels: [], untrusted: 0 }),
-      async lookup(project, number) {
-        const item = host.items.find((entry) => entry.number === number);
-        if (!item) throw new Error('No such ticket.');
-        return { number, title: item.title, body: item.body, url: url(number), state: 'open' };
-      },
-    },
-    comments: {
-      list: async (project, since) => host.comments.filter((comment) => comment.createdAt >= since),
-      post: async (project, workItem, body) => { host.posted.push({ workItem, body }); return { id: host.nextComment++, url: url(workItem) + '#comment' }; },
-      react: async (project, id, reaction) => { host.reactions.push({ id, reaction }); },
-    },
-    pullRequests: {
-      create: async (project, task) => { host.created.push(task.id); return { number: 7, url: 'https://fake.test/acme/app/pull/7' }; },
-      changes: async () => ({ root: null, branch: null, base: null, files: [] }),
-      merge: async (project, task) => { host.merged.push(task.pullRequest?.number); return { number: 7, url: 'https://fake.test/acme/app/pull/7', merged: false, message: 'Fake Host waits for checks.', headSha: 'a'.repeat(40) }; },
-      deleteBranch: async (project, branch) => { host.deleted.push(branch); return true; },
-    },
-  });
-}`;
-
-interface FakeItem { number: number; title: string; body: string; trusted?: boolean; createdAt?: string; labels?: string[]; command?: { executable: string; args: string[] } }
-interface FakeHost { items: FakeItem[]; comments: Array<Record<string, unknown>>; posted: Array<{ workItem: number; body: string }>; reactions: Array<{ id: number; reaction: string }>; created: string[]; merged: number[] }
-const fake = (): FakeHost => (globalThis as unknown as { __fakeCodeHost: FakeHost }).__fakeCodeHost;
-
-async function waitFor<T>(read: () => T, done: (value: T) => boolean, timeout = 10_000): Promise<T> {
-  const started = Date.now();
-  for (;;) { const value = read(); if (done(value)) return value; if (Date.now() - started > timeout) throw new Error(`Timed out: ${JSON.stringify(value)?.slice(0, 500)}`); await new Promise((resolve) => setTimeout(resolve, 25)); }
-}
 
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-code-hosts-')); roots.push(root);
-  const repository = join(root, 'app'); mkdirSync(repository);
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' });
-  git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
-  writeFileSync(join(repository, 'README.md'), 'app\n'); git('add', '.'); git('commit', '-q', '-m', 'init');
-  git('remote', 'add', 'origin', 'https://fake.test/acme/app.git');
-  const plugin = join(root, 'acme.fakehost'); mkdirSync(plugin);
-  writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({ id: 'acme.fakehost', name: 'Fake host', version: '1.0.0', server: 'server.js' }));
-  writeFileSync(join(plugin, 'server.js'), FAKE_HOST_SERVER);
+  const { repository, plugin } = fakeHostFixture(root);
   const running = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), skills: { home: join(root, 'home') } }); servers.push(running);
   const call = async (path: string, method = 'GET', body?: unknown) => {
     const response = await fetch(`${running.url}${path}`, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
@@ -105,7 +32,7 @@ describe('code host extension point', () => {
     const { service, call, repository, plugin } = await setup();
     expect((await call('/api/plugins', 'POST', { path: plugin })).body).toMatchObject({ id: 'acme.fakehost', enabled: true, server: { status: 'active' } });
     const hosts = (await call('/api/code-hosts')).body as Array<{ id: string; enabled: boolean; capabilities: string[] }>;
-    expect(hosts.find((host) => host.id === 'fakehost')).toMatchObject({ pluginId: 'acme.fakehost', enabled: true, workItemNoun: 'ticket', capabilities: ['identity', 'repositories', 'connections', 'workItems', 'comments', 'pullRequests'] });
+    expect(hosts.find((host) => host.id === 'fakehost')).toMatchObject({ pluginId: 'acme.fakehost', enabled: true, workItemNoun: 'ticket', capabilities: ['identity', 'repositories', 'connections', 'workItems', 'comments', 'pullRequests', 'users', 'signIn'] });
     expect(service.snapshot().codeHosts?.map((host) => host.id)).toEqual(['github', 'fakehost']);
     expect((await call('/api/code-hosts/fakehost/auth')).body).toMatchObject({ authenticated: true, login: 'aiws-bot' });
     expect((await call('/api/code-hosts/polling')).body).toEqual({ autoSyncSeconds: 0, changeDetection: 'polling', reconcileMinutes: 15, scopes: [], probed: 0, pending: 0, webhooks: [] });

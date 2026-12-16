@@ -46,6 +46,7 @@ import type { CodeHostPollingStatus } from './service/code-host-changes.js';
 import type { CodeHostWebhookStatus, WebhookReceipt } from './service/code-host-webhooks.js';
 import { Journal } from './service/journal.js';
 import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
+import { Permissions } from './auth/permissions.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
 import { ProviderSessions } from './service/provider-sessions.js';
@@ -125,6 +126,11 @@ export class ControlService extends EventEmitter {
    * (auth/provider-credentials.ts); set by the server with sign-in. Without it every run gets the installation's.
    */
   teamCredentials: { forProject(project: Project): RunCredentials; secrets(): string[] } | undefined;
+  /**
+   * Who a code host trigger acts as and whether it may (auth/permissions.ts `codeHostTrigger`). The server sets the
+   * service's Permissions; until then no account is linked, so a project that lets only linked users trigger refuses all.
+   */
+  codeHostTrigger: Permissions['codeHostTrigger'];
   private readonly teams: boolean;
   /** Code hosts plugins registered (code-hosts.ts); built-in plugins register theirs when the service starts. */
   readonly codeHosts = new CodeHosts((id) => this.pluginEnabled?.(id) ?? false);
@@ -217,7 +223,9 @@ export class ControlService extends EventEmitter {
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
-    this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
+    const unlinked = new Permissions({ state: () => this.store.state, directory: undefined });
+    this.codeHostTrigger = (project, host, account, action) => unlinked.codeHostTrigger(project, host, account, action);
+    this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, trigger: (project, host, account, action) => this.codeHostTrigger(project, host, account, action), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importLabels(projectId, input), exportLabels: (projectId) => this.exportLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);

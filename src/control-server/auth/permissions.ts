@@ -2,7 +2,8 @@ import { ControlError, type ControlEvent, type ControlSettings, type ControlStat
 import { INVALID_RUN_TOKEN, tokenAllows } from '../run-tokens.js';
 import { actingUser, type Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
-import { TOKEN_SCOPES, type TeamRole, type TokenScope } from './store.js';
+import { TOKEN_SCOPES, type AuthUser, type TeamRole, type TokenScope } from './store.js';
+import type { CodeHostAccount } from '../code-hosts.js';
 
 /**
  * Who may do what: the one owner of authorization. Every API route declares a Permission (http/routes/permissions.ts)
@@ -125,6 +126,11 @@ export class Access {
   }
 }
 
+/** What a code host trigger asks to do, in the words of a refusal. */
+const TRIGGER_VERBS = { run: 'start work or send requests', answer: 'answer agents' } as const;
+/** The person a code host trigger acts as (when its account is linked), or why it may not act (`refused`). */
+export interface CodeHostTrigger { user?: AuthUser; refused?: string }
+
 /** The signed-in person behind a principal (or a service token), for what each keeps apart (such as the unsaved task form). */
 export const personOf = (principal: Principal): string | undefined => actingUser(principal)?.id ?? (principal.kind === 'api-token' ? principal.token.id : undefined);
 
@@ -146,12 +152,37 @@ export class Permissions implements ProjectLookup {
   access(principal: Principal): Access {
     if (principal.kind === 'local' || principal.kind === 'control-token') return Access.all;
     const user = actingUser(principal), scopes = principal.kind === 'api-token' ? principal.token.scopes : undefined;
-    if (user?.admin) return Access.of(undefined, scopes);
+    if (user) return this.userAccess(user, scopes);
+    const directory = this.deps.directory;
+    if (directory && principal.kind === 'api-token' && principal.token.teamId && principal.token.role) return Access.of(this.projectRoles(directory, new Map([[principal.token.teamId, principal.token.role]])), scopes);
+    return Access.none;
+  }
+  /** What a person may do now: every project as a system administrator, else their role in the team of each project. */
+  private userAccess(user: AuthUser, scopes?: readonly TokenScope[]): Access {
+    if (user.admin) return Access.of(undefined, scopes);
     const directory = this.deps.directory;
     if (!directory) return Access.none;
-    if (user) return Access.of(this.projectRoles(directory, new Map(directory.memberships(user).map((membership) => [membership.teamId, membership.role]))), scopes);
-    if (principal.kind === 'api-token' && principal.token.teamId && principal.token.role) return Access.of(this.projectRoles(directory, new Map([[principal.token.teamId, principal.token.role]])), scopes);
-    return Access.none;
+    return Access.of(this.projectRoles(directory, new Map(directory.memberships(user).map((membership) => [membership.teamId, membership.role]))), scopes);
+  }
+
+  /**
+   * Whether a request or answer from a code host account (a comment, or a new work item with the trigger word or the
+   * project's automatic start) may act in a project, and as which person. The host's own trust filter (write access to
+   * the repository) has already let it through; this is the second gate. An account acts as the person it is linked to
+   * (by the host's stable account id). A project with `linkedUsersOnly` refuses an account nobody linked, a service
+   * without sign-in, and a person whose role in the project's team does not allow the action (`run` to start or continue
+   * work, `answer` to answer an agent): the trigger never runs with anyone else's rights. Without the option any trusted
+   * account may trigger, as before; a linked one is still named as the person who did.
+   */
+  codeHostTrigger(project: Project, host: { id: string; name: string }, account: CodeHostAccount | undefined, action: 'run' | 'answer'): CodeHostTrigger {
+    const user = account && this.deps.directory?.userOfAccount(host.id, account.id), who = account ? `@${account.login}` : `The ${host.name} author`;
+    if (!project.linkedUsersOnly) return user ? { user } : {};
+    if (!this.deps.directory) return { refused: `this project lets only ${host.name} accounts linked to AIWS users ${TRIGGER_VERBS[action]}, and this service has no sign-in to link them.` };
+    if (!account) return { refused: `this project lets only linked AIWS users ${TRIGGER_VERBS[action]}, and ${host.name} did not say who wrote this.` };
+    if (!user) return { refused: `${who} has not linked their ${host.name} account to an AIWS user. This project lets only linked users ${TRIGGER_VERBS[action]}; link the account from the AIWS account menu.` };
+    const access = this.userAccess(user);
+    if (!access.can(action, project.id)) return { user, refused: `${user.name} (${who}) may not ${TRIGGER_VERBS[action]} in this project: it needs the ${PROJECT_ACTIONS[action]} role in the project's team.` };
+    return { user };
   }
   /** The role in each project, from the role in each team. */
   private projectRoles(directory: Directory, teams: ReadonlyMap<string, TeamRole>): Map<string, TeamRole> {

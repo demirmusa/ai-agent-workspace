@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ControlError, type Project, type ProjectTeam } from '../types.js';
 import { jsonObject } from '../validation.js';
-import { actingUser, actorOf, type Principal } from './authentication.js';
+import type { CodeHostProvider } from '../code-hosts.js';
+import { actingUser, actorOf, OIDC_METHOD, type Principal } from './authentication.js';
 import { DEFAULT_TEAM_ID, TEAM_ROLES, type AuthStore, type AuthUser, type GroupMapping, type Team, type TeamRole, type UserIdentity } from './store.js';
 
 /**
@@ -21,8 +22,11 @@ export type MembershipSource = { kind: 'manual' | 'everyone'; role: TeamRole } |
 export interface Membership { teamId: string; role: TeamRole; sources: MembershipSource[] }
 export interface UserView {
   id: string; name: string; email?: string; login?: string; admin: boolean;
-  /** Each sign-in method of the person, with the groups it reported last time. */
-  identities: { method: string; login?: string; groups: string[] }[];
+  /**
+   * Each sign-in method of the person, with the groups it reported last time; a code host's is also their linked account
+   * there. `linkedBy`: an administrator linked it (the person did not prove it by signing in).
+   */
+  identities: { method: string; login?: string; groups: string[]; linkedBy?: string }[];
   teams: Membership[]; createdAt: string; lastSignInAt: string;
 }
 export interface TeamView {
@@ -38,6 +42,8 @@ export interface DirectoryDependencies {
   /** A project or the general workspace; throws 404 for an unknown id. */
   project(projectId: string): Project;
   setProjectTeam(projectId: string, teamId: string | undefined): Project;
+  /** A registered code host, whose accounts can be linked to people. */
+  codeHost(id: string): CodeHostProvider | undefined;
   audit(type: string, message: string, data?: Record<string, unknown>): void;
   /** Checks a team's limit on concurrent runs against the bound of the execution mode (ExecutionBackendsService.concurrencyLimit). */
   concurrencyLimit(value: unknown): number;
@@ -93,6 +99,8 @@ export class Directory {
   memberships(user: AuthUser): Membership[] { return membershipsOf(user, this.store.teams); }
   /** The teams a person belongs to and their role in each, for their own session. */
   teamRoles(user: AuthUser): { id: string; name: string; role: TeamRole }[] { return this.memberships(user).map(({ teamId, role }) => ({ id: teamId, name: this.findTeam(teamId).name, role })); }
+  /** The person a code host account is linked to, by the host's stable account id (never the login, which can be renamed). */
+  userOfAccount(hostId: string, accountId: string): AuthUser | undefined { return accountId ? this.store.userOf({ method: hostId, subject: accountId }) : undefined; }
   /** The team that owns a project; a project without one, or whose team was lost, belongs to the default team. */
   teamOf(project: Project): string { return project.teamId && this.store.teams.some((team) => team.id === project.teamId) ? project.teamId : DEFAULT_TEAM_ID; }
   /** The team that owns a project, with its limit on concurrent runs: what the run launcher counts and the project settings show. */
@@ -204,6 +212,34 @@ export class Directory {
     });
     this.audit(principal, 'user.removed', `removed the account of ${user.name}`, { userId: user.id });
   }
+  /**
+   * Links a person's account on a code host, looked up there by login (or id) and kept by its stable id, so that their
+   * comments and work items act as them. Only a system administrator links an account for someone: the account then
+   * also signs in as that person. People link their own account by signing in with the host from the account menu.
+   */
+  async linkAccount(principal: Principal, userReference: string, hostId: string, input: unknown): Promise<UserView> {
+    this.requireSystemAdmin(principal, 'Only a system administrator may link an account for someone; people link their own from the account menu.');
+    const user = this.findUser(userReference), host = this.deps.codeHost(hostId), value = jsonObject(input);
+    if (!host) throw new ControlError(`Unknown code host ${hostId}.`, 404);
+    if (!host.users) throw new ControlError(`${host.name} cannot look up accounts; ${user.name} links theirs by signing in with ${host.name} from the account menu.`, 409);
+    const reference = typeof value.account === 'string' ? value.account.trim() : '';
+    if (!reference || reference.length > 100) throw new ControlError('account must be the login or id of the account on the code host.');
+    const found = await host.users.lookup(reference);
+    if (!found) throw new ControlError(`${host.name} has no account ${reference}.`, 404);
+    if (typeof found.id !== 'string' || !found.id || typeof found.login !== 'string') throw new ControlError(`${host.name} returned no account id.`, 502);
+    await this.store.linkIdentity(user.id, { method: host.id, subject: found.id, login: found.login, linkedBy: actingUser(principal)?.id ?? principal.kind, linkedAt: new Date().toISOString() });
+    this.audit(principal, 'user.account.linked', `linked the ${host.name} account @${found.login} to ${user.name}`, { userId: user.id, method: host.id, account: found.login, accountId: found.id });
+    return this.userView(user);
+  }
+  /** Unlinks a person's code host account: the person themselves or a system administrator. Their only way to sign in stays. */
+  async unlinkAccount(principal: Principal, userReference: string, hostId: string): Promise<UserView> {
+    const user = this.findUser(userReference);
+    if (actingUser(principal)?.id !== user.id) this.requireSystemAdmin(principal, 'Only the person or a system administrator may unlink an account.');
+    if (hostId === OIDC_METHOD) throw new ControlError('Single sign-on is not a linked account.', 409);
+    const identity = await this.store.unlinkIdentity(user.id, hostId), name = this.deps.codeHost(hostId)?.name ?? hostId;
+    this.audit(principal, 'user.account.unlinked', `unlinked the ${name} account ${identity.login ? `@${identity.login} ` : ''}from ${user.name}`, { userId: user.id, method: hostId, ...(identity.login ? { account: identity.login } : {}), accountId: identity.subject });
+    return this.userView(user);
+  }
   /** Moves a project to a team. */
   async setProjectTeam(principal: Principal, teamReference: string, projectId: string): Promise<TeamView> {
     this.requireSystemAdmin(principal);
@@ -289,7 +325,7 @@ export class Directory {
 
   private userView(user: AuthUser): UserView {
     return { id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin,
-      identities: user.identities.map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}), groups: identityGroups(user, identity) })),
+      identities: user.identities.map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}), groups: identityGroups(user, identity), ...(identity.linkedBy ? { linkedBy: identity.linkedBy } : {}) })),
       teams: this.memberships(user), createdAt: user.createdAt, lastSignInAt: user.lastSignInAt };
   }
   private teamView(team: Team): TeamView {

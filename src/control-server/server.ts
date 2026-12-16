@@ -62,7 +62,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   try {
     auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Before anything waits: the ready queue's first tick already counts the team limits.
-    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data),
+    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data),
       concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
     // Teams' own provider credentials; without sign-in there are no teams and every run gets the installation's.
     credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state });
@@ -84,6 +84,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
   const permissions = new Permissions({ state: () => service.store.state, directory });
+  // Code host triggers act as the person their account is linked to, with that person's roles.
+  service.codeHostTrigger = (project, host, account, action) => permissions.codeHostTrigger(project, host, account, action);
   const stream = new StateStream({ service, permissions, auth, metrics: service.metrics.recorder });
   const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, credentials, permissions, stream, providerDetector: new ProviderDetector(options.providerDetection),
     // The plugin development skill is installed for Codex and Claude Code at user scope, like `aiws agent-skills install --skill aiws-plugin-development`.
