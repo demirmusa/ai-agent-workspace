@@ -1,5 +1,5 @@
-import headless, { type IBuffer, type IBufferLine, type Terminal } from '@xterm/headless';
-import serialize from '@xterm/addon-serialize';
+import type { IBuffer, IBufferLine, Terminal } from '@xterm/headless';
+import type { SerializeAddon } from '@xterm/addon-serialize';
 import { terminalSize, type Run } from './types.js';
 
 /**
@@ -149,22 +149,30 @@ function penState(terminal: Terminal): string {
   return `\u001b[${parameters.join(';')}m${link ? `\u001b]8;${link.id ? `id=${link.id}` : ''};${link.uri}\u001b\\` : ''}`;
 }
 
+/** The emulator and its serializer, loaded when a replay is first cut: the CLI and a service that cuts nothing never load them. */
+async function emulator() {
+  const [headless, serialize] = await Promise.all([import('@xterm/headless'), import('@xterm/addon-serialize')]);
+  return { Terminal: headless.default.Terminal, SerializeAddon: serialize.default.SerializeAddon };
+}
+type Emulator = Awaited<ReturnType<typeof emulator>>;
+
 /**
  * xterm.js without the DOM (the Agent Console's emulator) fed a replay from its start, the way the console draws it:
  * the same parsing options and scrollback, the size recorded at the replay's start and each recorded resize where it falls.
  */
 class ReplayScreen {
   private readonly terminal: Terminal;
-  private readonly serializer = new serialize.SerializeAddon();
+  private readonly serializer: SerializeAddon;
   private readonly resizes: TerminalResize[];
   private fed = 0;
   private resized = 0;
-  constructor(private readonly text: string, private readonly start: number, run: ReplayRun) {
+  constructor(xterm: Emulator, private readonly text: string, private readonly start: number, run: ReplayRun) {
     const resizes = consoleResizes(run), initial = resizes.filter((resize) => resize.offset <= start).at(-1) ?? resizes[0] ?? terminalSize(run);
     this.resizes = resizes.filter((resize) => resize.offset > start);
-    this.terminal = new headless.Terminal({ cols: initial.cols, rows: initial.rows, scrollback: 5000, convertEol: run.terminalMode !== 'pty', allowProposedApi: true });
+    this.terminal = new xterm.Terminal({ cols: initial.cols, rows: initial.rows, scrollback: 5000, convertEol: run.terminalMode !== 'pty', allowProposedApi: true });
     // The addon is typed against @xterm/xterm; the headless Terminal offers it the same API.
-    this.serializer.activate(visibleCells(this.terminal) as unknown as Parameters<serialize.SerializeAddon['activate']>[0]);
+    this.serializer = new xterm.SerializeAddon();
+    this.serializer.activate(visibleCells(this.terminal) as unknown as Parameters<SerializeAddon['activate']>[0]);
   }
   /** Feeds the replay up to `to`. A resize recorded right at `to` is applied once more text follows, as the console does. */
   async feed(to: number): Promise<void> {
@@ -212,7 +220,7 @@ export async function replayCut(text: string, start: number, limit: number, run:
   if (text.length <= limit) return text;
   let screen: ReplayScreen | undefined;
   try {
-    screen = new ReplayScreen(text, start, run);
+    screen = new ReplayScreen(await emulator(), text, start, run);
     const resizes = consoleResizes(run);
     for (let cut = replayBoundary(text, text.length - limit), attempt = 0; cut < text.length && attempt < CUT_ATTEMPTS; attempt++) {
       await screen.feed(cut);
@@ -225,7 +233,7 @@ export async function replayCut(text: string, start: number, limit: number, run:
       // The screen a little further on may take a little more room.
       cut = replayBoundary(text, needed + Math.ceil(snapshot.length / 8) + 1024);
     }
-  } catch { /* The emulator failed; the plain cut below still keeps the newest output. */ }
+  } catch { /* The emulator failed or could not be loaded; the plain cut below still keeps the newest output. */ }
   finally { screen?.dispose(); }
   return replayTail(text, limit);
 }
