@@ -39,6 +39,50 @@ export async function killWindowsProcessTree(pid: number, startedAt: number): Pr
   await Promise.all(orphans.map(taskkill));
 }
 
+// Windows job objects without a native module: a short PowerShell calls the Win32 API for the process named in
+// AIWS_JOB_PROCESS. JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9) holds LimitFlags at offset 16 on 32 and 64 bit.
+const JOB_API = String.raw`Add-Type -Namespace AiwsJob -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetInformationJobObject(IntPtr job, int infoClass, byte[] info, int length);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source, IntPtr targetProcess, out IntPtr target, int access, bool inherit, int options);
+[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+'@
+$native = [AiwsJob.Native]
+function Fail($step) { [Console]::Out.WriteLine("error $step $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"); exit 1 }
+function Limit($job, $flags) { $size = if ([IntPtr]::Size -eq 8) { 144 } else { 112 }; $info = New-Object byte[] $size; [BitConverter]::GetBytes([int]$flags).CopyTo($info, 16); $native::SetInformationJobObject($job, 9, $info, $size) }
+$process = $native::OpenProcess(0x0141, $false, [int]$env:AIWS_JOB_PROCESS); if ($process -eq [IntPtr]::Zero) { Fail 'open' }
+`;
+/** JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK: a program that asks to leave the job (a browser a CLI opens) may. */
+const KILL_ON_CLOSE = 0x2000, BREAKAWAY_OK = 0x800;
+// The handle is duplicated into the process before the process joins the job, so the job never closes with this script.
+const CONTAIN = `${JOB_API}$job = $native::CreateJobObjectW([IntPtr]::Zero, [IntPtr]::Zero); if ($job -eq [IntPtr]::Zero) { Fail 'create' }
+if (-not (Limit $job ${KILL_ON_CLOSE | BREAKAWAY_OK})) { Fail 'limit' }
+$target = [IntPtr]::Zero; if (-not $native::DuplicateHandle($native::GetCurrentProcess(), $job, $process, [ref]$target, 0, $false, 2)) { Fail 'duplicate' }
+if (-not $native::AssignProcessToJobObject($job, $process)) { Fail 'assign' }
+[Console]::Out.WriteLine("ok $target")`;
+const RELEASE = `${JOB_API}$job = [IntPtr]::Zero; if (-not $native::DuplicateHandle($process, [IntPtr][long]$env:AIWS_JOB_HANDLE, $native::GetCurrentProcess(), [ref]$job, 0, $false, 2)) { Fail 'duplicate' }
+if (-not (Limit $job ${BREAKAWAY_OK})) { Fail 'limit' }
+[Console]::Out.WriteLine('ok')`;
+function jobScript(script: string, pid: number, handle = 0): Promise<string> {
+  // PowerShell 7's module path in the environment can break Windows PowerShell's own modules.
+  const env: NodeJS.ProcessEnv = { ...process.env, AIWS_JOB_PROCESS: String(pid), AIWS_JOB_HANDLE: String(handle) }; delete env.PSModulePath;
+  return new Promise((resolve) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { env, windowsHide: true, timeout: 20_000, encoding: 'utf8' },
+    (error, stdout, stderr) => resolve(/^(ok.*|error .*)$/m.exec(stdout)?.[1] ?? `error ${(stderr || error?.message || 'no answer').trim().split(/\r?\n/)[0]}`)));
+}
+/**
+ * Puts process `pid` into a new job object that kills every process in it when the job's last handle closes, and leaves
+ * that handle in the process itself: the process and everything it starts from then on end together, also when it is
+ * killed (taskkill /F) or crashes. Returns the job's handle in the process, or why it could not be done.
+ */
+export async function containInJob(pid: number): Promise<{ handle: number } | { error: string }> {
+  const answer = await jobScript(CONTAIN, pid), handle = Number(/^ok (\d+)$/.exec(answer)?.[1]);
+  return handle > 0 ? { handle } : { error: `Windows job object: ${answer}` };
+}
+/** Clears the kill-on-close limit of a job containInJob made, so the processes still in it outlive the process that ends now. */
+export async function releaseJob(pid: number, handle: number): Promise<void> { await jobScript(RELEASE, pid, handle); }
+
 /** cmd.exe re-parses a batch launcher's command line: these characters can end a quoted argument, expand a variable or start a new command. */
 const CMD_UNSAFE = /["%^&|<>()!\r\n]/;
 /**
