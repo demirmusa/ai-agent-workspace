@@ -35,7 +35,8 @@ const longRunning = { executable: process.execPath, args: ['-e', 'setInterval(()
 describe('GitHub plugin switch', () => {
   it('stops sync, issue download, connections and issue comments while the GitHub plugin is off', async () => {
     const { service, project, posted } = setup();
-    service.pluginEnabled = (id) => id !== 'aiws.github';
+    // The other built-in code host is off as well (its default), so no request falls to it.
+    service.pluginEnabled = (id) => id !== 'aiws.github' && id !== 'aiws.azure-devops';
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.downloadWorkItems(project.id)).rejects.toMatchObject({ statusCode: 409 });
     await expect(service.connectProject(project.id, {})).rejects.toMatchObject({ statusCode: 409 });
@@ -62,7 +63,7 @@ describe('GitHub plugin switch', () => {
     (service as any).codeHostSync.tick(Date.now() + 3_600_000);
     await new Promise((resolve) => setTimeout(resolve, 50));
     await expect(service.sync(project.id)).rejects.toMatchObject({ statusCode: 409 });
-    expect(service.snapshot().codeHosts).toEqual([expect.objectContaining({ id: 'github', pluginId: 'aiws.github', enabled: false })]);
+    expect(service.snapshot().codeHosts).toEqual([expect.objectContaining({ id: 'github', pluginId: 'aiws.github', enabled: false }), expect.objectContaining({ id: 'azure-devops', pluginId: 'aiws.azure-devops', enabled: false })]);
     expect(sync).not.toHaveBeenCalled(); expect(poll).not.toHaveBeenCalled(); expect(comments).not.toHaveBeenCalled();
   });
   it('applies nothing a sync fetched once the plugin is turned off while it was in flight', async () => {

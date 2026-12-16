@@ -33,7 +33,7 @@ describe('code host extension point', () => {
     expect((await call('/api/plugins', 'POST', { path: plugin })).body).toMatchObject({ id: 'acme.fakehost', enabled: true, server: { status: 'active' } });
     const hosts = (await call('/api/code-hosts')).body as Array<{ id: string; enabled: boolean; capabilities: string[] }>;
     expect(hosts.find((host) => host.id === 'fakehost')).toMatchObject({ pluginId: 'acme.fakehost', enabled: true, workItemNoun: 'ticket', capabilities: ['identity', 'repositories', 'connections', 'workItems', 'comments', 'pullRequests', 'users', 'signIn'] });
-    expect(service.snapshot().codeHosts?.map((host) => host.id)).toEqual(['github', 'fakehost']);
+    expect(service.snapshot().codeHosts?.map((host) => host.id)).toEqual(['github', 'azure-devops', 'fakehost']);
     expect((await call('/api/code-hosts/fakehost/auth')).body).toMatchObject({ authenticated: true, login: 'aiws-bot' });
     expect((await call('/api/code-hosts/polling')).body).toEqual({ autoSyncSeconds: 0, changeDetection: 'polling', reconcileMinutes: 15, scopes: [], probed: 0, pending: 0, webhooks: [] });
 
@@ -78,7 +78,7 @@ describe('code host extension point', () => {
 
     // Turning the plugin off removes its code host; the project keeps its connection but cannot sync.
     await call('/api/plugins/acme.fakehost', 'PATCH', { enabled: false });
-    expect((await call('/api/code-hosts')).body.map((host: { id: string }) => host.id)).toEqual(['github']);
+    expect((await call('/api/code-hosts')).body.map((host: { id: string }) => host.id)).toEqual(['github', 'azure-devops']);
     await expect(service.sync(project.id)).rejects.toThrow('The code host fakehost of this project is not installed.');
     expect(service.project(project.id).connection).toEqual({ host: 'fakehost', repository: 'acme/app' });
   }, 30_000);
