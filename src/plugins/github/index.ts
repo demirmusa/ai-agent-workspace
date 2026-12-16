@@ -86,6 +86,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       fromRemote: (url) => githubRepositoryFromRemote(url),
       detect: async (path) => ({ ...await github.detect(path) }),
       cloneUrl: (repository) => `https://github.com/${repository}.git`,
+      list: () => github.repositories(),
     },
     connections: {
       validate: validateConnection,

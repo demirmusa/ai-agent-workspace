@@ -49,7 +49,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const token = options.token ?? process.env.AIWS_CONTROL_TOKEN ?? (signIn ? randomSecret() : undefined);
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
-    ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}) });
+    ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
+    ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}) });
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication;
   try {

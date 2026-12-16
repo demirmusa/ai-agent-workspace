@@ -1,7 +1,7 @@
 import { basename, isAbsolute } from 'node:path';
 import type { Attachments } from '../attachments.js';
-import { MissingRemote, triggeredRequest, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
-import { gitAsync } from '../git.js';
+import { MissingRemote, triggeredRequest, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHostRepository, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
+import { gitAsync, gitAuthUrl } from '../git.js';
 import { labelKey, mergeLabels } from '../labels.js';
 import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type Task, type TaskMessage } from '../types.js';
 import { jsonObject } from '../validation.js';
@@ -24,6 +24,9 @@ export interface CodeHostSyncDependencies {
   importLabels(projectId: string, input: unknown): Promise<unknown>;
   exportLabels(projectId: string): Promise<unknown>;
 }
+
+/** Most repositories one listing returns to the clone picker. */
+const MAX_LISTED_REPOSITORIES = 2_000;
 
 /** What the last successful sync left behind, so a poll can tell whether anything moved since. */
 interface SyncMark { remote: string | null; since: string; tasks: number; dirty: boolean; at: number }
@@ -107,6 +110,15 @@ export class CodeHostSync {
     return host.identity;
   }
   authStatus(hostId: string): Promise<CodeHostAuthStatus> { return this.identity(hostId).status(); }
+  /** The repositories a host lists for "clone from URL"; entries without a name or an HTTPS URL are left out. */
+  async repositories(hostId: string): Promise<CodeHostRepository[]> {
+    const host = this.hosts.get(hostId);
+    if (!host) throw new ControlError(`Unknown code host ${hostId}.`, 404);
+    if (!host.repositories?.list) throw new ControlError(`${host.name} cannot list repositories.`, 409);
+    const listed = await host.repositories.list();
+    return (Array.isArray(listed) ? listed : []).filter((item) => typeof item?.repository === 'string' && item.repository && typeof item.url === 'string' && gitAuthUrl(item.url))
+      .slice(0, MAX_LISTED_REPOSITORIES).map((item) => ({ repository: item.repository, url: item.url, ...(typeof item.private === 'boolean' ? { private: item.private } : {}) }));
+  }
   /** Starts the host's sign-in on this computer, or says which command to run. */
   async authorize(hostId: string): Promise<CodeHostAuthorization> {
     const identity = this.identity(hostId);

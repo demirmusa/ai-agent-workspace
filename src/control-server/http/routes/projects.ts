@@ -92,7 +92,8 @@ export const projectRoutes: Record<string, RouteHandler> = {
     const { service } = c, id = c.id, action = c.action, step = c.parts[4];
     if (!id) {
       if (c.method === 'GET') return c.send(200, service.publicState(false).projects);
-      if (c.method === 'POST') return c.send(201, service.createProject(await c.body()));
+      // `clone` instead of `repositoryPath` clones a repository URL into the projects root first.
+      if (c.method === 'POST') { const input = await c.body(); return c.send(201, input && typeof input === 'object' && 'clone' in input ? await service.cloneProject(input) : service.createProject(input)); }
       return false;
     }
     if (id === 'reorder' && !action && c.method === 'POST') return c.send(200, service.reorderProjects(await c.body()));

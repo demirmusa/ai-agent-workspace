@@ -2,13 +2,24 @@ import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
 import { booleanOption, print, readLocalJson, request, segment } from './client.js';
 
+/** A clone may take as long as the service lets Git run (10 minutes), plus the project's creation. */
+const CLONE_TIMEOUT = 11 * 60_000;
+
 /** Local projects, provider sessions in their folders, AI planning and optional code host connections. */
 export function registerProjectCommands(control: Command): void {
   const projects = control.command('projects').description('Manage local projects and optional code host connections (such as GitHub Projects).');
   projects.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`)));
   projects.command('list').action(async (_options, command) => print((await request(command, '/api/state')).projects));
-  projects.command('create <name>').requiredOption('--path <path>', 'existing repository working directory').option('--description <text>', 'project description', '').option('--default-branch <branch>', 'default source branch for new tasks', 'main')
-    .action(async (name, options, command) => print(await request(command, '/api/projects', 'POST', { name, description: options.description, defaultBranch: options.defaultBranch, ...(options.path ? { repositoryPath: resolve(options.path) } : {}) })));
+  projects.command('create <name>').description('Register an existing folder (--path), or clone a repository URL into the service\'s projects root (--clone).')
+    .option('--path <path>', 'existing repository working directory').option('--clone <url>', 'HTTPS repository URL the service clones with its code host credentials').option('--folder <name>', 'folder name in the projects root for --clone (default: the repository name)')
+    .option('--description <text>', 'project description', '').option('--default-branch <branch>', 'default source branch for new tasks (default: main, or the cloned repository\'s HEAD branch)')
+    .action(async (name, options, command) => {
+      if (!options.path === !options.clone) throw new Error('Give either --path or --clone.');
+      if (options.folder && !options.clone) throw new Error('--folder needs --clone.');
+      const fields = { name, description: options.description, ...(options.defaultBranch ? { defaultBranch: options.defaultBranch } : {}) };
+      print(options.clone ? await request(command, '/api/projects', 'POST', { ...fields, clone: { url: options.clone, ...(options.folder ? { folder: options.folder } : {}) } }, CLONE_TIMEOUT)
+        : await request(command, '/api/projects', 'POST', { defaultBranch: 'main', ...fields, repositoryPath: resolve(options.path) }));
+    });
   projects.command('update <id>').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'task pull request auto-merge: true or false')
     .addOption(new Option('--use-worktree <boolean>').choices(['true', 'false'])).option('--main-branch <branch>').option('--max-concurrent <count>', 'most agents this project runs at once, or none to remove the limit')
     .option('--auto-start-work-items <boolean>', 'start new work items that people with write access open on the code host without the trigger word: true or false').option('--auto-start-label <label>', 'start only new work items with this label, or none for every new one')

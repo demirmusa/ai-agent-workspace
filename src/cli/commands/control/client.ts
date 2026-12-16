@@ -5,12 +5,14 @@ import { resolveControlUrl } from '../../../shared/core/control-endpoint.js';
 
 /** Longest API error body quoted in a CLI error; a proxy or crash page can be huge. */
 const MAX_ERROR_TEXT = 2_000;
+/** How long a request may take; slow ones (a clone) pass their own. */
+const REQUEST_TIMEOUT = 180_000;
 
 /** One JSON request to the control API; the token, when set, travels only as a bearer header. */
-export async function controlRequest(base: string, token: string | undefined, path: string, method = 'GET', body?: unknown): Promise<any> {
+export async function controlRequest(base: string, token: string | undefined, path: string, method = 'GET', body?: unknown, timeout = REQUEST_TIMEOUT): Promise<any> {
   const url = new URL(path, base.endsWith('/') ? base : `${base}/`);
   const response = await fetch(url, {
-    method, signal: AbortSignal.timeout(180_000),
+    method, signal: AbortSignal.timeout(timeout),
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }).catch((error: Error & { cause?: { code?: string } }) => {
@@ -25,9 +27,9 @@ export async function controlRequest(base: string, token: string | undefined, pa
 }
 
 /** Calls the control API of the `--url` given to `aiws control`, authenticated by AIWS_CONTROL_TOKEN. */
-export async function request(command: Command, path: string, method?: string, body?: unknown): Promise<any> {
+export async function request(command: Command, path: string, method?: string, body?: unknown, timeout?: number): Promise<any> {
   const options = command.optsWithGlobals<{ url?: string }>();
-  return await controlRequest(resolveControlUrl(options.url), process.env.AIWS_CONTROL_TOKEN, path, method, body);
+  return await controlRequest(resolveControlUrl(options.url), process.env.AIWS_CONTROL_TOKEN, path, method, body, timeout);
 }
 
 export const print = (value: unknown): void => { process.stdout.write(`${JSON.stringify(value, null, 2)}\n`); };

@@ -91,11 +91,12 @@ export const systemRoutes: Record<string, RouteHandler> = {
     if (c.id === 'detect' && c.method === 'POST') return c.send(200, await c.service.detectRepository(await c.body()));
     return false;
   },
-  /** Registered code hosts, and the sign-in of one: /api/code-hosts/:host/auth and /authorize. */
+  /** Registered code hosts, the sign-in of one (/api/code-hosts/:host/auth and /authorize) and the repositories it lists (/repositories). */
   async 'code-hosts'(c) {
     if (!c.id && c.method === 'GET') return c.send(200, c.service.codeHosts.info());
     if (c.id && c.action === 'auth' && !c.parts[4] && c.method === 'GET') return c.send(200, await c.service.codeHostAuth(c.id));
     if (c.id && c.action === 'authorize' && !c.parts[4] && c.method === 'POST') { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.id)); }
+    if (c.id && c.action === 'repositories' && !c.parts[4] && c.method === 'GET') return c.send(200, await c.service.codeHostRepositories(c.id));
     return false;
   },
   async workspace(c) { return !c.id && c.method === 'GET' && c.send(200, c.service.project('project_general')); },

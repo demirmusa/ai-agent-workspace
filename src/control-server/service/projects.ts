@@ -4,6 +4,7 @@ import { validateHandoffMode } from '../agent-handoff.js';
 import type { CodeHostProvider, CodeHosts } from '../code-hosts.js';
 import { canonicalTags, labelKey, mergeLabels, validateLabel, validateLabels } from '../labels.js';
 import { unlinkMilestones } from '../milestones.js';
+import { cloneFolderName, cloneSource, ProjectCloner } from '../project-clone.js';
 import { validateProjectProviderSettings } from '../provider-settings.js';
 import { validateRunScripts } from '../run-scripts.js';
 import { ControlError, type Project, type ProjectLabel } from '../types.js';
@@ -27,11 +28,14 @@ export interface ProjectDependencies {
   /** Removes the project's schedules and other records kept by other parts of the service. */
   forget(projectId: string): void;
   refreshInheritedProviders(projectId: string): void;
+  /** The managed folder repositories cloned by URL go to (ControlServiceOptions.projectsRoot). */
+  projectsRoot(): string;
 }
 
 /** Projects and the general workspace: their settings, order and labels. */
 export class ProjectManager {
-  constructor(private readonly ctx: ControlContext, private readonly deps: ProjectDependencies) {}
+  private readonly cloner: ProjectCloner;
+  constructor(private readonly ctx: ControlContext, private readonly deps: ProjectDependencies) { this.cloner = new ProjectCloner(() => deps.projectsRoot(), deps.codeHosts.gitAuth); }
 
   /**
    * The general workspace is a folder in the control data directory: no repository, no Git,
@@ -50,6 +54,26 @@ export class ProjectManager {
     this.ctx.state.projects.push(project); this.ctx.changed();
     this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
     return structuredClone(project);
+  }
+  /**
+   * Clones `clone.url` into a new folder of the projects root (`clone.folder`, else the repository's name) with the code
+   * host's Git credentials, then creates the project on it like `create`. Unless given, the main and default branch are
+   * the branch the repository's HEAD names. A failed clone or project leaves no folder behind.
+   */
+  async clone(input: unknown): Promise<Project> {
+    const value = jsonObject(input), clone = jsonObject(value.clone, 'clone');
+    if (value.repositoryPath !== undefined) throw new ControlError('Give either repositoryPath or clone, not both.');
+    // The name is checked before the slow clone; everything else is checked by create, which a failure undoes.
+    if (!text(value.name, 'name', 200).trim()) throw new ControlError('Project name is required.');
+    const source = cloneSource(clone.url), folder = clone.folder === undefined || clone.folder === '' ? undefined : cloneFolderName(text(clone.folder, 'clone.folder', 100), true);
+    const { clone: _clone, ...fields } = value;
+    return await this.cloner.clone(source, folder, (repository) => {
+      const project = this.create({ ...fields, repositoryPath: repository.path,
+        ...(fields.mainBranch === undefined && repository.headExists ? { mainBranch: repository.head } : {}),
+        ...(fields.defaultBranch === undefined && repository.head ? { defaultBranch: repository.head } : {}) });
+      this.ctx.event(null, null, 'project.clone', `Cloned ${source.url} into ${repository.path}.`, { projectId: project.id });
+      return project;
+    });
   }
   update(projectId: string, input: unknown): Project {
     const project = this.ctx.project(projectId);
