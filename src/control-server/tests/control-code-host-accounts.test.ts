@@ -183,9 +183,17 @@ describe('code host triggers from linked users', () => {
     expect(fake().reactions.slice(refusedFrom)).toEqual([{ id: carol.id, reaction: 'failed' }, { id: viewer.id, reaction: 'failed' }, { id: anonymous.id, reaction: 'failed' }, { id: member.id, reaction: 'seen' }]);
     const posted = await waitFor(() => fake().posted.slice(postedFrom), (items) => items.length === 3);
     expect(posted.map((item) => item.workItem)).toEqual([2, 2, 2]);
-    expect(posted[0]!.body).toContain('AIWS could not start this request:** @carol has not linked their Fake Host account to an AIWS user.');
-    expect(posted[1]!.body).toContain('Bob (@bob) may not start work or send requests in this project: it needs the member role');
-    expect(posted[2]!.body).toContain('Fake Host did not say who wrote this');
+    // The work item may be public: its comment names only the account, never the AIWS user, the role or why; the journal keeps the reason.
+    expect(posted.map((item) => item.body)).toEqual([
+      '⚠️ **AIWS could not start this request:** @carol is not allowed to start work or send requests in this project.',
+      '⚠️ **AIWS could not start this request:** @bob is not allowed to start work or send requests in this project.',
+      '⚠️ **AIWS could not start this request:** The Fake Host author is not allowed to start work or send requests in this project.',
+    ]);
+    expect(events('fakehost.trigger.refused').map((event) => event.message)).toEqual([
+      expect.stringContaining('from @carol: @carol has not linked their Fake Host account to an AIWS user.'),
+      expect.stringContaining('from Bob (@bob): Bob (@bob) may not start work or send requests in this project: it needs the member role'),
+      expect.stringContaining('Fake Host did not say who wrote this'),
+    ]);
     expect(events('fakehost.comment.ignored').map((event) => event.message)).toEqual([expect.stringContaining('@mallory')]);
     // Only the member's request reached the task, and the run it starts is hers.
     expect(taskOf(2)).toMatchObject({ status: 'ready', remoteInstructions: [expect.stringContaining('please do it')], triggeredBy: { userId: alice.id, account: 'alice' } });
@@ -203,7 +211,8 @@ describe('code host triggers from linked users', () => {
     fake().comments.push(comment(2, 'bob', '102', 'Use MySQL'), comment(2, 'alice', '101', 'Use Postgres'));
     await service.sync(project.id);
     expect(service.store.state.questions.find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
-    await waitFor(() => fake().posted, (items) => items.some((item) => item.body.includes('AIWS could not take this answer:** Bob (@bob) may not answer agents in this project')));
+    await waitFor(() => fake().posted, (items) => items.some((item) => item.body.includes('AIWS could not take this answer:** @bob is not allowed to answer agents in this project.')));
+    expect(fake().posted.some((item) => /Bob|member role|viewer|Ops/.test(item.body))).toBe(false);
     await service.stop(run.id);
 
     // New tickets: one by an unlinked account stays in Backlog with an explanation; one by a member starts as hers.
@@ -211,7 +220,7 @@ describe('code host triggers from linked users', () => {
     fake().items.push({ number: 3, title: 'Fix it', body: '/ai fix it', author: { id: '103', login: 'carol' } }, { number: 4, title: 'Fix that', body: '/ai fix that', author: { id: '101', login: 'alice' } });
     await service.sync(project.id);
     expect(taskOf(3).status).toBe('backlog');
-    await waitFor(() => fake().posted, (items) => items.some((item) => item.workItem === 3 && item.body.includes('@carol has not linked their Fake Host account')));
+    await waitFor(() => fake().posted, (items) => items.some((item) => item.workItem === 3 && item.body.includes('@carol is not allowed to start work')));
     expect(taskOf(4)).toMatchObject({ status: 'ready', triggeredBy: { userId: alice.id } });
     expect(events('fakehost.intake').at(-1)!.message).toBe('Fake Host ticket #4 is ready: it addresses the agent with /ai. Alice (@alice) opened it.');
 
@@ -235,6 +244,7 @@ describe('code host triggers from linked users', () => {
     fake().items.push({ number: 1, title: 'Fix it', body: '/ai fix it', author: { id: '101', login: 'alice' } });
     await service.sync(project.id);
     expect(service.snapshot().tasks.find((task) => task.workItem?.number === 1)!.status).toBe('backlog');
-    await waitFor(() => fake().posted, (items) => items.some((item) => item.body.includes('this service has no sign-in to link them')));
+    await waitFor(() => fake().posted, (items) => items.some((item) => item.body.includes('@alice is not allowed to start work or send requests in this project.')));
+    expect(service.snapshot().events.find((event) => event.type === 'fakehost.trigger.refused')!.message).toContain('this service has no sign-in to link them');
   }, 30_000);
 });

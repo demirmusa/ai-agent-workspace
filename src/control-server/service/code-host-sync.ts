@@ -259,15 +259,16 @@ export class CodeHostSync {
     return true;
   }
   /**
-   * A trigger the project does not let its author make: recorded in the journal and the audit log, marked as refused on
-   * the comment, and explained on the work item. The comment never says more than who may act and how to be allowed.
+   * A trigger the project does not let its author make: recorded with the full reason in the journal and the audit log,
+   * marked as refused on the comment, and noticed on the work item. The work item may be public, so its comment names
+   * only the account (`refused.notice`), never the AIWS user, role or team.
    */
-  private refuse(project: Project, host: CodeHostProvider, task: Task, asker: Asker, reason: string, action: 'run' | 'answer', url: string | undefined, comment?: CodeHostComment): void {
-    const what = action === 'answer' ? 'take this answer' : 'start this request';
+  private refuse(project: Project, host: CodeHostProvider, task: Task, asker: Asker, refused: NonNullable<CodeHostTrigger['refused']>, action: 'run' | 'answer', url: string | undefined, comment?: CodeHostComment): void {
+    const what = action === 'answer' ? 'take this answer' : 'start this request', { reason } = refused;
     this.ctx.event(null, task.id, `${host.id}.trigger.refused`, `Did not ${what} from ${asker.label}: ${reason}`, { projectId: project.id, url, action, triggeredBy: asker.trigger });
     this.deps.audit.record({ category: 'task', type: 'trigger.refused', source: 'code-host', actor: asker.actor, message: `${asker.label} on ${host.name} was not allowed to ${action === 'answer' ? 'answer an agent of' : 'start'} task ${task.title}.`, projectId: project.id, taskId: task.id, data: { url, action, reason } });
     if (comment) void host.comments?.react?.(project, comment.id, 'failed').catch(() => {});
-    this.postComment(project, task, `⚠️ **AIWS could not ${what}:** ${reason}`);
+    this.postComment(project, task, `⚠️ **AIWS could not ${what}:** ${refused.notice}`);
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
   private async processComments(project: Project, host: CodeHostProvider, comments: CodeHostComment[], watch: CodeHostWatch): Promise<void> {

@@ -128,8 +128,11 @@ export class Access {
 
 /** What a code host trigger asks to do, in the words of a refusal. */
 const TRIGGER_VERBS = { run: 'start work or send requests', answer: 'answer agents' } as const;
-/** The person a code host trigger acts as (when its account is linked), or why it may not act (`refused`). */
-export interface CodeHostTrigger { user?: AuthUser; refused?: string }
+/**
+ * The person a code host trigger acts as (when its account is linked), or why it may not act (`refused`): the full `reason`
+ * for the journal and the audit log, and the `notice` the possibly public work item gets, which names only the account.
+ */
+export interface CodeHostTrigger { user?: AuthUser; refused?: { reason: string; notice: string } }
 
 /** The signed-in person behind a principal (or a service token), for what each keeps apart (such as the unsaved task form). */
 export const personOf = (principal: Principal): string | undefined => actingUser(principal)?.id ?? (principal.kind === 'api-token' ? principal.token.id : undefined);
@@ -177,11 +180,13 @@ export class Permissions implements ProjectLookup {
   codeHostTrigger(project: Project, host: { id: string; name: string }, account: CodeHostAccount | undefined, action: 'run' | 'answer'): CodeHostTrigger {
     const user = account && this.deps.directory?.userOfAccount(host.id, account.id), who = account ? `@${account.login}` : `The ${host.name} author`;
     if (!project.linkedUsersOnly) return user ? { user } : {};
-    if (!this.deps.directory) return { refused: `this project lets only ${host.name} accounts linked to AIWS users ${TRIGGER_VERBS[action]}, and this service has no sign-in to link them.` };
-    if (!account) return { refused: `this project lets only linked AIWS users ${TRIGGER_VERBS[action]}, and ${host.name} did not say who wrote this.` };
-    if (!user) return { refused: `${who} has not linked their ${host.name} account to an AIWS user. This project lets only linked users ${TRIGGER_VERBS[action]}; link the account from the AIWS account menu.` };
+    // The work item may be public: its notice names only the account, never the AIWS user, role or team behind it.
+    const refused = (reason: string): NonNullable<CodeHostTrigger['refused']> => ({ reason, notice: `${who} is not allowed to ${TRIGGER_VERBS[action]} in this project.` });
+    if (!this.deps.directory) return { refused: refused(`this project lets only ${host.name} accounts linked to AIWS users ${TRIGGER_VERBS[action]}, and this service has no sign-in to link them.`) };
+    if (!account) return { refused: refused(`this project lets only linked AIWS users ${TRIGGER_VERBS[action]}, and ${host.name} did not say who wrote this.`) };
+    if (!user) return { refused: refused(`${who} has not linked their ${host.name} account to an AIWS user. This project lets only linked users ${TRIGGER_VERBS[action]}; link the account from the AIWS account menu.`) };
     const access = this.userAccess(user);
-    if (!access.can(action, project.id)) return { user, refused: `${user.name} (${who}) may not ${TRIGGER_VERBS[action]} in this project: it needs the ${PROJECT_ACTIONS[action]} role in the project's team.` };
+    if (!access.can(action, project.id)) return { user, refused: refused(`${user.name} (${who}) may not ${TRIGGER_VERBS[action]} in this project: it needs the ${PROJECT_ACTIONS[action]} role in the project's team.`) };
     return { user };
   }
   /** The role in each project, from the role in each team. */
