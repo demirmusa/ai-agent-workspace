@@ -110,13 +110,18 @@ export function registerProjectCommands(control: Command): void {
     .option('--create-project', 'create and link a GitHub Project after discovering the repository', false).option('--project-title <title>')
     .option('--create-repository', 'create a GitHub repository for a folder without a GitHub remote, then a linked Project', false).option('--repository-name <name>').option('--public', 'make the created repository public', false)
     .option('--statuses <json>', 'task status to GitHub option name mapping as a JSON object')
+    .option('--take-over', 'take the repository over when another control center claims it (system administrators only)', false)
     .action(async (id, options, command) => {
       const statuses: unknown = options.statuses === undefined ? undefined : JSON.parse(options.statuses);
       if (statuses !== undefined && (!statuses || typeof statuses !== 'object' || Array.isArray(statuses) || Object.values(statuses).some((value) => typeof value !== 'string'))) throw new Error('--statuses must be a JSON object containing string values.');
-      if (!options.repository) { print(await request(command, `/api/projects/${segment(id)}/connect`, 'POST', { ...(options.host ? { host: options.host } : {}), ...(options.number ? { projectNumber: Number(options.number) } : {}), ...(options.owner ? { projectOwner: options.owner, projectOwnerType: options.ownerType } : {}), createProject: options.createProject, ...(options.projectTitle ? { projectTitle: options.projectTitle } : {}), ...(options.createRepository ? { createRepository: true, repositoryPrivate: !options.public, ...(options.repositoryName ? { repositoryName: options.repositoryName } : {}) } : {}) })); return; }
+      if (!options.repository) { print(await request(command, `/api/projects/${segment(id)}/connect`, 'POST', { ...(options.host ? { host: options.host } : {}), ...(options.number ? { projectNumber: Number(options.number) } : {}), ...(options.owner ? { projectOwner: options.owner, projectOwnerType: options.ownerType } : {}), createProject: options.createProject, ...(options.projectTitle ? { projectTitle: options.projectTitle } : {}), ...(options.createRepository ? { createRepository: true, repositoryPrivate: !options.public, ...(options.repositoryName ? { repositoryName: options.repositoryName } : {}) } : {}), ...(options.takeOver ? { takeOver: true } : {}) })); return; }
+      if (options.takeOver) throw new Error('--take-over needs Git discovery; omit --repository, or connect manually and then run projects claim <id> --take-over.');
       if (!options.owner || !options.number) throw new Error('Manual --repository connections also require --owner and --number; omit --repository to use Git discovery.');
       print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { connection: { ...(options.host ? { host: options.host } : {}), repository: options.repository, owner: options.owner, number: Number(options.number), ownerType: options.ownerType, statusField: options.statusField, ...(statuses ? { statuses } : {}) } }));
     });
   projects.command('disconnect <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { connection: null })));
+  projects.command('claim <id>').description('Check which control center owns the connected repository and claim it for this one when it is free.')
+    .option('--take-over', 'take the repository over from the control center that claims it (system administrators only)', false)
+    .action(async (id, options, command) => print(await request(command, `/api/projects/${segment(id)}/claim`, 'POST', options.takeOver ? { takeOver: true } : {})));
   projects.command('sync <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}/sync`, 'POST', {})));
 }
