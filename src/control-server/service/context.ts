@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import type { RuntimeHandle } from '../runner.js';
 import type { ControlStore } from '../store.js';
+import type { StateChange } from '../state-changes.js';
 import { ControlError, type ControlSettings, type ControlState, type Project, type Run, type Task, type TaskMessage } from '../types.js';
 import { GENERAL_WORKSPACE_ID, runEnded } from './common.js';
 import type { Journal } from './journal.js';
@@ -16,7 +17,11 @@ export class ControlContext {
   closing = false;
   private pendingWork = new Set<Promise<unknown>>();
 
-  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (options?: { full?: boolean }) => void) {}
+  /**
+   * `changed` persists and publishes a mutation of the state. Name the records the code changed in place (see
+   * `StateChange`); `changed()` without them is always correct but compares the whole state.
+   */
+  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change?: StateChange) => void) {}
 
   get state(): ControlState { return this.store.state; }
   project(projectId: string): Project {

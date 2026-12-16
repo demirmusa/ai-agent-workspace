@@ -11,6 +11,7 @@ import { ControlError, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
 import { replayCut } from './replay-cut.js';
+import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, StateChanges, swept, SWEEP_SLICES, type RecordCollection, type StateChange } from './state-changes.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
@@ -62,9 +63,9 @@ const collections = {
   workflows: (item: Keyed) => [item.projectId ?? null, null],
   plannerMessages: (item: Keyed) => [item.projectId, null],
   schedules: (item: Keyed) => [item.projectId, item.enabled ? 'enabled' : 'disabled'],
-} as const satisfies Record<string, (item: Keyed) => unknown[]>;
-type Collection = keyof typeof collections;
-const collectionNames = Object.keys(collections) as Collection[];
+} as const satisfies Record<RecordCollection, (item: Keyed) => unknown[]>;
+type Collection = RecordCollection;
+const collectionNames = RECORD_COLLECTIONS;
 // Top-level state values that are neither collections, journal, settings nor computed.
 const listedKeys = new Set<string>([...collectionNames, 'events', 'messages', 'settings', 'systemStatus', 'agentAvailability', 'resolvedProviderSettings']);
 
@@ -242,6 +243,10 @@ export class ControlStore {
   /** Pre-SQLite state.json; imported once and kept as state.json.pre-sqlite. */
   readonly legacyPath: string;
   state: ControlState;
+  /** Which records changed since the previous save and broadcast; see `state-changes.ts`. */
+  readonly changes = new StateChanges();
+  private readonly saveMarks = this.changes.consumer();
+  private savePass = 0;
   private db: DatabaseSync | undefined;
   private lockPath: string;
   private lockId = randomUUID();
@@ -438,6 +443,8 @@ export class ControlStore {
   /** Appends a PTY chunk and returns its offset in the run's terminal stream. */
   appendTerminal(run: Run, data: string): number {
     const offset = appendReplay(run, this.terminalOutput(run), data);
+    // The row and the state view carry the stream length; the run is a task run or a project terminal.
+    this.changes.mark({ runs: [run], terminals: [run] });
     const pending = this.terminalPending.get(run.id);
     if (pending && pending.offset + pending.data.length === offset) pending.data += data;
     else this.terminalPending.set(run.id, { offset, data });
@@ -454,29 +461,50 @@ export class ControlStore {
     if (last) for (let index = entries.length - 1; index >= 0; index--) if (entries[index]!.id === last) return entries.slice(index + 1);
     return entries;
   }
-  /** Writes every change since the previous save in one transaction. */
-  save(): void {
+  /** Writes every change since the previous save in one transaction, comparing every record. */
+  save(): void { this.write(false); }
+  /**
+   * Writes every change since the previous save in one transaction. A scheduled save (`marked`) serializes only the records
+   * that are new or marked since the previous save, plus a sweep slice; the others keep the JSON written before.
+   */
+  private write(marked: boolean): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.closed || !this.db) return;
     const started = performance.now();
     this.dirty = false;
+    const marks = this.saveMarks.take(), dirty = marked && !marks.all ? marks : null, check = dirty !== null && checkingStateChanges();
+    const sweep = dirty && !check ? this.savePass = (this.savePass + 1) % SWEEP_SLICES : null;
     const db = this.db, statements = this.statements, state = this.state as unknown as Record<string, unknown>;
     const removedTasks: string[] = [], removedRuns: string[] = [];
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const name of collectionNames) {
-        const items = (state[name] ?? []) as Keyed[], known = this.persisted.get(name) ?? new Map<string, { position: number; json: string }>(), seen = new Set<string>();
+        const items = (state[name] ?? []) as Keyed[], known = this.persisted.get(name) ?? new Map<string, { position: number; json: string }>();
         this.persisted.set(name, known);
-        items.forEach((item, position) => {
-          const json = this.recordJson(name, item), previous = known.get(item.id); seen.add(item.id);
-          if (previous && previous.json === json && previous.position === position) return;
+        const upsert = (item: Keyed, position: number, json: string): void => {
           const [parent, status] = collections[name](item) as [unknown, unknown];
           statements.upsertRecord!.run(name, item.id, position, typeof parent === 'string' ? parent : null, typeof status === 'string' ? status : null, json);
           known.set(item.id, { position, json });
+        };
+        items.forEach((item, position) => {
+          const previous = known.get(item.id);
+          if (!previous || !dirty || dirty.has(name, item.id, item.taskId) || (sweep !== null && swept(position, sweep))) {
+            const json = this.recordJson(name, item);
+            if (!previous || previous.json !== json || previous.position !== position) upsert(item, position, json);
+          } else if (previous.position !== position) upsert(item, position, previous.json);
         });
-        for (const id of [...known.keys()]) if (!seen.has(id)) {
-          statements.deleteRecord!.run(name, id); known.delete(id);
-          if (name === 'tasks') removedTasks.push(id); if (name === 'runs' || name === 'terminals') removedRuns.push(id);
+        // The marks against a full comparison: a record whose JSON changed without a mark is reported and written.
+        if (check) items.forEach((item, position) => {
+          const json = this.recordJson(name, item);
+          if (known.get(item.id)?.json !== json) { reportMissedChange(new MissedChangeError('save', name, item.id)); upsert(item, position, json); }
+        });
+        // Every id of `items` is in `known` now, so a size difference means removed records.
+        if (known.size !== items.length) {
+          const seen = new Set(items.map((item) => item.id));
+          for (const id of [...known.keys()]) if (!seen.has(id)) {
+            statements.deleteRecord!.run(name, id); known.delete(id);
+            if (name === 'tasks') removedTasks.push(id); if (name === 'runs' || name === 'terminals') removedRuns.push(id);
+          }
         }
       }
       // A deleted task takes its journal and replays with it.
@@ -511,9 +539,12 @@ export class ControlStore {
     this.insertsSincePrune = 0;
     this.db?.prepare('DELETE FROM events WHERE seq <= (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?)').run(STORED_EVENTS);
   }
-  /** Coalesce bursts of mutations into one write. */
-  scheduleSave(delay = 150): void {
-    this.dirty = true; this.schedule(delay);
+  /**
+   * Records what changed (see `StateChange`; without it, anything may have) and coalesces bursts of mutations into one
+   * write. The service's `changed()` comes here, so its marks also reach the next broadcast.
+   */
+  scheduleSave(change?: StateChange, delay = 150): void {
+    this.changes.mark(change); this.dirty = true; this.schedule(delay);
   }
   private schedule(delay: number): void {
     if (this.closed) return;
@@ -521,7 +552,7 @@ export class ControlStore {
     if (this.saveTimer && this.saveDue <= due) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveDue = due;
-    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; try { if (!this.dirty && this.terminalPending.size) this.saveTerminal(); else this.save(); } catch (error) { process.emitWarning(`AIWS control state could not be saved: ${(error as Error).message}`); this.schedule(1000); } }, delay);
+    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; try { if (!this.dirty && this.terminalPending.size) this.saveTerminal(); else this.write(true); } catch (error) { process.emitWarning(`AIWS control state could not be saved: ${(error as Error).message}`); this.schedule(1000); } }, delay);
   }
   /**
    * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about

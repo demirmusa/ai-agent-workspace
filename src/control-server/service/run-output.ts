@@ -83,7 +83,7 @@ export class RunOutput {
     return {
       write: (stream, value) => {
         run.lastActivityAt = now();
-        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave(1000); }
+        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave(undefined, 1000); }
         if (stream === 'stderr' && run.provider !== 'command') this.deps.detectUsageLimit(run, value);
         if (stream === 'terminal') this.terminal(run, task, value);
         if (stream === 'stdout') {

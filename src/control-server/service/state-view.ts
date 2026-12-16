@@ -2,8 +2,9 @@ import type { CodeHostInfo } from '../code-hosts.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import type { RuntimeHandle } from '../runner.js';
+import type { StateChange } from '../state-changes.js';
 import type { ControlState, Run, TaskOrganization } from '../types.js';
-import { activeMs, runEnded } from './common.js';
+import { activeMs, activeTimeRunning, runEnded } from './common.js';
 
 const aiProviderInfo = aiProviders.info();
 
@@ -25,6 +26,9 @@ export function agentAvailability(state: ControlState, sources: Pick<StateViewSo
     return [agent.id, { available: agent.enabled && !run && !planning, runId: run?.id ?? null, status: !agent.enabled ? 'disabled' : run?.status ?? (planning ? 'planning' : 'available') }];
   }));
 }
+
+/** Records whose view changes with time alone, the active time of a running run; every broadcast compares them. */
+export function timedRecords(state: ControlState): StateChange { return { runs: state.runs.filter(activeTimeRunning) }; }
 
 /**
  * A JSON-ready view sharing objects with the live state: serialize it at once.

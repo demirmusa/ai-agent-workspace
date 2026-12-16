@@ -86,8 +86,10 @@ export function restoreTask(task: Task, before: Task): void {
   Object.assign(task, before);
 }
 /** Milliseconds a run has been working, including the current stretch. */
+/** Whether the run's active time is growing now. */
+export const activeTimeRunning = (run: Pick<Run, 'lastResumedAt' | 'status'>): boolean => Boolean(run.lastResumedAt) && (run.status === 'running' || run.status === 'waiting');
 export function activeMs(run: Pick<Run, 'activeMs' | 'lastResumedAt' | 'status'>, current = Date.now()): number {
-  return (run.activeMs ?? 0) + (run.lastResumedAt && (run.status === 'running' || run.status === 'waiting') ? Math.max(0, current - Date.parse(run.lastResumedAt)) : 0);
+  return (run.activeMs ?? 0) + (activeTimeRunning(run) ? Math.max(0, current - Date.parse(run.lastResumedAt!)) : 0);
 }
 /** Adds the time since the run last resumed to its active time. */
 export function accumulateTime(run: Run): void {
