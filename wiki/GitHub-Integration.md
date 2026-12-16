@@ -142,8 +142,10 @@ repository (classic PAT: `repo`).
   written to `.git/config`, the remote URL, the command line, the activity log or an error message, and Git's own
   credential helpers do not store it.
 - It is given only to `https://github.com` remotes, never to another server, an SSH remote or a URL that names its own user.
-- Where Git already has a credential helper for the URL (Git Credential Manager, `gh auth setup-git`, a configured
-  `credential.helper`), Git keeps using it, so a desktop works as before. `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
+- Where Git already has a credential helper for the URL in the system or global configuration (Git Credential
+  Manager, `gh auth setup-git`, a configured `credential.helper`), Git keeps using it, so a desktop works as before. A
+  helper in the repository's own `.git/config` is ignored, because an agent can write it (see
+  [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to)). `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
   are used for API calls only; without a GitHub App or `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
 - The clone picker of the new project dialog (and `aiws control code-hosts repositories github`) lists the repositories
   the GitHub token can reach: owned, as a collaborator and through organization membership, at most 2,000.

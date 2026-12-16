@@ -264,6 +264,58 @@ See [Docker Deployment](Docker-Deployment).
 - A pod receives its [run token](#run-tokens) and its team's [provider credentials](#team-provider-credentials) from a Secret of its own, and the installation's provider keys from the operator's provider Secret only for the providers its team may take from the installation, by the variable names the providers declare.
 - Workers reach the service over the network. Restrict that with a NetworkPolicy so they reach only the control Service and their providers.
 
+## The service's Git in a repository an agent wrote to
+
+An agent can write the repository's `.git` folder: a Docker worker gets the repository's `.git` mounted read-write
+(Git needs it for the worktree's index, refs and objects), and a native agent works in the same checkout. The service
+later runs Git in that repository with its own rights and credentials (fetch, merge, push, commit, the Git panel,
+worktree add and removal, delivery). A hook or a configuration entry an agent plants there (`core.fsmonitor`,
+`core.sshCommand`, a filter or merge driver, `credential.helper` and the like) must not run then. Every Git command of
+the service starts in one place (`src/control-server/git.ts`, with the rules in `git-safety.ts`), and each one runs like
+this:
+
+| What the repository's `.git` can set | What the service's Git does |
+|---|---|
+| Hooks in `.git/hooks`, `core.hooksPath` | No hook runs: `core.hooksPath` names an empty private folder. AIWS relies on no hook (Git LFS's `pre-push` hook does not run either, see below) |
+| `core.fsmonitor` | Off |
+| `core.sshCommand`, `core.askPass`, `credential.helper` (also per URL), `core.gitProxy` | Taken only from the user's own (system and global) configuration and the service's environment; the repository's are ignored. Credentials the service gives Git still go only through the [askpass helper](GitHub-Integration#git-credentials) |
+| `core.editor`, `sequence.editor` | No editor is opened (`GIT_EDITOR=:`) |
+| `diff.external`, `diff.<driver>.command` and `textconv` | Diffs run with `--no-ext-diff --no-textconv`; driver entries also get a harmless value |
+| `filter.<driver>.clean/smudge/process`, `merge.<driver>.driver`, `lfs.customtransfer.<name>.path`, `lfs.extension.*`, `core.alternateRefsCommand`, `gpg.ssh.defaultKeyCommand` | The user's own value for the same key, else a harmless one (an empty filter; a merge driver that fails, which leaves the file conflicted) |
+| `gpg.program` (and the per-format ones), `http.sslVerify`, `http.saveCookies`, `http.<url>.sslVerify` | The user's own value, else Git's default |
+| `remote.<name>.uploadpack` and `receivepack` | A fetch, pull or push runs `--upload-pack=git-upload-pack` / `--receive-pack=git-receive-pack` (Git uses the first value it reads, so a later setting cannot replace it). Another command refuses such a repository when it is a partial clone, because a partial clone fetches missing objects on its own |
+| `protocol.ext.allow`, a remote URL `ext::…` | The `ext::` transport is never allowed |
+| `submodule.recurse`, `fetch/push.recurseSubmodules` | Off: a submodule's own configuration is not read by these rules |
+| `include.path`, `includeIf` | Followed when the configuration is read, so included entries are treated like the repository's own |
+| `core.worktree`; `http.sslCAInfo` / `sslCAPath` (for commands that talk to a remote); `core.sshCommand` while `GIT_SSH` is set and no SSH command of the user's own is | No harmless value exists: the command fails with an error that names the key and the file. Remove it, or set it in your global configuration |
+
+`alias.*` needs nothing: Git never lets an alias replace one of its own commands, which is all the service runs.
+
+The keys of a family (filters, drivers, LFS) are found by reading the configuration (`git config --list --show-scope
+--includes`) before the command; the reading is cached per folder until a configuration file changes (the
+repository's `.git` file or folder, `commondir`, `config`, `config.worktree`, and the user's own files the reading came
+from), for at most 30 seconds, and never while the repository's configuration includes other files. The other rules need no reading and hold whatever the files say.
+
+Limits:
+
+- A reading and the command that follows it are two Git processes. An agent that rewrites the configuration in exactly
+  that moment, while the service runs Git in its repository during the run, could get a newly planted filter or driver
+  run once. The fixed rules above (hooks, fsmonitor, SSH, askpass, credential helpers, transports) do not depend on the
+  reading and cannot be raced. After a Docker run ends its container is gone, so nothing can race the delivery.
+- The Docker worker keeps `.git` read-write. Mounting it read-only with only `worktrees/<name>`, `objects` and the
+  task's ref writable does not close the gap: the worker must write the worktree itself, including its `.git` file, and
+  `worktrees/<name>` (its `commondir` and `gitdir` files), which is enough to point Git at a configuration the worker
+  controls; it would also break common Git use in agents (`git config`, deleting a packed branch, `git gc`). The rules
+  above are therefore the boundary.
+- A native agent runs as the service's account, so it can change what the service runs in other ways (its files, the
+  user's global Git configuration). The rules keep a planted `.git` from running code in the service's later Git
+  commands; they do not make a native agent a separate trust domain.
+- Git LFS: with hooks off, the service's pushes do not upload LFS objects through the `pre-push` hook. Push LFS
+  objects yourself (`git lfs push`) for repositories that use LFS.
+- The `aiws` command line's repository commands (`aiws init`, `aiws review` and the others that work in the current
+  repository) run Git as you, in your own checkout, like any Git command you type; these rules are for the service and
+  for `aiws control transfer`, which uses the service's Git code.
+
 ## GitHub Actions runner
 
 The runner mode separates two privilege levels: the trusted runner runtime, which sees the Docker socket and manages Git and GitHub, and ephemeral agent or hook containers, which see only the repository workspace.
@@ -289,6 +341,8 @@ Use separate tokens for runner registration, repository automation and Projects.
 - Agents need outbound network access to reach their provider. Egress is not filtered by default, so credential exfiltration through prompt injection remains possible.
 - The selected provider's credentials are readable and writable by the agent.
 - Build, install and test hooks execute arbitrary project code; container isolation does not replace host or VM isolation.
+- An agent that rewrites its repository's Git configuration at the moment the service runs Git there could win a race
+  for a filter or driver; see [The service's Git in a repository an agent wrote to](#the-services-git-in-a-repository-an-agent-wrote-to).
 - The control token is not scoped per task. Native agents hold it; only workers of other backends get a [run token](#run-tokens).
 - A run token confines a worker only when the service requires a token. Without `AIWS_CONTROL_TOKEN`, a worker that can reach the service (for example through `host.docker.internal` on Docker Desktop) can call the API without any token. Compose always sets one.
 - The file API can open a file inside a project with the operating system's default application, and read or save existing text files there. A file type whose default program is an interpreter you installed (Python, Git Bash) still runs when opened.

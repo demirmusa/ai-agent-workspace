@@ -121,6 +121,12 @@ With a project open, the Git button at the left of the bottom bar shows the curr
 
 Network commands never prompt for credentials; Git authentication must already be set up.
 
+The service's Git (this panel, merges, deliveries, worktrees) runs no Git hooks and takes programs such as the SSH
+command, credential helpers, filters and merge drivers only from your own (system or global) Git configuration, not
+from the repository's `.git/config`, because an agent can write that folder. Your `pre-commit` or `pre-push` hooks do
+not run for commits and pushes made here; a repository whose own configuration sets `core.worktree` is refused. See
+[Security](Security#the-services-git-in-a-repository-an-agent-wrote-to).
+
 ### Merge into main and delete
 
 **Merge into main and delete** on a branch is confirmed with a second click.

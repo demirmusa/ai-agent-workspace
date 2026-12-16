@@ -158,9 +158,10 @@ cloning. AIWS hands the answer to that one Git command through an askpass helper
 `.git/config`, the remote URL, the command line, the journal or an error message, and it goes only to HTTPS URLs (plain
 HTTP only to this computer) of the remote's own server. Define `gitCredentials` only while the host has credentials
 for Git, and return `expiresAt` (ISO time) for short-lived tokens so they are asked for again in time; list the
-tokens you hold in `identity.secrets()` so the journal, task messages and posted comments redact them. Where the user
-configured a Git credential helper for the URL (a desktop with a credential manager or `gh auth setup-git`), Git keeps
-using it and `gitCredentials` is not asked.
+tokens you hold in `identity.secrets()` (also replaced ones until they expire) so the journal, task messages and
+posted comments redact them. Where the user configured a Git credential helper for the URL in their system or global
+Git configuration (a desktop with a credential manager or `gh auth setup-git`), Git keeps using it and `gitCredentials`
+is not asked; a helper in the repository's own `.git/config` is ignored.
 
 ## HTTP API (control server)
 
