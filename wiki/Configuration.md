@@ -41,7 +41,7 @@ Stop the service (exit the desktop app from its tray menu), then copy the whole 
 
 ### Database size
 
-The terminal output of every run and project terminal is kept as a replay, so the Agent Console and the Terminal tab show it again later. A replay holds up to 1,000,000 characters (older output is dropped from the front).
+The terminal output of every run and project terminal is kept as a replay, so the Agent Console and the Terminal tab show it again later. A replay holds up to 1,000,000 characters (older output is dropped from the front). Programs ask the terminal questions in their output (the cursor position, the terminal type); the console answers them only in live output, so showing a replay again never types old answers such as `^[[?1;2c` into the shell.
 
 - **While a run or terminal is live**, its output is appended to the database as small chunks, about one per second. A chunk holds at most the last 1,250,000 characters written since the previous one: when a program prints more than that within a second (a large `cat`), only the end is stored, because the replay would drop the rest anyway.
 - **Once it has finished**, the service rewrites its replay as one compressed row (zlib deflate, about 14 times smaller for agent output) within a few minutes. A terminal or run that starts again appends new chunks after that row. The Agent Console and the Terminal tab read both forms.
