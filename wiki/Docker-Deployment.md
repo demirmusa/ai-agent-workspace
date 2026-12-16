@@ -2,12 +2,47 @@ You can run the control center as a container on a server and let each task run 
 
 ## What gets built
 
-`src/control-server/docker/Dockerfile.control` produces two images. Both are built from a source checkout, not from the npm package.
+`src/control-server/docker/Dockerfile.control` produces two images. Both are built from a source checkout, not from the npm package. You can pull them ready-made (see [Published images](#published-images)) or build them yourself.
 
-| Target | Contains | Role |
+| Target | Local build | Published image | Contains | Role |
+|---|---|---|---|---|
+| `server` | `aiws-control:local` | `ghcr.io/demirmusa/aiws-control` | Control API and web UI (production UI bundle included) | The long-running service |
+| `worker` | `aiws-control-worker:local` | `ghcr.io/demirmusa/aiws-control-worker` | Codex, Claude Code, OpenCode, GitHub Copilot CLI and the `aiws` CLI | One container per task run, removed when the run ends |
+
+## Published images
+
+The [Container images workflow](https://github.com/demirmusa/ai-agent-workspace/blob/main/.github/workflows/container-images.yml) publishes both images to the GitHub Container Registry for `linux/amd64` and `linux/arm64`.
+
+| Tag | Published when | Use |
 |---|---|---|
-| `server` | Control API and web UI | The long-running service |
-| `worker` | Codex, Claude Code, OpenCode and the `aiws` CLI | One container per task run, removed when the run ends |
+| `X.Y.Z` (for example `0.2.0`) | A release tag `vX.Y.Z` is pushed | Production: pin an exact release |
+| `X.Y`, `X` | The newest release of that line (`X` from 1.0 on) | Follow patch or minor releases |
+| `latest` | The newest release | Quick tries |
+| `edge` | Every push to `main` | The newest unreleased code |
+| `sha-<commit>` | Every published build | An exact, immutable build |
+
+Pull a release:
+
+```bash
+docker pull ghcr.io/demirmusa/aiws-control:0.2.0
+docker pull ghcr.io/demirmusa/aiws-control-worker:0.2.0
+```
+
+Use the same tag for the server and the worker: the worker carries the `aiws` CLI that talks back to the server.
+
+Each image carries an SBOM and a build provenance attestation, and images built from the public repository are signed with a keyless [Sigstore](https://www.sigstore.dev/) signature tied to the workflow:
+
+```bash
+docker buildx imagetools inspect ghcr.io/demirmusa/aiws-control:0.2.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/demirmusa/aiws-control:0.2.0 --format '{{ json .SBOM }}'
+cosign verify ghcr.io/demirmusa/aiws-control:0.2.0 \
+  --certificate-identity-regexp '^https://github.com/demirmusa/ai-agent-workspace/\.github/workflows/container-images\.yml@refs/(tags/v.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+If `docker pull` answers `unauthorized` or `denied`, the package is not public: GitHub creates new packages as private, and the owner makes each one public once in the package settings. Until then, sign in with `docker login ghcr.io` using a token with `read:packages`.
+
+A fork publishes to its own owner (`ghcr.io/<owner>/...`) when its Actions run the workflow.
 
 The desktop app is not containerized. It runs on your machine and can connect to the containerized service through `AIWS_CONTROL_URL`.
 
@@ -25,6 +60,17 @@ docker compose -f src/control-server/docker/compose.control.yaml up -d control
 
 Compose refuses to start without a token and a workspace root. Put the variables in the shell or in a `.env` file at the repository root.
 
+To use the published images instead of building, name them before the same commands and pull instead of build:
+
+```bash
+export AIWS_CONTROL_IMAGE=ghcr.io/demirmusa/aiws-control:0.2.0
+export AIWS_CONTROL_DOCKER_IMAGE=ghcr.io/demirmusa/aiws-control-worker:0.2.0
+docker compose -f src/control-server/docker/compose.control.yaml --profile build pull
+docker compose -f src/control-server/docker/compose.control.yaml up -d control
+```
+
+`AIWS_CONTROL_IMAGE` selects the server image and `AIWS_CONTROL_DOCKER_IMAGE` the worker image the service starts for each run; without them Compose uses the local builds. With the variables set, `--profile build build` still works and tags your own build with those names. The Compose file is the only part of the checkout this needs.
+
 The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 
 ## Environment variables
@@ -32,6 +78,8 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | Variable | Purpose |
 |---|---|
 | `AIWS_CONTROL_TOKEN` | API token. Required |
+| `AIWS_CONTROL_IMAGE` | Server image Compose runs. Default `aiws-control:local` (the local build) |
+| `AIWS_CONTROL_DOCKER_IMAGE` | Worker image for task runs. Default `aiws-control-worker:local` (the local build) |
 | `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required |
 | `AIWS_GITHUB_TOKEN` | GitHub access. The image has no `gh`, so a token is the only way |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Provider credentials, forwarded to workers |
@@ -124,7 +172,8 @@ docker compose -f src/control-server/docker/compose.control.yaml down
 |---|---|
 | Mount error when a task starts | Are host and service paths identical? Does the folder exist on the daemon host? Can the worker UID write to it? |
 | Worker cannot reach the question API | Docker network and `AIWS_CONTROL_AGENT_URL`; a host loopback address belongs to the container itself |
-| `aiws control ask` not found in a task | The worker image must be `aiws-control-worker:local` |
+| `aiws control ask` not found in a task | The worker image must be built from the `worker` target: `aiws-control-worker:local` or `ghcr.io/demirmusa/aiws-control-worker` |
+| `docker pull` from `ghcr.io` is denied | The package is still private; see [Published images](#published-images) |
 | GitHub errors | `AIWS_GITHUB_TOKEN` is set on the service and has repository and Projects access |
 
 ## Related pages
