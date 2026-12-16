@@ -315,12 +315,15 @@ describe('automatic agent orchestration', () => {
     const root = temp(); const workspace = directory(root, 'terminal');
     const server = await startControlServer({ port: 0, token: 'terminal-test-token', dataDir: join(root, 'data') }); servers.push(server);
     const script = join(root, 'terminal.cjs');
-    writeFileSync(script, `const fs=require('node:fs');process.stdin.setRawMode(true);process.stdout.write('\\x1b[32mPTY-READY\\x1b[0m\\r\\n');process.stdin.on('data',async data=>{fs.writeFileSync('terminal-proof.json',JSON.stringify({tty:process.stdin.isTTY,outputTTY:process.stdout.isTTY,input:data.toString(),cols:process.stdout.columns,rows:process.stdout.rows}));process.stdout.write('KEY:'+data.toString()+'\\r\\n');if(data.toString()==='b')process.stdout.write('B'.repeat(200000));if(data.toString().includes('q')){await fetch(process.env.AIWS_CONTROL_URL+'/api/runs/'+process.env.AIWS_RUN_ID+'/complete',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+process.env.AIWS_CONTROL_TOKEN},body:JSON.stringify({summary:'Verified native terminal completion'})})}});setInterval(()=>{},1000);`);
+    writeFileSync(script, `const fs=require('node:fs');process.stdin.setRawMode(true);process.stdout.on('resize',()=>process.stdout.write('SIZE:'+process.stdout.columns+'x'+process.stdout.rows+'\\r\\n'));process.stdout.write('\\x1b[32mPTY-READY\\x1b[0m\\r\\n');process.stdin.on('data',async data=>{fs.writeFileSync('terminal-proof.json',JSON.stringify({tty:process.stdin.isTTY,outputTTY:process.stdout.isTTY,input:data.toString(),cols:process.stdout.columns,rows:process.stdout.rows}));process.stdout.write('KEY:'+data.toString()+'\\r\\n');if(data.toString()==='b')process.stdout.write('B'.repeat(200000));if(data.toString().includes('q')){await fetch(process.env.AIWS_CONTROL_URL+'/api/runs/'+process.env.AIWS_RUN_ID+'/complete',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+process.env.AIWS_CONTROL_TOKEN},body:JSON.stringify({summary:'Verified native terminal completion'})})}});setInterval(()=>{},1000);`);
     const project = server.service.createProject({ name: 'Terminal', repositoryPath: workspace });
     const task = server.service.createTask({ projectId: project.id, title: 'Actual terminal', provider: 'command', command: { executable: process.execPath, args: [script] }, terminalMode: 'pty' });
     const run = server.service.startTask(task.id);
     await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('PTY-READY'), 20000);
-    server.service.resize(run.id, { cols: 120, rows: 40 }); server.service.input(run.id, { data: 'x' });
+    // The new size reaches the child on its own path (a resize signal), not in order with the input: wait until it sees it.
+    server.service.resize(run.id, { cols: 120, rows: 40 });
+    await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('SIZE:120x40'));
+    server.service.input(run.id, { data: 'x' });
     await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('KEY:x'));
     const proof = JSON.parse(readFileSync(join(workspace, 'terminal-proof.json'), 'utf8'));
     expect(proof.tty).toBe(true); expect(proof.outputTTY).toBe(true); expect(proof.input).toBe('x'); expect(proof.cols).toBe(120); expect(proof.rows).toBe(40);
