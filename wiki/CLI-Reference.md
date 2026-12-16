@@ -50,7 +50,7 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 |---|---|
 | `projects list` / `show <id>` | List or read projects |
 | `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
-| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent` |
+| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent`, `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label) |
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
 | `projects detect <path>` | Discover the GitHub repository and Projects boards from the Git remote |

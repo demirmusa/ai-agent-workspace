@@ -132,7 +132,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Execution mode | `native` | `--execution-mode` | `native` or `docker` |
 | Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
-| GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments |
+| GitHub AI trigger | `/ai` | `--agent-trigger` | Word that addresses the agent in issues and comments. A project can start new issues without it: `projects update --auto-start-work-items true`, see [GitHub Integration](GitHub-Integration#manage-from-github) |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
 | Render terminals with the GPU | on | | Settings → General → Appearance; applies at once in every window. See [Terminals, Files and Voice](Terminals-Files-and-Voice#how-it-is-built) |
 | Replay retention (days) | `14` | `--replay-retention-days` | CLI and API only (`replayRetentionDays`). A task run that finished longer ago keeps only the last 200,000 characters of its terminal replay; `0` keeps every replay whole. See [Database size](#database-size) |

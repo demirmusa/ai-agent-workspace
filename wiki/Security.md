@@ -126,6 +126,7 @@ Issues and comments start agents on your computer only while the built-in **GitH
 
 - Only the repository owner, organization members and collaborators (`author_association` OWNER, MEMBER or COLLABORATOR) can create work, answer questions or trigger the AI. Other comments are ignored and logged.
 - An issue opened by anyone else never becomes a task, whichever way it arrives: opened in the repository, added to the Projects board by hand or by an auto-add workflow, or downloaded with **Download issues**. The sync records which board issues it left out.
+- A new issue starts an agent without anyone moving its card only when it contains the trigger word or when the project's **Start new issues automatically** option is on. Both apply only to issues that people with write access opened after the connection; on a public repository, an issue anyone else opens stays out of AIWS, option or not.
 - A task that has an issue is matched to it by number only. The `<!-- aiws-task:… -->` marker in an issue body is public, so pasting it into another issue links nothing.
 - If a task is linked to an issue that someone without write access opened, the title and body of that issue are not read. The task keeps its local text, and the sync writes that text back.
 - A pull request from a fork is never adopted as a task's pull request or merged by auto-merge, and it cannot block the task's own pull request.

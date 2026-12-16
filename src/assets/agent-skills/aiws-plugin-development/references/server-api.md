@@ -125,7 +125,7 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `gitCredentials?(repository)` → `{ username, password, expiresAt? }` or undefined | Settings and `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the server's own Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
 | `repositories` | `fromRemote(url)` → `owner/name` or null, `detect(path)` (throw `MissingRemote` when the folder has no remote of the host), `cloneUrl?(repository)`, `list?()` | Detect, connect, choosing the host of a folder and its pull requests |
 | `connections` | `validate(input)` → connection with `host`, `connect(project, options, repositoryCreated?)` | `POST /api/projects/:id/connect`, project edits |
-| `workItems` | `noun`, `sync(project, tasks, { defaultProvider, intakeSince, connectedAt, trigger, ignored, images })` → `{ tasks, labels, milestones?, untrusted? }`, `download(project, tasks, options)`, `lookup(project, number)`, `delete?(project, link)` | Sync (intake, status, labels, milestones), work item download, Blocked by `#n`, task deletion |
+| `workItems` | `noun`, `sync(project, tasks, { defaultProvider, intakeSince, connectedAt, ignored, images })` → `{ tasks, labels, milestones?, untrusted?, opened? }`, `download(project, tasks, options)`, `lookup(project, number)`, `delete?(project, link)` | Sync (intake, status, labels, milestones), work item download, Blocked by `#n`, task deletion |
 | `labels` | `list(project)`, `export(project, labels)` | Label import and export |
 | `comments` | `list(project, since)` → `[{ id, workItem, body, author, trusted, createdAt, url, own? }]`, `post(project, workItem, body, images?)`, `react?(project, id, 'seen'\|'failed')` | Questions and answers, run replies, requests with the trigger word |
 | `pullRequests` | `create(project, task)`, `changes(project, task)`, `merge(project, task)`, `deleteBranch(project, branch)` | Task delivery when the merge mode is pull request |
@@ -135,7 +135,12 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `webhooks`, `users` | `verify`/`parse`; `lookup(login)` | Declared; AIWS does not call them yet |
 
 `sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
-item; give new tasks an id such as `task_<uuid>`); AIWS keeps local edits made meanwhile and applies the rest. Trusted
+item; give new tasks an id such as `task_<uuid>`); AIWS keeps local edits made meanwhile and applies the rest. Never
+import a work item opened by someone without write access (list its number in `untrusted`). Import new work items in
+the status they have on the host (Backlog when they have none) and list the ones opened at or after `connectedAt` in
+`opened`: AIWS makes them Ready when they contain the trigger word or when the project starts new work items
+automatically (`autoStartWorkItems`, optionally only with `autoStartLabel`); the next sync gets the task's new status
+to write back. Leave out work items from before the connection, so they never start by themselves. Trusted
 comments that contain the trigger word (`settings.agentTrigger`, `/ai` by default) become requests; `own: true` marks a
 comment AIWS posted. A host's sync work runs only while its plugin is on, and its journal events start with its id
 (`acme.sync`, `acme.error`, `acme.merge`, ...).

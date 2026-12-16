@@ -129,7 +129,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects |
+| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects; `autoStartWorkItems` (boolean) and `autoStartLabel` (label name, `null` for none) start new code host work items without the trigger word |
 | `/api/projects/:id/connect`, `/sync` | POST | Connect to a code host (`host` optional, the rest is the host's options, such as a GitHub Projects board); sync |
 | `/api/projects/:id/work-items/download` | POST | Download repository work items (GitHub issues) that have no task yet |
 | `/api/projects/:id/labels`, `/labels/import`, `/labels/export` | PUT / POST | Project labels and code host label sync |
