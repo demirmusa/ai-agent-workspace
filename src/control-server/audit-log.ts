@@ -137,7 +137,9 @@ export class AuditLog {
   }
 
   /** Who acts now: the principal of the request being handled, a code host trigger, or the service itself. */
-  actor(): AuditActor { return (origins.getStore() ?? SERVICE_ORIGIN).actor; }
+  actor(): AuditActor { return this.origin().actor; }
+  /** Who acts now and from where, for work that goes on after the request returned (bulk onboarding runs it in `auditOrigin`). */
+  origin(): AuditOrigin { return origins.getStore() ?? SERVICE_ORIGIN; }
   /** The newest records that match, a page at a time: `nextCursor` is the `before` of the next page. */
   query(filter: AuditFilter, limit = 100): { items: AuditRecord[]; nextCursor?: string } {
     this.pruneIfDue();

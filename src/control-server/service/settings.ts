@@ -6,6 +6,7 @@ import { validateModelAutoMerge } from '../provider-settings.js';
 import { CHANGE_DETECTION_MODES, ControlError, DEFAULT_CHANGE_DETECTION, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { MAX_AUDIT_RETENTION_DAYS } from '../audit-log.js';
+import { validateRepositoryDiscovery } from '../repository-onboarding.js';
 import type { ControlContext } from './context.js';
 
 export const isTaskMergeMode = (value: unknown): value is NonNullable<Project['taskMergeMode']> => value === 'branch' || value === 'pull-request';
@@ -46,9 +47,10 @@ export class SettingsManager {
     if (typeof settings.terminalGpu !== 'boolean') throw new ControlError('terminalGpu must be a boolean.');
     if (!Number.isInteger(settings.replayRetentionDays) || settings.replayRetentionDays < 0 || settings.replayRetentionDays > 3650) throw new ControlError('replayRetentionDays must be a whole number of days from 0 to 3650.');
     if (!Number.isInteger(settings.auditRetentionDays) || settings.auditRetentionDays < 0 || settings.auditRetentionDays > MAX_AUDIT_RETENTION_DAYS) throw new ControlError(`auditRetentionDays must be a whole number of days from 0 to ${MAX_AUDIT_RETENTION_DAYS}.`);
+    const repositoryDiscovery = value.repositoryDiscovery === undefined ? current.repositoryDiscovery : validateRepositoryDiscovery(value.repositoryDiscovery);
     if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
     else if (settings.systemEnabled) this.drainingTasks.clear();
-    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays };
+    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays, ...(repositoryDiscovery ? { repositoryDiscovery } : {}) };
     this.refreshInheritedProviders();
     this.ctx.changed(); return structuredClone(this.ctx.state.settings);
   }

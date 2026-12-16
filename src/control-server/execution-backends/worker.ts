@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { ControlError, type ControlSettings, type Project, type ProjectWorkerSettings, type WorkerResources } from '../types.js';
-import { jsonObject } from '../validation.js';
+import { assertKnown, jsonObject } from '../validation.js';
 import type { AgentPaths } from './types.js';
 
 /**
@@ -75,10 +75,6 @@ export function validateWorkerImage(value: unknown, field = 'Worker image'): str
 function assertRequests(resources: Partial<WorkerResources>, prefix: string): void {
   if (resources.cpuRequest && resources.cpuLimit && cpuMillicores(resources.cpuRequest)! > cpuMillicores(resources.cpuLimit)!) throw new ControlError(`${prefix}cpuRequest cannot be more than ${prefix}cpuLimit.`);
   if (resources.memoryRequest && resources.memoryLimit && memoryBytes(resources.memoryRequest)! > memoryBytes(resources.memoryLimit)!) throw new ControlError(`${prefix}memoryRequest cannot be more than ${prefix}memoryLimit.`);
-}
-function assertKnown(value: Record<string, unknown>, fields: readonly string[], name: string): void {
-  const unknown = Object.keys(value).find((key) => !fields.includes(key));
-  if (unknown) throw new ControlError(`Unknown ${name} field: ${unknown}. Use ${fields.join(', ')}.`);
 }
 
 /** The global worker defaults after a settings change: each given field replaces the current one. */

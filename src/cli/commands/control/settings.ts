@@ -2,7 +2,7 @@ import { Option, type Command } from 'commander';
 import { aiProviders } from '../../../control-server/ai-providers/index.js';
 import { executionBackends } from '../../../control-server/execution-backends/index.js';
 import { CHANGE_DETECTION_MODES } from '../../../control-server/types.js';
-import { addWorkerOptions, print, request, segment, workerOptions } from './client.js';
+import { addWorkerOptions, booleanOption, codeHostId, print, request, segment, workerOptions } from './client.js';
 
 /** Control-service settings, the code host accounts it uses and the general workspace. */
 export function registerSettingsCommands(control: Command): void {
@@ -16,9 +16,13 @@ export function registerSettingsCommands(control: Command): void {
     .addOption(new Option('--change-detection <mode>', 'how automatic sync learns about changes on code hosts that send webhooks: polling, webhook (webhooks, with a slow poll as fallback) or both').choices([...CHANGE_DETECTION_MODES])).option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
     .option('--audit-retention-days <days>', 'days the audit log keeps a record; 0 keeps every record')
-    .option('--worker-images <list>', 'comma-separated images team administrators may choose for their projects besides --docker-image; a prefix ends in *, none empties the list');
+    .option('--worker-images <list>', 'comma-separated images team administrators may choose for their projects besides --docker-image; a prefix ends in *, none empties the list')
+    .option('--discovery <host>', 'opt-in discovery: scan this code host for repositories with a .aiws.yml (or --discovery-topic) and add them as projects; off turns it off')
+    .option('--discovery-interval <minutes>', 'minutes between discovery scans (5 to 1440, default 60)').option('--discovery-topic <topic>', 'repositories with this topic opt in too; none removes it')
+    .option('--discovery-connect <boolean>', 'connect each discovered project to the code host: true or false');
   addWorkerOptions(set);
   set.action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
+      ...await discoveryOptions(command, options),
       ...(workerOptions(options) ? { worker: workerOptions(options) } : {}),
       ...(options.workerImages === undefined ? {} : { workerImages: options.workerImages === 'none' ? [] : String(options.workerImages).split(',').map((item) => item.trim()).filter(Boolean) }),
       ...(options.taskMergeMode ? { taskMergeMode: options.taskMergeMode } : {}), ...(options.reviewSlot ? { reviewSlot: options.reviewSlot } : {}),
@@ -43,10 +47,14 @@ export function registerSettingsCommands(control: Command): void {
     .action(async (host, _options, command) => print(await request(command, `/api/code-hosts/${segment(await codeHostId(command, host))}/authorize`, 'POST', {})));
 }
 
-/** The named code host, or the first one the service registered. */
-async function codeHostId(command: Command, host: string | undefined): Promise<string> {
-  if (host) return host;
-  const [first] = await request(command, '/api/code-hosts') as Array<{ id: string }>;
-  if (!first) throw new Error('No code host is registered.');
-  return first.id;
+/** The repositoryDiscovery setting the --discovery* options give, over the current one; undefined when none was given. */
+async function discoveryOptions(command: Command, options: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  if ([options.discovery, options.discoveryInterval, options.discoveryTopic, options.discoveryConnect].every((value) => value === undefined)) return {};
+  if (options.discovery === 'off') return { repositoryDiscovery: null };
+  const current = (await request(command, '/api/settings')).repositoryDiscovery as Record<string, unknown> | undefined, connect = booleanOption(options.discoveryConnect, '--discovery-connect');
+  const host = options.discovery ?? current?.host;
+  if (!host) throw new Error('Name the code host to scan with --discovery <host>.');
+  const next: Record<string, unknown> = { ...current, host, ...(options.discoveryInterval === undefined ? {} : { intervalMinutes: Number(options.discoveryInterval) }), ...(connect === undefined ? {} : { connect }) };
+  if (options.discoveryTopic !== undefined) { if (options.discoveryTopic === 'none') delete next.topic; else next.topic = options.discoveryTopic; }
+  return { repositoryDiscovery: next };
 }

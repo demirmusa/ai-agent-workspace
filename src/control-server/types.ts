@@ -2,6 +2,7 @@ import type { HistoryTaskSource } from './history-import.js';
 import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
 import type { CodeHostInfo } from './code-hosts.js';
+import type { RepositoryDiscoverySettings } from './repository-onboarding.js';
 import type { ExecutionBackendInfo } from './execution-backends/types.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
@@ -357,6 +358,8 @@ export interface ControlSettings {
   replayRetentionDays: number;
   /** Days the audit log keeps a record (audit-log.ts); 0 keeps every record. */
   auditRetentionDays: number;
+  /** Opt-in discovery (service/onboarding.ts): repositories of this code host with a `.aiws.yml` or the topic become projects; absent turns it off. */
+  repositoryDiscovery?: RepositoryDiscoverySettings;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }

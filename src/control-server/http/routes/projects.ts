@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
+import { jsonObject } from '../../validation.js';
 import { findScriptCandidates, powerShellScriptParameters } from '../../run-scripts.js';
 import { EDITABLE_FILE_BYTES, createProjectFile, listProjectFiles, openProjectPath, readProjectFile, searchProjectFiles, writeProjectFile } from '../../project-files.js';
 import { MAX_ATTACHMENT_BODY, PROJECT_ATTACHMENTS } from '../../attachments.js';
@@ -7,6 +8,14 @@ import { route, type Route, type RouteContext } from './context.js';
 
 /** Project API: projects and their terminals, files, Git panel, provider sessions, labels, milestones and planning. */
 const project = (c: RouteContext): string => c.args.project!;
+/** Moves each onboarded project to `team` (id or name) as the requester: the directory checks the team now and who may move projects for each one. */
+function teamAssignment(c: RouteContext, team: unknown): (projectId: string) => Promise<unknown> {
+  const directory = c.app.directory;
+  if (!directory) throw new ControlError('Teams exist only with sign-in: set AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST.', 404);
+  if (typeof team !== 'string' || team.length > 200) throw new ControlError('team must be a team id or name.');
+  const { id } = directory.findTeam(team), principal = c.principal;
+  return (projectId) => directory.setProjectTeam(principal, id, projectId);
+}
 
 /** A project terminal route: the project must exist; `terminal` is `:terminal` of the path. */
 function terminalRoute(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, handle: (c: RouteContext, projectId: string, terminal: string) => Promise<unknown> | unknown): Route {
@@ -86,6 +95,15 @@ export const projectRoutes: readonly Route[] = [
   // `clone` instead of `repositoryPath` clones a repository URL into the projects root first.
   route('POST', 'projects', async (c) => { const input = await c.body(); return c.send(201, input && typeof input === 'object' && 'clone' in input ? await c.service.cloneProject(input) : c.service.createProject(input)); }),
   route('POST', 'projects/reorder', async (c) => c.send(200, c.service.reorderProjects(await c.body()))),
+  // Bulk onboarding (service/onboarding.ts): many repositories of a code host become projects; `team` moves each to a team.
+  route('POST', 'onboarding', async (c) => {
+    const { team, ...input } = jsonObject(await c.body());
+    return c.send(202, await c.service.onboarding.start(input, team === undefined || team === null || team === '' ? {} : { assignTeam: teamAssignment(c, team) }));
+  }),
+  route('GET', 'onboarding', (c) => c.send(200, c.service.onboarding.overview())),
+  route('POST', 'onboarding/scan', async (c) => { await c.body(); return c.send(200, await c.service.onboarding.scan()); }),
+  route('GET', 'onboarding/:job', (c) => c.send(200, c.service.onboarding.job(c.args.job!))),
+  route('POST', 'onboarding/:job/cancel', async (c) => { await c.body(); return c.send(200, c.service.onboarding.cancel(c.args.job!)); }),
   route('GET', 'projects/:project', (c) => c.send(200, c.service.project(project(c)))),
   route('PATCH', 'projects/:project', async (c) => c.send(200, c.service.updateProject(project(c), await c.body()))),
   route('DELETE', 'projects/:project', (c) => { c.service.deleteProject(project(c)); return c.ok(); }),
