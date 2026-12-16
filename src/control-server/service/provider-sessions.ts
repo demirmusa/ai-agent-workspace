@@ -38,9 +38,10 @@ export class ProviderSessions {
   /** `external` false: only the service's own runs, for a task console, without the machine-wide scan or the imported-task reconciliation that needs it. */
   async liveSessionsPage(external = true): Promise<Awaited<ReturnType<LiveSessions['state']>>> {
     const state = this.ctx.state, { history, historyImporter } = this.deps;
-    const before = JSON.stringify(state.runs.map((run) => run.executionInfo));
+    const before = new Map(state.runs.map((run) => [run.id, JSON.stringify(run.executionInfo)]));
     const page = await this.deps.liveSessions.state(external);
-    if (before !== JSON.stringify(state.runs.map((run) => run.executionInfo))) this.ctx.changed();
+    const updated = state.runs.filter((run) => before.has(run.id) && before.get(run.id) !== JSON.stringify(run.executionInfo));
+    if (updated.length) this.ctx.changed({ runs: updated });
     if (!external) return page;
     const imported = (task: Task, project: Project): boolean => task.projectId === project.id && Boolean(task.externalHistory) && !task.currentRunId;
     for (const project of state.projects.filter((entry) => state.tasks.some((task) => imported(task, entry)))) {
@@ -74,7 +75,7 @@ export class ProviderSessions {
     const title = text(value.title, 'title', 500, '').trim() || `Continue ${aiProviders.require(provider).name} session ${sessionId.slice(0, 8)}`;
     const task = deps.createTask({ projectId, title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog', ...(account ? { account } : {}) });
     const stored = ctx.task(task.id); stored.historyResume = { provider, sessionId, sourceId, initialMessage: message }; stored.sessionContinuation = true; stored.status = 'ready';
-    ctx.changed();
+    ctx.changed({ tasks: [stored] });
     return deps.conversations.startOrQueue(stored);
   }
   /**
@@ -103,7 +104,7 @@ export class ProviderSessions {
     const task = deps.createTask({ projectId, title, description, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog', ...(model ? { model } : {}), ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) });
     const stored = ctx.task(task.id);
     stored.conversationContext = compactedContext(`CONTINUED SESSION: This task continues the ${aiProviders.require(session.provider).name} session ${session.sessionId}${session.cwd ? ` that worked in ${session.cwd}` : ''}. Its conversation is not included.`, summarizer, summary);
-    stored.status = 'ready'; ctx.changed();
+    stored.status = 'ready'; ctx.changed({ tasks: [stored] });
     return deps.conversations.startOrQueue(stored);
   }
   /** Continues an agent terminal's conversation as a running task: the terminal closes and AIWS resumes the same provider session. */

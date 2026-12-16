@@ -41,7 +41,7 @@ export class RunReports {
     const run = this.ctx.run(runId); if (runEnded(run)) throw new ControlError('Run has already ended.', 409);
     const value = text(jsonObject(input).text, 'text', 50_000).trim(); if (!value) throw new ControlError('Reply text is required.');
     run.reply = run.reply ? `${run.reply}\n\n${value}` : value;
-    this.ctx.addMessage(run.taskId, 'agent', value, run); this.ctx.event(runId, run.taskId, 'reply', value); this.ctx.changed(); return structuredClone(run);
+    this.ctx.addMessage(run.taskId, 'agent', value, run); this.ctx.event(runId, run.taskId, 'reply', value); this.ctx.changed({ runs: [run] }); return structuredClone(run);
   }
   /** An agent records the provider session it works in, so follow-ups and merge recovery resume it. */
   reportSession(runId: string, input: unknown): TaskSession {
@@ -52,7 +52,7 @@ export class RunReports {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(sessionId)) throw new ControlError('sessionId must be a provider session ID.');
     const model = value.model === undefined ? undefined : text(value.model, 'model', 200).trim() || undefined;
     if (!run.historyResume) run.sessionId = sessionId;
-    const session = this.recordSession(run, sessionId, 'agent', model); this.ctx.changed(); return structuredClone(session);
+    const session = this.recordSession(run, sessionId, 'agent', model); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(session);
   }
   recordSession(run: Run, sessionId: string, source: TaskSession['source'], model?: string): TaskSession {
     const task = this.ctx.task(run.taskId); const agent = run.executionSnapshot?.agent;
@@ -95,11 +95,11 @@ export class RunReports {
     this.ctx.addMessage(task.id, 'system', times.resumeAt
       ? `${agentName} ran out of tokens (${reason}). Waiting until ${times.resumeAt} (+1 min after quota reset) to continue automatically, or choose another agent.`
       : `${agentName} ran out of tokens (${reason}). Waiting for the quota reset to continue automatically, or choose another agent to continue the task.`, run);
-    this.ctx.changed();
+    this.ctx.changed({ tasks: [task] });
     if (!times.resumeAt) this.lookupResetAt(run.id, current);
   }
   dismissHandoff(taskId: string): Task {
-    const task = this.ctx.task(taskId); delete task.handoffRequest; task.updatedAt = now(); this.ctx.changed(); return structuredClone(task);
+    const task = this.ctx.task(taskId); delete task.handoffRequest; task.updatedAt = now(); this.ctx.changed({ tasks: [task] }); return structuredClone(task);
   }
   tick(current: number): void {
     for (const task of this.ctx.state.tasks) {
@@ -149,7 +149,7 @@ export class RunReports {
       task.updatedAt = now();
       const agentName = run.executionSnapshot?.agent?.name ?? run.provider;
       this.ctx.event(run.id, task.id, 'agent.waiting', `${agentName} quota resets at ${times.resetsAt}; continuing automatically at ${times.resumeAt}.`);
-      this.ctx.changed();
+      this.ctx.changed({ tasks: [task] });
     }, () => {}).finally(() => { this.lookingUp.delete(runId); });
   }
   private resumeAfterLimit(task: Task, run: Run): void {
@@ -162,7 +162,7 @@ export class RunReports {
       this.ctx.event(run.id, task.id, 'agent.resume', `${agentName} quota reset time reached. Continuing from where it left off.`);
       this.ctx.addMessage(task.id, 'system', `${agentName} quota reset time reached. Sent continuation request to the CLI.`, run);
       try { this.deps.typeIntoTerminal(run.id, USAGE_LIMIT_CONTINUE_MESSAGE); } catch { /* The terminal closed meanwhile. */ }
-      this.ctx.changed();
+      this.ctx.changed({ tasks: [task] });
       return;
     }
     if (!runEnded(run)) {
@@ -171,12 +171,12 @@ export class RunReports {
       this.ctx.addMessage(task.id, 'system', `${agentName} quota reset time reached. Sent continuation request to the CLI.`, run);
       run.pendingCommands.push(USAGE_LIMIT_CONTINUE_MESSAGE);
       run.continuation++;
-      this.ctx.changed();
+      this.ctx.changed({ tasks: [task] });
       this.deps.launch(run);
       return;
     }
     this.ctx.event(run.id, task.id, 'agent.resume', `${agentName} quota reset time reached. Continuing from where it left off.`);
-    this.ctx.changed();
+    this.ctx.changed({ tasks: [task] });
     this.ctx.background(this.deps.sendTaskMessage(task.id, { text: USAGE_LIMIT_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
       .catch(() => { try { this.deps.restartTask(task.id); } catch { /* Task can no longer restart. */ } }));
   }

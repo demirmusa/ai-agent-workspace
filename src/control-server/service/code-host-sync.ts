@@ -97,7 +97,7 @@ export class CodeHostSync {
     try {
       if (importLabels) await this.deps.importLabels(projectId, { overwrite: false });
       if (exportLabels) await this.deps.exportLabels(projectId);
-    } catch (error) { this.ctx.event(null, null, `${host.id}.error`, `Labels: ${(error as Error).message}`, { projectId }); this.ctx.changed(); }
+    } catch (error) { this.ctx.event(null, null, `${host.id}.error`, `Labels: ${(error as Error).message}`, { projectId }); this.ctx.changed({}); }
     return importLabels || exportLabels ? structuredClone(this.ctx.project(projectId)) : connected;
   }
   private identity(hostId: string): NonNullable<CodeHostProvider['identity']> {
@@ -214,7 +214,7 @@ export class CodeHostSync {
     const number = task.workItem?.number, host = this.activeHost(project); if (!number || !host?.comments) return;
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
-    }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed(); } });
+    }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
   private async processComments(project: Project, host: CodeHostProvider, comments: CodeHostComment[], watch: CodeHostWatch): Promise<void> {
@@ -260,6 +260,6 @@ export class CodeHostSync {
     task.remoteInstructions = [...(task.remoteInstructions ?? []), instruction].slice(-20);
     ctx.addMessage(task.id, 'user', instruction);
     if (!['ready', 'running', 'waiting', 'paused'].includes(task.status)) task.status = 'ready';
-    task.updatedAt = now(); ctx.changed();
+    task.updatedAt = now(); ctx.changed({ tasks: [task] });
   }
 }

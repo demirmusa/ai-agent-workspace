@@ -172,7 +172,7 @@ export class ControlService extends EventEmitter {
       planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
-      interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed(); },
+      interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
@@ -320,7 +320,7 @@ export class ControlService extends EventEmitter {
     if (!aiProviders.has(provider)) throw new ControlError('Unknown provider.', 404);
     const catalog = await this.providerModels.list(provider as DefaultProvider);
     this.store.state.providerModels = { ...this.store.state.providerModels, [provider]: catalog };
-    this.ctx.changed(); return structuredClone(catalog);
+    this.ctx.changed({}); return structuredClone(catalog);
   }
   /** Copies a discovered provider skill into the AIWS catalog with the regular import limits. */
   async importDiscoveredSkill(input: unknown): Promise<SkillDefinition> {
@@ -349,7 +349,7 @@ export class ControlService extends EventEmitter {
     catch (error) {
       if (!(error instanceof ExecutionCapacityError)) throw error;
       this.updateTask(taskId, { status: 'ready' });
-      const task = this.task(taskId); task.queueReason = error.message; this.ctx.changed();
+      const task = this.task(taskId); task.queueReason = error.message; this.ctx.changed({ tasks: [task] });
       return { queued: true, task: structuredClone(task) };
     }
   }

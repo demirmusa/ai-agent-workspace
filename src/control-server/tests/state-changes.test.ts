@@ -1,18 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { StatePatches } from '../http/state-patches.js';
+import { StatePatches, type StatePatch } from '../http/state-patches.js';
+import { ControlService } from '../service.js';
 import { ControlStore } from '../store.js';
-import { DirtyRecords, onMissedChange, StateChanges, SWEEP_SLICES, type MissedChangeError, type StateChange } from '../state-changes.js';
+import { DirtyRecords, onMissedChange, type DirtyRecords as Dirty, StateChanges, SWEEP_SLICES, type MissedChangeError, type StateChange } from '../state-changes.js';
 import type { ControlState, Project, Question, Run, Task } from '../types.js';
 
-const roots: string[] = [], stores: ControlStore[] = [];
+const roots: string[] = [], stores: ControlStore[] = [], services: ControlService[] = [];
 const open = (): ControlStore => { const root = mkdtempSync(join(tmpdir(), 'aiws-changes-')); roots.push(root); const store = new ControlStore(root); stores.push(store); return store; };
-afterEach(() => {
+afterEach(async () => {
   onMissedChange(); vi.useRealTimers(); vi.unstubAllEnvs();
+  for (const service of services.splice(0)) await service.close();
   for (const store of stores.splice(0)) store.close();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 /** Turns the check off, so the marked path runs alone and is compared with the full one by the test. */
 const marksOnly = (): void => { vi.stubEnv('VITEST', ''); vi.stubEnv('AIWS_DEBUG_STATE_DIFF', ''); };
@@ -147,4 +149,61 @@ describe('marked saves', () => {
     store.scheduleSave({}); vi.advanceTimersByTime(200);
     expect(find(store.readPersisted().runs, 'r1').terminalLength).toBe(6);
   });
+});
+
+describe('marks of the service', () => {
+  type Client = Record<string, unknown>;
+  const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  /** Applies a broadcast to a client's copy the way the interface does. */
+  const apply = (client: Client | undefined, message: { state: Client } | { patch: StatePatch }): Client => {
+    if ('state' in message) { const { events: _events, messages: _messages, ...rest } = message.state; return copy(rest); }
+    const next = client!;
+    for (const [key, value] of Object.entries(message.patch.values ?? {})) { if (value === null) delete next[key]; else next[key] = copy(value); }
+    for (const [key, patch] of Object.entries(message.patch.collections ?? {})) {
+      const records = new Map(((next[key] ?? []) as Array<{ id: string }>).map((record) => [record.id, record]));
+      for (const record of patch.upsert ?? []) records.set((record as { id: string }).id, copy(record) as { id: string });
+      for (const id of patch.remove ?? []) records.delete(id);
+      next[key] = (patch.order ?? [...records.keys()]).map((id) => records.get(id));
+    }
+    return next;
+  };
+  const waitFor = async (predicate: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 10_000;
+    while (!predicate()) { if (Date.now() > deadline) throw new Error('Timed out.'); await new Promise((resolve) => setTimeout(resolve, 25)); }
+  };
+
+  it('keep patches and saved rows equal to the full state through a scripted session', async () => {
+    const missed: MissedChangeError[] = []; onMissedChange((error) => missed.push(error));
+    const root = mkdtempSync(join(tmpdir(), 'aiws-changes-')); roots.push(root);
+    const repository = join(root, 'repo'); mkdirSync(repository);
+    const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const patches = new StatePatches(); let client: Client | undefined, broadcasts = 0;
+    service.on('change', (state: Client, _delta: unknown, dirty?: Dirty) => { client = apply(client, patches.next(state, dirty)); broadcasts++; });
+    const command = { executable: process.execPath, args: ['-e', 'let n=0;const t=setInterval(()=>{console.log("line "+n++);if(n>40){clearInterval(t);process.exit(0)}},25);process.stdin.resume()'] };
+    // Each step is broadcast and saved on its own: a broadcast follows within 40 ms and a save after 150 ms.
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 200));
+    service.updateSettings({ systemEnabled: false }); await settle();
+    const project = service.createProject({ name: 'Marks', repositoryPath: repository }); await settle();
+    service.updateProject(project.id, { name: 'Marked' }); await settle();
+    const first = service.createTask({ projectId: project.id, title: 'First', provider: 'command', command, status: 'ready' });
+    const second = service.createTask({ projectId: project.id, title: 'Second', provider: 'command', command, status: 'ready' });
+    const third = service.createTask({ projectId: project.id, title: 'Third', status: 'backlog', tags: ['perf'] }); await settle();
+    service.updateTask(third.id, { title: 'Third, renamed' }); await settle();
+    service.reorderReadyTasks({ projectId: project.id, taskIds: [second.id, first.id] }); await settle();
+    service.setTasksArchived({ taskIds: [third.id], archived: true }); await settle();
+    service.postMessage(third.id, { text: 'A note.' }); await settle();
+    service.deleteTask(second.id); await settle();
+    service.updateSettings({ systemEnabled: true });
+    const run = service.startTask(first.id); await settle();
+    const question = service.ask(run.id, { text: 'Continue?' }); await settle();
+    service.answer(question.id, { answer: 'Yes.' });
+    await waitFor(() => service.run(run.id).status === 'completed'); await settle();
+    expect(broadcasts).toBeGreaterThan(10);
+    await service.store.flush();
+    const { events: _events, messages: _messages, ...view } = service.publicState(true) as unknown as Client;
+    expect(client).toEqual(copy(view));
+    const stored = service.store.readPersisted();
+    expect(copy([stored.projects, stored.tasks, stored.runs, stored.questions])).toEqual(copy([service.store.state.projects, service.store.state.tasks, service.store.state.runs.map(({ terminalOutput: _output, ...item }) => item), service.store.state.questions]));
+    expect(missed).toEqual([]);
+  }, 20_000);
 });

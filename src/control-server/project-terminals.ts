@@ -83,7 +83,7 @@ export class ProjectTerminals {
     this.publish(run.id, this.store.appendTerminal(run, data), data);
   }
   /** Terminal metadata changed (status, title, size, session): the store writes it with the next save. */
-  private update(projectId: string): void { this.store.scheduleSave(); this.changed(projectId); }
+  private update(projectId: string): void { this.store.scheduleSave({ terminals: this.store.terminals.filter((run) => run.projectId === projectId) }); this.changed(projectId); }
   private summary(run: ProjectTerminal): ProjectTerminal {
     const { terminalOutput: _output, ...summary } = run;
     return { ...summary };
@@ -302,7 +302,7 @@ export class ProjectTerminals {
   private forget(id: string): void {
     const index = this.store.terminals.findIndex((item) => item.id === id);
     if (index >= 0) this.store.terminals.splice(index, 1);
-    this.store.scheduleSave();
+    this.store.scheduleSave({});
   }
   rename(projectId: string, id: string, value: unknown): ProjectTerminal {
     const title = (value as { title?: unknown } | null)?.title;
@@ -339,7 +339,7 @@ export class ProjectTerminals {
     const entry = this.get(projectId, id);
     if (entry.run.cols === cols && entry.run.rows === rows) return;
     if (entry.run.status === 'running') entry.handle?.resize?.(cols!, rows!);
-    entry.run.cols = cols!; entry.run.rows = rows!; this.store.scheduleSave();
+    entry.run.cols = cols!; entry.run.rows = rows!; this.store.scheduleSave({ terminals: [entry.run] });
   }
   /** Closing a terminal ends its whole process tree (the shell or agent CLI and anything it started). */
   async remove(projectId: string, id: string): Promise<void> {

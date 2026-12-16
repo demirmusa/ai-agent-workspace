@@ -51,22 +51,22 @@ export class AssistantRequests {
     const agent = this.agent(value, settings.defaultProvider, 'Planning agent is disabled.', 'Planning agent is busy.');
     const abort = new AbortController(); this.planningAbort.set(projectId, abort);
     if (agent) this.planningAgents.add(agent.id);
-    state.plannerMessages.push({ id: newId('chat'), projectId, role: 'user', text: message, createdAt: now() }); ctx.changed(); this.planning.add(projectId);
+    state.plannerMessages.push({ id: newId('chat'), projectId, role: 'user', text: message, createdAt: now() }); ctx.changed({}); this.planning.add(projectId);
     try {
       const { url, token } = deps.connection();
       const result = await planTasks(project, agent, agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [], state.plannerMessages.filter((item) => item.projectId === projectId).slice(-40), {
         agents: state.agents, workflows: state.workflows, dataDir: ctx.store.directory, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         signal: abort.signal,
         executionMode: state.settings.executionMode, image: state.settings.dockerImage, providerArgs: deps.launchProviderArgs(project.id), controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url,
-        ...(token ? { token } : {}), onOutput: (_stream, output) => { if (!ctx.closing) { ctx.event(null, null, 'planner.output', output, { projectId }); ctx.changed(); } },
+        ...(token ? { token } : {}), onOutput: (_stream, output) => { if (!ctx.closing) { ctx.event(null, null, 'planner.output', output, { projectId }); ctx.changed({}); } },
       });
       if (ctx.closing) throw new ControlError('Service is stopping.', 503);
       const tasks: Task[] = [];
       if (value.createTasks !== false) for (const draft of result.tasks) tasks.push(deps.createTask({ ...draft, projectId, provider: null, model: null, dependsOn: (draft.dependsOn ?? []).map((index) => tasks[index]!.id) }));
-      state.plannerMessages.push({ id: newId('chat'), projectId, role: 'assistant', text: result.reply, createdAt: now(), taskIds: tasks.map((task) => task.id) }); ctx.changed();
+      state.plannerMessages.push({ id: newId('chat'), projectId, role: 'assistant', text: result.reply, createdAt: now(), taskIds: tasks.map((task) => task.id) }); ctx.changed({});
       return { reply: result.reply, tasks };
-    } catch (error) { if (!ctx.closing) { state.plannerMessages.push({ id: newId('chat'), projectId, role: 'system', text: (error as Error).message, createdAt: now() }); ctx.changed(); } throw error; }
-    finally { this.planning.delete(projectId); this.planningAbort.delete(projectId); if (agent) this.planningAgents.delete(agent.id); if (!ctx.closing) ctx.changed(); }
+    } catch (error) { if (!ctx.closing) { state.plannerMessages.push({ id: newId('chat'), projectId, role: 'system', text: (error as Error).message, createdAt: now() }); ctx.changed({}); } throw error; }
+    finally { this.planning.delete(projectId); this.planningAbort.delete(projectId); if (agent) this.planningAgents.delete(agent.id); if (!ctx.closing) ctx.changed({}); }
   }
   async draft(projectId: string, input: unknown): Promise<Awaited<ReturnType<typeof draftTask>> | Awaited<ReturnType<typeof draftTasks>>> {
     const { ctx, deps } = this, state = ctx.state;
@@ -97,7 +97,7 @@ export class AssistantRequests {
       const result = workspace ? await draftTasks(project, agent, skills, messages, options) : await draftTask(project, agent, skills, messages, options);
       if (ctx.closing) throw new ControlError('Service is stopping.', 503);
       return result;
-    } finally { this.planning.delete(projectId); this.planningAbort.delete(projectId); this.draftRequests.delete(projectId); if (agent) this.planningAgents.delete(agent.id); if (!ctx.closing) ctx.changed(); }
+    } finally { this.planning.delete(projectId); this.planningAbort.delete(projectId); this.draftRequests.delete(projectId); if (agent) this.planningAgents.delete(agent.id); if (!ctx.closing) ctx.changed({}); }
   }
   /** Stops only the named draft request, so a late cancel never interrupts a newer planning turn. */
   cancelDraft(projectId: string, input: unknown): { cancelled: boolean } {
@@ -125,7 +125,7 @@ export class AssistantRequests {
     // Progress is transient like draft progress; only the start and the final report reach the journal.
     const onOutput = lineReader((line) => { if (ctx.closing) return; const activity = planningActivity(line); if (activity) deps.emit('organize', { projectId, requestId, activity }); });
     ctx.event(null, null, 'organize.started', `Task organizer started with ${provider} for ${tasks.filter((task) => task.status === 'backlog').length} backlog and ${tasks.filter((task) => task.status === 'ready').length} ready tasks.`, { projectId, requestId });
-    ctx.changed();
+    ctx.changed({});
     const { url, token: controlToken } = deps.connection();
     const token = deps.runTokens.forOrganizer(ctx.state.settings.executionMode, requestId, tasks.filter((task) => task.status === 'backlog' && !task.externalDependency).map((task) => task.id), controlToken, () => this.organizing.get(projectId)?.requestId === requestId);
     ctx.background(organizeTasks(project, {
@@ -141,7 +141,7 @@ export class AssistantRequests {
     }).finally(() => {
       deps.runTokens.revoke(requestId);
       organization.finishedAt = now(); this.organizing.delete(projectId);
-      if (!ctx.closing) ctx.changed();
+      if (!ctx.closing) ctx.changed({});
     }));
     return structuredClone(organization);
   }

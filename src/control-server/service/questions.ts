@@ -39,7 +39,7 @@ export class Questions {
     this.ctx.state.questions.push(question);
     const task = this.ctx.task(run.taskId);
     if (run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }
-    this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed();
+    this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed({ tasks: [task] });
     const project = this.ctx.project(task.projectId);
     if (project.connection && task.workItem?.number && !task.externalDependency) this.deps.postComment(project, task, issueComment(question), runId);
     return structuredClone(question);
@@ -57,7 +57,7 @@ export class Questions {
       run.status = 'running'; this.ctx.task(run.taskId).status = 'running';
       if (!this.ctx.handles.has(run.id)) { run.pendingCommands.push(`Answer to "${question.text}": ${answer}`); run.continuation++; this.deps.launch(run); }
     }
-    this.ctx.changed(); return structuredClone(question);
+    this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(question);
   }
   /** A number typed into a native dialog selects that option; the dialog may close on it without an Enter. */
   chooseInTerminal(runId: string, digit: number): void {

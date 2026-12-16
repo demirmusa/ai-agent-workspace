@@ -146,7 +146,7 @@ export class RunLauncher {
     run.inputDirectory = join(ctx.store.directory, 'runs', run.id, 'input'); mkdirSync(run.inputDirectory, { recursive: true, mode: 0o755 });
     task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); state.runs.push(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
-    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}`); ctx.changed(); this.launch(run); return structuredClone(run);
+    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}`); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
   }
   /** Starts a provider turn of the run: links dependencies, prepares attached images and the account, writes the prompt and spawns the process. */
   launch(run: Run): void {
@@ -227,21 +227,21 @@ export class RunLauncher {
       reader.end();
       deps.cancelQuestions(run.id, 'terminal');
       const { signals } = deps;
-      if (signals.pausing.has(run.id) || signals.checkpoint.has(run.id)) { signals.checkpoint.add(run.id); ctx.changed(); return; }
+      if (signals.pausing.has(run.id) || signals.checkpoint.has(run.id)) { signals.checkpoint.add(run.id); ctx.changed({ tasks: [task] }); return; }
       const interrupted = signals.interrupting.delete(run.id);
-      if (runEnded(run)) { ctx.changed(); deps.mergeIfDue(task); return; }
+      if (runEnded(run)) { ctx.changed({ tasks: [task] }); deps.mergeIfDue(task); return; }
       if (deps.usageLimitWaiting(run.id)) {
         run.status = 'waiting'; task.status = 'waiting'; task.updatedAt = now();
         ctx.event(run.id, task.id, 'waiting', `Waiting for ${run.provider} quota reset to continue automatically.`);
-        ctx.changed(); return;
+        ctx.changed({ tasks: [task] }); return;
       }
       if (reader.failure) { deps.finish(run, 'failed', code, reader.failure); return; }
       if (deps.pendingQuestion(run.id)) {
-        run.status = 'waiting'; task.status = 'waiting'; ctx.event(run.id, task.id, 'waiting', 'Execution ended while awaiting an answer. Answer to continue.'); ctx.changed(); return;
+        run.status = 'waiting'; task.status = 'waiting'; ctx.event(run.id, task.id, 'waiting', 'Execution ended while awaiting an answer. Answer to continue.'); ctx.changed({ tasks: [task] }); return;
       }
-      if (interrupted && !run.pendingCommands.length) { signals.idle.add(run.id); ctx.event(run.id, task.id, 'interrupted.turn', 'Stopped by user. Waiting for the next instruction.'); ctx.changed(); return; }
+      if (interrupted && !run.pendingCommands.length) { signals.idle.add(run.id); ctx.event(run.id, task.id, 'interrupted.turn', 'Stopped by user. Waiting for the next instruction.'); ctx.changed({ tasks: [task] }); return; }
       if (lost) { deps.interrupted(run, error!); return; }
-      if (run.pendingCommands.length) { run.continuation++; ctx.event(run.id, task.id, 'continuation', 'Applying queued user instructions in a new provider turn.'); ctx.changed(); this.launch(run); return; }
+      if (run.pendingCommands.length) { run.continuation++; ctx.event(run.id, task.id, 'continuation', 'Applying queued user instructions in a new provider turn.'); ctx.changed({ tasks: [task] }); this.launch(run); return; }
       deps.finish(run, code === 0 && !reader.failure ? 'completed' : 'failed', code, reader.failure ?? error);
     };
     try {
@@ -251,7 +251,7 @@ export class RunLauncher {
         close: (code, error) => ended(code, error),
         lost: (message) => ended(1, message, true),
       });
-      ctx.handles.set(run.id, handle); if (handle.pid) run.pid = handle.pid; ctx.changed();
+      ctx.handles.set(run.id, handle); if (handle.pid) run.pid = handle.pid; ctx.changed({ tasks: [task] });
     } catch (error) { deps.finish(run, 'failed', 127, (error as Error).message); }
   }
 }

@@ -22,13 +22,13 @@ export class ReadyQueueDispatcher {
 
   tick(current: number): void {
     const { ctx, deps } = this, tasks = ctx.state.tasks;
-    let queueChanged = false;
+    const changed: Task[] = [];
     // A task that left the ready queue loses its manual position, so returning puts it at the end.
-    for (const task of tasks) if (task.queueOrder !== undefined && task.status !== 'ready') { delete task.queueOrder; queueChanged = true; }
+    for (const task of tasks) if (task.queueOrder !== undefined && task.status !== 'ready') { delete task.queueOrder; changed.push(task); }
     // A scheduled ready task waits for its time; a time already past (also after a restart) starts it now.
     const ready = tasks.filter((item) => item.status === 'ready' && !item.archivedAt && (!item.externalHistory || item.queuedContinuation) && !(item.scheduledAt && Date.parse(item.scheduledAt) > current) && !deps.usageWaiting(item, current));
     // A continuation that cannot start now for another reason stops holding a slot.
-    for (const task of tasks) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; queueChanged = true; }
+    for (const task of tasks) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; changed.push(task); }
     // Continuations go first: they reserve the slots they wait for, so a ready task cannot take one while their start is in progress.
     for (const task of [...ready.filter((item) => item.queuedContinuation).sort(continuationOrder), ...readyQueue(ready.filter((item) => !item.queuedContinuation), tasks)]) {
       const queued = task.queuedContinuation;
@@ -40,7 +40,7 @@ export class ReadyQueueDispatcher {
             if (current && (task.queueReason !== error.message || Boolean(queued.awaitingSlot) !== awaiting)) {
               task.queueReason = error.message;
               if (awaiting) queued.awaitingSlot = true; else delete queued.awaitingSlot;
-              ctx.changed();
+              ctx.changed({ tasks: [task] });
             }
           });
         }
@@ -52,10 +52,10 @@ export class ReadyQueueDispatcher {
       // Starting prepares the workspace synchronously, so clients first receive the task as it is (a just-created card).
       deps.publish();
       try { deps.startTask(task.id); } catch (error) {
-        if (error instanceof ControlError) { task.queueReason = error.message; if (reason !== error.message) queueChanged = true; }
+        if (error instanceof ControlError) { task.queueReason = error.message; if (reason !== error.message) changed.push(task); }
         else deps.runtimeError(error);
       }
     }
-    if (queueChanged) ctx.changed();
+    if (changed.length) ctx.changed({ tasks: changed });
   }
 }
