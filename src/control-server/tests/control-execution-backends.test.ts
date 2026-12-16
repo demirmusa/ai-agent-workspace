@@ -3,19 +3,23 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { ControlService } from '../service.js';
-import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchSpec, type PreparedLaunch, type RuntimeCallbacks, type RuntimeHandle } from '../execution-backends/index.js';
+import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchSpec, type PreparedLaunch, type ReattachSpec, type RuntimeCallbacks, type RuntimeHandle } from '../execution-backends/index.js';
 import { prepareRuntime } from '../runner.js';
 import type { Run } from '../types.js';
 
 /**
  * A backend outside the core, the shape of a remote one (Kubernetes): the agent runs elsewhere, sees its own paths,
- * has no terminal and cannot pause.
+ * has no terminal and cannot pause, and is found again after a service restart.
  */
 class RemoteTestBackend implements ExecutionBackend {
   readonly id = 'test-remote';
   readonly name = 'Remote test workers';
   readonly capabilities = { host: false, pause: false, pty: false };
-  launches: Array<{ spec: LaunchSpec; prepared: PreparedLaunch; callbacks: RuntimeCallbacks; handle: RuntimeHandle & { stop: ReturnType<typeof vi.fn> } }> = [];
+  launches: Array<{ spec: LaunchSpec; prepared: PreparedLaunch; callbacks: RuntimeCallbacks; handle: RuntimeHandle & { stop: ReturnType<typeof vi.fn>; detach: ReturnType<typeof vi.fn> } }> = [];
+  reattached: Array<{ spec: ReattachSpec; callbacks: RuntimeCallbacks }> = [];
+  cleaned: string[] = [];
+  /** What reattach finds: the agent still working, or nothing. */
+  alive = true;
   agentPaths(): AgentPaths { return { workspace: '/remote/workspace', input: '/remote/input', skills: '/remote/skills', join: posix.join }; }
   prepare(spec: LaunchSpec): PreparedLaunch {
     return { executable: 'remote-worker', args: ['submit', spec.run.id, spec.invocation.executable, ...spec.invocation.args], input: spec.invocation.input, env: { AIWS_CONTROL_TOKEN: spec.options.token ?? '' } };
@@ -25,8 +29,13 @@ class RemoteTestBackend implements ExecutionBackend {
     this.launches.push({ spec, prepared, callbacks, handle });
     return handle;
   }
+  async reattach(spec: ReattachSpec, callbacks: RuntimeCallbacks): Promise<RuntimeHandle | undefined> {
+    this.reattached.push({ spec, callbacks });
+    return this.alive ? this.handle(callbacks) : undefined;
+  }
+  async cleanup(run: Run): Promise<void> { this.cleaned.push(run.id); }
   private handle(callbacks: RuntimeCallbacks) {
-    return { pid: undefined, pause: vi.fn(async () => 'suspended' as const), resume: vi.fn(async () => {}), stop: vi.fn(async () => { callbacks.close(137, 'Removed.'); }) };
+    return { pid: undefined, pause: vi.fn(async () => 'suspended' as const), resume: vi.fn(async () => {}), detach: vi.fn(), stop: vi.fn(async () => { callbacks.close(137, 'Removed.'); }) };
   }
 }
 
@@ -93,6 +102,7 @@ describe('execution backends', () => {
     callbacks.output('stdout', 'remote output\n');
     callbacks.close(0);
     expect(service.run(run.id).status).toBe('completed');
+    await vi.waitFor(() => expect(backend.cleaned).toEqual([run.id]));
   });
 
   it('stops the agent through its handle', async () => {
@@ -103,6 +113,41 @@ describe('execution backends', () => {
     await service.stop(run.id);
     expect(backend.launches[0]!.handle.stop).toHaveBeenCalled();
     expect(service.run(run.id).status).toBe('cancelled');
+  });
+
+  it('lets the agent work on while the service restarts and attaches it again', async () => {
+    const { service, project, dataDir } = await fixture();
+    const task = service.createTask({ projectId: project.id, title: 'Long remote work', provider: 'command', command: { executable: 'worker', args: [] } });
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(backend.launches).toHaveLength(1));
+    await service.close(); services.splice(services.indexOf(service), 1);
+    expect(backend.launches[0]!.handle.detach).toHaveBeenCalled();
+    expect(backend.launches[0]!.handle.stop).not.toHaveBeenCalled();
+
+    const restarted = await open(dataDir);
+    await vi.waitFor(() => expect(restarted.snapshot().events.some((event) => event.runId === run.id && event.type === 'reattached')).toBe(true));
+    expect(restarted.run(run.id).status).toBe('running');
+    const [{ spec, callbacks }] = backend.reattached as [typeof backend.reattached[number]];
+    expect(spec.run.id).toBe(run.id);
+    // The earlier run token died with the service; the agent is offered a new one.
+    expect(spec.options.token).toMatch(/^aiws_run_/);
+    expect(spec.options.token).not.toBe(backend.launches[0]!.spec.options.token);
+    callbacks.close(0);
+    expect(restarted.run(run.id).status).toBe('completed');
+    expect(restarted.task(task.id).status).not.toBe('failed');
+  });
+
+  it('interrupts a run whose agent is gone after the restart', async () => {
+    const { service, project, dataDir } = await fixture();
+    const task = service.createTask({ projectId: project.id, title: 'Lost remote work', provider: 'command', command: { executable: 'worker', args: [] } });
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(backend.launches).toHaveLength(1));
+    await service.close(); services.splice(services.indexOf(service), 1);
+    backend.alive = false;
+    const restarted = await open(dataDir);
+    await vi.waitFor(() => expect(restarted.run(run.id).status).toBe('interrupted'));
+    expect(restarted.task(task.id).status).toBe('failed');
+    expect(backend.cleaned).toContain(run.id);
   });
 
   it('keeps the native and Docker command lines of a run', () => {

@@ -54,13 +54,20 @@ export class RunCompletion {
     const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && executionBackends.capabilities(state.settings.executionMode).host && !waitingLimit);
     if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); }
     this.deps.cancelQuestions(run.id);
+    this.cleanup(run);
     this.ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `${cause} Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? `${cause} Previous execution is interrupted; the agent resumes its session and continues.` : `${cause} Previous execution is interrupted; inspect the workspace before retrying.`);
     return resumable;
+  }
+  /** Lets the run's execution backend remove what it kept for the run, which has ended for good. */
+  private cleanup(run: Run): void {
+    const backend = executionBackends.get(run.executionMode);
+    if (backend?.cleanup) this.ctx.background(backend.cleanup(run));
   }
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
     this.deps.runTokens.revoke(run.id);
+    this.cleanup(run);
     this.recordUsage(run);
     const task = this.ctx.task(run.taskId);
     const autoMerge = this.deps.autoMerge(task);

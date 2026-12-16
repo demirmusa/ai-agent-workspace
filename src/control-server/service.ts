@@ -216,8 +216,11 @@ export class ControlService extends EventEmitter {
     const mode = process.env.AIWS_CONTROL_EXECUTION_MODE;
     if (executionBackends.has(mode)) state.settings.executionMode = mode;
     if (process.env.AIWS_CONTROL_DOCKER_IMAGE) state.settings.dockerImage = process.env.AIWS_CONTROL_DOCKER_IMAGE;
+    // An execution backend that keeps its agents working elsewhere attaches them again below; every other run lost its process with the service.
+    const unfinished = state.runs.filter((item) => !runEnded(item)), reattaching = unfinished.filter((run) => executionBackends.get(run.executionMode)?.reattach);
+    for (const run of reattaching) delete run.pid;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
-    const interruptedTasks = state.runs.filter((item) => !runEnded(item)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
+    const interruptedTasks = unfinished.filter((run) => !reattaching.includes(run)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
     for (const task of state.tasks) {
       if (task.status === 'done' && !this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
@@ -229,6 +232,7 @@ export class ControlService extends EventEmitter {
     // The base branch fetch when a task starts is synchronous: it uses the code host credentials resolved here.
     ctx.background(this.codeHosts.warmGitAuth(state.projects.map((project) => project.repositoryPath)));
     for (const taskId of interruptedTasks) this.continueInterrupted(taskId);
+    for (const run of reattaching) this.reattach(run);
     // Terminals of the previous service run come back where the user left them.
     void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));
     ptyHosts.on('problem', this.ptyProblem);
@@ -238,6 +242,14 @@ export class ControlService extends EventEmitter {
     this.store.startMaintenance();
   }
 
+  /** Attaches a run that was working when the service stopped to its agent again, or interrupts it like any other run when the agent is gone. */
+  private reattach(run: Run): void {
+    this.ctx.background(this.launcher.reattach(run).then((attached) => {
+      if (attached || runEnded(run) || this.ctx.closing) return;
+      if (this.completion.interrupt(run, 'Service restarted.')) this.continueInterrupted(run.taskId);
+      this.ctx.changed();
+    }));
+  }
   /** A task whose run was interrupted (by a restart or by the PTY host) carries on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history. */
   private continueInterrupted(taskId: string): void {
     this.ctx.background(this.conversations.sendTaskMessage(taskId, { text: RESTART_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
@@ -469,7 +481,12 @@ export class ControlService extends EventEmitter {
     await this.projectTerminals.close();
     ptyHosts.off('problem', this.ptyProblem);
     this.assistant.close(); this.completion.close(); this.liveSessions.close();
-    for (const run of this.store.state.runs.filter((item) => !runEnded(item))) this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
+    for (const run of this.store.state.runs.filter((item) => !runEnded(item))) {
+      // An agent that works on without the service is attached again when it starts.
+      const handle = ctx.handles.get(run.id);
+      if (handle?.detach && executionBackends.get(run.executionMode)?.reattach) { handle.detach(); ctx.handles.delete(run.id); continue; }
+      this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
+    }
     await Promise.allSettled([...ctx.handles.values()].map((handle) => handle.stop()));
     // Let background Git work finish so no child process keeps the repositories busy.
     await ctx.settle(15_000);

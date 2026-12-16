@@ -18,6 +18,11 @@ export interface RuntimeHandle {
   resume(): Promise<void>;
   stop(): Promise<void>;
   input?(data: string): void; resize?(cols: number, rows: number): void; clear?(): void;
+  /**
+   * The service is closing: lets go of an agent that keeps working without it, to be attached again after the restart
+   * (ExecutionBackend.reattach). No callback follows. Without it, the service stops the agent when it closes.
+   */
+  detach?(): void;
 }
 export interface RuntimeOptions {
   image: string; controlUrl: string; token?: string;
@@ -76,6 +81,8 @@ export interface LaunchSpec {
 }
 /** A command that starts on this machine: the provider itself, or what runs it elsewhere. */
 export interface PreparedLaunch { executable: string; args: string[]; input: string; env: NodeJS.ProcessEnv }
+/** What a backend needs to find a run again after the service restarted. */
+export interface ReattachSpec { project: Project; task: Task; run: Run; options: RuntimeOptions }
 
 /**
  * Where and how agent processes run. Each backend is one class registered in ExecutionBackendsService
@@ -98,4 +105,12 @@ export interface ExecutionBackend {
   prepare(spec: LaunchSpec): PreparedLaunch;
   /** Starts the prepared turn: output and the end are reported through `callbacks`, in stream or terminal (PTY) mode as `spec.run.terminalMode` says. */
   launch(spec: LaunchSpec, prepared: PreparedLaunch, callbacks: RuntimeCallbacks): RuntimeHandle;
+  /**
+   * After a service restart: the run's agent still working elsewhere, attached again, or undefined when it is gone. A
+   * backend without this method loses its agents with the service, and their runs are interrupted. The run's earlier
+   * run token did not survive the restart; `spec.options.token` is a new one.
+   */
+  reattach?(spec: ReattachSpec, callbacks: RuntimeCallbacks): Promise<RuntimeHandle | undefined>;
+  /** Removes what the backend kept for a run once it ended for good (completed, failed, cancelled or interrupted). */
+  cleanup?(run: Run): Promise<void>;
 }
