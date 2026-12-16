@@ -429,10 +429,11 @@ describe('task pull request integration', () => {
     if (merged) git(remote, 'update-ref', 'refs/heads/main', headSha);
     const originalGit = gitModule.gitAsync;
     let failCleanup = merged && useWorktree;
-    vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => {
-      if (args[0] === 'remote' && args[1] === 'get-url') return Promise.resolve('https://github.com/owner/repo.git');
+    vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => args[0] === 'remote' && args[1] === 'get-url' ? Promise.resolve('https://github.com/owner/repo.git') : originalGit(cwd, args, ...rest));
+    const originalRemoteGit = gitModule.remoteGit;
+    vi.spyOn(gitModule, 'remoteGit').mockImplementation((cwd, remote, args, ...rest) => {
       if (failCleanup && args[0] === 'push' && args.includes('--delete')) { failCleanup = false; return Promise.reject(new ControlError('Remote temporarily unavailable', 502)); }
-      return originalGit(cwd, args, ...rest);
+      return originalRemoteGit(cwd, remote, args, ...rest);
     });
     const github = new ControlGitHub('test-token', (async (url: any) => String(url).includes('/pulls?')
       ? new Response('[]')
@@ -672,8 +673,8 @@ describe('task pull request integration', () => {
       git(repo,'update-ref','refs/remotes/origin/main',item.pullRequest!.headSha!);
       return {number:20,url:'https://github.com/owner/repo/pull/20',headSha:item.pullRequest!.headSha!,merged:true,message:'Merged'};
     });
-    const originalGit = gitModule.gitAsync;
-    vi.spyOn(gitModule,'gitAsync').mockImplementation(async (cwd,args,...rest) => args[0]==='fetch' ? '' : originalGit(cwd,args,...rest));
+    const originalRemoteGit = gitModule.remoteGit;
+    vi.spyOn(gitModule,'remoteGit').mockImplementation(async (cwd,remote,args,...rest) => args[0]==='fetch' ? '' : originalRemoteGit(cwd,remote,args,...rest));
     vi.spyOn(ControlGitHub.prototype, 'deleteBranch').mockResolvedValue(true);
     const localMerge = vi.spyOn((service as any).delivery,'mergeLocalTask');
     const item=task('Auto PR',true); service.startTask(item.id);
@@ -695,8 +696,8 @@ describe('task pull request integration', () => {
       return { number: 21, headSha: git(item.worktree!.path, 'rev-parse', 'HEAD') };
     });
     vi.spyOn(ControlGitHub.prototype, 'mergePullRequest').mockImplementation(async (_project, item) => ({ number: 21, merged: true, message: 'Merged', headSha: item.pullRequest!.headSha! }));
-    const original = gitModule.gitAsync;
-    vi.spyOn(gitModule, 'gitAsync').mockImplementation((cwd, args, ...rest) => args[0] === 'fetch' ? Promise.resolve('') : original(cwd, args, ...rest));
+    const original = gitModule.remoteGit;
+    vi.spyOn(gitModule, 'remoteGit').mockImplementation((cwd, remote, args, ...rest) => args[0] === 'fetch' ? Promise.resolve('') : original(cwd, remote, args, ...rest));
     const item = task('Unverified main', true); service.startTask(item.id);
     await finished(service, item.id, 'failed');
     expect(service.task(item.id).worktree?.cleanedAt).toBeUndefined();
@@ -710,11 +711,8 @@ describe('task pull request integration', () => {
     const item = task('Create PR'); service.startTask(item.id); await finished(service, item.id);
     const stored = service.task(item.id);
     const originalGit = gitModule.gitAsync;
-    const push = vi.spyOn(gitModule, 'gitAsync').mockImplementation(async (cwd, args, ...rest) => {
-      if (args[0] === 'remote' && args[1] === 'get-url') return 'https://github.com/owner/repo.git';
-      if (args[0] === 'push') return '';
-      return originalGit(cwd, args, ...rest);
-    });
+    vi.spyOn(gitModule, 'gitAsync').mockImplementation(async (cwd, args, ...rest) => args[0] === 'remote' && args[1] === 'get-url' ? 'https://github.com/owner/repo.git' : originalGit(cwd, args, ...rest));
+    const push = vi.spyOn(gitModule, 'remoteGit').mockResolvedValue('');
     let created = 0, existing = false;
     const github = new ControlGitHub('test-token', (async (url: any, options: any) => {
       const path = String(url);
@@ -731,7 +729,7 @@ describe('task pull request integration', () => {
     writeFileSync(join(stored.worktree!.path, 'followup.txt'), 'Follow-up change');
     const updated = await github.createTaskPullRequest(linked, stored);
     expect(updated.headSha).not.toBe(firstHead);
-    expect(created).toBe(1); expect(push.mock.calls.some(call => call[1][0] === 'push')).toBe(true);
+    expect(created).toBe(1); expect(push.mock.calls.some(call => call[2][0] === 'push')).toBe(true);
     expect(git(stored.worktree!.path, 'status', '--porcelain')).toBe('');
     service.updateTask(stored.id, { status: 'done' });
     expect(service.task(stored.id).worktree?.cleanedAt).toBeTruthy();

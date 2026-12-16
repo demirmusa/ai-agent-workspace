@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { aiProviders } from '../ai-providers/index.js';
 import type { Attachments } from '../attachments.js';
 import { materializeRunSkills } from '../catalog.js';
-import { gitQuery } from '../git.js';
+import { gitQuery, type GitAuthLookup } from '../git.js';
 import type { SessionHistory } from '../history.js';
 import { providerExecutionInfo } from '../provider-args.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
@@ -43,6 +43,8 @@ export interface RunLauncherDependencies {
   hasMergeTarget(task: Task): boolean;
   mergeIfDue(task: Task): void;
   recheckRemote(task: Task): void;
+  /** The code host's credentials for fetching a task's base branch (CodeHosts.cachedGitAuth). */
+  gitAuth: GitAuthLookup;
   /** False while the plugin of the task's code host is off: requests that arrived from there stay on the task and are not given to a run. */
   remoteInstructionsEnabled(task: Task): boolean;
   finish(run: Run, status: Run['status'], code: number, message?: string): void;
@@ -92,7 +94,7 @@ export class RunLauncher {
     deps.recheckRemote(task);
     const project = ctx.project(task.projectId);
     if (capacity.project) throw capacity.project;
-    if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch);
+    if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
     if (task.historyResume && !mergeRecovery) {
       if (state.settings.executionMode !== 'native') throw new ControlError('Historical host sessions require native execution mode on the machine owning their provider history.', 409);
       if (!task.historyResume.recorded) deps.history.assertResume(ctx.taskWorkspace(task), task.historyResume.sourceId, task.historyResume.sessionId);
@@ -131,9 +133,9 @@ export class RunLauncher {
       // The resumed session belongs to the agent that opened it.
       if (!executionSnapshot.agent && previous?.executionSnapshot?.agent) executionSnapshot.agent = structuredClone(previous.executionSnapshot.agent);
     } else if (run.provider !== 'command' && aiProviders.get(run.provider)?.assignsSessionId && run.executionMode === 'native') run.sessionId = randomUUID();
-    if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.store.directory, project.mainBranch ?? 'main'));
+    if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.store.directory, project.mainBranch ?? 'main', deps.gitAuth));
     run.workspacePath = task.worktree?.path ?? project.repositoryPath;
-    if (!isolated && !task.worktree && !project.general && (!task.historyResume || task.taskBranch)) this.prepareWorkspace(taskId, () => prepareTaskBranch(project, task));
+    if (!isolated && !task.worktree && !project.general && (!task.historyResume || task.taskBranch)) this.prepareWorkspace(taskId, () => prepareTaskBranch(project, task, deps.gitAuth));
     this.workspaceRetry.delete(taskId);
     run.executionInfo = { ...providerExecutionInfo(run.provider, ctx.providerSettings(task.projectId).providerArgs, executionSnapshot.model, executionSnapshot.reasoningEffort), cwd: run.executionMode === 'docker' ? '/workspace' : run.workspacePath };
     // Non-Git projects can still run agents.

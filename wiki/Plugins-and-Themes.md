@@ -183,7 +183,7 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 
 | Capability | What it does | Used by |
 |---|---|---|
-| `identity` | Account status, sign-in, environment variables that hold credentials (kept out of logs), Git credentials | Settings, `aiws control code-hosts status/authorize` |
+| `identity` | Account status, sign-in, environment variables that hold credentials (kept out of logs), Git credentials | Settings, `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the service's Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
 | `repositories` | Recognize a remote URL, detect a folder's repository, clone URL, list repositories | Project form, connect, delivery |
 | `connections` | Validate and create `Project.connection` | Project connect and edit |
 | `workItems` | Two-way sync (intake, status, labels, milestones), download, lookup, delete | Sync, Blocked by references, task deletion |
@@ -194,6 +194,8 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | `images` | Which image URLs tasks may download, with which headers | Task images |
 | `signIn` | People sign in to a multi-user service with their account on the host: `authorizationUrl({ redirectUri, state, codeChallenge })` and `complete({ redirectUri, code, codeVerifier })` returning `{ subject, login, name?, email?, emailVerified?, groups? }`. The service owns state, PKCE, sessions and who may sign in; include it only while the host's OAuth app is configured | The sign-in dialog when `AIWS_AUTH_CODE_HOST` names the host, see [Security](Security#sign-in-multi-user-mode) |
 | `webhooks`, `users` | Verify and parse webhook requests; look up users | Declared for later work; not called yet |
+
+`identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL, Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials).
 
 Projects store the provider-neutral `connection` (`{ host, repository, ...host fields }`), tasks `workItem` (`{ number, url, remoteId, boardItemId, baseline }`), milestones `remote`. Journal events of a host carry its id as their prefix, such as `github.sync`. A host's sync work runs only while its plugin is on; turning the plugin off removes a host an installed plugin registered. The built-in GitHub host lives in `src/plugins/github` and migrates the older `github` fields when the service starts. In the browser, `aiws.codeHosts.list()`, `get(id)`, `auth(id)` and `authorize(id)` read the registered hosts. The full contract is in `references/server-api.md` of the plugin development skill.
 

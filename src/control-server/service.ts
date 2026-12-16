@@ -170,7 +170,7 @@ export class ControlService extends EventEmitter {
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
       planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed(); },
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
@@ -180,7 +180,7 @@ export class ControlService extends EventEmitter {
     this.conversations = new Conversations(ctx, { typeIntoSessionTerminal: (projectId, sessionIds, message) => this.projectTerminals.typeIntoSession(projectId, sessionIds, message), history: this.history, liveSessions: this.liveSessions, catalog: this.catalog, signals: this.signals, startTask: (taskId) => this.startTask(taskId), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), postMessage: (taskId, input) => this.postMessage(taskId, input),
       startRun: (taskId, restarting, mergeRecovery) => this.launcher.start(taskId, restarting, mergeRecovery), createTask: (input) => this.createTask(input), answer: (questionId, input) => this.answer(questionId, input), command: (runId, input) => this.command(runId, input),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), isSettling: (runId) => this.completion.isSettling(runId), release: (run) => this.completion.release(run), assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task),
-      capacityError: (task) => this.launcher.capacityError(task) });
+      capacityError: (task) => this.launcher.capacityError(task), gitAuth: this.codeHosts.cachedGitAuth });
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
@@ -225,6 +225,8 @@ export class ControlService extends EventEmitter {
     const resuming = new Set(state.tasks.filter((task) => task.historyResume && task.status === 'ready').map((task) => task.projectId));
     for (const project of state.projects) if (resuming.has(project.id)) void this.history.list(project).catch(() => {});
     ctx.background(this.delivery.warmRemotes());
+    // The base branch fetch when a task starts is synchronous: it uses the code host credentials resolved here.
+    ctx.background(this.codeHosts.warmGitAuth(state.projects.map((project) => project.repositoryPath)));
     for (const taskId of interruptedTasks) this.continueInterrupted(taskId);
     // Terminals of the previous service run come back where the user left them.
     void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));

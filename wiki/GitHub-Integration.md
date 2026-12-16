@@ -56,6 +56,21 @@ The token is resolved in this order and stays on the backend. You never enter a 
 
 Organization SSO and policies still apply. The Docker image has no `gh`; pass the token through the environment there.
 
+### Git credentials
+
+The service runs Git itself: it fetches the base branch when a task starts, pushes task branches for pull requests,
+deletes merged branches, and runs fetch, pull and push from the Git panel. Over HTTPS, `AIWS_GITHUB_TOKEN` (the token
+configured for the service) authenticates these commands as well, so a server or container needs no `gh` and no
+credential helper. Pushing needs **Contents** read/write on the repository (classic PAT: `repo`).
+
+- The token is handed to each Git command through an askpass helper and that command's environment only. It is never
+  written to `.git/config`, the remote URL, the command line, the activity log or an error message, and Git's own
+  credential helpers do not store it.
+- It is given only to `https://github.com` remotes, never to another server, an SSH remote or a URL that names its own user.
+- Where Git already has a credential helper for the URL (Git Credential Manager, `gh auth setup-git`, a configured
+  `credential.helper`), Git keeps using it, so a desktop works as before. `GH_TOKEN`, `GITHUB_TOKEN` and `gh auth token`
+  are used for API calls only; without `AIWS_GITHUB_TOKEN`, Git authenticates as it always does.
+
 ## Sign in with GitHub
 
 A multi-user service without an identity provider can let people sign in with their GitHub account (see [Configuration](Configuration#sign-in)). It works whether or not the GitHub plugin's sync is turned on.

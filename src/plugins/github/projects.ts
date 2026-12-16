@@ -1,5 +1,5 @@
 import { basename } from 'node:path';
-import { gitAsync } from '../../control-server/git.js';
+import { gitAsync, remoteGit } from '../../control-server/git.js';
 import { GITHUB_HOST, repositoryApi, type GitHubApi, type GitHubConnection } from './api.js';
 import { ControlError, type TaskStatus } from '../../control-server/types.js';
 
@@ -33,7 +33,7 @@ export async function createRepository(api: GitHubApi, repositoryPath: string, o
   let pushed = false; let warning: string | undefined;
   let hasCommit = true; try { await git('rev-parse', '--verify', 'HEAD'); } catch { hasCommit = false; }
   if (!hasCommit) warning = 'Repository created. The folder has no commits yet; push after your first commit.';
-  else try { await git('push', '-u', remote, 'HEAD'); pushed = true; }
+  else try { await remoteGit(repositoryPath, remote, ['push', '-u', remote, 'HEAD'], api.gitAuth, 120_000); pushed = true; }
   catch (error) { warning = `Repository created, but pushing the current branch failed: ${(error as Error).message.split('\n')[0]} Run gh auth setup-git, then git push -u ${remote} HEAD.`; }
   return { repository: created.full_name, url: created.html_url, remote, pushed, ...(warning ? { warning } : {}) };
 }

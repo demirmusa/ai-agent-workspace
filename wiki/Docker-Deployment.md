@@ -81,7 +81,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_IMAGE` | Server image Compose runs. Default `aiws-control:local` (the local build) |
 | `AIWS_CONTROL_DOCKER_IMAGE` | Worker image for task runs. Default `aiws-control-worker:local` (the local build) |
 | `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required |
-| `AIWS_GITHUB_TOKEN` | GitHub access. The image has no `gh`, so a token is the only way |
+| `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Provider credentials, forwarded to workers |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot (fine-grained token with Copilot Requests permission) |
 | `AIWS_CONTROL_DOCKER_NETWORK` | Network the workers join |
@@ -177,6 +177,7 @@ docker compose -f src/control-server/docker/compose.control.yaml down
 | `aiws control ask` not found in a task | The worker image must be built from the `worker` target: `aiws-control-worker:local` or `ghcr.io/demirmusa/aiws-control-worker` |
 | `docker pull` from `ghcr.io` is denied | The package is still private; see [Published images](#published-images) |
 | GitHub errors | `AIWS_GITHUB_TOKEN` is set on the service and has repository and Projects access |
+| Pushing a task branch fails with `could not read Username` or `Authentication failed` | `AIWS_GITHUB_TOKEN` is set and may write the repository's contents; the remote is an `https://github.com/...` URL (SSH remotes need a key in the container) |
 
 ## Related pages
 

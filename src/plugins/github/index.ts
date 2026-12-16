@@ -79,7 +79,9 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
   let checkedImageToken = false;
   return {
     id: GITHUB_HOST, name: 'GitHub',
-    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret] },
+    identity: { status: () => github.authStatus(), authorize: () => authorize(github), credentialEnv: [...GITHUB_TOKEN_ENV, GITHUB_OAUTH_ENV.clientSecret],
+      // Only a service token is given to Git; a desktop keeps gh's or its own credential helper.
+      ...(github.gitCredentials() ? { gitCredentials: async () => github.gitCredentials() } : {}) },
     repositories: {
       fromRemote: (url) => githubRepositoryFromRemote(url),
       detect: async (path) => ({ ...await github.detect(path) }),

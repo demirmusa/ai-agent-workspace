@@ -38,7 +38,8 @@ export class RepositoryOperations {
     const project = this.ctx.project(projectId); const value = jsonObject(input);
     if (!['fetch', 'pull', 'push', 'commit'].includes(command)) throw new ControlError('Unknown Git command.', 404);
     return this.exclusive(projectId, async () => {
-      const message = command === 'fetch' ? await gitFetch(project) : command === 'pull' ? await gitPull(project) : command === 'commit' ? await gitCommit(project, value) : await gitPush(project, value);
+      const auth = this.codeHosts.gitAuth;
+      const message = command === 'fetch' ? await gitFetch(project, auth) : command === 'pull' ? await gitPull(project, auth) : command === 'commit' ? await gitCommit(project, value) : await gitPush(project, value, auth);
       this.ctx.event(null, null, `git.${command}`, message, { projectId }); this.ctx.changed();
       return { message };
     });
@@ -122,7 +123,7 @@ export class RepositoryOperations {
       const active = (path: string) => ctx.state.runs.some((run) => ctx.busy(run) && resolve(ctx.runWorkspace(run)) === resolve(path));
       const checkedOut = (await worktreeEntries(project.repositoryPath)).filter((entry) => entry.branch === branch || entry.branch === mainBranch);
       if (active(project.repositoryPath) || checkedOut.some((entry) => active(entry.path))) throw new ControlError('An agent is using this branch or the main workspace. Wait for it to exit before merging.', 409);
-      const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep);
+      const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep, this.codeHosts.gitAuth);
       if (result.status === 'merged') {
         ctx.event(null, null, 'git.merge', `Merged ${branch} into ${mainBranch}${keep ? '.' : ' and deleted it.'}${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`, { projectId, sha: result.sha }); ctx.changed();
         return result;
