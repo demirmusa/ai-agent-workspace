@@ -29,7 +29,7 @@ import { readTextHead } from './source-files.js';
 import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } from './skill-discovery.js';
 import { ControlStore } from './store.js';
 import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
-import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
+import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
 import { WorkflowCatalog } from './workflows.js';
@@ -108,6 +108,11 @@ export class ControlService extends EventEmitter {
   readonly auditLog: AuditLog;
   /** The team that owns a project, for the audit log's team filter; the server sets the directory's rule when sign-in is on. */
   teamOf: (project: Project) => string | undefined = (project) => project.teamId;
+  /**
+   * The team that owns a project and its limit on concurrent runs, for the run launcher and the state; the server sets
+   * the directory's rule when sign-in is on. Without sign-in there are no teams and no team limit.
+   */
+  projectTeam: (project: Project) => ProjectTeam | undefined = () => undefined;
   /** Moves run workspaces to workers that share no disk with the service, and their results back. */
   readonly runTransfer: RunTransfer;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
@@ -199,7 +204,8 @@ export class ControlService extends EventEmitter {
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
-      pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
+      pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source),
+      team: (project) => this.projectTeam(project) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
       clearUsageWait: (runId) => this.reports.clearWait(runId) });
@@ -318,8 +324,8 @@ export class ControlService extends EventEmitter {
   }
   /** Writes a record of the audit log (such as `auth.sign-in`); its category follows from the type (audit-log.ts). */
   audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void {
-    const projectId = typeof data?.projectId === 'string' ? data.projectId : undefined;
-    this.auditLog.record({ type, message, ...(person ? { actor: { kind: 'user', ...person } } : {}), ...(projectId ? { projectId } : {}), ...(data ? { data } : {}) });
+    const projectId = typeof data?.projectId === 'string' ? data.projectId : undefined, teamId = typeof data?.teamId === 'string' ? data.teamId : undefined;
+    this.auditLog.record({ type, message, ...(person ? { actor: { kind: 'user', ...person } } : {}), ...(projectId ? { projectId } : {}), ...(teamId ? { teamId } : {}), ...(data ? { data } : {}) });
   }
 
   // State
@@ -350,6 +356,8 @@ export class ControlService extends EventEmitter {
   cloneProject(input: unknown): Promise<Project> { return this.projects.clone(input); }
   updateProject(projectId: string, input: unknown): Project { return this.projects.update(projectId, input); }
   setProjectTeam(projectId: string, teamId: string | undefined): Project { return this.projects.setTeam(projectId, teamId); }
+  /** A team's name or limit changed (auth/directory.ts): clients receive the projects' teams again; the ready queue counts the new limit at its next tick. */
+  teamsChanged(): void { this.ctx.changed({}); }
   deleteProject(projectId: string): void { this.projects.delete(projectId); }
   /** Stores the projects in the given order; projects missing from the list keep their relative order after it. */
   reorderProjects(input: unknown): Project[] { return this.projects.reorder(input); }
@@ -537,7 +545,7 @@ export class ControlService extends EventEmitter {
     this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
   private view(includeJournal = true): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info() }, includeJournal);
+    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project) }, includeJournal);
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;

@@ -86,6 +86,10 @@ export function workerOptions(options: Record<string, unknown>): Record<string, 
   });
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
+/** A limit on concurrent agents (`--max-concurrent` of a project or team): a count, or `none` (null) for no limit of its own. */
+export function limitOption(value: string | undefined): number | null | undefined {
+  return value === undefined ? undefined : value === 'none' ? null : Number(value);
+}
 /** `true`, `false` or `inherit` (null: use the project setting). */
 export function inheritableBooleanOption(value: string | undefined, flag: string): boolean | null | undefined {
   if (value === undefined) return undefined;

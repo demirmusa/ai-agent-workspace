@@ -2426,5 +2426,12 @@ window.AIWSTranslationsEn = {
   "Anahtar kaldırılsın mı?": "Remove the key?",
   "{name} ekipten kaldırılsın mı? Ekibin çalıştırmaları izin verildiyse kurulumun anahtarını kullanır.": "Remove {name} from the team? The team's runs then use the installation's key, if allowed.",
   "{name} kaldırıldı": "{name} removed",
-  "Ekibin anahtar kuralı güncellendi": "The team's key policy was updated"
+  "Ekibin anahtar kuralı güncellendi": "The team's key policy was updated",
+  "Sınırsız": "No limit",
+  "{team} ekibinin sınırı da geçerli: ekibin projeleri aynı anda en fazla {count} agent çalıştırır.": "The limit of team {team} applies too: the team's projects run at most {count} agents at once.",
+  "{team} ekibinin agent sınırı yok.": "Team {team} has no agent limit.",
+  "Agent sınırı: {count}": "Agent limit: {count}",
+  "Ekipte eş zamanlı agent sınırı": "Concurrent agent limit of the team",
+  "Ekibin projeleri aynı anda en fazla bu kadar agent çalıştırır; proje ve genel sınır da geçerlidir. Sınıra ulaşan ekibin görevleri beklerken diğer ekiplerinkiler başlar.": "The team's projects run at most this many agents at once; the project and global limits apply too. While a team at its limit waits, tasks of other teams start.",
+  "Ekip sınırını yalnız sistem yöneticisi değiştirebilir.": "Only a system administrator can change the team limit."
 };

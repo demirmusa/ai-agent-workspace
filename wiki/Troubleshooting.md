@@ -37,7 +37,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 | Agent waits for permission | Answer in the real terminal (**Agent Console**), or review the provider's permission settings and **Auto mode** in Settings |
 | `aiws control ask` not found inside a run | `npm link` for a source install; the correct `aiws-control-worker:local` image for Docker |
 | Question is visible in the UI but the agent does not continue | The agent process must still be waiting on `aiws control ask`; check `AIWS_CONTROL_URL` and the token inside the run |
-| A Ready task does not start | The card shows the queue reason. Usual causes: all execution slots occupied (**Concurrent agents**), an unfinished dependency, the same working folder in use, or the **System running** switch is off |
+| A Ready task does not start | The card shows the queue reason. Usual causes: all execution slots occupied (**Concurrent agents**, or the project's or team's own [limit](Configuration#concurrency-limits)), an unfinished dependency, the same working folder in use, or the **System running** switch is off |
 | Two tasks never run in parallel in one repository | Enable **Run tasks in separate Git worktrees** in the project settings so each task gets its own branch and folder |
 | Task shows usage limit reached | The provider quota is exhausted. Use the handoff prompt to continue with another agent or provider |
 | Run fails after "Connection lost" | The service retries while the provider API is unreachable; after 5 failed attempts in 10 minutes the run is marked failed. Restart it when the connection is back |

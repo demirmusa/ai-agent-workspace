@@ -76,7 +76,7 @@ describe('execution backends', () => {
     const { service } = await fixture();
     expect(service.snapshot().settings.executionMode).toBe('test-remote');
     expect(service.snapshot().executionBackends?.map((item) => item.id)).toEqual(['native', 'docker', 'kubernetes', 'test-remote']);
-    expect(service.snapshot().executionBackends?.at(-1)).toEqual({ id: 'test-remote', name: 'Remote test workers', label: 'Uzak test worker\'ları', capabilities: { host: false, pause: false, pty: false } });
+    expect(service.snapshot().executionBackends?.at(-1)).toEqual({ id: 'test-remote', name: 'Remote test workers', label: 'Uzak test worker\'ları', capabilities: { host: false, pause: false, pty: false, maxConcurrent: 50 } });
     expect(() => service.updateSettings({ executionMode: 'bogus' })).toThrow('Invalid executionMode. Choose native, docker, kubernetes or test-remote.');
     executionBackends.unregister('test-remote');
     expect(() => service.updateSettings({ executionMode: 'test-remote' })).toThrow('Invalid executionMode. Choose native, docker or kubernetes.');

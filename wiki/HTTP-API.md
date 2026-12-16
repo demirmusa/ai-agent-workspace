@@ -64,9 +64,9 @@ Only on a multi-user service (otherwise 404). People are named by id, email or l
 | `/api/users` | GET | System administrators and team admins: `[{ id, name, email, login, admin, identities: [{ method, login, groups }], teams: [membership], createdAt, lastSignInAt }]`. A membership is `{ teamId, role, sources: [{ kind: 'manual' \| 'everyone' \| 'group', role, method?, group? }] }`. A team admin gets `email` only of people in the teams they manage, no `groups`, and only those teams' memberships |
 | `/api/users/:user` | PATCH | `{ admin }`: make a person a system administrator or take it away (409 for the last one) |
 | `/api/users/:user` | DELETE | Remove a person, their sessions and memberships added by hand (not yourself, not the last administrator) |
-| `/api/teams` | GET | The teams the caller administers: `[{ id, name, description, everyone, groups: [{ method, group, role }], members: [{ userId, role, sources }], projectIds, isDefault }]` |
-| `/api/teams` | POST | System administrators: `{ name, description?, everyone?, groups?, members? }` creates a team |
-| `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`; `admin` only by a system administrator), `groups` and `members` (`[{ userId, role }]`, the list of members added by hand); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
+| `/api/teams` | GET | The teams the caller administers: `[{ id, name, description, everyone, groups: [{ method, group, role }], members: [{ userId, role, sources }], maxConcurrent?, projectIds, isDefault }]` |
+| `/api/teams` | POST | System administrators: `{ name, description?, everyone?, groups?, members?, maxConcurrent? }` creates a team |
+| `/api/teams/:team` | GET, PATCH, DELETE | One team. PATCH changes `name`, `description`, `everyone` (a role or `null`; `admin` only by a system administrator), `groups`, `members` (`[{ userId, role }]`, the list of members added by hand) and `maxConcurrent` (the team's [agent limit](Configuration#concurrency-limits), `null` removes it; only a system administrator changes it); team admins may PATCH their team. DELETE (system administrators) refuses the default team and teams that own projects |
 | `/api/teams/:team/members/:user` | PUT, DELETE | `{ role }` adds a person by hand or changes their role; DELETE removes that membership (group memberships stay) |
 | `/api/teams/:team/projects/:project` | PUT | System administrators: the team becomes the project's owner (`project.teamId`; the default team clears it) |
 | `/api/teams/:team/credentials` | GET, PATCH | Team admins: the team's [provider credentials](Security#team-provider-credentials), write-only: `{ teamId, teamName, installationCredentials, providers: [{ id, name, source: 'team' \| 'installation' \| 'none', variables: [{ name, set, hint?, updatedBy?, updatedAt? }] }] }`. Never a value. PATCH (system administrators) `{ installationCredentials: boolean }` allows or stops the use of the installation's keys |
@@ -118,7 +118,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
-| `/api/state` | GET | Full state; `?journal=0` leaves out the event log |
+| `/api/state` | GET | Full state; `?journal=0` leaves out the event log. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/events` | GET | SSE stream |

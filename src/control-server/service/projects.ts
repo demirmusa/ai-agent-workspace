@@ -5,6 +5,7 @@ import type { CodeHostProvider, CodeHosts } from '../code-hosts.js';
 import { canonicalTags, labelKey, mergeLabels, validateLabel, validateLabels } from '../labels.js';
 import { unlinkMilestones } from '../milestones.js';
 import { cloneFolderName, cloneSource, ProjectCloner } from '../project-clone.js';
+import { executionBackends } from '../execution-backends/index.js';
 import { validateProjectWorker } from '../execution-backends/worker.js';
 import { validateProjectProviderSettings } from '../provider-settings.js';
 import { validateRunScripts } from '../run-scripts.js';
@@ -217,7 +218,8 @@ export class ProjectManager {
     if (typeof useWorktree !== 'boolean') throw new ControlError('useWorktree must be boolean.');
     if ((useWorktree || input.mainBranch !== undefined) && !repositoryBranches(repositoryPath).branches.includes(mainBranch)) throw new ControlError('mainBranch must be an existing local branch.', 409);
     const maxConcurrent = input.maxConcurrent === undefined ? previous?.maxConcurrent : input.maxConcurrent === null || input.maxConcurrent === '' ? undefined : input.maxConcurrent;
-    if (maxConcurrent !== undefined && (!Number.isInteger(maxConcurrent) || (maxConcurrent as number) < 1 || (maxConcurrent as number) > 50)) throw new ControlError('Project maxConcurrent must be between 1 and 50.');
+    // Only a new value is checked: one set under a backend with a higher bound still counts, below the global limit.
+    if (maxConcurrent !== undefined && maxConcurrent !== previous?.maxConcurrent) executionBackends.concurrencyLimit(maxConcurrent, settings.executionMode, 'Project maxConcurrent');
     const reviewSlot = input.reviewSlot === undefined ? previous?.reviewSlot : input.reviewSlot === null || input.reviewSlot === '' ? undefined : input.reviewSlot;
     if (reviewSlot !== undefined && !isReviewSlotMode(reviewSlot)) throw new ControlError('Project reviewSlot must be keep, release or null to use the global setting.');
     const defaultBranch = validateBranch(text(input.defaultBranch, 'defaultBranch', 250, previous?.defaultBranch ?? 'main'));

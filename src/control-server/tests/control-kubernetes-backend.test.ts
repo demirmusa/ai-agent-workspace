@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { CONTROL_TOKEN_FILE_ENV, replacedControlToken, resolveControlToken } from '../../shared/core/control-endpoint.js';
 import { controlFetch } from '../../cli/commands/control/client.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import type { ProjectTeam } from '../types.js';
 
 /** A Kubernetes API in memory: Jobs get one pod whose state and log the test drives. */
 class FakeCluster implements KubernetesClient {
@@ -115,7 +116,7 @@ describe('Kubernetes execution backend', () => {
   it('runs a turn as a Job whose pod downloads its workspace, gets a run token and no host access', async () => {
     const { service, project, task } = await fixture({ AIWS_CONTROL_K8S_TTL_SECONDS: '120', AIWS_CONTROL_K8S_PROVIDER_SECRET: 'team-keys' });
     service.updateSettings({ worker: { timeoutMinutes: 60 } });
-    expect(executionBackends.capabilities('kubernetes')).toEqual({ host: false, pause: false, pty: false });
+    expect(executionBackends.capabilities('kubernetes')).toEqual({ host: false, pause: false, pty: false, maxConcurrent: 500 });
     const run = service.startTask(task.id);
     expect(run).toMatchObject({ executionMode: 'kubernetes', terminalMode: 'stream' });
     expect(run.executionInfo?.cwd).toBe('/workspace');
@@ -290,6 +291,39 @@ describe('Kubernetes execution backend', () => {
     await vi.waitFor(() => expect(restarted.run(run.id).status).toBe('completed'));
     expect(events(restarted, run.id, 'stdout').join('')).toBe('before restart\nwhile away\nafter restart\n');
     await vi.waitFor(() => expect(cluster.jobs.size).toBe(0));
+  });
+
+  it('respects the global, team and project limits up to its own bound, also for Jobs that kept working through a restart', async () => {
+    const { service, project, dataDir } = await fixture();
+    // What the directory says with sign-in: two projects belong to team Alpha, which runs one agent at a time.
+    const teams: Record<string, ProjectTeam> = { alpha: { id: 'alpha', name: 'Alpha', maxConcurrent: 1 } };
+    const withTeams = (target: ControlService): ControlService => { target.projectTeam = (item) => item.teamId ? teams[item.teamId] : undefined; return target; };
+    withTeams(service);
+    // A cluster allows higher limits than one machine; leaving it needs a limit that machine accepts.
+    expect(service.updateSettings({ maxConcurrent: 200 }).maxConcurrent).toBe(200);
+    expect(() => service.updateSettings({ maxConcurrent: 501 })).toThrow('maxConcurrent must be between 1 and 500 in kubernetes execution mode.');
+    expect(() => service.updateSettings({ executionMode: 'native' })).toThrow('maxConcurrent must be between 1 and 50 in native execution mode.');
+    service.updateSettings({ maxConcurrent: 3 });
+    const folder = (name: string): string => { const path = join(dataDir, '..', name); mkdirSync(path); return path; };
+    const alpha = ['a1', 'a2'].map((name) => service.setProjectTeam(service.createProject({ name, repositoryPath: folder(name) }).id, 'alpha'));
+    const make = (projectId: string, title: string, target = service) => target.createTask({ projectId, title, provider: 'command', command: { executable: 'worker', args: [] } });
+    const first = service.startTask(make(alpha[0]!.id, 'First').id);
+    const waiting = make(alpha[1]!.id, 'Waiting');
+    expect(() => service.startTask(waiting.id)).toThrow('All execution slots of team Alpha are occupied (team limit 1).');
+    service.startTask(make(project.id, 'Other team').id);
+    await vi.waitFor(() => expect(cluster.jobs.size).toBe(2));
+    await service.close(); services.splice(services.indexOf(service), 1);
+
+    // The Jobs kept working while the service was away; once attached again they still count.
+    const restarted = withTeams(await open(dataDir));
+    await vi.waitFor(() => expect(events(restarted, first.id, 'reattached')).toHaveLength(1));
+    expect(() => restarted.startTask(waiting.id)).toThrow('All execution slots of team Alpha are occupied (team limit 1).');
+    restarted.updateProject(project.id, { maxConcurrent: 1 });
+    expect(() => restarted.startTask(make(project.id, 'Second', restarted).id)).toThrow('All execution slots of this project are occupied (project limit 1).');
+    const pod = [...cluster.pods.keys()].find((name) => cluster.pods.get(name)!.metadata!.labels![KUBERNETES_LABELS.run] === first.id)!;
+    cluster.downloaded(pod); cluster.exited(0, pod);
+    await vi.waitFor(() => expect(restarted.run(first.id).status).toBe('completed'));
+    expect(restarted.startTask(waiting.id).executionMode).toBe('kubernetes');
   });
 
   it('interrupts a run whose Job is gone after a restart', async () => {

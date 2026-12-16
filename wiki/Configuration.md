@@ -133,7 +133,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Setting | Default | CLI flag | Notes |
 |---|---|---|---|
 | Default provider | `codex` | `--default-provider` | Used by new tasks, GitHub imports, new agents, planning and AI drafts. An explicit provider on a task or agent wins |
-| Concurrent agents | `3` | `--max-concurrent` | Global limit; a project can set its own with `projects update --max-concurrent` |
+| Concurrent agents | `3` | `--max-concurrent` | Global limit, 1 to 50 (to 500 in Kubernetes mode); projects and teams can have their own, see [Concurrency limits](#concurrency-limits) |
 | Slot of a task in review | `keep` | `--review-slot` | `release` lets the next task start while a task waits in review; answering the review then waits for a free slot. Projects can inherit or override it. See [Tasks waiting in review](Git-Worktrees-and-Merging#tasks-waiting-in-review) |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
 | Execution mode | `native` | `--execution-mode` | A registered execution backend: `native` (agents run on this machine), `docker` (each in a worker container) or `kubernetes` (each turn a Job in a cluster, see [Kubernetes workers](#kubernetes-workers)). See [Development](Development#execution-backends) |
@@ -153,6 +153,22 @@ aiws control settings set --task-merge-mode branch
 aiws control settings set --auto-sync-seconds 0
 aiws control settings set --replay-retention-days 30
 ```
+
+### Concurrency limits
+
+How many agents run at once is decided in one place (the run launcher, `service/run-launcher.ts`), for every way a task starts: the Ready queue, the board's start button, follow-up messages, conflict and delivery recovery, schedules and work items from a code host. Three limits count together, over the same running tasks (tasks being delivered, and tasks waiting in review unless [their slot is released](Git-Worktrees-and-Merging#tasks-waiting-in-review), count too):
+
+| Limit | Set by | Where | Bound |
+|---|---|---|---|
+| Global | System administrators | Settings → General → **Concurrent agents**, `aiws control settings set --max-concurrent <n>` | Always set, default 3 |
+| Team (sign-in only) | System administrators | Account menu → **Users and teams** → the team → **Concurrent agent limit of the team**, `aiws control teams update <team> --max-concurrent <n\|none>` | Optional; counts every project of the team |
+| Project | Team admins | Project settings → Execution → Agents, `aiws control projects update <id> --max-concurrent <n\|none>` | Optional |
+
+- **Bounds.** Each limit is 1 to 50 with the `native` and `docker` execution modes, where every agent runs on one machine, and 1 to 500 with `kubernetes`, where the cluster runs them and its `ResourceQuota` and nodes decide what really fits (see [Kubernetes workers](#kubernetes-workers)). Leaving Kubernetes mode needs a global limit of at most 50; a team or project limit set higher before stays, and the global limit caps it.
+- **Why a task waits.** A Ready task that meets a limit shows it, for example "All execution slots of team Platform are occupied (team limit 4)." or "All execution slots of this project are occupied (project limit 2).". The global limit is named first, then the team's, then the project's.
+- **No blocking across teams.** A task held back by its project's or team's limit is skipped; the next Ready task of another project or team starts, in queue order. A follow-up waiting for its full team or project does not reserve a global slot meanwhile.
+- **Who may change them.** A team limit shares one service between teams, so only a system administrator sets it; a team admin sees it read-only in the team editor and project settings. Every change is written to the [audit log](Security#audit-log) (`team.changed` with the old and new limit, `settings.changed`, `project.changed`).
+- **After a restart** nothing needs to be restored: the counts come from the runs that are still active, including Kubernetes Jobs that kept working and were attached again.
 
 ### Provider settings
 
@@ -220,6 +236,8 @@ With the execution mode `kubernetes`, each provider turn of a task run is a `bat
 2. Its container `agent` runs the provider in stream mode (pods have no interactive terminal), then `aiws control transfer upload`, which sends the new commits of the task branch back. A failed upload fails a turn that succeeded. The service delivers the branch (push, pull request) with its own code host credentials.
 3. Output comes from the pod log, the end and the exit code from the pod status. When the pod has ended, the service deletes the Job and the run's token Secret.
 
+The concurrency limits apply as in any other mode, but up to 500 instead of 50 (see [Concurrency limits](#concurrency-limits)): the service only follows each Job, so cap what the cluster runs with a `ResourceQuota` in the runs namespace as well.
+
 Stop deletes the Job. Pausing is refused, and every run streams its output. When the service restarts, it finds the Job of each unfinished run by its labels and follows it again, from the last log line it reported before it stopped (after a crash, from the run's last activity, so a line can repeat); a run whose Job is gone is interrupted. A pod that cannot start (image pull back-off, a bad container configuration) fails the run at once; an init step that fails shows its last log lines.
 
 Planning, drafting and the task queue organizer are not task runs and cannot use the transfer API: in `kubernetes` mode they are refused. Use the native or Docker mode for them. Merge-conflict and delivery recovery turns are not ready for pods either: their instructions refer to the main workspace and `origin` on the service's machine, which a pod does not have.
@@ -277,7 +295,7 @@ Pods of the Docker driver reach the service on your machine at `host.docker.inte
 
 ## Project settings
 
-Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit, whether tasks in review keep their slot, the handoff method for agents that run out of tokens, the [worker image and resources](#worker-image-and-resources), labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
+Each project has its own settings tab: folder, default branch, Git worktree and main branch, auto merge, merge method override, concurrent agent limit (with sign-in, the limit of the project's team is shown next to it), whether tasks in review keep their slot, the handoff method for agents that run out of tokens, the [worker image and resources](#worker-image-and-resources), labels, milestones and the GitHub connection. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging) and [GitHub Integration](GitHub-Integration).
 
 ## Limits worth knowing
 

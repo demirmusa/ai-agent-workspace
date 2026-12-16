@@ -1,6 +1,6 @@
 import { password } from '@inquirer/prompts';
 import { Option, type Command } from 'commander';
-import { print, projectRef, request, segment } from './client.js';
+import { limitOption, print, projectRef, request, segment } from './client.js';
 
 const ROLES = ['viewer', 'member', 'admin'];
 
@@ -31,10 +31,11 @@ export function registerDirectoryCommands(control: Command): void {
   teams.command('list').action(async (_options, command) => print(await request(command, '/api/teams')));
   teams.command('show <team>').description('A team by id or name.').action(async (team, _options, command) => print(await request(command, `/api/teams/${segment(team)}`)));
   const everyone = new Option('--everyone <role>', 'role every signed-in person has in the team, or none').choices([...ROLES, 'none']);
-  teams.command('create <name>').option('--description <text>').addOption(everyone)
-    .action(async (name, options, command) => print(await request(command, '/api/teams', 'POST', { name, ...(options.description ? { description: options.description } : {}), ...(options.everyone && options.everyone !== 'none' ? { everyone: options.everyone } : {}) })));
-  teams.command('update <team>').option('--name <name>').option('--description <text>').addOption(everyone)
-    .action(async (team, options, command) => print(await request(command, `/api/teams/${segment(team)}`, 'PATCH', { ...(options.name ? { name: options.name } : {}), ...(options.description !== undefined ? { description: options.description } : {}), ...(options.everyone ? { everyone: options.everyone === 'none' ? null : options.everyone } : {}) })));
+  const maxConcurrent = '--max-concurrent <count>', maxConcurrentHelp = 'most agents the team\'s projects run at once, or none for no team limit (system administrators only)';
+  teams.command('create <name>').option('--description <text>').addOption(everyone).option(maxConcurrent, maxConcurrentHelp)
+    .action(async (name, options, command) => print(await request(command, '/api/teams', 'POST', { name, ...(options.description ? { description: options.description } : {}), ...(options.everyone && options.everyone !== 'none' ? { everyone: options.everyone } : {}), ...(options.maxConcurrent !== undefined && options.maxConcurrent !== 'none' ? { maxConcurrent: limitOption(options.maxConcurrent) } : {}) })));
+  teams.command('update <team>').option('--name <name>').option('--description <text>').addOption(everyone).option(maxConcurrent, maxConcurrentHelp)
+    .action(async (team, options, command) => print(await request(command, `/api/teams/${segment(team)}`, 'PATCH', { ...(options.name ? { name: options.name } : {}), ...(options.description !== undefined ? { description: options.description } : {}), ...(options.everyone ? { everyone: options.everyone === 'none' ? null : options.everyone } : {}), ...(options.maxConcurrent !== undefined ? { maxConcurrent: limitOption(options.maxConcurrent) } : {}) })));
   teams.command('delete <team>').description('Delete a team that owns no projects; the default team stays.').action(async (team, _options, command) => print(await request(command, `/api/teams/${segment(team)}`, 'DELETE')));
   teams.command('add-member <team> <user>').description('Add a person (id, email or login) by hand, or change their hand-given role.').addOption(new Option('--role <role>').choices(ROLES).default('member'))
     .action(async (team, user, options, command) => print(await request(command, `/api/teams/${segment(team)}/members/${segment(user)}`, 'PUT', { role: options.role })));

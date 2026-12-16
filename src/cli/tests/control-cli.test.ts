@@ -347,8 +347,11 @@ describe('Control CLI', () => {
       let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed = String(value); return true; });
       const run = async (...args: string[]) => { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, ...args]); return JSON.parse(printed); };
       expect((await run('teams', 'list')).map((team: any) => team.name)).toEqual(['Default']);
-      const team = await run('teams', 'create', 'Platform', '--description', 'Runs the platform', '--everyone', 'viewer');
-      expect(team).toMatchObject({ name: 'Platform', description: 'Runs the platform', everyone: 'viewer' });
+      const team = await run('teams', 'create', 'Platform', '--description', 'Runs the platform', '--everyone', 'viewer', '--max-concurrent', '4');
+      expect(team).toMatchObject({ name: 'Platform', description: 'Runs the platform', everyone: 'viewer', maxConcurrent: 4 });
+      expect((await run('teams', 'update', 'Platform', '--max-concurrent', '2')).maxConcurrent).toBe(2);
+      await expect(run('teams', 'update', 'Platform', '--max-concurrent', '0')).rejects.toThrow(/between 1 and 50/);
+      expect((await run('teams', 'update', 'Platform', '--max-concurrent', 'none')).maxConcurrent).toBeUndefined();
       expect((await run('teams', 'add-member', 'Platform', 'ada@example.com', '--role', 'member')).members).toEqual([{ userId: ada.id, role: 'member', sources: [{ kind: 'everyone', role: 'viewer' }, { kind: 'manual', role: 'member' }] }]);
       expect((await run('teams', 'map-group', 'Platform', 'oidc', 'leads', '--role', 'admin')).groups).toEqual([{ method: 'oidc', group: 'leads', role: 'admin' }]);
       expect((await run('users', 'list'))[0].teams.find((membership: any) => membership.teamId === team.id).role).toBe('admin');
