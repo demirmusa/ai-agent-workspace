@@ -39,6 +39,7 @@ If the service is protected by a token, set `AIWS_CONTROL_TOKEN`. Tokens are nev
 aiws control serve                       # API + web UI on http://127.0.0.1:4317
 aiws control serve --host 127.0.0.1 --port 4317 --data-dir D:\AIWS\control-data
 aiws control serve --projects-root /srv/projects   # where projects create --clone puts repositories
+aiws control serve --worktrees-root /srv/projects/.aiws-worktrees   # where new task worktrees go
 aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```

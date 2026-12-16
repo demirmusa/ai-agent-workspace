@@ -293,7 +293,7 @@ export class TaskDelivery {
     const task = ctx.task(created.id);
     try {
       task.baseBranch = branch;
-      const tree = task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, mainBranch, this.deps.codeHosts.cachedGitAuth);
+      const tree = task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, mainBranch, this.deps.codeHosts.cachedGitAuth);
       tree.sourceBranch = branch;
       let diagnostics = '';
       try { git(tree.path, 'merge', '--no-edit', `refs/heads/${mainBranch}`); }
@@ -315,7 +315,7 @@ export class TaskDelivery {
     this.merging.add(`cleanup:${task.id}`);
     task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed({ tasks: [task] });
     try {
-      cleanupTaskWorktree(task, ctx.store.directory);
+      cleanupTaskWorktree(task, ctx.worktrees);
       const warnings = await deleteMergedRemoteBranches(tree, this.deps.codeHosts.gitAuth);
       if (task.pullRequest?.merged) await this.cleanupPullRequestBranch(task, tree.branch);
       if (tree.sourceBranch) warnings.push(...await deleteBranchAfterMerge(tree.repositoryPath, tree.mainBranch, tree.sourceBranch, this.deps.codeHosts.gitAuth));

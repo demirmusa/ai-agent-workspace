@@ -57,7 +57,7 @@ export class AssistantRequests {
       const result = await planTasks(project, agent, agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [], state.plannerMessages.filter((item) => item.projectId === projectId).slice(-40), {
         agents: state.agents, workflows: state.workflows, dataDir: ctx.store.directory, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         signal: abort.signal,
-        executionMode: state.settings.executionMode, image: state.settings.dockerImage, providerArgs: deps.launchProviderArgs(project.id), controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url,
+        executionMode: state.settings.executionMode, image: state.settings.dockerImage, providerArgs: deps.launchProviderArgs(project.id), controlUrl: url,
         ...(token ? { token } : {}), onOutput: (_stream, output) => { if (!ctx.closing) { ctx.event(null, null, 'planner.output', output, { projectId }); ctx.changed({}); } },
       });
       if (ctx.closing) throw new ControlError('Service is stopping.', 503);
@@ -131,7 +131,7 @@ export class AssistantRequests {
     ctx.background(organizeTasks(project, {
       tasks: structuredClone(tasks), defaultProvider: provider, defaultModels: settings.defaultModels, dataDir: ctx.store.directory, signal: abort.signal, onOutput,
       executionMode: ctx.state.settings.executionMode, image: ctx.state.settings.dockerImage, providerArgs: deps.launchProviderArgs(project.id),
-      controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}),
+      controlUrl: url, ...(token ? { token } : {}),
     }).then((report) => {
       organization.status = 'completed'; organization.report = report;
       if (!ctx.closing) ctx.event(null, null, 'organize.completed', report || 'Task organizer finished.', { projectId, requestId });

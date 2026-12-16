@@ -96,7 +96,7 @@ export class RunLauncher {
     const project = ctx.project(task.projectId);
     if (capacity.project) throw capacity.project;
     const backend = executionBackends.require(state.settings.executionMode);
-    if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
+    if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
     if (task.historyResume && !mergeRecovery) {
       if (!backend.capabilities.host) throw new ControlError('Historical host sessions require native execution mode on the machine owning their provider history.', 409);
       if (!task.historyResume.recorded) deps.history.assertResume(ctx.taskWorkspace(task), task.historyResume.sourceId, task.historyResume.sessionId);
@@ -135,7 +135,7 @@ export class RunLauncher {
       // The resumed session belongs to the agent that opened it.
       if (!executionSnapshot.agent && previous?.executionSnapshot?.agent) executionSnapshot.agent = structuredClone(previous.executionSnapshot.agent);
     } else if (run.provider !== 'command' && aiProviders.get(run.provider)?.assignsSessionId && backend.capabilities.host) run.sessionId = randomUUID();
-    if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.store.directory, project.mainBranch ?? 'main', deps.gitAuth));
+    if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.worktrees, project.mainBranch ?? 'main', deps.gitAuth));
     run.workspacePath = task.worktree?.path ?? project.repositoryPath;
     if (!isolated && !task.worktree && !project.general && (!task.historyResume || task.taskBranch)) this.prepareWorkspace(taskId, () => prepareTaskBranch(project, task, deps.gitAuth));
     this.workspaceRetry.delete(taskId);
@@ -246,7 +246,7 @@ export class RunLauncher {
     // The worker's finish step may still upload its result after the run ended, until its process exits.
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
     const options: RuntimeOptions = { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(projectId),
-      controlUrl: process.env.AIWS_CONTROL_AGENT_URL ?? url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
+      controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };
   }
   /** Output of a provider turn goes to the run's reader; its end decides what happens to the run. */

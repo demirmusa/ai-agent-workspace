@@ -6,6 +6,7 @@ import type { StateChange } from '../state-changes.js';
 import { ControlError, type ControlSettings, type ControlState, type Project, type Run, type Task, type TaskMessage } from '../types.js';
 import { GENERAL_WORKSPACE_ID, runEnded } from './common.js';
 import type { Journal } from './journal.js';
+import { worktreeFolders, type WorktreeFolders } from '../worktrees.js';
 
 /**
  * What every part of the control service shares: the state and its lookups, the
@@ -21,7 +22,7 @@ export class ControlContext {
    * `changed` persists and publishes a mutation of the state. Name the records the code changed in place (see
    * `StateChange`); `changed()` without them is always correct but compares the whole state.
    */
-  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change?: StateChange) => void) {}
+  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change?: StateChange) => void, readonly worktrees: WorktreeFolders = worktreeFolders(store.directory)) {}
 
   get state(): ControlState { return this.store.state; }
   project(projectId: string): Project {

@@ -31,8 +31,9 @@ export function registerControlCommands(program: Command): void {
     .option('--port <port>', 'listen port', process.env.AIWS_CONTROL_PORT ?? String(DEFAULT_CONTROL_PORT))
     .option('--data-dir <path>', 'persistent control data directory', process.env.AIWS_CONTROL_DATA_DIR ?? process.env.AIWS_CONTROL_DATA ?? resolve(homedir(), '.aiws', 'control'))
     .option('--projects-root <path>', 'folder repositories cloned by URL go to (default: AIWS_CONTROL_PROJECTS_ROOT, else projects in the data directory)')
+    .option('--worktrees-root <path>', 'folder new task worktrees go to (default: AIWS_CONTROL_WORKTREES_ROOT, else wt in the data directory)')
     .action(async (options) => {
-      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
+      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);
       // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
       if (running.auth.signIn) process.stdout.write(`Sign-in: ${running.auth.methods().map((method) => method.name).join(', ')} at ${running.auth.publicUrl}\n`);

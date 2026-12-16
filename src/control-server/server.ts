@@ -1,7 +1,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { packageResource } from '../shared/core/assets.js';
-import { DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
+import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
 import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
@@ -39,12 +39,16 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const port = options.port ?? Number(process.env.AIWS_CONTROL_PORT ?? DEFAULT_CONTROL_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ControlError('Invalid control server port.');
   const signIn = options.signIn === undefined ? signInOptionsFromEnv() : options.signIn ?? undefined;
+  // Agents call the service at the agent URL, so its host name passes the Host check (a Docker worker sends host.docker.internal).
+  const agentUrl = configuredAgentUrl();
+  const agentHost = agentUrl ? (() => { try { return new URL(agentUrl).hostname.replace(/^\[|\]$/g, ''); } catch { throw new ControlError('AIWS_CONTROL_AGENT_URL is not a valid URL.'); } })() : undefined;
   // With sign-in, the service's own agents and terminals still need a credential: without a configured control token they get one for this process only.
   const token = options.token ?? process.env.AIWS_CONTROL_TOKEN ?? (signIn ? randomSecret() : undefined);
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
     ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
+    ...(options.worktreesRoot ? {} : process.env.AIWS_CONTROL_WORKTREES_ROOT ? { worktreesRoot: process.env.AIWS_CONTROL_WORKTREES_ROOT } : {}),
     transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication;
@@ -79,7 +83,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   // AIWS_UI_BUNDLE=off serves the individual UI files even when a current bundle exists.
   const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
   const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path), bundleDir && resolve(bundleDir));
-  const router = new Router(), guard = requestGuard(host, undefined, auth.publicUrl && new URL(auth.publicUrl).hostname);
+  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost]);
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);

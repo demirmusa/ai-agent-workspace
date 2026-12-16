@@ -22,7 +22,7 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
 | Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
 | Permissions | Every route declares who may call it; see [Permissions](Security#permissions). On a multi-user service a record of a project the person does not see is 404, an action their team role does not allow is 403. Without sign-in nothing changes |
-| Host check | On loopback, the `Host` header must be a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
+| Host check | On loopback, the `Host` header must be a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or `AIWS_CONTROL_AGENT_URL`, or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
 | Origin check | `Origin`, when present, must match the host; `Sec-Fetch-Site` must be `same-origin` or `none` |
 | Body | Writes need `Content-Type: application/json` (415 otherwise); the body limit is 2 MiB (413 beyond it) |
 | Errors | `{ "error": "..." }` with the matching status code; JSON responses carry `Cache-Control: no-store` |

@@ -27,7 +27,7 @@ import { ScheduleCatalog } from './schedules.js';
 import { readTextHead } from './source-files.js';
 import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } from './skill-discovery.js';
 import { ControlStore } from './store.js';
-import { DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
+import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
 import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
@@ -63,14 +63,16 @@ import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './ser
 import { serviceTiming } from './service/timing.js';
 import { UsageTriggers } from './service/usage-triggers.js';
 import { BUILT_IN_PLUGINS } from '../plugins/index.js';
+import { worktreeFolders } from './worktrees.js';
 
 export { GENERAL_WORKSPACE_ID, readyQueue } from './service/common.js';
 
 /**
  * `projectsRoot` is the managed folder repositories cloned by URL go to; by default `projects` in the data directory.
+ * `worktreesRoot` holds new task worktrees; by default `wt` in the data directory (see WorktreeFolders).
  * `transfer` limits the workspace transfers of remote workers (service/run-transfer.ts).
  */
-export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
+export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; worktreesRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
 
 /**
  * The control service: the public API of AI Agent Workspace over its state. Each domain
@@ -147,12 +149,13 @@ export class ControlService extends EventEmitter {
     for (const plugin of BUILT_IN_PLUGINS) { plugin.migrate?.(this.store.state); const host = plugin.codeHost?.(); if (host) this.codeHosts.register(plugin.id, host); }
     this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
     const store = this.store;
+    // Agents reach the service at AIWS_CONTROL_AGENT_URL when it is set (a Docker worker cannot use the service's loopback address).
+    const connection = (): { url: string; token: string | undefined } => ({ url: configuredAgentUrl() ?? this.url, token: this.token });
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
-      { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? { url: process.env.AIWS_CONTROL_AGENT_URL ?? this.url, ...(this.token ? { token: this.token } : {}) } : undefined);
+      { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? connection() : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
-    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV], () => this.codeHosts.secrets()), (change) => this.broadcaster.changed(change));
+    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV], () => this.codeHosts.secrets()), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     const changed = (): void => ctx.changed();
-    const connection = (): { url: string; token: string | undefined } => ({ url: this.url, token: this.token });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);

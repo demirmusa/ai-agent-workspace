@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import * as gitModule from '../git.js';
 import { changeDiff, managedFolders } from '../repository-git.js';
-import { cleanupTaskWorktree } from '../worktrees.js';
+import { cleanupTaskWorktree, worktreeFolders } from '../worktrees.js';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { prepareRuntime } from '../runner.js';
@@ -15,13 +15,14 @@ import { ControlError, type Task } from '../types.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-function setup(branch = 'main') {
+/** `worktrees` names a worktrees root in the temporary folder (ControlServiceOptions.worktreesRoot); without it the data directory's default is used. */
+function setup(branch = 'main', worktrees?: string) {
   const root = mkdtempSync(join(tmpdir(), 'aiws-worktree-test-')); roots.push(root);
   const repo = join(root, 'repo'); mkdirSync(repo); git(repo, 'init', '-b', branch);
   git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@localhost');
   writeFileSync(join(repo, 'base.txt'), 'original\n'); git(repo, 'add', '.'); git(repo, 'commit', '-m', 'Initial');
   git(repo, 'remote', 'add', 'github', 'https://github.com/test/repo.git'); // pull-request mode needs a github.com remote
-  const service = new ControlService({ dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
+  const service = new ControlService({ dataDir: join(root, 'data'), ...(worktrees ? { worktreesRoot: join(root, worktrees) } : {}), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
   service.updateSettings({ autoSyncSeconds: 0, taskMergeMode: 'branch' });
   const project = service.createProject({ name: 'Test', repositoryPath: repo, useWorktree: true, mainBranch: branch, defaultBranch: branch });
   const task = (title: string, autoMerge = false, script = "require('fs').writeFileSync('result.txt',process.cwd())") => service.createTask({ projectId: project.id, title, autoMerge, provider: 'command', command: { executable: process.execPath, args: ['-e', script] } });
@@ -31,7 +32,7 @@ async function finished(service: ControlService, taskId: string, status = 'revie
   await vi.waitFor(() => expect(service.task(taskId).status).toBe(status), { timeout: 15_000 });
 }
 afterEach(async () => {
-  vi.restoreAllMocks(); await Promise.all(services.splice(0).map(service => service.close()));
+  vi.restoreAllMocks(); vi.unstubAllEnvs(); await Promise.all(services.splice(0).map(service => service.close()));
   for (const root of roots.splice(0)) await removeTempRoot(root);
 });
 
@@ -49,13 +50,13 @@ describe('task Git worktrees', () => {
     git(repo, 'worktree', 'add', '-b', branch, legacyPath);
     const legacy = { id: legacyId, projectId: project.id, worktree: { path: legacyPath, branch, mainBranch: 'main', repositoryPath: repo, mergedSha: git(repo, 'rev-parse', 'HEAD') } } as unknown as Task;
 
-    const folders = await managedFolders(project, [service.task(item.id)], data);
+    const folders = await managedFolders(project, [service.task(item.id)], worktreeFolders(data));
     expect(folders.map(folder => folder.path).sort()).toEqual([shortPath, legacyPath].sort());
     expect(folders.find(folder => folder.path === shortPath)?.task?.id).toBe(item.id);
 
-    cleanupTaskWorktree(legacy, data);
+    cleanupTaskWorktree(legacy, worktreeFolders(data));
     expect(existsSync(legacyPath)).toBe(false);
-    expect(() => cleanupTaskWorktree({ ...legacy, worktree: { ...legacy.worktree!, path: join(data, 'elsewhere'), cleanedAt: undefined } } as Task, data)).toThrow(/unexpected path/);
+    expect(() => cleanupTaskWorktree({ ...legacy, worktree: { ...legacy.worktree!, path: join(data, 'elsewhere'), cleanedAt: undefined } } as Task, worktreeFolders(data))).toThrow(/unexpected path/);
   }, 30000);
 
   it('uses the selected source branch while retaining the separate merge target', async () => {
@@ -347,9 +348,60 @@ describe('task Git worktrees', () => {
     service.updateSettings({ executionMode: 'docker' }); vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
     const run = service.startTask(item.id); const stored = service.task(item.id);
     const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://localhost' });
-    expect(runtime.args).toContain('GIT_COMMON_DIR=/run/aiws/git-common'); expect(runtime.args).toContain('GIT_WORK_TREE=/workspace');
-    expect(runtime.args.filter(argument => argument.endsWith('dst=/run/aiws/git-common'))).toHaveLength(1);
+    expect(runtime.args).toContain(`GIT_DIR=/run/aiws/git/worktrees/${stored.id.replace(/^task_/, '').slice(0, 8)}`); expect(runtime.args).toContain('GIT_WORK_TREE=/workspace');
+    expect(runtime.args.filter(argument => argument.endsWith('dst=/run/aiws/git'))).toHaveLength(1);
     expect(runtime.args).toContain(`type=bind,src=${run.workspacePath},dst=/workspace`);
+  });
+
+  it('creates worktrees under the configured root, mounts them into Docker workers from there and keeps earlier ones working', async () => {
+    // The Compose setup: the data directory is a volume the Docker daemon cannot bind mount, so worktrees go to a root inside the shared projects folder.
+    vi.stubEnv('AIWS_CONTROL_SKILLS_VOLUME', 'aiws-control_control-data');
+    const { root, repo, service, project, task } = setup('main', '.aiws-worktrees');
+    const short = (id: string) => id.replace(/^[a-z]+_/, '').slice(0, 8), data = join(root, 'data');
+    // A worktree made before the root was configured stays in the data directory and is still listed and cleaned up.
+    const earlierId = 'task_earlier1-folder', earlierPath = join(data, 'wt', short(project.id), short(earlierId)), earlierBranch = `aiws/${earlierId}`;
+    mkdirSync(join(data, 'wt', short(project.id)), { recursive: true });
+    git(repo, 'worktree', 'add', '-b', earlierBranch, earlierPath);
+
+    service.updateSettings({ executionMode: 'docker' }); vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
+    const item = task('Docker worktree');
+    const run = service.startTask(item.id), stored = service.task(item.id), tree = stored.worktree!;
+    const expected = join(root, '.aiws-worktrees', short(project.id), short(item.id));
+    expect(tree.path).toBe(realpathSync.native(expected)); expect(run.workspacePath).toBe(tree.path);
+
+    const runtime = prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://control:4317' });
+    const mounts = runtime.args.flatMap((argument, index) => runtime.args[index - 1] === '--mount' ? [argument] : []);
+    expect(mounts).toEqual([
+      `type=bind,src=${tree.path},dst=/workspace`,
+      `type=bind,src=${tree.gitCommonDirectory},dst=/run/aiws/git`,
+      `type=volume,src=aiws-control_control-data,dst=/run/aiws/input,volume-subpath=runs/${run.id}/input,readonly`,
+    ]);
+    // Nothing is bind mounted from the data directory, which only the service container sees.
+    for (const mount of mounts.filter((value) => value.startsWith('type=bind,'))) expect(resolve(/src=([^,]+)/.exec(mount)![1]!).startsWith(resolve(data))).toBe(false);
+    // GIT_DIR is the worktree's folder inside the mounted .git, where its relative `commondir` link still leads to the shared refs.
+    expect(relative(tree.gitCommonDirectory!, tree.gitDirectory!).split(/[\\/]/)).toEqual(['worktrees', short(item.id)]);
+    for (const value of [`GIT_DIR=/run/aiws/git/worktrees/${short(item.id)}`, 'GIT_WORK_TREE=/workspace']) expect(runtime.args).toContain(value);
+    expect(runtime.args.join(' ')).not.toContain('GIT_COMMON_DIR');
+    // The worker's user joins the root group, which may write what the service created with umask 0002.
+    expect(runtime.args.slice(runtime.args.indexOf('--group-add'), runtime.args.indexOf('--group-add') + 2)).toEqual(['--group-add', '0']);
+
+    const folders = await managedFolders(project, [stored], worktreeFolders(data, join(root, '.aiws-worktrees')));
+    expect(folders.map((folder) => folder.path).sort()).toEqual([earlierPath, expected].sort());
+    expect(folders.find((folder) => folder.path === expected)?.task?.id).toBe(item.id);
+    const earlier = { id: earlierId, projectId: project.id, worktree: { path: earlierPath, branch: earlierBranch, mainBranch: 'main', repositoryPath: repo, mergedSha: git(repo, 'rev-parse', 'HEAD') } } as unknown as Task;
+    cleanupTaskWorktree(earlier, worktreeFolders(data, join(root, '.aiws-worktrees')));
+    expect(existsSync(earlierPath)).toBe(false);
+  });
+
+  it('refuses Docker mounts of a worktree root with a comma and of a worktree Git folder outside the repository', () => {
+    const { root, service, task } = setup('main', 'wt,root');
+    service.updateSettings({ executionMode: 'docker' }); vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
+    const item = task('Comma');
+    const run = service.startTask(item.id), stored = service.task(item.id);
+    expect(run.workspacePath).toContain('wt,root');
+    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: run.workspacePath! }, stored, run, '', { image: 'test', controlUrl: 'http://localhost' })).toThrow(/comma, quote or line break/);
+    const moved = { ...stored, worktree: { ...stored.worktree!, gitDirectory: join(root, 'elsewhere', 'gitdir') } };
+    expect(() => prepareRuntime({ ...service.project(stored.projectId), repositoryPath: join(root, 'plain') }, moved, run, '', { image: 'test', controlUrl: 'http://localhost' })).toThrow(/inside the repository's .git folder/);
   });
 
   it.each([false, true])('continues the original provider session using the persisted worktree scope (merged: %s)', async (merged) => {

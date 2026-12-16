@@ -17,7 +17,7 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 | Threat | Control |
 |---|---|
 | Remote access without authorization | Listening on a non-loopback address requires `AIWS_CONTROL_TOKEN` or [sign-in](#sign-in-multi-user-mode); the server will not start without one of them. Tokens are compared in constant time |
-| DNS rebinding | On loopback the `Host` header must be a known name or listed in `AIWS_CONTROL_ALLOWED_HOSTS` |
+| DNS rebinding | On loopback the `Host` header must be a known name (a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or of `AIWS_CONTROL_AGENT_URL`) or listed in `AIWS_CONTROL_ALLOWED_HOSTS` |
 | Cross-site requests | `Origin` must match the host; `Sec-Fetch-Site` must be `same-origin` or `none`, for reads too |
 | Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run and GitHub tokens, sign-in secrets and provider credentials are redacted in events, task messages and GitHub comments. Error log lines leave out the values of `code`, `state` and `token` parameters |
 | A worker controlling other runs or projects | Docker workers receive a run token instead of the control token; see [Run tokens](#run-tokens) |
@@ -185,7 +185,7 @@ See [GitHub Integration](GitHub-Integration).
 ## Docker
 
 - In Docker mode the control service has access to the Docker socket, which is high privilege on the host.
-- Workers do not mount the socket. They start with `--cap-drop=ALL`, `no-new-privileges` and CPU, memory and PID limits.
+- Workers do not mount the socket. They start with `--cap-drop=ALL`, `no-new-privileges` and CPU, memory and PID limits, as the `node` user with the root group added, so they can write the worktrees the service created group-writable (umask `0002`).
 - Workers receive a [run token](#run-tokens), not the control token.
 - Compose publishes the HTTP port on the host's `127.0.0.1` only and refuses to start without a token and a workspace root.
 

@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
-import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName } from './worktrees.js';
+import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type WorktreeFolders } from './worktrees.js';
 import { gitAsync as git, gitResult as run, remoteGit, type GitAuthResolver } from './git.js';
 
 /** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
@@ -20,7 +20,7 @@ export interface GitBranch {
   worktreePath: string | null; task: GitTaskLink | null;
 }
 export interface GitWorktree { path: string; branch: string | null; head: string; main: boolean; locked: boolean; prunable: boolean; changes: number; additions: number; deletions: number; conflicts: string[]; task: GitTaskLink | null }
-/** A folder under the managed `worktrees/<project>` directory; `active` ones belong to a task that is working. */
+/** A task folder under one of the project's worktree roots (projectWorktreeRoots); `active` ones belong to a task that is working. */
 export interface GitFolder { name: string; path: string; registered: boolean; branch: string | null; changes: number; active: boolean; task: GitTaskLink | null }
 /** A recent commit of the current branch. */
 export interface GitCommit { sha: string; subject: string; author: string; date: string }
@@ -96,8 +96,8 @@ async function recentCommits(path: string): Promise<GitCommit[]> {
 
 const ACTIVE_STATUSES = new Set<TaskStatus>(['running', 'waiting', 'paused', 'completing']);
 /** Every folder AIWS created for this project's tasks, registered with Git or left behind. */
-export async function managedFolders(project: Project, tasks: Task[], directory: string): Promise<GitFolder[]> {
-  const folders = projectWorktreeRoots(directory, project.id).filter(root => existsSync(root)).flatMap(root => readdirSync(root, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => ({ name: item.name, path: join(root, item.name) })));
+export async function managedFolders(project: Project, tasks: Task[], worktrees: WorktreeFolders): Promise<GitFolder[]> {
+  const folders = projectWorktreeRoots(worktrees, project.id).filter(root => existsSync(root)).flatMap(root => readdirSync(root, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => ({ name: item.name, path: join(root, item.name) })));
   if (!folders.length) return [];
   const entries = await worktreeEntries(project.repositoryPath);
   const projectTasks = tasks.filter(task => task.projectId === project.id);
@@ -108,7 +108,7 @@ export async function managedFolders(project: Project, tasks: Task[], directory:
   });
 }
 
-export async function gitOverview(project: Project, tasks: Task[], directory: string): Promise<GitOverview> {
+export async function gitOverview(project: Project, tasks: Task[], folders: WorktreeFolders): Promise<GitOverview> {
   const repository = project.repositoryPath; const mainBranch = project.mainBranch ?? project.defaultBranch ?? 'main';
   const projectTasks = tasks.filter(task => task.projectId === project.id);
   await git(repository, ['rev-parse', '--git-dir']);
@@ -148,7 +148,7 @@ export async function gitOverview(project: Project, tasks: Task[], directory: st
   return {
     repositoryPath: repository, mainBranch, currentBranch, upstream: current?.upstream ?? null, ahead: current?.ahead ?? 0, behind: current?.behind ?? 0,
     changes: rootTree?.changes ?? await changeCount(repository), additions: lines.additions, deletions: lines.deletions, operation: state, conflicts: state ? await conflictedFiles(repository) : [],
-    remotes: (await git(repository, ['remote'])).split('\n').filter(Boolean), branches, worktrees: trees, folders: await managedFolders(project, tasks, directory),
+    remotes: (await git(repository, ['remote'])).split('\n').filter(Boolean), branches, worktrees: trees, folders: await managedFolders(project, tasks, folders),
     commits: await recentCommits(repository),
   };
 }

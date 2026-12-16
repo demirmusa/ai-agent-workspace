@@ -80,14 +80,15 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_TOKEN` | API token. Required |
 | `AIWS_CONTROL_IMAGE` | Server image Compose runs. Default `aiws-control:local` (the local build) |
 | `AIWS_CONTROL_DOCKER_IMAGE` | Worker image for task runs. Default `aiws-control-worker:local` (the local build) |
-| `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required. Compose also makes it the projects root (`AIWS_CONTROL_PROJECTS_ROOT`), so repositories cloned from a URL land there |
+| `AIWS_WORKSPACE_ROOT` | Absolute host path that holds your project folders. Required. Compose also makes it the projects root (`AIWS_CONTROL_PROJECTS_ROOT`), so repositories cloned from a URL land there, and puts task worktrees in its `.aiws-worktrees` folder (`AIWS_CONTROL_WORKTREES_ROOT`, see [Task worktrees](#task-worktrees)) |
 | `AIWS_GITHUB_TOKEN` | GitHub access for the API and for the service's own Git over HTTPS (fetch, push, clone). The image has no `gh` and no credential helper, so a token (or a GitHub App) is the only way. See [Git credentials](GitHub-Integration#git-credentials) |
 | `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE`, `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication instead of (or next to) the token; mount the private key as a secret file, see below and [GitHub App](GitHub-Integration#github-app) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Provider credentials, forwarded to workers |
 | `COPILOT_GITHUB_TOKEN` | GitHub Copilot (fine-grained token with Copilot Requests permission) |
-| `AIWS_CONTROL_DOCKER_NETWORK` | Network the workers join |
+| `AIWS_CONTROL_DOCKER_NETWORK` | Network the workers join. Default: the Compose project's network, `<project>_default` (`aiws-control_default` unless you pass `-p`) |
 | `AIWS_CONTROL_AGENT_URL` | URL workers use to reach the control API |
-| `AIWS_CONTROL_SKILLS_VOLUME` | Volume that carries skill snapshots to workers |
+| `AIWS_CONTROL_SKILLS_VOLUME` | The service's data volume; workers mount their skill snapshots and run input from it |
+| `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Commit identity of the service where neither the repository nor the user has one. Default `AI Agent Workspace <aiws@localhost>`; see [Commit identity](#commit-identity) |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the folder picker. Limit it to the project roots you mean to expose |
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET` | Multi-user sign-in with an identity provider or GitHub; empty keeps single-user mode. See [Configuration](Configuration#sign-in) |
 
@@ -138,16 +139,40 @@ docker compose -f src/control-server/docker/compose.control.yaml exec control ai
 The project folder must be visible **at the same absolute path** on the Docker host and inside the service container. Workers are sibling containers, so their bind mounts are resolved by the Docker daemon on the host, not inside the service container.
 
 - `/srv/projects` on the host must be `/srv/projects` in the service container.
-- Inside the worker the project is mounted at `/workspace`.
-- Workers run as the `node` user. On Linux the project folder must be writable for that UID/GID.
+- Task worktrees are in that folder too (`/srv/projects/.aiws-worktrees`), for the same reason.
+- Inside the worker the project, or the task's worktree, is mounted at `/workspace`.
+- Workers run as the `node` user (UID 1000) with the root group (GID 0) added. On Linux your project folders must be writable for that user.
+- The service runs as root with umask `0002`, so what it creates there (clones, task worktrees, their Git folders and branches) is writable for the root group, and so for the workers.
 - Host paths containing a comma, a quote or a line break are rejected.
+
+## Task worktrees
+
+With **Run tasks in separate Git worktrees** on (the default for Git projects), every task gets its own worktree folder, and its worker mounts that folder at `/workspace`. The daemon must be able to bind mount it, like the project folder, so Compose keeps worktrees in the workspace root, not in the `control-data` volume:
+
+```text
+$AIWS_WORKSPACE_ROOT/
+  my-app/                                  the project (main checkout)
+  .aiws-worktrees/<project>/<task>/        one worktree per task (AIWS_CONTROL_WORKTREES_ROOT)
+```
+
+- The folder names are the first eight characters of the project and task IDs.
+- A worker also mounts the repository's `.git` folder at `/run/aiws/git`, so Git works inside the container: `GIT_DIR` is the worktree's own folder in it (`/run/aiws/git/worktrees/<task>`) and `GIT_WORK_TREE` is `/workspace`.
+- The service removes a worktree once its work reached the main branch, as on a native install.
+- A task that got its worktree before this setting existed has it in the volume (`/data/wt/...`), which the daemon cannot mount: the run fails with `bind source path does not exist: /data/wt/...`. Cancel the task and move it back to **Ready**: that drops the old worktree and branch, and the next run creates a new worktree under `.aiws-worktrees`.
+- A native service keeps worktrees in `wt` in its data directory. Set `AIWS_CONTROL_WORKTREES_ROOT` (or `aiws control serve --worktrees-root`) there only when the daemon cannot see the data directory.
+
+## Commit identity
+
+The service commits a task's work before it delivers it (and merges main into the task branch when needed), so Git needs a `user.name` and `user.email`. The image sets `AI Agent Workspace <aiws@localhost>` at Git's system level, the lowest precedence: a repository's own identity (`git config user.name` in the clone) or one in the container user's global config always wins.
+
+To use another default, set `AIWS_GIT_USER_NAME` and `AIWS_GIT_USER_EMAIL` for the service; the container writes them to its system Git configuration when it starts. Workers keep the image's default; an agent that commits in a worker uses the repository's identity when it has one.
 
 ## Network
 
-Workers join the Compose network `aiws-control_default` and reach the API at `http://control:4317` to ask questions and report completion.
+Workers join the Compose project's network (`<project>_default`, so `aiws-control_default` unless you pass `-p`) and reach the API at `http://control:4317` to ask questions and report completion.
 
-- If you rename the network, update `AIWS_CONTROL_DOCKER_NETWORK` and `AIWS_CONTROL_AGENT_URL` together.
-- With a native service that starts Docker workers, the agent URL can be `http://host.docker.internal:4317`, but the service must really listen on an address the container can reach. A port bound only to `127.0.0.1` on the host is not reachable from a container.
+- If you put the workers on another network, update `AIWS_CONTROL_DOCKER_NETWORK` and `AIWS_CONTROL_AGENT_URL` together.
+- With a native service that starts Docker workers, set `AIWS_CONTROL_AGENT_URL=http://host.docker.internal:<port>`. The service accepts that host name in the `Host` header (otherwise its DNS rebinding check answers 403 "Unexpected Host header"), so no `AIWS_CONTROL_ALLOWED_HOSTS` entry is needed. Docker Desktop forwards `host.docker.internal` to the host's loopback, so a service on `127.0.0.1` works there. On a Linux host it does not: the service must listen on an address the container can reach, such as the Docker bridge.
 
 ## Skills volume
 
@@ -161,6 +186,7 @@ Each run is one container:
 
 - named `aiws-control-<runId>` and removed on exit (`--rm`),
 - `--cap-drop=ALL` and `no-new-privileges`,
+- the `node` user with the root group added (`--group-add 0`), to write what the service created,
 - limited to 2 CPUs, 4 GB memory and 512 PIDs,
 - no Docker socket,
 - project at `/workspace`, read-only during planning and AI drafting,
@@ -197,7 +223,8 @@ docker compose -f src/control-server/docker/compose.control.yaml down
 
 | Symptom | Check |
 |---|---|
-| Mount error when a task starts | Are host and service paths identical? Does the folder exist on the daemon host? Can the worker UID write to it? |
+| Mount error when a task starts | Are host and service paths identical? Does the folder exist on the daemon host? Can the worker UID write to it? A path under `/data/wt` is a worktree in the volume; see [Task worktrees](#task-worktrees) |
+| Delivery fails with `Author identity unknown` | The service image is older than the [commit identity](#commit-identity) default; set `user.name` and `user.email` in the repository |
 | Worker cannot reach the question API | Docker network and `AIWS_CONTROL_AGENT_URL`; a host loopback address belongs to the container itself |
 | `aiws control ask` not found in a task | The worker image must be built from the `worker` target: `aiws-control-worker:local` or `ghcr.io/demirmusa/aiws-control-worker` |
 | `docker pull` from `ghcr.io` is denied | The package is still private; see [Published images](#published-images) |

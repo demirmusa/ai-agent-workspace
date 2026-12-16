@@ -16,7 +16,7 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   runs/<runId>/skills/...       skill snapshot of each run
   runs/<runId>/input/           prompt.md, agents.json, images/
   attachments/                  uploaded files that do not belong to a project
-  wt/<project>/<task>           task worktrees
+  wt/<project>/<task>           task worktrees (another root with AIWS_CONTROL_WORKTREES_ROOT)
   workspace/                    the general workspace folder
   plugins/<id>/, plugins.json   installed plugins, their state, settings and storage
   logs/errors.log               service errors with stack traces
@@ -69,15 +69,16 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*` | Multi-user sign-in, see [Sign-in](#sign-in) |
 | `AIWS_CONTROL_ALLOWED_HOSTS` | Extra allowed `Host` names on loopback (comma-separated), for example behind a reverse proxy |
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
+| `AIWS_CONTROL_WORKTREES_ROOT` | Where new task worktrees go (`aiws control serve --worktrees-root`); default `wt` in the data directory. Worktrees made earlier keep working where they are. Compose sets it so Docker workers can mount them, see [Docker Deployment](Docker-Deployment#task-worktrees) |
 | `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
 | `AIWS_CONTROL_TRANSFER_MAX_MB`, `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` | Largest source or result bundle of a [workspace transfer](HTTP-API#workspace-transfer) (default 2048 MiB) and the longest one may take (default 900 seconds) |
-| `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service |
+| `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service. Its host name passes the loopback `Host` check, so `http://host.docker.internal:4317` needs no `AIWS_CONTROL_ALLOWED_HOSTS` entry |
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |
 | `AIWS_DEBUG_STATE_DIFF=1` | Checks every save and state broadcast against a full comparison of the state and writes a line to stderr for each record changed without a mark; see [Development](Development#saves-and-broadcasts). Costs a full comparison per save and broadcast |
 | `AIWS_UI_BUNDLE` | `off` serves the UI's separate files instead of its production bundle; see [Development](Development#ui-bundle) |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the server-side folder browser (`;` on Windows, `:` elsewhere) |
-| `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME` | Docker execution, see [Docker Deployment](Docker-Deployment) |
+| `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME`, `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Docker execution and the container image, see [Docker Deployment](Docker-Deployment) |
 | `AIWS_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN` | GitHub access, tried in this order; without them the current `gh auth token` is used. `AIWS_GITHUB_TOKEN` also authenticates the service's own Git over HTTPS where Git has no credential helper ([Git credentials](GitHub-Integration#git-credentials)) |
 | `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY_FILE` (or `AIWS_GITHUB_APP_PRIVATE_KEY`), `AIWS_GITHUB_APP_INSTALLATIONS` | GitHub App authentication: AIWS acts as the app's bot with short-lived installation tokens for the accounts the app is installed on. An inline key is removed from the environment once read, so agents never inherit it. See [GitHub App](GitHub-Integration#github-app) |
 | `AIWS_NODE_BINARY` | Absolute path of the Node binary that hosts terminals, if `node` is not on `PATH` |

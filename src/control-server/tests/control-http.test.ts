@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { startControlServer, type RunningControlServer } from '../server.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -91,6 +92,16 @@ describe('control HTTP server', () => {
     expect((await fetch(`${server.url}/vendor/monaco/..%2fpackage.json`)).status).toBe(403);
     const policy = loader.headers.get('content-security-policy');
     expect(policy).toContain("script-src 'self';"); expect(policy).toContain("worker-src 'self' blob:"); expect(policy).toContain("font-src 'self' data:");
+  });
+
+  it('accepts the host of the agent URL Docker workers call on a loopback service, and no other', async () => {
+    vi.stubEnv('AIWS_CONTROL_AGENT_URL', 'http://host.docker.internal:4317');
+    const { server } = await boot();
+    expect((await raw(`${server.url}/api/health`, { Host: 'host.docker.internal:4317' })).status).toBe(200);
+    expect((await raw(`${server.url}/api/state`, { Host: 'host.docker.internal:4317' })).status).toBe(200);
+    expect((await raw(`${server.url}/api/state`, { Host: 'attacker.example' })).status).toBe(403);
+    vi.stubEnv('AIWS_CONTROL_AGENT_URL', 'not a url');
+    await expect(startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(roots[0]!, 'other') })).rejects.toThrow(/AIWS_CONTROL_AGENT_URL is not a valid URL/);
   });
 
   it('refuses foreign hosts, cross-origin and cross-site API calls, and missing tokens', async () => {

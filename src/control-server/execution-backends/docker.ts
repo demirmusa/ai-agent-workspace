@@ -1,10 +1,10 @@
-import { posix } from 'node:path';
+import { isAbsolute, posix, relative } from 'node:path';
 import { aiProviders } from '../ai-providers/index.js';
 import { ControlError, type Run } from '../types.js';
 import { launchPty, launchStream, spawnPortable, type ContainerControl } from './processes.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, RuntimeCallbacks, RuntimeHandle } from './types.js';
 
-const WORKSPACE = '/workspace', INPUT = '/run/aiws/input', SKILLS = '/run/aiws/skills';
+const WORKSPACE = '/workspace', INPUT = '/run/aiws/input', SKILLS = '/run/aiws/skills', GIT = '/run/aiws/git';
 
 async function dockerControl(args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
@@ -12,6 +12,17 @@ async function dockerControl(args: string[]): Promise<void> {
     let stderr = ''; child.stderr?.on('data', (data: Buffer) => { stderr += data.toString(); });
     child.once('error', reject); child.once('close', (code) => code === 0 ? resolve() : reject(new ControlError(stderr.trim() || 'Docker control failed.')));
   });
+}
+
+/**
+ * A task worktree's Git folders in the worker. The repository's `.git` folder is mounted whole and GIT_DIR names the
+ * worktree's own folder inside it (`worktrees/<name>`): Git reads the shared refs through that folder's relative
+ * `commondir` link (GIT_COMMON_DIR does not reach the ref store), which this keeps pointing at the mount.
+ */
+function worktreeGit(gitCommonDirectory: string, gitDirectory: string): string[] {
+  const inside = relative(gitCommonDirectory, gitDirectory);
+  if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new ControlError(`Docker execution needs the task worktree's Git folder inside the repository's .git folder: ${gitDirectory}`);
+  return ['--mount', `type=bind,src=${gitCommonDirectory},dst=${GIT}`, '--env', `GIT_DIR=${posix.join(GIT, ...inside.split(/[\\/]/))}`, '--env', `GIT_WORK_TREE=${WORKSPACE}`];
 }
 
 const containerName = (run: Run): string => `aiws-control-${run.id}`;
@@ -24,7 +35,9 @@ function containerControl(run: Run): ContainerControl {
  * Runs each provider turn in its own worker container (`docker run --rm`) from the configured image. The workspace,
  * the task worktree's Git folders and the run's input and skills are mounted; the container gets a run token, never
  * the control token or the host's provider homes. With AIWS_CONTROL_SKILLS_VOLUME (the service itself runs in Docker)
- * the run files come from the data volume instead of bind mounts.
+ * the run files come from the data volume instead of bind mounts. The worker's user also gets the root group (GID 0):
+ * the service image creates files group-writable (umask 0002), so the worker can write the worktrees and Git folders
+ * the service made as root.
  */
 export class DockerBackend implements ExecutionBackend {
   readonly id = 'docker';
@@ -45,9 +58,9 @@ export class DockerBackend implements ExecutionBackend {
       if (path && /[,"\r\n]/.test(path)) throw new ControlError(`Docker execution cannot mount a path that contains a comma, quote or line break: ${path}`);
     }
     const args = ['run', '--rm', '--init', '--name', containerName(run), '--cap-drop=ALL', '--security-opt', 'no-new-privileges',
-      '--pids-limit', '512', '--memory', '4g', '--cpus', '2',
+      '--pids-limit', '512', '--memory', '4g', '--cpus', '2', '--group-add', '0',
       '--mount', `type=bind,src=${project.repositoryPath},dst=${WORKSPACE}${options.readOnly ? ',readonly' : ''}`, '--workdir', WORKSPACE,
-      ...(task.worktree?.gitCommonDirectory && task.worktree.gitDirectory ? ['--mount', `type=bind,src=${task.worktree.gitCommonDirectory},dst=/run/aiws/git-common`, '--mount', `type=bind,src=${task.worktree.gitDirectory},dst=/run/aiws/git-worktree`, '--env', 'GIT_DIR=/run/aiws/git-worktree', '--env', 'GIT_COMMON_DIR=/run/aiws/git-common', '--env', `GIT_WORK_TREE=${WORKSPACE}`] : []),
+      ...(task.worktree?.gitCommonDirectory && task.worktree.gitDirectory ? worktreeGit(task.worktree.gitCommonDirectory, task.worktree.gitDirectory) : []),
       ...(run.skillsDirectory ? ['--mount', volume
         ? `type=volume,src=${volume},dst=${SKILLS},volume-subpath=runs/${run.id}/skills,readonly`
         : `type=bind,src=${run.skillsDirectory},dst=${SKILLS},readonly`] : []),
