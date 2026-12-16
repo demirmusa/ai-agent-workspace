@@ -22,6 +22,12 @@ export function tokenMatches(actual: string | undefined, expected: string): bool
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+/** The request's `Authorization: Bearer` value, or undefined. */
+export function bearerToken(request: IncomingMessage): string | undefined {
+  const header = request.headers.authorization;
+  return header?.startsWith('Bearer ') ? header.slice(7) : undefined;
+}
+
 /** The value of one cookie of the request, or undefined. */
 export function readCookie(request: IncomingMessage, name: string): string | undefined {
   for (const part of (request.headers.cookie ?? '').split(';')) {

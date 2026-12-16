@@ -7,7 +7,8 @@ import { writeJsonFileAtomic } from '../../shared/core/json.js';
 /**
  * The people who signed in to a multi-user service and their browser sessions, kept in `<data dir>/auth.json` (0600).
  * A session id lives only in the browser's HttpOnly cookie; this file keeps its SHA-256 digest, so a copy of the file
- * signs nobody in. It also keeps the teams (auth/directory.ts owns their rules; this file only stores them).
+ * signs nobody in. It also keeps the teams (auth/directory.ts owns their rules) and the API tokens, also as digests
+ * only (auth/api-tokens.ts owns their rules); this file only stores them.
  */
 export const AUTH_FILE = 'auth.json';
 
@@ -52,8 +53,28 @@ export interface Team {
 /** The team that owns every project without another team, so a one-team installation needs no setup. */
 export const DEFAULT_TEAM_ID = 'default';
 const defaultTeam = (at: string): Team => ({ id: DEFAULT_TEAM_ID, name: 'Default', everyone: 'member', groups: [], members: [], createdAt: at, updatedAt: at });
+/** What an API token may be used for, on top of what its owner or team role allows (auth/permissions.ts maps requests to them). */
+export const TOKEN_SCOPES = ['read', 'write', 'terminal', 'admin'] as const;
+export type TokenScope = typeof TOKEN_SCOPES[number];
+/**
+ * A personal API token (`kind: 'personal'`) acts for the person `userId`, never with more than that person may do now;
+ * a service token acts for automation with `role` in team `teamId`. The token itself is shown once; only its SHA-256
+ * digest is kept.
+ */
+export interface ApiToken {
+  id: string; kind: 'personal' | 'service'; name: string;
+  /** SHA-256 of the token. */
+  digest: string;
+  /** The token's last four characters, so people recognise it in a list. */
+  hint: string;
+  scopes: TokenScope[];
+  userId?: string; teamId?: string; role?: TeamRole;
+  /** Who created it: a user id, or null for the control token. */
+  createdBy: string | null;
+  createdAt: string; expiresAt?: string; lastUsedAt?: string;
+}
 /** What `AuthStore.update` hands to a change. */
-export interface AuthRecords { users: AuthUser[]; teams: Team[]; sessions: Session[] }
+export interface AuthRecords { users: AuthUser[]; teams: Team[]; sessions: Session[]; tokens: ApiToken[] }
 interface AuthData extends AuthRecords { version: 1; bootstrapped: boolean }
 
 /** Last-use times are written at most this often; expiry by idleness is checked in memory. */
@@ -72,7 +93,7 @@ export class AuthStore {
     try { stored = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<AuthData>; } catch { stored = undefined; }
     const teams = Array.isArray(stored?.teams) ? stored.teams : [];
     if (!teams.some((team) => team.id === DEFAULT_TEAM_ID)) teams.unshift(defaultTeam(new Date(this.now()).toISOString()));
-    this.data = { version: 1, users: Array.isArray(stored?.users) ? stored.users : [], teams, sessions: Array.isArray(stored?.sessions) ? stored.sessions : [], bootstrapped: stored?.bootstrapped === true };
+    this.data = { version: 1, users: Array.isArray(stored?.users) ? stored.users : [], teams, sessions: Array.isArray(stored?.sessions) ? stored.sessions : [], tokens: Array.isArray(stored?.tokens) ? stored.tokens : [], bootstrapped: stored?.bootstrapped === true };
   }
 
   /** Writes are serialized; the last one carries the latest data. The returned promise fails when this write fails. */
@@ -84,11 +105,14 @@ export class AuthStore {
   }
   /** A write nobody waits for (a session's last use, pruning); a failure is retried by the next write. */
   private saveLater(): void { this.save().catch(() => undefined); }
+  /** Saves a last-use time (a session's, a token's) later: at most once a minute, since it only informs. */
+  touch(): void { if (this.now() - this.lastWrite > TOUCH_WRITE_MS) this.saveLater(); }
   /** Waits for pending writes, for a clean shutdown and tests. */
   flush(): Promise<void> { return this.writing; }
 
   get users(): readonly AuthUser[] { return this.data.users; }
   get teams(): readonly Team[] { return this.data.teams; }
+  get tokens(): readonly ApiToken[] { return this.data.tokens; }
   /** Changes users, teams or sessions and saves them; the change validates first and throws without changing anything. */
   async update<T>(change: (records: AuthRecords) => T): Promise<T> { const result = change(this.data); await this.save(); return result; }
   user(id: string): AuthUser | undefined { return this.data.users.find((user) => user.id === id); }
@@ -126,7 +150,7 @@ export class AuthStore {
     if (!session) return undefined;
     if (!this.live(session, at)) { this.prune(); this.saveLater(); return undefined; }
     session.lastSeenAt = at;
-    if (at - this.lastWrite > TOUCH_WRITE_MS) this.saveLater();
+    this.touch();
     return session;
   }
   /** Whether a session found earlier is still live: not signed out, removed or expired. Does not count as a use. */

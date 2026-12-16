@@ -32,7 +32,10 @@ export async function controlRequest(base: string, token: string | undefined, pa
   try { return value ? JSON.parse(value) : null; } catch { return value; }
 }
 
-/** Calls the control API of the `--url` given to `aiws control`, authenticated by AIWS_CONTROL_TOKEN. */
+/**
+ * Calls the control API of the `--url` given to `aiws control`, authenticated by AIWS_CONTROL_TOKEN: the service's control
+ * token, or on a multi-user service a personal or service API token.
+ */
 export async function request(command: Command, path: string, method?: string, body?: unknown, timeout?: number): Promise<any> {
   const options = command.optsWithGlobals<{ url?: string }>();
   return await controlRequest(resolveControlUrl(options.url), process.env.AIWS_CONTROL_TOKEN, path, method, body, timeout);

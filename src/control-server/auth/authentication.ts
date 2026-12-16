@@ -8,14 +8,18 @@ import type { TokenGrant } from '../run-tokens.js';
 import { readCookie, tokenMatches } from '../http/request.js';
 import { ControlError } from '../types.js';
 import { OidcClient, SignInError, type IdTokenClaims } from './oidc.js';
-import { AuthStore, type AuthUser, type Session, type SignInProfile } from './store.js';
+import { AuthStore, type ApiToken, type AuthUser, type Session, type SignInProfile } from './store.js';
+import { ApiTokens } from './api-tokens.js';
 
 /**
  * Who may use the control API, and the owner of sign-in. Without sign-in configured the service works as it always
  * did: on loopback without a credential (desktop app, local CLI), else with AIWS_CONTROL_TOKEN. With sign-in
  * (OpenID Connect and/or the sign-in of a code host plugin) people sign in in the browser and get a server-side
  * session in an HttpOnly cookie; every state-changing request of a session carries its CSRF token. The control token
- * keeps working as a bearer for the CLI and native agents, and a run token as before (server.ts). A first-run bootstrap
+ * keeps working as a bearer for the CLI and native agents, and a run token as before (server.ts). The CLI and the
+ * desktop app of a person connect with a personal API token, automation with a service token (auth/api-tokens.ts),
+ * both as bearers. A request with a bearer is judged by that bearer alone, never by a cookie, so it needs no CSRF
+ * token: a browser does not attach a bearer to a request by itself. A first-run bootstrap
  * token makes the first person who signs in with it the administrator; a break-glass token opens a short admin session
  * while the identity provider is unreachable.
  */
@@ -28,7 +32,22 @@ export type Principal =
   | { kind: 'local' }
   | { kind: 'control-token' }
   | { kind: 'run'; grant: TokenGrant }
-  | { kind: 'user'; user: AuthUser; session: Session };
+  /** A person signed in in the browser. */
+  | { kind: 'user'; user: AuthUser; session: Session }
+  /** A personal API token with its owner as stored now, or a service token (no user). */
+  | { kind: 'api-token'; token: ApiToken; user?: AuthUser };
+
+/** The person a request acts for: a signed-in person, or the owner of a personal API token. */
+export function actingUser(principal: Principal): AuthUser | undefined {
+  return principal.kind === 'user' || principal.kind === 'api-token' ? principal.user : undefined;
+}
+/** Who made a change, for the journal: a person (also through their personal token), a service token, or the control token. */
+export function actorOf(principal: Principal): { name: string; data: { by?: string; via?: string } } {
+  const user = actingUser(principal), via = principal.kind === 'api-token' ? principal.token : undefined;
+  if (user) return { name: user.name, data: { by: user.id, ...(via ? { via: via.id } : {}) } };
+  if (via) return { name: `The service token ${via.name}`, data: { via: via.id } };
+  return { name: principal.kind === 'local' ? 'The local user' : 'The control token', data: {} };
+}
 
 export interface OidcOptions { issuer: string; clientId: string; clientSecret?: string; scopes?: string[]; name?: string; groupsClaim?: string }
 export interface SignInOptions {
@@ -105,6 +124,8 @@ export interface AuthenticationDeps {
 export class Authentication {
   readonly options: SignInOptions | undefined;
   readonly store: AuthStore | undefined;
+  /** Personal and service API tokens; only with sign-in. */
+  readonly tokens: ApiTokens | undefined;
   /** Cookies are Secure (and `__Host-` prefixed) when people open the service over https. */
   readonly secure: boolean;
   readonly sessionCookie: string; readonly loginCookie: string;
@@ -136,6 +157,7 @@ export class Authentication {
     for (const [name, hours] of [['AIWS_AUTH_SESSION_HOURS', options.sessionHours], ['AIWS_AUTH_IDLE_MINUTES', options.idleMinutes]] as const) if (hours !== undefined && !(Number.isFinite(hours) && hours > 0)) throw new ControlError(`${name} must be a positive number.`);
     for (const [name, secret] of [['AIWS_AUTH_BREAK_GLASS_TOKEN', options.breakGlassToken], ['AIWS_AUTH_BOOTSTRAP_TOKEN', options.bootstrapToken]] as const) if (secret !== undefined && secret.length < 32) throw new ControlError(`${name} must be at least 32 characters long.`);
     this.store = new AuthStore(deps.directory, this.now);
+    this.tokens = new ApiTokens(this.store, { audit: deps.audit, now: this.now });
     // Until the first administrator signs in, a first-run token is needed; a generated one is kept in a 0600 file, never logged.
     if (!this.store.bootstrapped) {
       if (options.bootstrapToken) this.bootstrapSecret = options.bootstrapToken;
@@ -176,9 +198,12 @@ export class Authentication {
       if (token && !tokenMatches(credential, token)) throw new ControlError('Control token is required.', 401);
       return token ? { kind: 'control-token' } : { kind: 'local' };
     }
+    // A bearer is judged alone: a cookie that comes with it is not looked at, so it cannot stand in for a missing CSRF token.
     if (credential !== undefined) {
       if (token && tokenMatches(credential, token)) return { kind: 'control-token' };
-      throw new ControlError('The access token is not valid.', 401);
+      const verified = this.tokens!.verify(credential);
+      if (verified) return { kind: 'api-token', ...verified };
+      throw new ControlError(ApiTokens.looksLike(credential) ? 'The API token is not valid: it is unknown, expired or revoked, or its owner or team was removed.' : 'The access token is not valid.', 401);
     }
     const found = this.session(request);
     if (!found) throw new ControlError('Sign in to continue.', 401);
@@ -188,9 +213,11 @@ export class Authentication {
   }
   /**
    * The principal as it is now, for a long-lived connection (the event stream): a person with their current account and
-   * roles, or undefined when their session ended or their account was removed. Other principals do not change.
+   * roles, or undefined when their session ended, their API token was revoked or expired, or their account was removed.
+   * Other principals do not change.
    */
   current(principal: Principal): Principal | undefined {
+    if (principal.kind === 'api-token') { const verified = this.tokens?.current(principal.token); return verified && { kind: 'api-token', ...verified }; }
     if (principal.kind !== 'user') return principal;
     if (!this.store?.isLive(principal.session)) return undefined;
     const user = principal.user.id === BREAK_GLASS_USER.id ? BREAK_GLASS_USER : this.store.user(principal.user.id);

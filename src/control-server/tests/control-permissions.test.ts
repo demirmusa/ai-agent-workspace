@@ -10,48 +10,11 @@ import { ORGANIZER_TOKEN_ROUTES, RUN_TOKEN_ROUTES } from '../run-tokens.js';
 import { VOICE_ROUTE } from '../voice.js';
 import type { ControlState } from '../types.js';
 import type { RunningControlServer } from '../server.js';
-import { MASTER, oidcOptions, signInTestKit, signedIn } from './helpers/sign-in.js';
+import { MASTER, call, ok, oidcOptions, openStream, signInTestKit, signedIn, status } from './helpers/sign-in.js';
 
 const { temporary, provider, boot } = signInTestKit();
 
-type Caller = { cookie: string; csrf: string } | 'token';
-async function call(server: RunningControlServer, caller: Caller, path: string, method = 'GET', body?: unknown): Promise<{ status: number; body: any }> {
-  const headers: Record<string, string> = caller === 'token' ? { authorization: `Bearer ${MASTER}` } : { cookie: caller.cookie, [CSRF_HEADER]: caller.csrf };
-  if (body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch(`${server.url}/api${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : null };
-}
-const status = async (request: Promise<{ status: number }>): Promise<number> => (await request).status;
-const ok = async (request: Promise<{ status: number; body: any }>): Promise<any> => { const result = await request; expect(result.status, JSON.stringify(result.body)).toBeLessThan(300); return result.body; };
 function folder(name: string): string { const path = join(temporary(), name); mkdirSync(path); return path; }
-
-/** Reads the event stream of a session: `next` waits for the next message; `ended` resolves when the server closes it. */
-async function openStream(server: RunningControlServer, cookie: string) {
-  const controller = new AbortController(), response = await fetch(`${server.url}/api/events`, { headers: { cookie }, signal: controller.signal });
-  expect(response.status).toBe(200);
-  const reader = response.body!.getReader(), decoder = new TextDecoder(), queue: string[] = [], waiting: ((text: string | undefined) => void)[] = [];
-  let buffer = '', done = false;
-  const ended = (async () => {
-    try {
-      for (;;) {
-        const chunk = await reader.read(); if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        let split; while ((split = buffer.indexOf('\n\n')) >= 0) {
-          const block = buffer.slice(0, split); buffer = buffer.slice(split + 2);
-          const data = block.split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n');
-          if (data) { const take = waiting.shift(); if (take) take(data); else queue.push(data); }
-        }
-      }
-    } catch { /* Aborted by the test. */ }
-    done = true; for (const take of waiting.splice(0)) take(undefined);
-  })();
-  return {
-    /** The next message's raw JSON, or undefined when the stream ended. */
-    next: (): Promise<string | undefined> => queue.length ? Promise.resolve(queue.shift()) : done ? Promise.resolve(undefined) : new Promise((resolve) => waiting.push(resolve)),
-    ended, close: () => controller.abort(),
-  };
-}
 
 describe('route permissions', () => {
   it('declares a permission for every API route; a route without one fails this inventory', () => {
@@ -210,7 +173,7 @@ describe('authorization on a multi-user service', () => {
 
   it('streams each person only their teams\' records and reconnects them when their access changes', async () => {
     const { server, pa, pb, b, vic, ta, tb } = await teams();
-    const stream = await openStream(server, vic.cookie);
+    const stream = await openStream(server, { cookie: vic.cookie });
     const first = JSON.parse((await stream.next())!);
     expect(first.type).toBe('state'); expect(first.state.tasks.map((task: any) => task.id)).toEqual([ta.id]);
     expect(JSON.stringify(first)).not.toContain(tb.id);
@@ -228,11 +191,11 @@ describe('authorization on a multi-user service', () => {
     // Moving the project to team B ends Vic's stream; reconnecting gives a state without it.
     await ok(call(server, 'token', `/teams/${b.id}/projects/${pa}`, 'PUT', {}));
     await stream.ended;
-    const again = await openStream(server, vic.cookie), state = JSON.parse((await again.next())!).state;
+    const again = await openStream(server, { cookie: vic.cookie }), state = JSON.parse((await again.next())!).state;
     expect(state.projects).toEqual([]); expect(state.tasks).toEqual([]);
     again.close();
     // Signing out ends the stream at the next broadcast, too.
-    const mine = await openStream(server, vic.cookie);
+    const mine = await openStream(server, { cookie: vic.cookie });
     await mine.next();
     await ok(call(server, vic, '/auth/logout', 'POST', {}));
     server.service.createTask({ projectId: pb, title: 'After sign-out' });

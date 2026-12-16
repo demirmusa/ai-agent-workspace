@@ -6,20 +6,10 @@ import { AUTH_FILE, type AuthUser, type Team } from '../auth/store.js';
 import { membershipsOf, roleAtLeast } from '../auth/directory.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { RunningControlServer } from '../server.js';
-import { MASTER, oidcOptions, signInTestKit, signedIn } from './helpers/sign-in.js';
+import { MASTER, call, ok, oidcOptions, signInTestKit, signedIn } from './helpers/sign-in.js';
 
 const { temporary, provider, boot, start, stop } = signInTestKit();
 
-/** A JSON request with the control token (the CLI), or with a session cookie and its CSRF token (the browser). */
-type Caller = { cookie: string; csrf: string } | 'token';
-async function call(server: RunningControlServer, caller: Caller, path: string, method = 'GET', body?: unknown): Promise<{ status: number; body: any }> {
-  const headers: Record<string, string> = caller === 'token' ? { authorization: `Bearer ${MASTER}` } : { cookie: caller.cookie, [CSRF_HEADER]: caller.csrf };
-  if (body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch(`${server.url}/api${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : null };
-}
-const ok = async (request: Promise<{ status: number; body: any }>): Promise<any> => { const result = await request; expect(result.status, JSON.stringify(result.body)).toBeLessThan(300); return result.body; };
 function project(server: RunningControlServer, name: string): string {
   const folder = join(temporary(), name); mkdirSync(folder);
   return server.service.createProject({ name, repositoryPath: folder }).id;

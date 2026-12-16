@@ -29,7 +29,7 @@ Set `AIWS_DEBUG=1` to see full error stacks. Failed commands exit with a non-zer
 3. The service running on this computer, including the desktop app (discovered automatically)
 4. `http://127.0.0.1:4317`
 
-If the service is protected by a token, set `AIWS_CONTROL_TOKEN`. Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists.
+If the service is protected by a token, set `AIWS_CONTROL_TOKEN`: the service's control token, or on a multi-user service your [personal API token](#api-tokens) (`aiws_pat_...`). Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists. `aiws control whoami` shows who the token connects as.
 
 `aiws control --json <command>` prints machine-readable JSON. IDs such as `project_...`, `task_...` and `run_...` come from that output.
 
@@ -44,7 +44,7 @@ aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
 
-With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer; browser sessions are for the UI.
+With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer (the control token, or a personal or service API token); browser sessions are for the UI. `serve` refuses to start when `AIWS_CONTROL_TOKEN` holds an API token: unset it in the shell that runs the service.
 
 ## Projects
 
@@ -223,6 +223,24 @@ aiws control teams unmap-group Platform github acme/platform
 aiws control teams assign-project Platform <projectId>       # "default" moves it back
 aiws control teams delete Platform            # only a team without projects
 ```
+
+## API tokens
+
+On a multi-user service people connect the CLI with a **personal API token** and automation with a **service token**; both go in `AIWS_CONTROL_TOKEN`. Create a personal token in the app (account menu → **API tokens**): it is shown once. Scopes: `read` (always), `write`, `terminal`, `admin`; a token never does more than its owner may at that moment. See [API tokens](Security#api-tokens).
+
+```bash
+# PowerShell: $env:AIWS_CONTROL_TOKEN = "aiws_pat_..."; bash:
+export AIWS_CONTROL_URL=https://aiws.example.com AIWS_CONTROL_TOKEN=aiws_pat_...
+aiws control whoami                           # the person, the token's id and scopes
+aiws control tasks list                       # every command now acts as you
+aiws control tokens list                      # your tokens (administrators: also the ones they manage); never a token itself
+aiws control tokens revoke <tokenId>          # stops working at once; a token may revoke itself (write scope)
+
+# Service tokens: with the control token, or from the app as a team admin
+aiws control tokens create ci --service --team Platform --role member --scopes read,write --expires-in 90
+```
+
+`tokens create` prints `{ token, view }` once and reminds you on stderr to store it. A token cannot create tokens, and the control token has no personal tokens, so `tokens create` without `--service` works only from a browser session. The desktop app connects to a remote multi-user service with `AIWS_CONTROL_URL` and the personal token in `AIWS_CONTROL_TOKEN` (https unless the service is on this computer).
 
 ## Agent skills for Codex and Claude Code
 

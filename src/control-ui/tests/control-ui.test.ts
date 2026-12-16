@@ -1721,6 +1721,71 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[] }));
     } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
   });
+  it('lists, creates once and revokes API tokens from the account menu of a multi-user service', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:false, method:'oidc', teams:[{ id:'team_eng', name:'Engineering', role:'admin' }] }, csrfToken:'csrf-of-the-session' };
+    const listed=[{ id:'token_1', kind:'personal', name:'Laptop <CLI>', hint:'aiws_pat_…x1Yz', scopes:['read','write'], userId:'u-ada', userName:'Ada Lovelace', createdBy:'u-ada', createdAt:'2026-12-01T10:00:00.000Z', lastUsedAt:new Date().toISOString(), expired:false },
+      { id:'token_2', kind:'service', name:'CI', hint:'aiws_svc_…a2Bc', scopes:['read'], teamId:'team_eng', teamName:'Engineering', role:'viewer', createdBy:'u-ada', createdAt:'2026-12-01T10:00:00.000Z', expiresAt:'2026-12-31T10:00:00.000Z', expired:true }];
+    const secret='aiws_pat_'+'S'.repeat(43);
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown; csrf:string|null }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown, status=200)=>new window.Response(JSON.stringify(value),{ status });
+      if(String(path).startsWith('/api/tokens')||String(path)==='/api/teams'||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined, csrf:new window.Headers(init?.headers as Record<string, string>).get('X-AIWS-CSRF') });
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams')return json([{ id:'team_eng', name:'Engineering' }]);
+        if(String(path)==='/api/tokens'&&method==='POST')return json({ token:secret, view:{ ...listed[0], id:'token_3', name:'Desktop', hint:'aiws_pat_…SSSS' } },201);
+        if(String(path)==='/api/tokens')return json(listed);
+        return json({ ok:true });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-api-tokens').hidden).toBe(false);expect(element('#sign-out').hidden).toBe(false);
+      click('#open-api-tokens');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarları'));
+      assertModalShell();expect(element('#account-menu').hidden).toBe(true);
+      // The list never holds a token: names (escaped), kinds, scopes, owner or team, expiry and last use.
+      const rows=[...window.document.querySelectorAll('#modal .team-admin-row')];
+      expect(rows).toHaveLength(2);expect(element('#modal').innerHTML).toContain('Laptop &lt;CLI&gt;');
+      expect(rows[0]!.textContent).toContain('aiws_pat_…x1Yz');expect(rows[0]!.textContent).toContain('Değiştirme');expect(rows[0]!.textContent).toContain('Son kullanım');
+      expect(rows[1]!.textContent).toContain('Servis');expect(rows[1]!.textContent).toContain('Süresi doldu');expect(rows[1]!.textContent).toContain('Engineering ekibinde İzleyici');
+      // A new token: name, expiry, scopes; read is always on. A team admin may also make a service token.
+      click('#modal [data-token-new]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Yeni API anahtarı'));
+      assertModalShell();
+      expect(element<HTMLInputElement>('#modal [name="scopes"][value="read"]').checked).toBe(true);expect(element<HTMLInputElement>('#modal [name="scopes"][value="read"]').disabled).toBe(true);
+      // happy-dom does not always follow `selected`; the test sets the value a browser shows.
+      expect(element('#field-token-expiry option[value="90"]').hasAttribute('selected')).toBe(true);input('#field-token-expiry','90');
+      expect(element('#modal [data-token-service]').hidden).toBe(true);
+      commit('#field-token-kind','service');
+      expect(element('#modal [data-token-service]').hidden).toBe(false);expect(element<HTMLInputElement>('#modal [data-token-admin-scope]').disabled).toBe(true);
+      commit('#field-token-kind','personal');
+      input('#field-name','Desktop');element<HTMLInputElement>('#modal [name="scopes"][value="write"]').checked=true;
+      submit('#modal form');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarın hazır'));
+      expect(sent.find(request=>request.method==='POST')).toEqual({ path:'/api/tokens', method:'POST', body:{ name:'Desktop', kind:'personal', scopes:['read','write'], expiresInDays:90 }, csrf:'csrf-of-the-session' });
+      // Shown once, read-only, with a copy button.
+      expect(element<HTMLInputElement>('#modal [name="token"]').value).toBe(secret);expect(element<HTMLInputElement>('#modal [name="token"]').readOnly).toBe(true);
+      expect(window.document.querySelector('#modal [data-token-copy]')).not.toBeNull();
+      click('#modal [data-token-list]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarları'));
+      expect(element('#modal').innerHTML).not.toContain(secret);
+      // Revoking asks first.
+      click('#modal [data-token-revoke="token_1"]');
+      await wait(()=>expect(element('#modal').textContent).toContain('Anahtar geçersiz kılınsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.path==='/api/tokens/token_1'&&request.method==='DELETE')).toBe(true));
+      // A connection that itself uses an API token (the desktop app) has no session to sign out of and creates no tokens.
+      session.user.method='api-token';
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#sign-out').hidden).toBe(true);
+      click('#open-api-tokens');
+      await wait(()=>expect(element('#modal').textContent).toContain('Bu bağlantı bir API anahtarı kullanıyor'));
+      expect(window.document.querySelector('#modal [data-token-new]')).toBeNull();
+    } finally { window.fetch=base; }
+  });
+
   it('hides and disables what a signed-in person may not do in a project, and gives it back when their access allows it', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     const actions={ view:'viewer', run:'member', answer:'member', merge:'member', terminal:'member', manage:'admin' };
@@ -1737,6 +1802,13 @@ describe('control center renderer with the real local API', () => {
     access('member');
     expect(element<HTMLButtonElement>('#create-task').disabled).toBe(false);expect(element('#create-task').getAttribute('title')).toBe(createTitle);expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(false);
     expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(true);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    // An administrator's API token without the terminal and admin scopes: every project, no terminals, no service administration.
+    const { terminal: _terminal, ...scoped }=actions;
+    window.eval(`applyState(${JSON.stringify({ access:{ all:true, actions:scoped } })});render();`);
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(false);expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(false);
+    expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(true);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    window.eval(`applyState(${JSON.stringify({ access:{ all:true, system:true, actions:scoped } })});render();`);
+    expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);
     // A full state without an access summary belongs to someone who may do everything.
     window.eval('applyState({schemaVersion:1});render();');
     expect(window.document.querySelectorAll('[data-access-denied]')).toHaveLength(0);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);

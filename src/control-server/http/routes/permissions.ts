@@ -260,6 +260,12 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'PUT teams/:team/members/:user': 'directory',
   'DELETE teams/:team/members/:user': 'directory',
   'PUT teams/:team/projects/:project': 'directory',
+
+  // API tokens (http/routes/tokens.ts): auth/api-tokens.ts lets each person manage their own personal tokens and
+  // administrators the tokens of what they administer; a token reads the list and may revoke, but never creates one.
+  'GET tokens': 'signed-in',
+  'POST tokens': 'signed-in',
+  'DELETE tokens/:token': 'signed-in',
 };
 
 /** The routes without a permission declaration: they are refused for everyone, and the route inventory test lists them. */

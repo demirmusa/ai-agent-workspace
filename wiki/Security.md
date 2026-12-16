@@ -19,7 +19,7 @@ The service listens on `127.0.0.1` by default. The desktop app starts its own se
 | Remote access without authorization | Listening on a non-loopback address requires `AIWS_CONTROL_TOKEN` or [sign-in](#sign-in-multi-user-mode); the server will not start without one of them. Tokens are compared in constant time |
 | DNS rebinding | On loopback the `Host` header must be a known name (a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or of `AIWS_CONTROL_AGENT_URL`) or listed in `AIWS_CONTROL_ALLOWED_HOSTS` |
 | Cross-site requests | `Origin` must match the host; `Sec-Fetch-Site` must be `same-origin` or `none`, for reads too |
-| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run and GitHub tokens, sign-in secrets and provider credentials are redacted in events, task messages and GitHub comments. Error log lines leave out the values of `code`, `state` and `token` parameters |
+| Token leaking through URLs or logs | The token travels in the `Authorization` header (`?token=` only for `/api/events` and `/api/voice`). The UI keeps it in the tab's `sessionStorage`. Control, run, API and GitHub tokens, sign-in secrets and provider credentials are redacted in events, task messages and GitHub comments. Error log lines leave out the values of `code`, `state` and `token` parameters |
 | A worker controlling other runs or projects | Docker workers receive a run token instead of the control token; see [Run tokens](#run-tokens) |
 | Framing and foreign scripts | `X-Frame-Options: DENY` and a strict Content Security Policy (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`) |
 | Memory exhaustion | 2 MiB JSON bodies, upload cap, early `Content-Length` rejection, slow SSE clients are dropped |
@@ -52,7 +52,7 @@ By default the service has no user accounts: the desktop app and the local CLI u
 
 **Break-glass access.** `AIWS_AUTH_BREAK_GLASS_TOKEN` (32 characters or more) opens an administrator session for at most one hour (15 minutes idle) when the identity provider is unreachable. Every use writes an `auth.break-glass` event. Keep the token offline and rotate it after use.
 
-**The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
+**The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. People connect the CLI and the desktop app with their own [personal API token](#api-tokens) instead. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
 
 **What a signed-in person may do.** Their role in the team that owns a project decides what they see and do there, and only system administrators change the service itself; see [Permissions](#permissions). Restrict sign-in with `AIWS_AUTH_ALLOWED` as well: everyone who signs in gets the role for everyone of each team that has one (the `Default` team gives `member`).
 
@@ -101,6 +101,40 @@ Every API request passes one permission check (`src/control-server/auth/permissi
 **Changes while connected.** At every state broadcast the service checks each event stream again: a stream whose session ended is closed, and one whose access changed (a new role, a project moved to another team) is closed so that the browser reconnects with what the person now sees.
 
 **Unsaved task forms** are kept per person.
+
+### API tokens
+
+On a multi-user service the CLI and the desktop app connect with a **personal API token**, and automation (CI jobs, scripts) with a **service token**. Single-user mode has no API tokens; it keeps `AIWS_CONTROL_TOKEN`. One owner creates, lists, revokes and verifies them: `src/control-server/auth/api-tokens.ts`; `Authentication` checks them next to the control token, and the [permission check](#permissions) applies to them like to anyone else.
+
+| Property | Detail |
+|---|---|
+| Random and recognisable | `aiws_pat_` (personal) or `aiws_svc_` (service) followed by 32 random bytes (base64url). The journal redacts a token by its shape without knowing it, and secret scanners can find one |
+| Shown once, stored as a digest | The token is in the reply that creates it, and nowhere else: `auth.json` (0600) keeps its SHA-256 digest, the last four characters (so you recognise it in a list), its name, scopes, owner or team, creation, expiry and last use. The list, the state, the journal and the logs never contain a token |
+| Checked in constant time | Every stored digest is compared with `timingSafeEqual`, without stopping at a match. An unknown, expired or revoked token, or one whose owner or team was removed, gets 401 |
+| Expiry | Optional, in whole days (1 to 3650). The app suggests 90 days |
+| Revocation | The owner revokes their own personal tokens (also with the token itself, if it has the `write` scope); team admins the service tokens of their team; system administrators every token. A revoked token stops working at once; an event stream it opened is closed at the next broadcast. Removing a person removes their tokens, deleting a team its service tokens |
+| Last use | Updated in memory at every use and written to `auth.json` at most once a minute |
+
+**A personal token never grants more than its owner.** It acts as the person, with their team roles and system administrator flag as they are at each request: a role taken away applies to the token at once. The break-glass session and the control token have no personal tokens.
+
+**A service token** acts for automation with one role (`viewer`, `member` or `admin`) in one team: it sees and changes only that team's projects, as a person with that role would. It is nobody in user and team administration and never has the `admin` scope. Team admins create service tokens for their team; system administrators and the control token for any team. A service token does not depend on the person who created it.
+
+**Scopes** narrow what a token may do further. `read` is part of every token.
+
+| Scope | Allows | Routes |
+|---|---|---|
+| `read` | Reading what the owner (or the team role) may see | Every `GET` request of a route with the `view` or `signed-in` permission, the event stream |
+| `write` | Changing work | The `run`, `answer`, `merge` and `manage` project actions, and changing requests of `signed-in` routes (attachments, the task form, revoking tokens) |
+| `terminal` | Project terminals, run scripts and changing files | The `terminal` project action |
+| `admin` | Service, user and team administration, if the owner is an administrator | The `system` and `directory` permissions |
+
+The state of a token whose scopes leave something out carries `access` like a restricted person's (with `all: true` for an administrator's token, and `system: true` only with the `admin` scope), so the app hides what the token may not do.
+
+**No CSRF exemption for browsers.** A request with a bearer token is judged by that bearer alone: a cookie that comes with it is not looked at, so a bearer can never stand in for a missing CSRF token, and an invalid bearer next to a valid session cookie gets 401. A browser does not attach an `Authorization` header to a request by itself, a page of another site cannot set one without CORS (which the service never allows), and the `Origin` and `Sec-Fetch-Site` checks refuse cross-site requests before authentication. Tokens are accepted only in the `Authorization` header (and, like the control token, as `?token=` on `/api/events` and `/api/voice`), never in a cookie.
+
+**A token never makes another token.** Personal tokens are created in the app (account menu → **API tokens**), in a browser session; service tokens there or with the control token (`aiws control tokens create --service`). Every creation and revocation writes a journal event, `token.created` or `token.revoked`, naming who did it (`by`, and `via` with the token id when a token did it). User, team and token changes made with a token name its owner in `by` and the token in `via`.
+
+**The desktop app** connects to a remote multi-user service (`AIWS_CONTROL_URL`) with the personal token in `AIWS_CONTROL_TOKEN`. Its main process adds the token as a bearer to the requests to that service's origin only, so the page never holds it, and it refuses to send a token over plain http to another computer. A service refuses to start when its own `AIWS_CONTROL_TOKEN` holds an API token.
 
 ### What the token grants
 
@@ -222,6 +256,7 @@ Use separate tokens for runner registration, repository automation and Projects.
 - On loopback no token is required, so every program running under your account can call the control API, which is equivalent to running commands as you. Set `AIWS_CONTROL_TOKEN` if you do not trust all local software.
 - Team roles separate what people see and do through the service, not what runs on its host. Native agents and project terminals run as the service's account, hold the control token and can read every project's folder and the service's data; a member with a terminal or a native agent can reach other teams' projects that way. Separate teams that must not reach each other's code with Docker (or later Kubernetes) workers and give project terminals only to people you trust with the host.
 - Plugin server code does not know who calls it, so plugin routes are for system administrators on a multi-user service, and the plugin list, settings and storage that the app's plugin code reads are visible to everyone signed in. Attachments are read by their random id; whoever has the id of another team's attachment can read it.
+- A personal or service token in `AIWS_CONTROL_TOKEN` is readable by every program running under that account, and so is the desktop app's. Give tokens the fewest scopes and the shortest expiry that work, one per computer or job, and revoke a token you no longer use. Wrong API tokens are not rate-limited: guessing 32 random bytes is not feasible.
 - Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.
 - Group entries of `AIWS_AUTH_ALLOWED` rely on what the provider reports: an IdP group claim must be configured to be sent, and GitHub lists only organizations that let the OAuth app read membership.
 - In runner mode the agent reads the issue an allowed actor starts, whoever wrote it. Read an outsider's issue before you label it or run the command on it.

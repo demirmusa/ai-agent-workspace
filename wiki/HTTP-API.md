@@ -18,7 +18,8 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 |---|---|
 | Token | When `AIWS_CONTROL_TOKEN` is set, every `/api/*` request except `/api/health` needs `Authorization: Bearer <token>` |
 | Non-loopback bind | Listening on anything other than `127.0.0.1`, `localhost` or `::1` requires a token or sign-in; the server refuses to start without one |
-| Session (multi-user mode) | With [sign-in](Security#sign-in-multi-user-mode) configured, a browser sends its HttpOnly session cookie instead of a token; every request but GET and HEAD then needs the session's CSRF token in `X-AIWS-CSRF` (403 otherwise). The control token keeps working as a bearer; any other bearer is 401. Requests without either are 401 |
+| Session (multi-user mode) | With [sign-in](Security#sign-in-multi-user-mode) configured, a browser sends its HttpOnly session cookie instead of a token; every request but GET and HEAD then needs the session's CSRF token in `X-AIWS-CSRF` (403 otherwise). The control token and [API tokens](#api-tokens) work as bearers; any other bearer is 401. A request with a bearer is judged by the bearer alone (no cookie, no CSRF token). Requests without either are 401 |
+| API token | A bearer starting with `aiws_pat_` (personal) or `aiws_svc_` (service) acts as its owner or with its team role, narrowed by its scopes: 403 with "does not have the `<scope>` scope" otherwise, 401 once it is unknown, expired or revoked. See [API tokens](Security#api-tokens) |
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
 | Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
 | Permissions | Every route declares who may call it; see [Permissions](Security#permissions). On a multi-user service a record of a project the person does not see is 404, an action their team role does not allow is 403. Without sign-in nothing changes |
@@ -48,7 +49,7 @@ curl -X POST http://127.0.0.1:4317/api/questions/question_ID/answer \
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/auth/config` | GET | Public. `{ mode: 'local' \| 'token' \| 'sign-in', methods: [{ id, name, available }], bootstrap, breakGlass }` |
-| `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method, teams }` or `null`), `csrfToken` and `expiresAt` of the request's session |
+| `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method, teams }` or `null`), `csrfToken` and `expiresAt` of the request's session. With an API token as bearer: `user` is the token's owner (`method: 'api-token'`; `null` for a service token) and `token` is `{ id, kind, name, scopes, teamId?, role?, expiresAt? }`, without a CSRF token |
 | `/api/auth/token` | POST | Public. `{ token, method? }`: the first-run bootstrap token answers `{ redirect }` (the provider's sign-in address for `method`) and sets the login cookie; the break-glass token sets a session cookie and answers `{ signedIn: true }`. 401 for a wrong token, 429 after ten wrong tokens in fifteen minutes |
 | `/api/auth/logout` | POST | Ends the session and clears its cookie (needs `X-AIWS-CSRF`) |
 | `/auth/login/:method` | GET | Browser navigation, outside `/api`: starts a sign-in with `oidc` or a code host id and redirects to the provider |
@@ -70,6 +71,20 @@ Only on a multi-user service (otherwise 404). People are named by id, email or l
 | `/api/teams/:team/projects/:project` | PUT | System administrators: the team becomes the project's owner (`project.teamId`; the default team clears it) |
 
 `/api/auth/session` also returns the signed-in person's `teams` (`[{ id, name, role }]`).
+
+## API tokens
+
+Only on a multi-user service (otherwise 404). Who may see, create and revoke which token: [API tokens](Security#api-tokens).
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/tokens` | GET | The tokens the caller manages: their own personal tokens; for a team admin also the service tokens of their teams; for a system administrator every token. `[{ id, kind: 'personal' \| 'service', name, hint, scopes, userId?, userName?, teamId?, teamName?, role?, createdBy, createdAt, expiresAt?, lastUsedAt?, expired }]`; `hint` is the prefix and last four characters. Never a token or its digest |
+| `/api/tokens` | POST | `{ name, scopes?, expiresInDays?, kind?: 'personal' \| 'service', team?, role? }` (201): `{ token, view }`. `token` is in this reply only. `scopes` from `read`, `write`, `terminal`, `admin` (`read` is always added); `expiresInDays` 1 to 3650, absent for no expiry. A personal token needs a signed-in person (a browser session); a service token (`team` by id or name, `role` `viewer`, `member` or `admin`, never the `admin` scope) needs an admin of that team, a system administrator or the control token. 403 when an API token sends the request |
+| `/api/tokens/:token` | DELETE | Revokes a token the caller manages, or the calling token itself (needs the `write` scope); 404 for any other |
+
+```bash
+curl -H "Authorization: Bearer $AIWS_CONTROL_TOKEN" https://aiws.example.com/api/auth/session   # who the token is
+```
 
 ## Live updates (SSE)
 

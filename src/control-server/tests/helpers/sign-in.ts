@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../../server.js';
-import type { SignInOptions } from '../../auth/authentication.js';
+import { CSRF_HEADER, type SignInOptions } from '../../auth/authentication.js';
 import { MockOidcProvider } from './mock-oidc.js';
 
 /** Shared setup of the multi-user tests: services with sign-in against the mock OpenID Connect provider, and browser sign-ins. */
@@ -60,4 +60,45 @@ export async function signedIn(server: RunningControlServer, idp: MockOidcProvid
   const cookie = `aiws-session=${cookies(response).values['aiws-session']}`;
   const session = await (await fetch(`${server.url}/api/auth/session`, { headers: { cookie } })).json() as any;
   return { cookie, csrf: session.csrfToken, session };
+}
+
+/** Who sends an API request: the control token (the CLI), a browser session with its CSRF token, or another bearer (an API token). */
+export type Caller = 'token' | { cookie: string; csrf: string } | { bearer: string };
+/** A JSON request to the API as `caller`; the reply's status and JSON. */
+export async function call(server: RunningControlServer, caller: Caller, path: string, method = 'GET', body?: unknown): Promise<{ status: number; body: any }> {
+  const headers: Record<string, string> = caller === 'token' ? { authorization: `Bearer ${MASTER}` } : 'bearer' in caller ? { authorization: `Bearer ${caller.bearer}` } : { cookie: caller.cookie, [CSRF_HEADER]: caller.csrf };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await fetch(`${server.url}/api${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : null };
+}
+export const status = async (request: Promise<{ status: number }>): Promise<number> => (await request).status;
+/** The reply's JSON; fails the test unless the request succeeded. */
+export const ok = async (request: Promise<{ status: number; body: any }>): Promise<any> => { const result = await request; expect(result.status, JSON.stringify(result.body)).toBeLessThan(300); return result.body; };
+
+/** Reads the event stream with the given headers: `next` waits for the next message; `ended` resolves when the server closes it. */
+export async function openStream(server: RunningControlServer, headers: Record<string, string>) {
+  const controller = new AbortController(), response = await fetch(`${server.url}/api/events`, { headers, signal: controller.signal });
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader(), decoder = new TextDecoder(), queue: string[] = [], waiting: ((text: string | undefined) => void)[] = [];
+  let buffer = '', done = false;
+  const ended = (async () => {
+    try {
+      for (;;) {
+        const chunk = await reader.read(); if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let split; while ((split = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, split); buffer = buffer.slice(split + 2);
+          const data = block.split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n');
+          if (data) { const take = waiting.shift(); if (take) take(data); else queue.push(data); }
+        }
+      }
+    } catch { /* Aborted by the test. */ }
+    done = true; for (const take of waiting.splice(0)) take(undefined);
+  })();
+  return {
+    /** The next message's raw JSON, or undefined when the stream ended. */
+    next: (): Promise<string | undefined> => queue.length ? Promise.resolve(queue.shift()) : done ? Promise.resolve(undefined) : new Promise((resolve) => waiting.push(resolve)),
+    ended, close: () => controller.abort(),
+  };
 }

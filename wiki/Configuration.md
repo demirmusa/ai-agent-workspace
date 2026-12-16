@@ -65,13 +65,13 @@ An older version of AIWS can still open the database, but it does not show the r
 | Variable | Effect |
 |---|---|
 | `AIWS_CONTROL_HOST`, `AIWS_CONTROL_PORT` | Listen address, default `127.0.0.1:4317` |
-| `AIWS_CONTROL_TOKEN` | API token; required when listening on a non-loopback address unless [sign-in](#sign-in) is configured |
+| `AIWS_CONTROL_TOKEN` | For the service: its control token; required when listening on a non-loopback address unless [sign-in](#sign-in) is configured. For the CLI and the desktop app: the token they connect with, the control token or on a multi-user service a personal or service [API token](Security#api-tokens) (a service refuses to start with an API token here) |
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*` | Multi-user sign-in, see [Sign-in](#sign-in) |
 | `AIWS_CONTROL_ALLOWED_HOSTS` | Extra allowed `Host` names on loopback (comma-separated), for example behind a reverse proxy |
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
 | `AIWS_CONTROL_WORKTREES_ROOT` | Where new task worktrees go (`aiws control serve --worktrees-root`); default `wt` in the data directory. Worktrees made earlier keep working where they are. Compose sets it so Docker workers can mount them, see [Docker Deployment](Docker-Deployment#task-worktrees) |
 | `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
-| `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
+| `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service, and sends `AIWS_CONTROL_TOKEN` as a bearer to that service only (https unless it is on this computer) |
 | `AIWS_CONTROL_TRANSFER_MAX_MB`, `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` | Largest source or result bundle of a [workspace transfer](HTTP-API#workspace-transfer) (default 2048 MiB) and the longest one may take (default 900 seconds) |
 | `AIWS_CONTROL_AGENT_URL` | Address agents (for example Docker workers) use to reach the service. Its host name passes the loopback `Host` check, so `http://host.docker.internal:4317` needs no `AIWS_CONTROL_ALLOWED_HOSTS` entry |
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |

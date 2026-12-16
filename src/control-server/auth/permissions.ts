@@ -1,8 +1,8 @@
 import { ControlError, type ControlEvent, type ControlState, type Project, type TaskMessage } from '../types.js';
 import { INVALID_RUN_TOKEN, tokenAllows } from '../run-tokens.js';
-import type { Principal } from './authentication.js';
+import { actingUser, type Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
-import type { TeamRole } from './store.js';
+import { TOKEN_SCOPES, type TeamRole, type TokenScope } from './store.js';
 
 /**
  * Who may do what: the one owner of authorization. Every API route declares a Permission (http/routes/permissions.ts)
@@ -10,7 +10,8 @@ import type { TeamRole } from './store.js';
  * listener see. Without sign-in (single-user mode), the control token and a system administrator may do everything,
  * as before. A signed-in person acts in a project with their role in the team that owns it (auth/directory.ts);
  * projects of other teams, and their tasks, runs, questions, journal and terminals, stay invisible. A run token reaches
- * only what its grant allows (run-tokens.ts).
+ * only what its grant allows (run-tokens.ts). A personal API token acts with its owner's current roles and a service
+ * token with its team role (auth/api-tokens.ts); both are narrowed further by their scopes (`requiredScope`).
  */
 
 /** What a person may do in a project, and the lowest team role that allows it. */
@@ -30,6 +31,9 @@ export const PROJECT_ACTIONS = {
 } as const satisfies Record<string, TeamRole>;
 export type ProjectAction = keyof typeof PROJECT_ACTIONS;
 export const isProjectAction = (value: unknown): value is ProjectAction => typeof value === 'string' && Object.hasOwn(PROJECT_ACTIONS, value);
+/** The API token scope each project action needs: reading, changing work, or using terminals and files. */
+export const ACTION_SCOPES = { view: 'read', run: 'write', answer: 'write', merge: 'write', terminal: 'terminal', manage: 'write' } as const satisfies Record<ProjectAction, TokenScope>;
+const SAFE_METHODS = new Set(['GET', 'HEAD']);
 
 /** What a permission check knows about a request (a RouteContext): its path's segments, its route's named segments, query and (read once) body. */
 export interface PermissionRequest { method: string; parts: readonly string[]; args: Readonly<Record<string, string>>; query: URLSearchParams; body(): Promise<unknown> }
@@ -61,34 +65,66 @@ export interface ProjectRule {
  */
 export type Permission = 'public' | 'signed-in' | 'directory' | 'system' | ProjectAction | ProjectRule;
 
+/**
+ * The scope an API token needs for a request: `admin` for service and team administration, the action's scope
+ * (ACTION_SCOPES) in a project, else `read` to read and `write` to change. Public requests need none.
+ */
+export function requiredScope(permission: Permission, method: string): TokenScope | undefined {
+  if (permission === 'public') return undefined;
+  if (permission === 'system' || permission === 'directory') return 'admin';
+  if (permission === 'signed-in') return SAFE_METHODS.has(method) ? 'read' : 'write';
+  return ACTION_SCOPES[typeof permission === 'string' ? permission : permission.action];
+}
+
 /** The path's segment names that identify the project a route acts on, in the order they are looked at. */
 export const PROJECT_ARGS = ['project', 'task', 'run', 'question', 'schedule'] as const;
 const GLOBAL = '*';
 
-/** What a principal may see and do: everything, or for each visible project the principal's role in it. */
+/**
+ * What a principal may see and do: everything, or for each visible project the principal's role in it; an API token's
+ * scopes narrow either.
+ */
 export class Access {
   /** Single-user mode, the control token and system administrators. */
-  static readonly all = new Access(undefined);
+  static readonly all = new Access(undefined, undefined);
   /** Run tokens and requests before sign-in: no project. */
-  static readonly none = new Access(new Map());
-  private constructor(private readonly roles: ReadonlyMap<string, TeamRole> | undefined) {}
-  static of(roles: ReadonlyMap<string, TeamRole>): Access { return new Access(roles); }
+  static readonly none = new Access(new Map(), undefined);
+  private constructor(private readonly roles: ReadonlyMap<string, TeamRole> | undefined, private readonly scopes: ReadonlySet<TokenScope> | undefined) {}
+  /** Roles per project (undefined: every project, as a system administrator), narrowed by an API token's scopes; every scope is no limit. */
+  static of(roles: ReadonlyMap<string, TeamRole> | undefined, scopes?: readonly TokenScope[]): Access {
+    const limit = scopes && !TOKEN_SCOPES.every((scope) => scopes.includes(scope)) ? new Set(scopes) : undefined;
+    return roles === undefined && !limit ? Access.all : new Access(roles, limit);
+  }
 
+  /** Every project with the admin role: single-user mode, the control token, system administrators and their tokens. */
   get unrestricted(): boolean { return this.roles === undefined; }
+  /** Service-wide administration: unrestricted, and not narrowed by a token without the admin scope. */
+  get system(): boolean { return this.unrestricted && this.allows('admin'); }
+  /** Nothing to filter or narrow: the state and the stream go out unchanged. */
+  get everything(): boolean { return this.roles === undefined && this.scopes === undefined; }
+  /** Whether an API token's scopes allow requests that need `scope`; always without a token. */
+  allows(scope: TokenScope): boolean { return !this.scopes || this.scopes.has(scope); }
   /** The principal's role in a project; undefined when the project is not visible. */
   role(projectId: string): TeamRole | undefined { return this.roles ? this.roles.get(projectId) : 'admin'; }
   sees(projectId: string | null | undefined): boolean { return !this.roles || (typeof projectId === 'string' && this.roles.has(projectId)); }
-  can(action: ProjectAction, projectId: string): boolean { return roleAtLeast(this.role(projectId), PROJECT_ACTIONS[action]); }
+  can(action: ProjectAction, projectId: string): boolean { return roleAtLeast(this.role(projectId), PROJECT_ACTIONS[action]) && this.allows(ACTION_SCOPES[action]); }
   /** The records of visible projects; a record without a project (a workflow for every project) is shared. */
   inProjects<T extends { projectId?: string | null }>(items: readonly T[]): T[] { return this.roles ? items.filter((item) => item.projectId == null || this.sees(item.projectId)) : [...items]; }
   /** Listeners with the same key see the same state, so they share one patch baseline. */
-  get key(): string { return this.roles ? JSON.stringify([...this.roles].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : GLOBAL; }
-  /** What the interface reads to hide actions; absent when everything is allowed. */
-  view(): { roles: Record<string, TeamRole>; actions: typeof PROJECT_ACTIONS } | undefined { return this.roles && { roles: Object.fromEntries(this.roles), actions: PROJECT_ACTIONS }; }
+  get key(): string { return `${this.roles ? JSON.stringify([...this.roles].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : GLOBAL}${this.scopes ? ` ${[...this.scopes].join(',')}` : ''}`; }
+  /**
+   * What the interface reads to hide actions; absent when everything is allowed. `roles` per visible project, or `all`
+   * for every project; `actions` lists only the actions the scopes allow; `system` when service administration is allowed.
+   */
+  view(): { roles?: Record<string, TeamRole>; all?: true; system?: true; actions: Partial<Record<ProjectAction, TeamRole>> } | undefined {
+    if (this.everything) return undefined;
+    const actions = Object.fromEntries(Object.entries(PROJECT_ACTIONS).filter(([action]) => this.allows(ACTION_SCOPES[action as ProjectAction])));
+    return { ...(this.roles ? { roles: Object.fromEntries(this.roles) } : { all: true as const }), ...(this.system ? { system: true as const } : {}), actions };
+  }
 }
 
-/** The signed-in person behind a principal, for what each person keeps apart (such as the unsaved task form). */
-export const personOf = (principal: Principal): string | undefined => principal.kind === 'user' ? principal.user.id : undefined;
+/** The signed-in person behind a principal (or a service token), for what each keeps apart (such as the unsaved task form). */
+export const personOf = (principal: Principal): string | undefined => actingUser(principal)?.id ?? (principal.kind === 'api-token' ? principal.token.id : undefined);
 
 export interface PermissionDependencies {
   /** The live control state (with terminals), read for each check. */
@@ -100,18 +136,29 @@ export interface PermissionDependencies {
 export class Permissions implements ProjectLookup {
   constructor(private readonly deps: PermissionDependencies) {}
 
-  /** What the principal may see: everything without sign-in, for the control token and system administrators; else the projects of its teams. */
+  /**
+   * What the principal may see: everything without sign-in, for the control token and system administrators; else the
+   * projects of its teams. A personal API token has its owner's roles as they are now, a service token its team role;
+   * the scopes of either narrow them.
+   */
   access(principal: Principal): Access {
-    if (principal.kind === 'local' || principal.kind === 'control-token' || (principal.kind === 'user' && principal.user.admin)) return Access.all;
+    if (principal.kind === 'local' || principal.kind === 'control-token') return Access.all;
+    const user = actingUser(principal), scopes = principal.kind === 'api-token' ? principal.token.scopes : undefined;
+    if (user?.admin) return Access.of(undefined, scopes);
     const directory = this.deps.directory;
-    if (principal.kind !== 'user' || !directory) return Access.none;
-    const teams = new Map(directory.memberships(principal.user).map((membership) => [membership.teamId, membership.role]));
+    if (!directory) return Access.none;
+    if (user) return Access.of(this.projectRoles(directory, new Map(directory.memberships(user).map((membership) => [membership.teamId, membership.role]))), scopes);
+    if (principal.kind === 'api-token' && principal.token.teamId && principal.token.role) return Access.of(this.projectRoles(directory, new Map([[principal.token.teamId, principal.token.role]])), scopes);
+    return Access.none;
+  }
+  /** The role in each project, from the role in each team. */
+  private projectRoles(directory: Directory, teams: ReadonlyMap<string, TeamRole>): Map<string, TeamRole> {
     const roles = new Map<string, TeamRole>(), state = this.deps.state();
     for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
       const role = teams.get(directory.teamOf(project));
       if (role) roles.set(project.id, role);
     }
-    return Access.of(roles);
+    return roles;
   }
 
   /**
@@ -128,18 +175,21 @@ export class Permissions implements ProjectLookup {
       throw principal.grant.active() ? new ControlError('A run token reaches only its own run.', 403) : new ControlError(INVALID_RUN_TOKEN, 401);
     }
     if (principal.kind === 'anonymous') throw new ControlError('Sign in to continue.', 401);
-    const access = this.access(principal);
-    if (access.unrestricted || permission === 'signed-in' || permission === 'directory') return;
-    if (permission === 'system') throw new ControlError('Only a system administrator may do this.', 403);
+    const access = this.access(principal), scope = requiredScope(permission, request.method);
+    if (scope && !access.allows(scope)) throw new ControlError(`The API token does not have the ${scope} scope this request needs.`, 403);
+    if (permission === 'signed-in' || permission === 'directory') return;
+    if (permission === 'system') { if (access.system) return; throw new ControlError('Only a system administrator may do this.', 403); }
     const rule: ProjectRule = typeof permission === 'string' ? { action: permission } : permission;
-    if (rule.shared && await rule.shared(request, this)) return;
-    const projects = rule.projects ? await rule.projects(request, this) : [this.projectOfPath(request.args)];
-    if (!projects.length) throw new ControlError('The request names no project.', 400);
-    for (const projectId of projects) {
-      if (!projectId || !access.sees(projectId)) throw new ControlError('Not found.', 404);
-      if (!access.can(rule.action, projectId)) throw new ControlError(`This needs the ${PROJECT_ACTIONS[rule.action]} role in the project's team.`, 403);
+    if (!access.unrestricted) {
+      if (rule.shared && await rule.shared(request, this)) return;
+      const projects = rule.projects ? await rule.projects(request, this) : [this.projectOfPath(request.args)];
+      if (!projects.length) throw new ControlError('The request names no project.', 400);
+      for (const projectId of projects) {
+        if (!projectId || !access.sees(projectId)) throw new ControlError('Not found.', 404);
+        if (!access.can(rule.action, projectId)) throw new ControlError(`This needs the ${PROJECT_ACTIONS[rule.action]} role in the project's team.`, 403);
+      }
     }
-    if (rule.system && await rule.system(request, this)) throw new ControlError('Only a system administrator may do this.', 403);
+    if (rule.system && !access.system && await rule.system(request, this)) throw new ControlError('Only a system administrator may do this.', 403);
   }
 
   project(id: string): Project | undefined {
@@ -160,7 +210,7 @@ export class Permissions implements ProjectLookup {
   }
 
   /** The records of the state the access lets one see, for the state endpoint and the event stream. */
-  scope(access: Access): VisibleScope { return access.unrestricted ? EVERYTHING : new ProjectScope(access, this.deps.state()); }
+  scope(access: Access): VisibleScope { return access.everything ? EVERYTHING : new ProjectScope(access, this.deps.state()); }
   /** The state with only what the access lets one see; an unrestricted access gets it unchanged. */
   visibleState(state: ControlState, access: Access): ControlState { return this.scope(access).state(state); }
 }

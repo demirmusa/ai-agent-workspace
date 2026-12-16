@@ -36,7 +36,7 @@ function showSignInChoices(config){
   }:undefined);
 }
 
-// The account menu: who is signed in, team administration and signing out. Shown only on a multi-user service.
+// The account menu: who is signed in, team administration, API tokens and signing out. Shown only on a multi-user service.
 /** System administrators and team admins may open the users and teams dialog (team-admin.js). */
 const canAdministerTeams=user=>!!user&&(user.admin||(user.teams||[]).some(team=>team.role==='admin'));
 function accountInitials(name){return String(name||'?').trim().split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()||'?';}
@@ -46,6 +46,8 @@ function renderAccount(session){
   $('#account-initials').textContent=accountInitials(user.name);$('#account-button').setAttribute('aria-label',label);$('#account-button').title=label;
   $('#account-name').textContent=user.name;$('#account-detail').textContent=[user.email||user.login,user.admin?t.text('Yönetici'):''].filter(Boolean).join(' · ');
   $('#open-team-admin').hidden=!canAdministerTeams(user);
+  // A connection with an API token (the desktop app) has no browser session to end.
+  $('#sign-out').hidden=user.method==='api-token';
 }
 const accountMenuItems=()=>[...$('#account-menu').querySelectorAll('[role=menuitem]:not([hidden])')];
 function openAccountMenu(){$('#account-menu').hidden=false;$('#account-button').setAttribute('aria-expanded','true');accountMenuItems()[0]?.focus({preventScroll:true});}

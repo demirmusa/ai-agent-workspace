@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, shell, Notification, nativeImage, type Sess
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ErrorLog } from '../control-server/error-log.js';
+import { LOOPBACK_HOSTS } from '../control-server/http/request.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { appIcon } from './app-icon.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
@@ -33,10 +34,20 @@ function openNewWindow(projectId?: string): void {
   void createWindow(projectId).catch(showError('AIWS penceresi açılamadı'));
 }
 
+/**
+ * With AIWS_CONTROL_URL the app connects to that service as AIWS_CONTROL_TOKEN: a personal API token of a multi-user
+ * service, or a service's control token. The main process adds it to the requests to that service only (secureSession),
+ * so the page never holds it.
+ */
+function remoteToken(): string | undefined { return process.env.AIWS_CONTROL_URL ? process.env.AIWS_CONTROL_TOKEN?.trim() || undefined : undefined; }
+
 function controlUrl(value: string): URL {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('AIWS_CONTROL_URL must be an HTTP(S) URL without embedded credentials.');
+  }
+  if (remoteToken() && url.protocol === 'http:' && !LOOPBACK_HOSTS.includes(url.hostname.replace(/^\[|\]$/g, ''))) {
+    throw new Error('AIWS_CONTROL_URL must use https to send AIWS_CONTROL_TOKEN to another computer.');
   }
   return url;
 }
@@ -48,10 +59,20 @@ const sameOrigin = (value: string | undefined): boolean => {
 /**
  * Only writing to the clipboard (copy buttons) and the microphone (dictation, audio only) are granted, and only to
  * the control service's own pages. Checks compare against the current service origin, which changes after a restart.
+ * A remote service's token goes, as a bearer, only to that service's origin.
  */
-function securePermissions(session: Session): void {
+function secureSession(session: Session): void {
   if (securedSessions.has(session)) return;
   securedSessions.add(session);
+  const token = remoteToken();
+  if (token) {
+    const origin = new URL(process.env.AIWS_CONTROL_URL!).origin;
+    session.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      let target: string | undefined;
+      try { target = new URL(details.url).origin; } catch { target = undefined; }
+      callback({ requestHeaders: target === origin ? { ...details.requestHeaders, Authorization: `Bearer ${token}` } : details.requestHeaders });
+    });
+  }
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = permission === 'media' && (details as { mediaTypes?: string[] } | undefined)?.mediaTypes?.every(type => type === 'audio') === true;
     callback(sameOrigin(details?.requestingUrl) && (permission === 'clipboard-sanitized-write' || audioOnly));
@@ -153,7 +174,7 @@ async function createWindow(projectId?: string): Promise<void> {
     } catch { /* Invalid destinations are blocked. */ }
     return { action: 'deny' };
   });
-  securePermissions(window.webContents.session);
+  secureSession(window.webContents.session);
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.shift && (input.control || input.meta) && !input.alt && input.key.toLowerCase() === 'n') { event.preventDefault(); openNewWindow(); }
     // Zoom keys replace the menu's, so the setting and the saved level always follow them.

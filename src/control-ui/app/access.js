@@ -1,17 +1,18 @@
 'use strict';
 // What the signed-in person may do. A multi-user service sends `state.access` to people who may not do everything: their
-// team role in each project they see and the lowest role each project action needs (auth/permissions.ts owns both).
+// team role in each project they see (or `all` projects), the lowest role each project action needs, without the actions
+// an API token's scopes leave out, and `system` when service administration is allowed (auth/permissions.ts owns all).
 // Without it (single-user mode, the control token, system administrators) everything is allowed. The server checks every
 // request; this only hides and disables the controls whose requests it would refuse.
 const accessRoleOrder=['viewer','member','admin'];
 /** Whether the person may do a project action (view, run, answer, merge, terminal, manage) in the project. */
 function canDo(action,projectId){
   const access=state.access;if(!access)return true;
-  const need=access.actions?.[action],role=access.roles?.[projectId];
+  const need=access.actions?.[action],role=access.all?'admin':access.roles?.[projectId];
   return Boolean(need&&role)&&accessRoleOrder.indexOf(role)>=accessRoleOrder.indexOf(need);
 }
 /** Service-wide changes (settings, plugins, providers, adding and removing projects) are for system administrators. */
-function canAdministerService(){return !state.access;}
+function canAdministerService(){return !state.access||state.access.system===true;}
 
 // The controls each action covers. `hide` removes a control that leads nowhere for the person (`data-access-hidden`, see
 // base.css); `disable` keeps it in place with the reason as its tooltip. Controls of a task card or of the open task act in that task's project.
@@ -37,7 +38,7 @@ function accessProjectOf(element){
 function accessAllows(rule,element){
   if(rule.action==='system')return canAdministerService();
   const project=accessProjectOf(element);
-  return project&&(state.projects.some(item=>item.id===project)||state.generalWorkspace?.id===project)?canDo(rule.action,project):Object.keys(state.access?.roles||{}).some(id=>canDo(rule.action,id));
+  return project&&(state.projects.some(item=>item.id===project)||state.generalWorkspace?.id===project)?canDo(rule.action,project):state.access?.all?canDo(rule.action,''):Object.keys(state.access?.roles||{}).some(id=>canDo(rule.action,id));
 }
 /** Hides and disables the controls the person may not use; render() calls it after every draw. */
 function applyAccessGate(root=document){
