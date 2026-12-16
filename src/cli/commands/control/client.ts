@@ -2,7 +2,7 @@ import type { Command } from 'commander';
 import { WORKER_RESOURCE_FIELDS } from '../../../control-server/execution-backends/worker.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { replacedControlToken, resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
+import { CLIENT_HEADER, replacedControlToken, resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
 
 /** Longest API error body quoted in a CLI error; a proxy or crash page can be huge. */
 const MAX_ERROR_TEXT = 2_000;
@@ -20,7 +20,7 @@ const TOKEN_REFRESH_WAIT = 150_000;
  */
 export async function controlFetch(base: string, token: string | undefined, path: string, init: RequestInit | (() => RequestInit) = {}, timeout = REQUEST_TIMEOUT): Promise<Response> {
   const url = new URL(path, base.endsWith('/') ? base : `${base}/`), request = typeof init === 'function' ? init() : init;
-  const response = await fetch(url, { ...request, signal: AbortSignal.timeout(timeout), headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...request.headers as Record<string, string> } }).catch((error: Error & { cause?: { code?: string } }) => {
+  const response = await fetch(url, { ...request, signal: AbortSignal.timeout(timeout), headers: { [CLIENT_HEADER]: 'cli', ...(token ? { authorization: `Bearer ${token}` } : {}), ...request.headers as Record<string, string> } }).catch((error: Error & { cause?: { code?: string } }) => {
     const reason = error.cause?.code ?? (error.name === 'TimeoutError' ? 'timed out' : error.message);
     throw new Error(`Cannot reach the AIWS control server at ${base} (${reason}). Open the desktop app or run "aiws control serve", or set its address with --url or AIWS_CONTROL_URL.`);
   });

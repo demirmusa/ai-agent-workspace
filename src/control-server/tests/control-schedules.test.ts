@@ -141,6 +141,8 @@ describe('recurring schedules', () => {
     const manual = service.schedules.runNow(schedule.id);
     expect(manual).toMatchObject({ scheduleId: schedule.id, status: 'ready' });
     expect(service.schedules.schedule(schedule.id).runCount).toBe(1);
+    // The audit log names the schedule as the source of the occurrence's task; a manual run is recorded by its request instead.
+    expect(service.auditLog.query({ sources: ['schedule'] }).items.map((record) => [record.type, record.taskId, record.message])).toEqual([['task.scheduled', created[0]!.id, 'Schedule Nightly report queued task Nightly report.']]);
     const prompt = await waitFor(() => { const run = service.snapshot().runs.find((item) => item.taskId === created[0]!.id); return run?.inputDirectory && existsSync(join(run.inputDirectory, 'prompt.md')) ? readFileSync(join(run.inputDirectory, 'prompt.md'), 'utf8') : ''; }, Boolean);
     expect(prompt).toContain(`schedule "Nightly report" (${schedule.id})`);
   });

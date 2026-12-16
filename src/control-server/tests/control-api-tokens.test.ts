@@ -191,9 +191,11 @@ describe('API tokens on a multi-user service', () => {
     record.expiresAt = new Date(Date.now() - 1000).toISOString();
     expect(await status(call(server, { bearer: expiring.token }, '/state'))).toBe(401);
     expect((await ok(call(server, ada, '/tokens'))).find((view: any) => view.id === expiring.view.id).expired).toBe(true);
-    const events = server.service.store.state.events.filter((event) => event.type.startsWith('token.'));
+    const events = server.service.auditLog.query({ categories: ['token'] }, 500).items;
     expect(events.map((event) => event.type)).toEqual(expect.arrayContaining(['token.created', 'token.revoked']));
-    expect(events.find((event) => event.type === 'token.revoked' && (event.data as any).tokenId === mine.view.id)?.data).toMatchObject({ by: mia.session.user.id, via: mine.view.id });
+    const revoked = events.find((event) => event.type === 'token.revoked' && (event.data as any).tokenId === mine.view.id);
+    expect(revoked?.data).toMatchObject({ by: mia.session.user.id, via: mine.view.id });
+    expect(revoked?.actor).toMatchObject({ kind: 'user', userId: mia.session.user.id, tokenId: mine.view.id });
   });
 
   it('gives an administrator\'s token administration only with the admin scope, and service tokens their team role', async () => {
@@ -278,11 +280,11 @@ describe('API tokens on a multi-user service', () => {
     await expect(startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(temporary(), 'data'), signIn: null, token: `${PERSONAL_TOKEN_PREFIX}${'b'.repeat(43)}` })).rejects.toThrow(/API token/);
   });
 
-  it('redacts API tokens from the journal by their shape', async () => {
+  it('redacts API tokens from the audit log by their shape', async () => {
     const { server, mia, personal } = await service();
     const { token } = await personal(mia, ['read']);
     server.service.audit('test.leak', `pasted ${token} by mistake`, { value: `x ${token}` });
-    const event = server.service.store.state.events.at(-1)!;
+    const event = server.service.auditLog.query({ type: 'test.leak' }).items[0]!;
     expect(event.message).toBe('pasted [redacted] by mistake'); expect(JSON.stringify(event.data)).not.toContain(token);
   });
 });

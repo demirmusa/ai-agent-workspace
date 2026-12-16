@@ -7,9 +7,15 @@ import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, 
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
+import type { AuditActor, AuditLog } from '../audit-log.js';
+
+/** The person behind a code host comment, as the audit log names them. */
+const commenter = (host: CodeHostProvider, comment: CodeHostComment): AuditActor => ({ kind: 'code-host', name: `@${comment.author} on ${host.name}` });
 
 export interface CodeHostSyncDependencies {
   attachments: Attachments;
+  /** Code host triggers that start work or answer agents are audited with the code host as their source. */
+  audit: AuditLog;
   learnLabels(projectId: string, tags: string[]): void;
   /** Applies the milestones a sync returned; `before` are the project's milestones when the sync started. */
   applyMilestones(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): void;
@@ -248,6 +254,7 @@ export class CodeHostSync {
     const reason = triggered ? 'trigger' : label ? 'label' : 'automatic';
     const why = { trigger: `it addresses the agent with ${trigger}`, label: `it has the label ${label}`, automatic: 'the project starts new work items automatically' }[reason];
     this.ctx.event(null, task.id, `${host.id}.intake`, `${host.name} ${host.workItems?.noun ?? 'work item'} #${task.workItem.number} is ready: ${why}.`, { projectId: project.id, url: task.workItem.url, reason });
+    this.deps.audit.record({ category: 'task', type: 'task.queued', source: 'code-host', actor: { kind: 'code-host', name: host.name }, message: `${host.name} queued task ${task.title}: ${why}.`, projectId: project.id, taskId: task.id, data: { url: task.workItem.url, reason } });
     return true;
   }
   /** Turn trusted comments into answers for pending agent questions, or into new agent requests when they use the trigger. */
@@ -272,6 +279,7 @@ export class CodeHostSync {
           const answer = (request ?? comment.body).trim() || comment.body.trim();
           if (pending.source === 'terminal') this.deps.answerNativePrompt(pending, answer); else this.deps.answer(pending.id, { answer });
           ctx.event(null, task.id, `${host.id}.answer`, `@${comment.author} answered from ${host.name}.`, { url: comment.url });
+          this.deps.audit.record({ category: 'answer', type: 'question.answered', source: 'code-host', actor: commenter(host, comment), message: `@${comment.author} answered a question of task ${task.title} on ${host.name}.`, projectId: project.id, taskId: task.id, data: { url: comment.url } });
         } else if (request !== null) await this.request(task, host, request, comment);
         else continue;
         react(comment, 'seen');
@@ -288,6 +296,7 @@ export class CodeHostSync {
     const instruction = `Request from @${comment.author} on ${host.name} ${noun} #${comment.workItem} (${comment.url}):\n${request || 'Report the current status of this task.'}\n\nAnswer it; record your answer with aiws control reply so it is posted back to the ${noun}.`;
     const previous = ctx.lastRun(task);
     ctx.event(null, task.id, `${host.id}.request`, `@${comment.author}: ${request}`, { url: comment.url });
+    this.deps.audit.record({ category: 'task', type: 'task.requested', source: 'code-host', actor: commenter(host, comment), message: `@${comment.author} sent a request to task ${task.title} on ${host.name}.`, projectId: task.projectId, taskId: task.id, data: { url: comment.url } });
     if (previous && !runEnded(previous)) { this.deps.postMessage(task.id, { text: instruction, authorType: 'user' }); return; }
     if (previous) { await this.deps.sendTaskMessage(task.id, { text: instruction, continueSession: true, allowHistoryFallback: true }); return; }
     // Never-run tasks keep the request for their first run and join the queue.

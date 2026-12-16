@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { startControlServer } from '../../control-server/index.js';
 import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
 import { registerAgentCommands } from './control/agents.js';
+import { registerAuditCommands } from './control/audit.js';
 import { print, request } from './control/client.js';
 import { registerDirectoryCommands } from './control/directory.js';
 import { registerMaintenanceCommands } from './control/maintenance.js';
@@ -52,6 +53,7 @@ export function registerControlCommands(program: Command): void {
   registerPluginCommands(control);
   registerDirectoryCommands(control);
   registerTokenCommands(control);
+  registerAuditCommands(control);
   registerTaskCommands(control);
   registerMilestoneCommands(control);
   registerScheduleCommands(control);

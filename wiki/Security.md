@@ -50,7 +50,7 @@ By default the service has no user accounts: the desktop app and the local CLI u
 
 **First administrator.** Until someone is an administrator, the service needs a first-run **bootstrap token**: `AIWS_AUTH_BOOTSTRAP_TOKEN`, or a random one it writes to `<data dir>/auth-bootstrap-token` (0600; `aiws control serve` prints the path, never the token). Entering it in the sign-in dialog starts a sign-in whose person becomes the administrator, even if `AIWS_AUTH_ALLOWED` does not name them; then the token stops working and the file is deleted. An administrator may always sign in again.
 
-**Break-glass access.** `AIWS_AUTH_BREAK_GLASS_TOKEN` (32 characters or more) opens an administrator session for at most one hour (15 minutes idle) when the identity provider is unreachable. Every use writes an `auth.break-glass` event. Keep the token offline and rotate it after use.
+**Break-glass access.** `AIWS_AUTH_BREAK_GLASS_TOKEN` (32 characters or more) opens an administrator session for at most one hour (15 minutes idle) when the identity provider is unreachable. Every use writes an `auth.break-glass` record to the [audit log](#audit-log). Keep the token offline and rotate it after use.
 
 **The control token in multi-user mode.** `AIWS_CONTROL_TOKEN` keeps working as a bearer for the CLI and native agents. People connect the CLI and the desktop app with their own [personal API token](#api-tokens) instead. Without one, the service makes a random token for its own agents and terminals at each start, so nothing reaches the API without signing in. Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) are not passed to agents.
 
@@ -77,7 +77,7 @@ A multi-user service keeps its people and teams in `auth.json`. Single-user mode
 
 **One team needs no setup.** The `Default` team cannot be deleted, owns every project without another team (also the general workspace) and gives everyone the member role. Rename it, change its role for everyone, or add more teams when you need them. A team that owns projects cannot be deleted until its projects move to another team.
 
-**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. Only a system administrator may make everyone an admin of a team (role for everyone `admin`). A team admin sees every person's name and login to add them, but emails, sign-in groups and memberships only of the teams they manage. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes a journal event: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
+**Safeguards.** Only system administrators and the admins of a team change it, also through the API; requests from the browser still need the CSRF token. Only a system administrator may make everyone an admin of a team (role for everyone `admin`). A team admin sees every person's name and login to add them, but emails, sign-in groups and memberships only of the teams they manage. There is always at least one system administrator, and nobody can remove their own account. Removing a person ends their sessions and their memberships added by hand; if `AIWS_AUTH_ALLOWED` still lets them in, signing in creates a new account. Every change writes an [audit log](#audit-log) record: `team.created`, `team.changed`, `team.deleted`, `team.member`, `user.admin`, `user.removed`, `project.team`.
 
 Manage them in the app (account menu → **Users and teams**, shown to system administrators and team admins), with [`aiws control users` and `aiws control teams`](CLI-Reference#users-and-teams) or through the [HTTP API](HTTP-API#users-and-teams).
 
@@ -132,7 +132,7 @@ The state of a token whose scopes leave something out carries `access` like a re
 
 **No CSRF exemption for browsers.** A request with a bearer token is judged by that bearer alone: a cookie that comes with it is not looked at, so a bearer can never stand in for a missing CSRF token, and an invalid bearer next to a valid session cookie gets 401. A browser does not attach an `Authorization` header to a request by itself, a page of another site cannot set one without CORS (which the service never allows), and the `Origin` and `Sec-Fetch-Site` checks refuse cross-site requests before authentication. Tokens are accepted only in the `Authorization` header (and, like the control token, as `?token=` on `/api/events` and `/api/voice`), never in a cookie.
 
-**A token never makes another token.** Personal tokens are created in the app (account menu → **API tokens**), in a browser session; service tokens there or with the control token (`aiws control tokens create --service`). Every creation and revocation writes a journal event, `token.created` or `token.revoked`, naming who did it (`by`, and `via` with the token id when a token did it). User, team and token changes made with a token name its owner in `by` and the token in `via`.
+**A token never makes another token.** Personal tokens are created in the app (account menu → **API tokens**), in a browser session; service tokens there or with the control token (`aiws control tokens create --service`). Every creation and revocation writes an [audit log](#audit-log) record, `token.created` or `token.revoked`, naming who did it (`by`, and `via` with the token id when a token did it). User, team and token changes made with a token name its owner in `by` and the token in `via`.
 
 **The desktop app** connects to a remote multi-user service (`AIWS_CONTROL_URL`) with the personal token in `AIWS_CONTROL_TOKEN`. Its main process adds the token as a bearer to the requests to that service's origin only, so the page never holds it, and it refuses to send a token over plain http to another computer. A service refuses to start when its own `AIWS_CONTROL_TOKEN` holds an API token.
 
@@ -169,6 +169,18 @@ A worker that shares no disk with the service downloads its source and uploads i
 - `security.protectedPaths` of `.aiworkspace/config.json` lists Git glob patterns (for example `.github/workflows/**`) a remote worker's result may not change; the list is read from the base commit, so a result cannot remove its own rule. A config file that cannot be read refuses the result.
 - Size and time limits apply to every transfer, and bundles are streamed through files, not held in memory.
 - The run input ZIP refuses entries that leave their folder, absolute paths and symbolic links, on the service when it is built and on the worker when it is unpacked.
+
+### Audit log
+
+The service keeps an append-only record of who changed what, when and from where. It records sign-ins (also failed ones, bootstrap and break-glass) and sign-outs, API token creation and revocation, user, team, role and project ownership changes, project changes (added, settings, connection, labels, removed), service settings, provider accounts and code host sign-in, task starts, queueing, restarts, stops, pauses and deletions, answers to agents' questions, merge requests and Git commands (merge, push, commit, branch deletion), plugin changes, and changes to agents, skills, workflows and schedules.
+
+Each record names the **actor** (the person, the personal or service token, the control token, an agent's run, a code host user or the service itself), the **time**, the **source** (`ui` for the app, `cli`, `api` for other clients, `agent` for a run token, `code-host` for work started or answered from an issue or comment, `schedule` for a task a schedule created, `service`), the category and the project and team it concerns. The app and the CLI name themselves in the `X-AIWS-Client` header; it only labels the source, the token or session decides what a request may do.
+
+- **Who may read it:** system administrators (in single-user mode: the local user and the control token), in the app (account menu or Settings → General → **Audit log**), with `aiws control audit list|export` and at [`/api/audit`](HTTP-API#audit-log), with filters and JSON or CSV export. Team admins do not see it.
+- **Append-only:** no API route changes or deletes a record. The records live in their own table of `control.db`, whose triggers refuse every update and every delete of a record newer than the retention; they are not part of the state, the event journal or the live stream.
+- **Retention:** `auditRetentionDays` (default 365, `0` keeps every record) in Settings → General → Audit log, `aiws control settings set --audit-retention-days` or `PATCH /api/settings`. Older records are deleted at most once an hour.
+- **No secrets:** a record never holds a request body; it keeps the names of the changed settings and fields, never their values, and only short values such as a task's new status. Every message and detail passes the same redaction as the journal: the control token, run and API tokens by their shape, and the provider keys and code host credentials the service knows.
+- **Limits:** an agent with the control token or a person with a project terminal acts on the host outside the API; what they do there is not in the audit log. Anyone who can write the data directory can change the database file itself; protect it like the rest of `~/.aiws` and back it up if you need to keep records.
 
 ## Provider credentials and prompt injection
 
@@ -267,6 +279,7 @@ Use separate tokens for runner registration, repository automation and Projects.
 - Behind a reverse proxy the token sign-in limit counts all requests from the proxy's address together, so wrong guesses can briefly lock out the break-glass token.
 - Group entries of `AIWS_AUTH_ALLOWED` rely on what the provider reports: an IdP group claim must be configured to be sent, and GitHub lists only organizations that let the OAuth app read membership.
 - In runner mode the agent reads the issue an allowed actor starts, whoever wrote it. Read an outsider's issue before you label it or run the command on it.
+- The audit log records what goes through the API and the sign-in pages. Changes made on the host (in a terminal, by a native agent or by editing the data directory) are not in it.
 - On Windows, POSIX file modes are best effort. Protect `~/.aiws` with NTFS permissions, disk encryption and a separate account where it matters.
 
 ## Reporting a vulnerability

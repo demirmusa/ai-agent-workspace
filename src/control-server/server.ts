@@ -17,6 +17,8 @@ import type { DirtyRecords } from './state-changes.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
 import { Router } from './http/routes/index.js';
 import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
+import { auditSubject, recordRequest, ROUTE_AUDIT } from './http/routes/audit-rules.js';
+import { auditActor, auditOrigin, requestSource } from './audit-log.js';
 import { INVALID_RUN_TOKEN, RunTokens } from './run-tokens.js';
 import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
 import { ApiTokens } from './auth/api-tokens.js';
@@ -56,7 +58,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication;
   try {
-    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), ...(options.fetch ? { fetch: options.fetch } : {}) });
   } catch (error) { await service.close(); throw error; }
   try {
     await syncProjectManagerSkill(options.skills?.home);
@@ -73,6 +75,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
   const directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), audit: (type, message, data) => service.audit(type, message, data) });
+  if (directory) service.teamOf = (project) => directory.teamOf(project);
   const permissions = new Permissions({ state: () => service.store.state, directory });
   const stream = new StateStream({ service, permissions, auth, metrics: service.metrics.recorder });
   const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, permissions, stream, providerDetector: new ProviderDetector(options.providerDetection),
@@ -94,7 +97,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     guard.host(request, url);
     const path = requestPath(url), method = request.method ?? 'GET';
     if (path === '/api/health') { sendJson(response, 200, { ok: true, service: 'aiws-control', schemaVersion: 1 }); return; }
-    if (path.startsWith('/auth/') && await authNavigation(auth, request, response, url, path)) return;
+    // Sign-in pages are opened in the browser: their records come from the app.
+    if (path.startsWith('/auth/') && await auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: 'ui' }, () => authNavigation(auth, request, response, url, path))) return;
     if (!path.startsWith('/api/')) { await assets.serve(request, response, path, url.searchParams.has('v')); return; }
     guard.origin(request);
     // EventSource cannot send headers, so only the event stream accepts the token as a query parameter.
@@ -111,7 +115,12 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     context.args = found.args;
     // Every route passes the one permission check first (auth/permissions.ts); a route without a declared permission is refused.
     await permissions.authorize(context.principal, permission, context);
-    await found.route.handle(context);
+    // Everything the request causes is recorded with its principal and client (audit-log.ts); the route's audit rule records the request itself once it succeeded.
+    const rule = ROUTE_AUDIT[routeKey(found.route)], subject = rule && auditSubject(service.store.state, context.args);
+    await auditOrigin({ actor: auditActor(context.principal), source: requestSource(request, context.principal) }, async () => {
+      await found.route.handle(context);
+      if (rule && subject && response.statusCode < 400) await recordRequest(service.auditLog, context, rule, subject);
+    });
   }
   const server = createServer((request, response) => { void handle(request, response).catch((error: unknown) => { if (!(error instanceof ControlError) || error.statusCode >= 500) errorLog.error(error, `${request.method} ${loggedUrl(request.url)}`); sendError(response, error); }); });
   const voiceRelay = new VoiceRelay({ async authorize(request, url) {

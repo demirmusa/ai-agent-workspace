@@ -82,10 +82,11 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     // The control token keeps working for the CLI and native agents; another bearer does not.
     expect((await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).status).toBe(200);
     expect((await fetch(`${server.url}/api/state`, { headers: { authorization: 'Bearer guess', cookie } })).status).toBe(401);
-    const state = await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any;
-    expect(state.events.find((event: any) => event.type === 'auth.sign-in').message).toBe('Ada Lovelace signed in with Test IdP.');
-    // Service-wide journal entries (who signed in) are for system administrators, not for every member.
-    expect((await (await fetch(`${server.url}/api/state`, { headers: { cookie } })).json() as any).events.some((event: any) => event.type.startsWith('auth.'))).toBe(false);
+    const audit = await (await fetch(`${server.url}/api/audit`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any;
+    expect(audit.items.find((record: any) => record.type === 'auth.sign-in')).toMatchObject({ category: 'auth', source: 'ui', message: 'Ada Lovelace signed in with Test IdP.', actor: { kind: 'user', name: 'Ada Lovelace', userId: me.user.id } });
+    // Who signed in is in the audit log, for system administrators: neither in the journal nor readable by every member.
+    expect((await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).events.some((event: any) => event.type.startsWith('auth.'))).toBe(false);
+    expect((await fetch(`${server.url}/api/audit`, { headers: { cookie } })).status).toBe(403);
     // Only the session's digest is stored.
     const stored = readFileSync(join(data, AUTH_FILE), 'utf8');
     expect(stored).not.toContain(set.values['aiws-session']); expect(stored).toContain('"email": "ada@example.com"');
@@ -95,7 +96,7 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     const logout = await fetch(`${server.url}/api/auth/logout`, { method: 'POST', headers: { cookie, [CSRF_HEADER]: me.csrfToken } });
     expect(logout.status).toBe(200); expect(cookies(logout).headers[0]).toMatch(/^aiws-session=; .*Max-Age=0/);
     expect((await fetch(`${server.url}/api/state`, { headers: { cookie } })).status).toBe(401);
-    expect((await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).events.some((event: any) => event.type === 'auth.sign-out')).toBe(true);
+    expect((await (await fetch(`${server.url}/api/audit?limit=500`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).items.some((event: any) => event.type === 'auth.sign-out')).toBe(true);
   });
   it('refuses a callback whose state is missing, foreign or already used', async () => {
     const idp = await provider(), { server } = await boot(options(idp), MASTER);
@@ -112,7 +113,7 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     const denied = await fetch(`${server.url}/auth/login/oidc`, { redirect: 'manual' }), state = new URL(denied.headers.get('location')!).searchParams.get('state')!;
     const back = await fetch(`${server.url}/auth/callback/oidc?error=access_denied&state=${state}`, { redirect: 'manual', headers: { cookie: `aiws-login=${state}` } });
     expect(back.headers.get('location')).toBe('/?sign-in-error=denied');
-    const events = (await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).events.filter((event: any) => event.type === 'auth.failed');
+    const events = (await (await fetch(`${server.url}/api/audit?limit=500`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).items.filter((event: any) => event.type === 'auth.failed');
     expect(events.length).toBe(5);
     // Codes and states never reach the journal.
     expect(JSON.stringify(events)).not.toContain(replay!.code); expect(JSON.stringify(events)).not.toContain(replay!.state);
@@ -135,7 +136,7 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     authorization.searchParams.set('code_challenge', 'A'.repeat(43));
     const code = idp.approve(authorization), state = authorization.searchParams.get('state')!;
     expect((await fetch(`${server.url}/auth/callback/oidc?code=${code}&state=${state}`, { redirect: 'manual', headers: { cookie: `aiws-login=${state}` } })).headers.get('location')).toBe('/?sign-in-error=invalid');
-    const failures = (await (await fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).events.filter((event: any) => event.type === 'auth.failed').map((event: any) => event.message);
+    const failures = (await (await fetch(`${server.url}/api/audit?limit=500`, { headers: { authorization: `Bearer ${MASTER}` } })).json() as any).items.filter((event: any) => event.type === 'auth.failed').map((event: any) => event.message).reverse();
     expect(failures.join('\n')).toMatch(/nonce[\s\S]*issued by https:\/\/evil\.example[\s\S]*audience[\s\S]*azp[\s\S]*expired[\s\S]*future[\s\S]*signature does not match[\s\S]*algorithm none[\s\S]*algorithm HS256[\s\S]*signature does not match[\s\S]*did not accept the sign-in code \(400 invalid_grant\)/);
     // A good token still signs in, and the rotated-key case read the JWKS again at most once.
     expect((await browserSignIn(server, idp)).response.headers.get('location')).toBe('/');
@@ -191,9 +192,10 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     expect(me.user).toMatchObject({ id: 'break-glass', admin: true, method: 'break-glass' });
     expect(Date.parse(me.expiresAt) - Date.now()).toBeLessThanOrEqual(60 * 60 * 1000);
     const state = await (await fetch(`${server.url}/api/state`, { headers: { cookie } })).json() as any;
-    expect(state.events.some((event: any) => event.type === 'auth.break-glass')).toBe(true);
-    // Neither the break-glass token nor the bootstrap token ever reach the journal.
-    expect(JSON.stringify(state)).not.toContain(BREAK_GLASS);
+    const audit = await (await fetch(`${server.url}/api/audit`, { headers: { cookie } })).json() as any;
+    expect(audit.items.some((record: any) => record.type === 'auth.break-glass')).toBe(true);
+    // Neither the break-glass token nor the bootstrap token ever reach the journal or the audit log.
+    expect(JSON.stringify(state)).not.toContain(BREAK_GLASS); expect(JSON.stringify(audit)).not.toContain(BREAK_GLASS);
     for (let attempt = 0; attempt < 10; attempt++) expect((await post(`wrong-${attempt}`)).status).toBe(401);
     expect((await post(BREAK_GLASS)).status).toBe(429);
   });

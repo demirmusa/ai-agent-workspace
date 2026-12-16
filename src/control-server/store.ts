@@ -6,6 +6,7 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ControlEvent, ControlSettings, ControlState, ProjectLabel, Run, TaskMessage } from './types.js';
 import type { ServiceMetrics } from './metrics.js';
+import { DEFAULT_AUDIT_RETENTION_DAYS, type AuditFilter, type AuditRow } from './audit-log.js';
 import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
@@ -19,7 +20,7 @@ import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14 } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14, auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;
@@ -70,6 +71,11 @@ const collectionNames = RECORD_COLLECTIONS;
 // Top-level state values that are neither collections, journal, settings nor computed.
 const listedKeys = new Set<string>([...collectionNames, 'events', 'messages', 'settings', 'systemStatus', 'agentAvailability', 'resolvedProviderSettings']);
 
+/**
+ * The audit log (audit-log.ts owns its rules) is append-only: its triggers refuse every update, and every delete of a
+ * record that is not older than the retention cutoff `pruneAudit` writes to this meta key first.
+ */
+const AUDIT_CUTOFF_META = 'audit-cutoff';
 // auto_vacuum must precede the first table: a new database starts in incremental mode, an older one keeps its mode until its one full VACUUM (see prepareStorage).
 // The WAL is cut back to 64 MB after a checkpoint, so one large write (a VACUUM) does not leave a large file behind.
 const schema = `
@@ -87,6 +93,14 @@ CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id T
 CREATE INDEX IF NOT EXISTS messages_task ON messages (task_id, seq);
 CREATE TABLE IF NOT EXISTS terminal_chunks (run_id TEXT NOT NULL, offset INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, offset)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS terminal_replays (run_id TEXT PRIMARY KEY, offset INTEGER NOT NULL, length INTEGER NOT NULL, encoding TEXT NOT NULL, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at TEXT NOT NULL, category TEXT NOT NULL, type TEXT NOT NULL, source TEXT NOT NULL, actor_id TEXT, project_id TEXT, team_id TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+CREATE INDEX IF NOT EXISTS audit_category ON audit (category, seq);
+CREATE INDEX IF NOT EXISTS audit_actor ON audit (actor_id, seq);
+CREATE INDEX IF NOT EXISTS audit_project ON audit (project_id, seq);
+CREATE INDEX IF NOT EXISTS audit_team ON audit (team_id, seq);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'Audit records cannot be changed.'); END;
+CREATE TRIGGER IF NOT EXISTS audit_retention_only BEFORE DELETE ON audit WHEN OLD.at >= COALESCE((SELECT value FROM meta WHERE key = '${AUDIT_CUTOFF_META}'), '') BEGIN SELECT RAISE(ABORT, 'Audit records are deleted only by their retention.'); END;
 `;
 /**
  * Replays: a live run appends its PTY output as chunks (terminal_chunks). Once it has finished, the maintenance below
@@ -137,6 +151,8 @@ export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requ
  */
 export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
 export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
+/** A LIKE pattern that matches `text` literally. */
+const likeText = (text: string): string => text.replace(/[\\%_]/g, (character) => `\\${character}`);
 const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 /** The SQLite database of a control data directory. */
@@ -346,6 +362,8 @@ export class ControlStore {
       setMeta: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
       deleteMeta: db.prepare('DELETE FROM meta WHERE key = ?'),
       getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
+      insertAudit: db.prepare('INSERT INTO audit (id, at, category, type, source, actor_id, project_id, team_id, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+      pruneAudit: db.prepare('DELETE FROM audit WHERE at < ?'),
     };
   }
   /** Reads the stored state; with track, it also becomes the baseline for the next save. */
@@ -418,6 +436,34 @@ export class ControlStore {
   getMeta(key: string): string | undefined { return this.db && !this.closed ? (this.statements.getMeta!.get(key) as { value: string } | undefined)?.value : undefined; }
   setMeta(key: string, value: string): void { if (this.db && !this.closed) this.statements.setMeta!.run(key, value); }
   deleteMeta(key: string): void { if (this.db && !this.closed) this.statements.deleteMeta!.run(key); }
+  /** Appends an audit record (audit-log.ts) at once, outside the state and its saves. */
+  appendAudit(row: AuditRow): void {
+    if (!this.db || this.closed) return;
+    this.statements.insertAudit!.run(row.id, row.at, row.category, row.type, row.source, row.actorId, row.projectId, row.teamId, row.data);
+  }
+  /** The newest audit records that match, newest first; each filter uses an index of the table, `text` searches the matching rows. */
+  readAudit(filter: AuditFilter, limit: number): Array<{ seq: number; data: string }> {
+    if (!this.db || this.closed) return [];
+    const where: string[] = [], values: Array<string | number> = [];
+    const add = (sql: string, ...args: Array<string | number>): void => { where.push(sql); values.push(...args); };
+    if (filter.categories?.length) add(`category IN (${filter.categories.map(() => '?').join(', ')})`, ...filter.categories);
+    if (filter.sources?.length) add(`source IN (${filter.sources.map(() => '?').join(', ')})`, ...filter.sources);
+    if (filter.type) add("(type = ? OR type LIKE ? ESCAPE '\\')", filter.type, `${likeText(filter.type)}.%`);
+    if (filter.actor) add('actor_id = ?', filter.actor);
+    if (filter.projectId) add('project_id = ?', filter.projectId);
+    if (filter.teamId) add('team_id = ?', filter.teamId);
+    if (filter.since) add('at >= ?', filter.since);
+    if (filter.until) add('at < ?', filter.until);
+    if (filter.before !== undefined) add('seq < ?', filter.before);
+    if (filter.text) add("data LIKE ? ESCAPE '\\'", `%${likeText(filter.text)}%`);
+    return this.db.prepare(`SELECT seq, data FROM audit${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY seq DESC LIMIT ?`).all(...values, limit) as Array<{ seq: number; data: string }>;
+  }
+  /** Deletes the audit records older than `before`; the table's trigger lets nothing newer go. */
+  pruneAudit(before: string): number {
+    if (!this.db || this.closed) return 0;
+    this.statements.setMeta!.run(AUDIT_CUTOFF_META, before);
+    return Number(this.statements.pruneAudit!.run(before).changes);
+  }
   /** Replay for a run, loaded from the database on first use: its compressed row, if any, then its chunks. */
   terminalOutput(run: Run): string {
     if (typeof run.terminalOutput !== 'string') {

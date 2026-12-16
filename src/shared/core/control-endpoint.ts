@@ -11,6 +11,8 @@ export const DEFAULT_CONTROL_URL = `http://127.0.0.1:${DEFAULT_CONTROL_PORT}`;
  */
 export const configuredAgentUrl = (): string | undefined => process.env.AIWS_CONTROL_AGENT_URL || undefined;
 /** Held by the one service using a data directory; once it listens, the lock also names its address. */
+/** The header the app and the CLI name themselves with (`ui`, `cli`) in API requests; the audit log records it as the source. */
+export const CLIENT_HEADER = 'x-aiws-client';
 export const SERVICE_LOCK_FILE = 'service.lock';
 /** The owner touches its lock regularly; a reused PID never does, so a lock left by a crash goes stale. */
 export const SERVICE_LOCK_STALE_MS = 60_000;
