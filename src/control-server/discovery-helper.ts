@@ -3,7 +3,7 @@ import { packageResource } from '../shared/core/assets.js';
 import { parseJsonOrNull } from '../shared/core/json.js';
 import type { ProcessEvidence } from './live-sessions.js';
 import type { ServiceMetrics } from './metrics.js';
-import { releaseWatchdog, superviseProcess } from './runner.js';
+import { superviseProcess, type Supervision } from './process-supervisor.js';
 
 /** How long one request may take, a cold start of the helper included. On a timeout the helper is killed and the next request starts another. */
 export const DISCOVERY_TIMEOUT_MS = 8000;
@@ -45,11 +45,11 @@ interface Waiting { resolve(evidence: ProcessEvidence): void; reject(error: Erro
  * helper and fails the request waiting for it; the next request starts a new helper, as it does after the helper sat idle.
  * When helpers keep failing before their first answer, starts back off: until the backoff passes, requests fail at once
  * with DiscoveryBackoffError instead of starting PowerShell again.
- * The process watchdog kills the helper if the service dies, and the helper also ends by itself when its stdin closes.
+ * The service's watchdog (process-supervisor.ts) kills the helper if the service dies, and the helper also ends by itself when its stdin closes.
  */
 export class DiscoveryHelper {
   private child: ChildProcess | undefined;
-  private watchdog: ChildProcess | undefined;
+  private supervision: Supervision | undefined;
   private waiting: Waiting | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private output = '';
@@ -116,7 +116,7 @@ export class DiscoveryHelper {
     const child = spawn(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child; this.output = ''; this.errors = ''; this.answered = false;
     if (this.metrics) this.metrics.liveSessionHelperStarts++;
-    this.watchdog = child.pid ? superviseProcess(child.pid) : undefined;
+    this.supervision = child.pid ? superviseProcess(child.pid) : undefined;
     child.stdout!.setEncoding('utf8'); child.stdout!.on('data', (chunk: string) => { if (this.child === child) this.read(chunk); });
     child.stderr!.setEncoding('utf8'); child.stderr!.on('data', (chunk: string) => { if (this.child === child) this.errors = (this.errors + chunk).slice(-2000); });
     child.stdin!.on('error', () => { /* A helper that exits reports through 'close'. */ });
@@ -165,7 +165,7 @@ export class DiscoveryHelper {
     const child = this.child; this.child = undefined; this.output = '';
     if (child && failure && !this.answered) this.failed(error);
     clearTimeout(this.idle); this.idle = undefined;
-    releaseWatchdog(this.watchdog); this.watchdog = undefined;
+    this.supervision?.release(); this.supervision = undefined;
     if (child && child.exitCode === null && child.signalCode === null) { child.stdin?.end(); child.kill(); }
     this.settle()?.reject(error);
   }

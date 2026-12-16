@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { findExecutable } from '../../shared/core/command.js';
 import { renderTerminalScreen } from '../terminal-screen.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { fakeAgentCli as fixture } from './helpers/fake-agent-cli.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-project-terminals-')); roots.push(root); return root; }
@@ -22,25 +23,6 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 150));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
-
-/** Puts a fake agent CLI first on PATH; the PTY helper comes from the shared test setup. */
-function fixture(root: string, names: string[]): { proof: (name: string) => string } {
-  const bin = join(root, 'bin'), proofs = join(root, 'proofs'); mkdirSync(bin); mkdirSync(proofs);
-  const script = join(bin, 'fake-agent.cjs');
-  // An interactive stand-in for an agent TUI: it records how it was started and talks over the PTY.
-  writeFileSync(script, `const fs=require('node:fs'),path=require('node:path');const [name,...args]=process.argv.slice(2);
-fs.writeFileSync(path.join(${JSON.stringify(proofs)},name+'-'+process.pid+'.json'),JSON.stringify({name,args,cwd:process.cwd(),pid:process.pid,tty:process.stdin.isTTY,aiws:Object.keys(process.env).filter(key=>key.startsWith('AIWS_'))}));
-process.stdin.setRawMode(true);process.stdout.write(name.toUpperCase()+'-TUI-READY\\r\\n');
-process.stdin.on('data',data=>{const text=data.toString();if(text.includes('q'))process.exit(4);process.stdout.write('AGENT-HEARD:'+text.trim()+'\\r\\n');});`);
-  for (const name of names) {
-    if (process.platform === 'win32') writeFileSync(join(bin, `${name}.cmd`), `@echo off\r\n"${process.execPath}" "${script}" ${name} %*\r\n`);
-    else writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" ${name} "$@"\n`, { mode: 0o755 });
-  }
-  const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
-  vi.stubEnv(pathKey, bin + delimiter + (process.env[pathKey] ?? ''));
-  vi.stubEnv('AIWS_TERMINAL_SECRET', 'must-not-leak');
-  return { proof: (name) => { const file = readdirSync(proofs).find((entry) => entry.startsWith(`${name}-`)); return file ? join(proofs, file) : ''; } };
-}
 
 describe('project agent terminals', () => {
   it('finds commands on PATH without spawning a process', async () => {

@@ -127,18 +127,24 @@ export class ProjectTerminals {
     if (connection) { env.AIWS_CONTROL_URL = connection.url; if (connection.token) env.AIWS_CONTROL_TOKEN = connection.token; }
     Object.assign(env, command.env);
     if (login) this.append(run, login.intro);
+    /** The process ended by itself with `code`, or with the PTY host (`code` null). */
+    const ended = (code: number | null, error?: string): void => {
+      if (entry.handle !== handle) return;
+      clearInterval(entry.watch);
+      // A terminal the service shut down is interrupted: the next start opens it again. One whose PTY host stopped is
+      // interrupted too, and opened again at once the same way.
+      const lost = code === null;
+      run.status = this.closing || lost ? 'interrupted' : code === 0 ? 'completed' : 'failed'; run.exitCode = code; run.finishedAt = new Date().toISOString(); delete run.pid;
+      if (error) this.append(run, `\r\n${error}\r\n`);
+      this.update(project.id);
+      // The account is registered once the CLI has exited, whether AIWS or the user closed it.
+      if (login) void login.finish().then(({ added, message }) => { if (entry.handle === handle && run.status !== 'running') run.status = added ? 'completed' : 'failed'; this.append(run, `\r\n\r\nAIWS: ${message}\r\n`); this.update(project.id); });
+      else if (lost && !this.closing) void this.carryOn(entry);
+    };
     const handle = launchPty(project, run, command.executable, command.args, env, {
       output: (_stream, data) => this.append(run, data),
-      close: (code, error) => {
-        if (entry.handle !== handle) return;
-        clearInterval(entry.watch);
-        // A terminal the service shut down is interrupted: the next start opens it again.
-        run.status = this.closing ? 'interrupted' : code === 0 ? 'completed' : 'failed'; run.exitCode = code; run.finishedAt = new Date().toISOString(); delete run.pid;
-        if (error) this.append(run, `\r\n${error}\r\n`);
-        this.update(project.id);
-        // The account is registered once the CLI has exited, whether AIWS or the user closed it.
-        if (login) void login.finish().then(({ added, message }) => { if (entry.handle === handle && run.status !== 'running') run.status = added ? 'completed' : 'failed'; this.append(run, `\r\n\r\nAIWS: ${message}\r\n`); this.update(project.id); });
-      },
+      close: (code, error) => ended(code, error),
+      lost: (message) => ended(null, `AIWS: ${message}`),
     }, command.placement);
     // The process AIWS started for this terminal: live-session discovery takes its session as known (see LiveSessions).
     entry.handle = handle; if (handle.pid) run.pid = handle.pid; else delete run.pid;
@@ -234,9 +240,7 @@ export class ProjectTerminals {
   }
   /**
    * Opens the stored terminals of a previous service run again: an exited terminal is shown as it ended. A terminal still
-   * running at shutdown (or when the service crashed) carries on: an agent terminal resumes its provider session after a
-   * separator; a shell or script terminal gets a new shell below its output, in the same directory, without a note and
-   * without its script being entered again. Only a sign-in cannot continue: it is shown as interrupted.
+   * running at shutdown (or when the service crashed) carries on (see carryOn).
    */
   async restore(project: (projectId: string) => Project | undefined): Promise<void> {
     const kept: ProjectTerminal[] = [], resumed: Entry[] = [];
@@ -249,31 +253,41 @@ export class ProjectTerminals {
       if (run.status === 'running' || run.status === 'interrupted') resumed.push(entry);
     }
     if (kept.length !== this.store.terminals.length) { this.store.terminals.splice(0, this.store.terminals.length, ...kept); this.store.scheduleSave(); }
-    await Promise.all(resumed.map(async (entry) => {
-      const { run } = entry;
-      if (run.terminalKind === 'login') {
-        Object.assign(run, { status: 'interrupted', finishedAt: run.finishedAt ?? new Date().toISOString() });
-        this.append(run, `${TERMINAL_RESUMED_SEPARATOR}AIWS: the sign-in did not finish before the service stopped. Close this terminal and sign in again.\r\n`);
-        this.update(entry.projectId); return;
+    await Promise.all(resumed.map((entry) => this.carryOn(entry)));
+  }
+  /**
+   * Opens a terminal again whose process stopped with the service or with the PTY host: an agent terminal resumes its
+   * provider session after a separator; a shell or script terminal gets a new shell below its output, in the same
+   * directory, without a note and without its script being entered again. Only a sign-in cannot continue: it is shown as
+   * interrupted. Nothing starts if the terminal was closed or started again meanwhile.
+   */
+  private async carryOn(entry: Entry): Promise<void> {
+    const { run } = entry, handle = entry.handle;
+    const current = (): boolean => !this.closing && this.entries.get(run.id) === entry && entry.handle === handle;
+    if (run.terminalKind === 'login') {
+      Object.assign(run, { status: 'interrupted', finishedAt: run.finishedAt ?? new Date().toISOString() });
+      this.append(run, `${TERMINAL_RESUMED_SEPARATOR}AIWS: the sign-in did not finish before the service stopped. Close this terminal and sign in again.\r\n`);
+      this.update(entry.projectId); return;
+    }
+    try {
+      if (run.terminalKind !== 'agent') {
+        this.append(run, '\r\n');
+        const command = { ...await this.command(run, entry.project), placement: await this.continuation(entry) };
+        if (current()) this.relaunch(entry, command, undefined);
+        return;
       }
-      try {
-        if (run.terminalKind !== 'agent') {
-          this.append(run, '\r\n');
-          this.relaunch(entry, { ...await this.command(run, entry.project), placement: await this.continuation(entry) }, undefined);
-          return;
-        }
-        this.append(run, TERMINAL_RESUMED_SEPARATOR);
-        // The conversation so far lives in the provider session; a manual restart later starts a fresh one as before.
-        const ownSession = run.resumeSessionId ? undefined : run.sessionId;
-        if (ownSession) run.resumeSessionId = ownSession;
-        const command = await this.command(run, entry.project);
-        if (ownSession) delete run.resumeSessionId;
-        this.relaunch(entry, command, undefined);
-      } catch (error) {
-        Object.assign(run, { status: 'failed', exitCode: run.exitCode ?? 127, finishedAt: new Date().toISOString() });
-        this.append(run, `AIWS: the terminal could not be opened again: ${error instanceof Error ? error.message : String(error)}\r\n`); this.update(entry.projectId);
-      }
-    }));
+      this.append(run, TERMINAL_RESUMED_SEPARATOR);
+      // The conversation so far lives in the provider session; a manual restart later starts a fresh one as before.
+      const ownSession = run.resumeSessionId ? undefined : run.sessionId;
+      if (ownSession) run.resumeSessionId = ownSession;
+      const command = await this.command(run, entry.project);
+      if (ownSession) delete run.resumeSessionId;
+      if (current()) this.relaunch(entry, command, undefined);
+    } catch (error) {
+      if (!current()) return;
+      Object.assign(run, { status: 'failed', exitCode: run.exitCode ?? 127, finishedAt: new Date().toISOString() });
+      this.append(run, `AIWS: the terminal could not be opened again: ${error instanceof Error ? error.message : String(error)}\r\n`); this.update(entry.projectId);
+    }
   }
   /** Where a shell opened again by restore() carries on, read from what the previous one wrote: the directory of its last prompt that still exists, and on Windows the cursor, since ConPTY would otherwise clear the screen. */
   private async continuation({ run }: Entry): Promise<PtyPlacement> {

@@ -140,7 +140,7 @@ Each run is one container:
 - project at `/workspace`, read-only during planning and AI drafting,
 - skills and run input mounted read-only.
 
-Pause maps to `docker pause` and `docker unpause`; stop removes the container. If the control service dies, a watchdog removes the worker.
+Pause maps to `docker pause` and `docker unpause`; stop removes the container. If the control service dies, its watchdog removes the worker; if the PTY host that ran `docker run` dies, the service removes it.
 
 ## Security
 

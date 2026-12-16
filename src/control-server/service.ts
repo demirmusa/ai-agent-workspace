@@ -8,6 +8,7 @@ import { Attachments } from './attachments.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
 import { ContextWindows } from './context-window.js';
 import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus } from './code-hosts.js';
+import { ErrorLog } from './error-log.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
 import { LiveSessions, type LiveSessionOptions } from './live-sessions.js';
@@ -16,6 +17,7 @@ import { openAbsolutePath, openProjectPath } from './project-files.js';
 import { ProjectFileWatches } from './project-file-watch.js';
 import { ProjectTerminals, type ProjectTerminal } from './project-terminals.js';
 import { ProviderModels, type ProviderModelOptions } from './provider-models.js';
+import { ptyHosts } from './pty-hosts.js';
 import type { GitChanges, GitMergeResult, GitOverview } from './repository-git.js';
 import { RunScriptMemory } from './run-script-memory.js';
 import { RunTokens } from './run-tokens.js';
@@ -31,7 +33,7 @@ import { warmPowerShellHost } from './windows-launch.js';
 import { WorkflowCatalog } from './workflows.js';
 import { AssistantRequests } from './service/assistant-requests.js';
 import { StateBroadcaster } from './service/broadcaster.js';
-import { ExecutionCapacityError, GENERAL_WORKSPACE_ID, now, runEnded } from './service/common.js';
+import { accumulateTime, ExecutionCapacityError, GENERAL_WORKSPACE_ID, now, runEnded } from './service/common.js';
 import { ConnectionWatch } from './service/connection-watch.js';
 import { ControlContext } from './service/context.js';
 import { Conversations } from './service/conversations.js';
@@ -122,6 +124,8 @@ export class ControlService extends EventEmitter {
   private readonly connectionWatch: ConnectionWatch;
   private readonly readyQueue: ReadyQueueDispatcher;
   private readonly timer: NodeJS.Timeout;
+  /** Problems of the shared PTY host (it stopped unexpectedly, or runs without its job object) go to the error log. */
+  private readonly ptyProblem = (message: string): void => new ErrorLog(this.store.directory).write({ source: 'server', message });
   private url: string;
   private token: string | undefined;
 
@@ -167,6 +171,7 @@ export class ControlService extends EventEmitter {
       planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
+      interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed(); },
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
@@ -210,16 +215,7 @@ export class ControlService extends EventEmitter {
     if (mode === 'native' || mode === 'docker') state.settings.executionMode = mode;
     if (process.env.AIWS_CONTROL_DOCKER_IMAGE) state.settings.dockerImage = process.env.AIWS_CONTROL_DOCKER_IMAGE;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
-    const interruptedTasks: string[] = [];
-    for (const run of state.runs.filter((item) => !runEnded(item))) {
-      run.status = 'interrupted'; run.finishedAt = now();
-      const task = state.tasks.find((item) => item.id === run.taskId);
-      const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
-      const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && state.settings.executionMode === 'native' && !waitingLimit);
-      if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); if (resumable) interruptedTasks.push(task.id); }
-      this.questions.cancel(run.id);
-      ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `Service restarted. Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? 'Service restarted. Previous execution is interrupted; the agent resumes its session and continues.' : 'Service restarted. Previous execution is interrupted; inspect the workspace before retrying.');
-    }
+    const interruptedTasks = state.runs.filter((item) => !runEnded(item)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
     for (const task of state.tasks) {
       if (task.status === 'done' && !this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
@@ -228,15 +224,20 @@ export class ControlService extends EventEmitter {
     const resuming = new Set(state.tasks.filter((task) => task.historyResume && task.status === 'ready').map((task) => task.projectId));
     for (const project of state.projects) if (resuming.has(project.id)) void this.history.list(project).catch(() => {});
     ctx.background(this.delivery.warmRemotes());
-    // Tasks the shutdown interrupted carry on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history.
-    for (const taskId of interruptedTasks) ctx.background(this.conversations.sendTaskMessage(taskId, { text: RESTART_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
-      .catch((error: unknown) => ctx.event(null, taskId, 'interrupted', `The interrupted session could not be resumed: ${error instanceof Error ? error.message : String(error)}`)));
+    for (const taskId of interruptedTasks) this.continueInterrupted(taskId);
     // Terminals of the previous service run come back where the user left them.
     void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));
+    ptyHosts.on('problem', this.ptyProblem);
     warmPowerShellHost(); this.broadcaster.markPublished();
     this.timer = setInterval(() => { this.tick(); }, 1_000); this.timer.unref();
     // Compacts finished replays, applies their retention and returns free space while the service is idle.
     this.store.startMaintenance();
+  }
+
+  /** A task whose run was interrupted (by a restart or by the PTY host) carries on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history. */
+  private continueInterrupted(taskId: string): void {
+    this.ctx.background(this.conversations.sendTaskMessage(taskId, { text: RESTART_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
+      .catch((error: unknown) => this.ctx.event(null, taskId, 'interrupted', `The interrupted session could not be resumed: ${error instanceof Error ? error.message : String(error)}`)));
   }
 
   static get terminalSubmitDelayMs(): number { return serviceTiming.terminalSubmitDelayMs; }
@@ -457,6 +458,7 @@ export class ControlService extends EventEmitter {
     ctx.closing = true; clearInterval(this.timer); this.broadcaster.close();
     this.fileWatches.close();
     await this.projectTerminals.close();
+    ptyHosts.off('problem', this.ptyProblem);
     this.assistant.close(); this.completion.close(); this.liveSessions.close();
     for (const run of this.store.state.runs.filter((item) => !runEnded(item))) this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
     await Promise.allSettled([...ctx.handles.values()].map((handle) => handle.stop()));

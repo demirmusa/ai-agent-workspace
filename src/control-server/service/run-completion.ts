@@ -39,6 +39,22 @@ export class RunCompletion {
   constructor(private readonly ctx: ControlContext, private readonly deps: RunCompletionDependencies) {}
 
   isSettling(runId: string): boolean { return this.settling.has(runId); }
+  /**
+   * Ends a run whose process stopped with the service or the PTY host instead of by itself (`cause` says which). The run
+   * is interrupted; its task waits for a usage limit it was handed off for, or fails. Returns whether the run's provider
+   * session can be resumed: the caller then continues the task in it.
+   */
+  interrupt(run: Run, cause: string): boolean {
+    const state = this.ctx.state;
+    run.status = 'interrupted'; run.finishedAt = now(); delete run.pid;
+    const task = state.tasks.find((item) => item.id === run.taskId);
+    const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
+    const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && state.settings.executionMode === 'native' && !waitingLimit);
+    if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); }
+    this.deps.cancelQuestions(run.id);
+    this.ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `${cause} Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? `${cause} Previous execution is interrupted; the agent resumes its session and continues.` : `${cause} Previous execution is interrupted; inspect the workspace before retrying.`);
+    return resumable;
+  }
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
