@@ -21,8 +21,11 @@ import { pluginRoutes } from './http/routes/plugins.js';
 import { projectRoutes } from './http/routes/projects.js';
 import { taskRunRoutes } from './http/routes/tasks.js';
 
-/** The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes. */
-export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; staticDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions }
+/**
+ * The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes.
+ * `uiBundleDir` is the UI's production bundle; by default `dist/ui-bundle` of the package, unless `staticDir` names other UI files.
+ */
+export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; staticDir?: string; uiBundleDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions }
 export interface RunningControlServer { server: Server; service: ControlService; plugins: PluginManager; url: string; close(): Promise<void> }
 
 /** /api/<resource> → its routes; every resource has exactly one owner module. */
@@ -59,7 +62,9 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       if (install) service.skillDiscovery.invalidate();
       return { skill: 'aiws-plugin-development', targets: result, installed: result.every((target) => target.files.every((file) => file.state === 'current')), modified: result.some((target) => target.files.some((file) => file.state === 'modified')) };
     } };
-  const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path));
+  // AIWS_UI_BUNDLE=off serves the individual UI files even when a current bundle exists.
+  const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
+  const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path), bundleDir && resolve(bundleDir));
   const streams = new EventStreams(), patches = new StatePatches(service.metrics.recorder), guard = requestGuard(host);
   const authorize = (credential: string | undefined): void => { if (token && !tokenMatches(credential, token)) throw new ControlError('Control token is required.', 401); };
 

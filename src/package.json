@@ -31,7 +31,7 @@
   "packageManager": "npm@10.9.2",
   "scripts": {
     "clean": "node --eval \"import('node:fs').then(({rmSync})=>rmSync('dist',{recursive:true,force:true}))\"",
-    "build": "npm run clean && tsc -p tsconfig.json",
+    "build": "npm run clean && tsc -p tsconfig.json && node dist/scripts/build-ui.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:docker": "npm run build && node runtime/tests/docker-smoke.mjs",
@@ -88,6 +88,7 @@
     "@types/node": "^22.15.30",
     "@types/ws": "^8.18.2",
     "electron": "^44.7.2",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.1",
     "jsdom": "^26.1.0",
     "typescript": "^5.9.2",

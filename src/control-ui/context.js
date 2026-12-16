@@ -2,6 +2,7 @@
  * block IDs and kept between updates, so a live update glides each block to its new place and size (styles.css, .context-block)
  * instead of redrawing the map; numbers count to their new values. */
 (function () {
+  'use strict';
   const t = value => globalThis.AIWSI18n.text(value);
   const { esc, icon, providerIcon, reducedMotion, menuNavigate, tokenCount, number, motion: { countTo } } = window.AIWSUI;
   // Kinds are laid out in this order, so the system prompt stays top left and a growing conversation fills in after it.

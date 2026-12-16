@@ -33,10 +33,15 @@ owner. If there is none, create it and use it instead of copying.
   text formatting, icon or status label is produced in more than one place, move it into a single function.
   Translated text goes through `i18n.js` and `translations-en.js`; `AIWSI18n.template` does not escape values, so
   pass every value that enters HTML through `esc`.
-- **The UI is made of classic scripts.** Files in `src/control-ui` have no build step, share one global scope and
-  load in the order listed in `index.html`. The application shell lives under `app/`, one file per feature
-  (`app/main.js` last). While a file loads it can use only what the files loaded before it declared; place a new
-  file in `index.html` accordingly and never declare the same top-level name twice.
+- **The UI is made of classic scripts.** Files in `src/control-ui` share one global scope and load in the order
+  listed in `index.html`; editing them needs no build step. The application shell lives under `app/`, one file per
+  feature (`app/main.js` last). While a file loads it can use only what the files loaded before it declared; place a
+  new file in `index.html` accordingly and never declare the same top-level name twice. `index.html` is the only list
+  of these files: for production, `npm run build` joins its local scripts and stylesheets in that order into one
+  minified script and one stylesheet (`dist/ui-bundle`, see `control-server/http/ui-bundle.ts`), served only while
+  none of the files changed since the build. Because the bundle runs as one strict script, every script is strict
+  code: `'use strict'` at its top or at the top of its wrapper function. Do not turn the files into modules, and do
+  not keep a second list of them.
 - **Plugins come from one place.** Plugin installation, validation and server code live in
   `src/control-server/plugins.ts` and `plugin-*.ts` (manifest, archive, runtime); the extension points of the UI
   live in `src/control-ui/plugin-host/*`, and `src/control-ui/plugins.js` publishes them as `window.AIWSPlugins`.

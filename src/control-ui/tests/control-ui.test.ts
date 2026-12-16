@@ -6,9 +6,10 @@ import { closeWindow, runUiScripts, uiScriptSource, uiStyleSource, isAppScript }
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
+import { buildUiBundle } from '../../scripts/ui-bundle.js';
 import { seedCodexAgentFamily } from '../../control-server/tests/helpers/agent-history-fixture.js';
 import { ControlGitHub } from '../../control-server/github.js';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
@@ -1072,6 +1073,24 @@ describe('control center renderer with the real local API', () => {
     submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
     expect(server.service.snapshot().tasks[0]).toMatchObject({title:'Unfinished task',description:'Keep this description',priority:3});expect(window.document.querySelector('#restore-task-draft')).toBeNull();
     click('#create-task');expect(element<HTMLInputElement>('#field-title').value).toBe('');click('[data-action="close-modal"]');expect(window.document.querySelector('#restore-task-draft')).toBeNull();
+  });
+  it('starts from the production bundle with the board, plugins and plugin themes working', async () => {
+    const bundle=join(directory,'ui-bundle');await buildUiBundle(fileURLToPath(new URL('../',import.meta.url)),bundle);
+    vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer();
+    // The page runs the minified bundle, not the separate files.
+    expect(window.eval('String(applyState)')).not.toContain('\n');
+    await createProject();
+    await wait(() => expect(window.eval('typeof AIWSPlugins.list')).toBe('function'));
+    window.eval(`AIWSPlugins.activate({id:'acme.bundle'},{activate(aiws){window.__bundleAiws=aiws;
+      aiws.sidebar.addItem({id:'stats',label:'İstatistik',icon:'check',page:'stats'});
+      aiws.pages.register({id:'stats',title:'Paket',render(container){container.innerHTML='<p id="bundle-plugin-page">ok</p>';}});
+      aiws.themes.register({id:'night',name:'Gece',dark:{surface:'#101010'},light:{accent:'#aa0055'}});
+    }})`);
+    click('[data-plugin-nav="acme.bundle/stats"]');
+    await wait(() => expect(element('#bundle-plugin-page').textContent).toBe('ok'));
+    window.eval(`window.__bundleAiws.themes.apply('night')`);
+    expect(window.document.documentElement.dataset.pluginTheme).toBe('acme.bundle/night');
+    expect(element('#plugin-theme-style').textContent).toContain('--surface:#101010');
   });
   it('saves the typed new task on the server so a reload or restart resumes it', async () => {
     await createProject();click('#create-task');edit('#field-title','Crash safe');edit('#field-description','Typed before the freeze');
