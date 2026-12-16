@@ -144,7 +144,7 @@ export class ControlService extends EventEmitter {
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? { url: process.env.AIWS_CONTROL_AGENT_URL ?? this.url, ...(this.token ? { token: this.token } : {}) } : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
-    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV]), (change) => this.broadcaster.changed(change));
+    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SIGN_IN_SECRET_ENV], () => this.codeHosts.secrets()), (change) => this.broadcaster.changed(change));
     const changed = (): void => ctx.changed();
     const connection = (): { url: string; token: string | undefined } => ({ url: this.url, token: this.token });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);

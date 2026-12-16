@@ -124,7 +124,7 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 
 | Capability | Members | AIWS uses it for |
 |---|---|---|
-| `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `gitCredentials?(repository)` → `{ username, password, expiresAt? }` or undefined | Settings and `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the server's own Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
+| `identity` | `status()`, `authorize?()`, `credentialEnv?` (env names whose values are redacted), `secrets?()` (secret values held in memory, such as short-lived tokens, also redacted), `gitCredentials?(repository)` → `{ username, password, expiresAt? }` or undefined | Settings and `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the server's own Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
 | `repositories` | `fromRemote(url)` → `owner/name` or null, `detect(path)` (throw `MissingRemote` when the folder has no remote of the host), `cloneUrl?(repository)` (not called yet), `list?()` → `[{ repository, url, private? }]` with HTTPS clone URLs (others are dropped) | Detect, connect, choosing the host of a folder and its pull requests; `list` fills the repository picker of "clone from URL" (`GET /api/code-hosts/:host/repositories`, `listsRepositories` in `GET /api/code-hosts`), and `fromRemote` picks the host whose `gitCredentials` authenticate the clone |
 | `connections` | `validate(input)` → connection with `host`, `connect(project, options, repositoryCreated?)` | `POST /api/projects/:id/connect`, project edits |
 | `workItems` | `noun`, `sync(project, tasks, { defaultProvider, intakeSince, connectedAt, ignored, images })` → `{ tasks, labels, milestones?, untrusted?, opened? }`, `download(project, tasks, options)`, `lookup(project, number)`, `delete?(project, link)` | Sync (intake, status, labels, milestones), work item download, Blocked by `#n`, task deletion |
@@ -156,7 +156,8 @@ recognises (`fromRemote`): fetching a task's base branch, Git panel fetch/pull/p
 cloning. AIWS hands the answer to that one Git command through an askpass helper (`GIT_ASKPASS`): it never goes to
 `.git/config`, the remote URL, the command line, the journal or an error message, and it goes only to HTTPS URLs (plain
 HTTP only to this computer) of the remote's own server. Define `gitCredentials` only while the host has credentials
-for Git, and return `expiresAt` (ISO time) for short-lived tokens so they are asked for again in time. Where the user
+for Git, and return `expiresAt` (ISO time) for short-lived tokens so they are asked for again in time; list the
+tokens you hold in `identity.secrets()` so the journal, task messages and posted comments redact them. Where the user
 configured a Git credential helper for the URL (a desktop with a credential manager or `gh auth setup-git`), Git keeps
 using it and `gitCredentials` is not asked.
 

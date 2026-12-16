@@ -14,12 +14,12 @@ const MAX_EVENTS = 20_000, MAX_EVENT_BYTES = 8_000_000, MAX_MESSAGES = 10_000;
 export class Journal {
   private source: ControlEvent[] | undefined;
   private bytes = 0;
-  /** `credentialEnv` names the environment variables of code host credentials (CodeHosts.credentialEnv). */
-  constructor(private readonly store: ControlStore, private readonly token: () => string | undefined, private readonly credentialEnv: () => string[] = () => []) {}
+  /** `credentialEnv` names the environment variables of code host credentials (CodeHosts.credentialEnv); `heldSecrets` are secret values held in memory (CodeHosts.secrets). */
+  constructor(private readonly store: ControlStore, private readonly token: () => string | undefined, private readonly credentialEnv: () => string[] = () => [], private readonly heldSecrets: () => string[] = () => []) {}
 
   /** Secret values that must never reach the journal, a conversation or a code host. */
   private secrets(): string[] {
-    return [this.token(), ...this.credentialEnv().map((name) => process.env[name]), ...aiProviders.list().flatMap((provider) => provider.credentialEnv.map((name) => process.env[name]))]
+    return [this.token(), ...this.credentialEnv().map((name) => process.env[name]), ...this.heldSecrets(), ...aiProviders.list().flatMap((provider) => provider.credentialEnv.map((name) => process.env[name]))]
       .filter((secret): secret is string => Boolean(secret && secret.length >= 8));
   }
   redact<T>(value: T): T {

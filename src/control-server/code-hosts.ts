@@ -49,6 +49,8 @@ export interface CodeHostIdentity {
   authorize?(): Promise<CodeHostAuthorization>;
   /** Environment variables that may hold the host's credentials; their values never reach the journal, a conversation or the host. */
   credentialEnv?: readonly string[];
+  /** Secret values the host holds in memory only (such as short-lived access tokens); like credentialEnv, they never reach the journal, a conversation or the host. */
+  secrets?(): string[];
   /**
    * Credentials Git uses over HTTPS (fetch, pull, push, clone) for a repository of the host, such as a token. Asked before
    * each network Git command to a remote of the host, and given to that one command through its askpass helper: never to
@@ -317,6 +319,8 @@ export class CodeHosts {
   imageHost(url: URL): CodeHostProvider | undefined { return this.list().find((provider) => provider.images?.allows(url)); }
   /** Environment variables of every host's credentials. */
   credentialEnv(): string[] { return [...new Set(this.list().flatMap((provider) => provider.identity?.credentialEnv ?? []))]; }
+  /** Secret values every host holds in memory now (identity.secrets). */
+  secrets(): string[] { return this.list().flatMap((provider) => { try { return provider.identity?.secrets?.() ?? []; } catch { return []; } }); }
   info(): CodeHostInfo[] {
     return [...this.entries.values()].map(({ provider, pluginId }) => ({ id: provider.id, name: provider.name, pluginId, enabled: this.pluginEnabled(pluginId), capabilities: capabilitiesOf(provider), ...(provider.workItems ? { workItemNoun: provider.workItems.noun } : {}), ...(provider.repositories?.list ? { listsRepositories: true as const } : {}) }));
   }
