@@ -2,19 +2,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ControlService } from '../service.js';
+import { startControlServer, type RunningControlServer } from '../server.js';
 import type { CodeHostChangeQuery, CodeHostProvider } from '../code-hosts.js';
 import { CONTROLLER_ID_ENV, controllerId } from '../service/code-host-claims.js';
 import { ROUTE_PERMISSIONS } from '../http/routes/permissions.js';
 import type { ProjectRule } from '../auth/permissions.js';
 import type { Project } from '../types.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 
-const roots: string[] = [], services: ControlService[] = [];
+const roots: string[] = [], services: ControlService[] = [], servers: RunningControlServer[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  await Promise.all(servers.splice(0).map((server) => server.close()));
   await Promise.all(services.splice(0).map((service) => service.close()));
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) await removeTempRoot(root);
 });
 
@@ -119,7 +123,7 @@ describe('repository claims between controllers', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
     const owned = await a.service.connectProject(a.project('app').id, {});
-    // Saved with a connection (no connect action): the first sync finds the claim and refuses.
+    // Saved with a connection (no connect action): the background check (or the first sync) finds the claim and refuses.
     const other = b.saved('app'), mine = b.saved('lib');
     await b.tick();
     expect(b.host.synced).toEqual(['acme/lib']);
@@ -236,6 +240,76 @@ describe('repository claims between controllers', () => {
     await expect(a.service.sync(project.id)).resolves.toMatchObject({ id: project.id });
     expect(a.host.synced).toEqual(['acme/app']);
     await expect(a.service.claimRepository(project.id, {})).rejects.toThrow('does not record which controller owns a repository');
+  });
+
+  it('starts no run and posts no comment until it has seen itself hold the claim, and checks a saved connection in the background', async () => {
+    const organization = fakeOrganization(), a = controller(organization, 'a'), b = controller(organization, 'b');
+    await a.service.connectProject(a.project('app').id, {});
+    b.service.updateSettings({ systemEnabled: true });
+    const project = (id: string) => b.service.store.state.projects.find((item) => item.id === id)!;
+    // Saved with a connection (PATCH): the check runs in the background, and until it ends nothing runs.
+    const mine = b.saved('lib'), other = b.saved('app');
+    expect(startTask(b.service, mine.id)).toThrow('The claim of acme/lib is being checked on Fake Host');
+    expect(b.sync.workHost(project(mine.id))).toBeUndefined();
+    await b.settle();
+    expect(organization.claims.get('acme/lib')).toBe(b.id);
+    expect(b.sync.claims.refusal(project(mine.id))).toBeUndefined();
+    expect(b.sync.workHost(project(mine.id))).toBe(b.host.provider);
+    // The start gets past the claim (the empty test repository then has no main branch to work from).
+    expect(startTask(b.service, mine.id)).toThrow('base branch main was not found');
+    // The background check found the other repository owned elsewhere: refused, and not claimed.
+    expect(startTask(b.service, other.id)).toThrow(`acme/app is claimed by another controller (${a.id})`);
+    expect(b.sync.workHost(project(other.id))).toBeUndefined();
+    expect(organization.claims.get('acme/app')).toBe(a.id);
+    // A project created with a connection is checked the same way.
+    const created = b.service.createProject({ useWorktree: false, name: 'created', repositoryPath: b.project('tool').repositoryPath, connection: { host: 'fakehost', repository: 'acme/tool' } });
+    expect(startTask(b.service, created.id)).toThrow('is being checked');
+    await b.settle();
+    expect(b.sync.claims.refusal(project(created.id))).toBeUndefined();
+    // A check the host refuses leaves the project refused with the reason and how to retry.
+    b.host.provider.claims!.claim = async () => { throw new Error('Resource not accessible by integration'); };
+    const refused = b.saved('ops');
+    await b.settle();
+    expect(startTask(b.service, refused.id)).toThrow(`The claim of acme/ops could not be checked: Resource not accessible by integration. Fix it, then sync the project or run \`aiws control projects claim ${refused.id}\`.`);
+    expect(b.service.snapshot().events.some((event) => event.type === 'fakehost.claim.error' && (event.data as any)?.projectId === refused.id)).toBe(true);
+  });
+
+  it('claims the repositories of projects connected before claims existed once the code host is on (an upgrade)', async () => {
+    const organization = fakeOrganization(), dataDir = join(mkdtempSync(join(tmpdir(), 'aiws-claims-upgrade-')), 'data'); roots.push(dirname(dataDir));
+    // Before the upgrade: a connected project and no claim record (the host is off, so nothing checks it).
+    const old = controller(organization, 'u', dataDir); old.service.pluginEnabled = () => false;
+    const connected = old.service.createProject({ useWorktree: false, name: 'old', repositoryPath: old.project('legacy').repositoryPath, connection: { host: 'fakehost', repository: 'acme/legacy' } });
+    await old.settle();
+    expect(organization.calls).toEqual([]);
+    await old.service.close(); services.splice(services.indexOf(old.service), 1);
+    // After the upgrade the service starts with the project unchecked: no run until the check, which the plugins'
+    // start (server.ts calls pluginsChanged) runs without a manual step.
+    const upgraded = controller(organization, 'u', dataDir);
+    upgraded.service.updateSettings({ systemEnabled: true });
+    expect(startTask(upgraded.service, connected.id)).toThrow(`The repository claim of acme/legacy has not been checked yet; sync the project or run \`aiws control projects claim ${connected.id}\`.`);
+    upgraded.service.pluginsChanged();
+    await upgraded.settle();
+    expect(organization.claims.get('acme/legacy')).toBe(upgraded.id);
+    expect(upgraded.sync.claims.refusal(upgraded.service.store.state.projects.find((item) => item.id === connected.id))).toBeUndefined();
+    // A host that is off is named in the refusal.
+    upgraded.service.pluginEnabled = () => false;
+    const off = upgraded.service.createProject({ useWorktree: false, name: 'off', repositoryPath: upgraded.project('off').repositoryPath, connection: { host: 'fakehost', repository: 'acme/off' } });
+    expect(startTask(upgraded.service, off.id)).toThrow('the Fake Host plugin is turned off');
+  });
+
+  it('checks the claims of GitHub projects when the server starts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-claims-server-')); roots.push(root); const dataDir = join(root, 'data'), workspace = join(root, 'workspace'); mkdirSync(workspace);
+    const first = await startControlServer({ port: 0, dataDir, token: 'claims-test-token' });
+    await first.plugins.update('aiws.github', { enabled: true }); await first.close();
+    // Connected by a version without claims: no record.
+    const before = await ControlService.open({ dataDir });
+    const project = before.createProject({ useWorktree: false, name: 'Legacy', repositoryPath: workspace, connection: { host: 'github', repository: 'owner/legacy', owner: 'owner', number: 1 } });
+    await before.close();
+    const claims = claimGitHubRepositoriesInMemory();
+    const server = await startControlServer({ port: 0, dataDir, token: 'claims-test-token' }); servers.push(server);
+    for (let wait = 0; wait < 100 && !server.service.publicState(false).projectClaims?.[project.id]?.own; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(server.service.publicState(false).projectClaims?.[project.id]).toMatchObject({ own: true });
+    expect(claims.get('owner/legacy')).toBe(server.service.publicState(false).controllerId);
   });
 
   it('takes the controller id from AIWS_CONTROLLER_ID, else generates one and keeps it', () => {

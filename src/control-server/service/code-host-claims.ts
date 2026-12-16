@@ -52,12 +52,16 @@ const key = (projectId: string, repository: string): string => `${projectId}\n${
  * host (`CodeHostProvider.claims`): it claims a repository no controller claims, and refuses one another controller
  * claims until a system administrator takes it over. A project whose repository another controller claims gets no
  * automatic sync, no polling, no webhook changes, no comments and no new runs (CodeHostSync.activeHost, the run
- * launcher). Removing the connection or the project releases the claim. Hosts without `claims` are not checked.
+ * launcher). Until this controller has seen itself hold the claim, the project starts no runs and posts no comments
+ * either (`refusal`); connecting, saving a connection, startup and every sync check it. Removing the connection or the
+ * project releases the claim. Hosts without `claims` are not checked.
  */
 export class RepositoryClaims {
   readonly controller: string;
   private readonly records: Record<string, ClaimRecord>;
   private written = '';
+  /** Claims being checked in the background (`checkInBackground`), by project and repository. */
+  private readonly checking = new Map<string, Promise<void>>();
   /** `owned`: a check or takeover (`check`) made a project's repository this controller's, so the project synchronizes at once. */
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly owned: (projectId: string) => void = () => {}, env: NodeJS.ProcessEnv = process.env) {
     this.controller = controllerId(ctx.store, env);
@@ -71,10 +75,41 @@ export class RepositoryClaims {
     const repository = project?.connection?.repository, owner = repository ? this.records[key(project.id, repository)]?.owner : undefined;
     return owner && owner !== this.controller ? owner : undefined;
   }
-  /** Why the project does no work here, when another controller claims its repository. */
+  /**
+   * Why the project does no work here (no run starts, no comment is posted): another controller claims its repository,
+   * or its host records claims and this controller has not yet seen itself hold the claim (a connection saved by PATCH or
+   * create, a project connected before claims existed, a check that failed). `checkInBackground` and every sync read it.
+   */
   refusal(project: Pick<Project, 'id' | 'connection'> | undefined): string | undefined {
-    const owner = this.holder(project);
-    return owner ? this.claimedMessage(project!.connection!.repository, owner) : undefined;
+    const repository = project?.connection?.repository, host = this.hosts.ofProject(project);
+    if (!repository || !host?.claims) return undefined;
+    const id = key(project!.id, repository), record = this.records[id];
+    if (record?.owner === this.controller) return undefined;
+    if (record?.owner) return this.claimedMessage(repository, record.owner);
+    const fix = `sync the project or run \`aiws control projects claim ${project!.id}\``;
+    if (!this.hosts.enabled(host)) return `The claim of ${repository} has not been checked: the ${host.name} plugin is turned off. Turn it on and ${fix}.`;
+    if (this.checking.has(id)) return `The claim of ${repository} is being checked on ${host.name}; this controller (${this.controller}) starts no work for it until it holds the claim.`;
+    return record?.error ? `The claim of ${repository} could not be checked: ${record.error.replace(/\.?\s*$/, '.')} Fix it, then ${fix}.`
+      : `The repository claim of ${repository} has not been checked yet; ${fix}.`;
+  }
+
+  /**
+   * Checks in the background the claims this controller has not yet seen itself hold: projects connected by PATCH or
+   * create (`changed`), and at startup or when a code host registers those connected before claims existed or whose
+   * last check failed, so an upgraded single controller claims its repositories without a manual step. A repository
+   * another controller holds is not read again here: a sync, `projects claim` or a takeover does that.
+   */
+  checkUnclaimed(): void { for (const project of this.ctx.state.projects) this.checkInBackground(project); }
+  private checkInBackground(project: Project): void {
+    const repository = project.connection?.repository, host = this.hosts.ofProject(project);
+    if (!repository || !host?.claims || !this.hosts.enabled(host) || this.ctx.closing) return;
+    const id = key(project.id, repository), owner = this.records[id]?.owner;
+    if (owner || this.checking.has(id)) return;
+    const work = this.ensure(structuredClone(project), host).then(() => {}, (error) => {
+      if (error instanceof RepositoryClaimed || this.ctx.closing) return;
+      this.ctx.event(null, null, `${host.id}.claim.error`, `Checking the claim of ${repository} failed: ${(error as Error).message}`, { projectId: project.id, repository }); this.ctx.changed({});
+    }).finally(() => this.checking.delete(id));
+    this.checking.set(id, work); this.ctx.background(work);
   }
 
   /**
@@ -126,10 +161,14 @@ export class RepositoryClaims {
     return this.status(project)!;
   }
 
-  /** The project's connection changed (`after` null: it was removed or the project deleted): the claim of a repository it no longer uses is released. */
-  changed(before: Project, after: Project | null): void {
-    const old = before.connection;
-    if (!old?.repository || (after?.connection?.host === old.host && after.connection.repository === old.repository)) return;
+  /**
+   * The project's connection changed (`before` null: a project created with one; `after` null: it was removed or the
+   * project deleted): the claim of a repository it no longer uses is released, and a new one is checked in the background.
+   */
+  changed(before: Project | null, after: Project | null): void {
+    if (after) this.checkInBackground(after);
+    const old = before?.connection;
+    if (!before || !old?.repository || (after?.connection?.host === old.host && after.connection.repository === old.repository)) return;
     const id = key(before.id, old.repository), record = this.records[id];
     if (!record) return;
     delete this.records[id]; this.save();

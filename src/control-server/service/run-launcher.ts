@@ -95,9 +95,9 @@ export class RunLauncher {
     if (task.externalHistory && !mergeRecovery && !deps.continuing(taskId)) throw new ControlError('This task follows an original provider session. Open Agent Console and send a new instruction to continue it.', 409);
     if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     if (ctx.running(task)) throw new ControlError('Task already has an active run.', 409);
+    if (task.dependsOn.some((dependency) => !deps.dependencySatisfied(ctx.task(dependency)))) throw new ControlError('Task dependencies are not done.', 409);
     const claimed = deps.claimRefusal(ctx.project(task.projectId));
     if (claimed) throw new ControlError(claimed, 409);
-    if (task.dependsOn.some((dependency) => !deps.dependencySatisfied(ctx.task(dependency)))) throw new ControlError('Task dependencies are not done.', 409);
     const capacity = this.capacity(task);
     if (capacity.global) throw capacity.global;
     deps.assertDeliveryIdle(task);

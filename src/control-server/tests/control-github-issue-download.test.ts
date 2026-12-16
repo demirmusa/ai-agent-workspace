@@ -63,10 +63,10 @@ describe('downloading GitHub issues', () => {
 
   it('uses the connected repository', async () => {
     const { service, project } = await setup();
+    claimGitHubRepositoriesInMemory();
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/linked', owner: 'owner', number: 1 } });
     const slug = vi.spyOn(ControlGitHub.prototype, 'repositorySlug');
     const issues = vi.spyOn(ControlGitHub.prototype, 'issues').mockResolvedValue([issue(7)]);
-    claimGitHubRepositoriesInMemory();
     expect(await service.downloadWorkItems(project.id)).toEqual({ imported: 1, repository: 'owner/linked' });
     expect(issues).toHaveBeenCalledWith('owner/linked');
     expect(slug).not.toHaveBeenCalled();

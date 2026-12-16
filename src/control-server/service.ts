@@ -212,7 +212,7 @@ export class ControlService extends EventEmitter {
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
       planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.workHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source),
@@ -349,7 +349,12 @@ export class ControlService extends EventEmitter {
   snapshot(): ControlState { return structuredClone(this.view()); }
   /** The state served to a newly connected client; read-only and shared with the live state. */
   /** A plugin was turned on or off: clients receive the new state (the code host switches are part of it). */
-  pluginsChanged(): void { this.broadcaster.changed(); }
+  /**
+   * The plugins started or one changed (a code host registered, left, or was turned on): projects of a host that is on
+   * now and that this controller has not seen itself own check their repository claim, also those connected before
+   * repository claims existed (an upgrade).
+   */
+  pluginsChanged(): void { this.codeHostSync.claims.checkUnclaimed(); this.broadcaster.changed(); }
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }

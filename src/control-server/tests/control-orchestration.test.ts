@@ -6,6 +6,7 @@ import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import type { Task } from '../types.js';
+import { claimGitHubRepositoriesInMemory } from './helpers/github-claims.js';
 
 const roots: string[] = []; const services: ControlService[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-orchestration-')); roots.push(root); return root; }
@@ -231,11 +232,13 @@ describe('automatic agent orchestration', () => {
 
   it.each([false, true])('skips GitHub merge for a local task without a PR or issue (linked project: %s)', async (linked) => {
     const root = temp(); const value = await service(root);
+    if (linked) { value.pluginEnabled = () => true; claimGitHubRepositoriesInMemory(); }
     const project = value.createProject({ name: 'Local completion', repositoryPath: directory(root, 'local'), autoMerge: true,
       ...(linked ? { connection: { host: 'github', repository: 'example/repo', owner: 'example', number: 1 } } : {}) });
     value.updateSettings({ autoSyncSeconds: 0 });
     const merge = vi.spyOn(ControlGitHub.prototype, 'mergePullRequest').mockRejectedValue(new Error('No verified task pull request is available.'));
     const task = value.createTask({ projectId: project.id, title: 'Local task', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
+    if (linked) await waitFor(() => value.publicState(false).projectClaims?.[project.id]?.own, Boolean);
     const run = value.startTask(task.id);
     await waitFor(() => value.run(run.id), item => item.status === 'completed');
     expect(value.task(task.id).status).toBe('done');

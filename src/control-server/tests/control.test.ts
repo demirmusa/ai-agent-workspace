@@ -305,7 +305,7 @@ describe('local control center', () => {
   it('deletes the linked GitHub issue with the task only when asked, and keeps the task when GitHub refuses', async () => {
     const root = temp();
     const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
-    service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
+    service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true; claimGitHubRepositoriesInMemory();
     const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = service.createTask({ projectId: project.id, title: 'Local only' });
     await expect(service.deleteTaskWithIssue(local.id)).rejects.toThrow('not linked');
@@ -323,14 +323,13 @@ describe('local control center', () => {
   it('keeps deleted GitHub tasks hidden across sync and restart without deleting remote issues', async () => {
     const root = temp(); const dataDir = join(root, 'data');
     const service = await ControlService.open({ dataDir }); services.push(service);
-    service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
+    service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true; claimGitHubRepositoriesInMemory();
     const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const task = service.createTask({ projectId: project.id, title: 'Remote issue' });
     service.task(task.id).workItem = { number: 42, url: 'https://github.com/owner/repo/issues/42' };
     const remote = structuredClone(service.task(task.id));
     service.deleteTask(task.id);
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockResolvedValue({ project, tasks: [remote] });
-    claimGitHubRepositoriesInMemory();
     await service.sync(project.id); expect(service.snapshot().tasks).toHaveLength(0);
     expect(sync.mock.calls[0]?.[1]).toHaveLength(0);
     await service.close(); services.splice(services.indexOf(service), 1);

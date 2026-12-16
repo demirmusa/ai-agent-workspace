@@ -29,8 +29,8 @@ export interface ProjectDependencies {
   deleteTasks(projectId: string): void;
   /** Removes the project's schedules and other records kept by other parts of the service. */
   forget(projectId: string): void;
-  /** The project's code host connection changed or was removed (`after` null also when the project is deleted). */
-  connectionChanged(before: Project, after: Project | null): void;
+  /** The project's code host connection changed or was removed (`before` null: a project created with one; `after` null also when the project is deleted). */
+  connectionChanged(before: Project | null, after: Project | null): void;
   refreshInheritedProviders(projectId: string): void;
   /** The managed folder repositories cloned by URL go to (ControlServiceOptions.projectsRoot). */
   projectsRoot(): string;
@@ -57,6 +57,7 @@ export class ProjectManager {
     const project = { id: newId('project'), ...this.validate(jsonObject(input)), createdAt: now(), updatedAt: now() };
     this.ctx.state.projects.push(project); this.ctx.changed();
     this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
+    if (project.connection) this.deps.connectionChanged(null, project);
     return structuredClone(project);
   }
   /**

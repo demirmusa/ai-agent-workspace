@@ -77,11 +77,11 @@ describe('project milestones', () => {
 
   it('keeps local edits made while a sync ran and deletes linked milestones on GitHub at the next sync', async () => {
     const { service, project } = await setup();
+    claimGitHubRepositoriesInMemory();
     service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = milestoneOf(service.createMilestone(project.id, { title: 'Local' }), 'Local');
     const task = service.createTask({ projectId: project.id, title: 'Task' });
     vi.spyOn(ControlGitHub.prototype, 'comments').mockResolvedValue([]);
-    claimGitHubRepositoriesInMemory();
     vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (synced) => {
       // The user renames the milestone while GitHub requests are in flight.
       service.updateMilestone(project.id, local.id, { title: 'Renamed here' });

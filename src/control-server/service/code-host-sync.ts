@@ -78,6 +78,11 @@ export class CodeHostSync {
    * may run here: automatic syncs, polling and webhook changes (CodeHostChangeFeed), comments and requests from the host.
    */
   activeHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.hosts.ofProject(project); return host && this.hosts.enabled(host) && !this.claims.holder(project) ? host : undefined; }
+  /**
+   * The project's host when this controller may also act on it: `activeHost`, and this controller holds the repository
+   * claim (RepositoryClaims.refusal). Comments, run replies and remote instructions go through it; a sync claims first.
+   */
+  workHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.activeHost(project); return host && !this.claims.refusal(project) ? host : undefined; }
   /** True once the service closes or the host's plugin is turned off. Checked after every network wait, so nothing that was in flight is applied afterwards. */
   private stopped(host: CodeHostProvider): boolean { return this.ctx.closing || !this.hosts.enabled(host); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
@@ -243,7 +248,7 @@ export class CodeHostSync {
   /** Mirror the outcome of a run on its work item: the explicit reply, else the agent's last message. */
   postRunReply(task: Task, run: Run, status: Run['status'], summary?: string): void {
     const project = this.ctx.state.projects.find((item) => item.id === task.projectId);
-    if (!project || !this.activeHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
+    if (!project || !this.workHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
     const messages = this.ctx.state.messages; let last: string | undefined;
     for (let index = messages.length - 1; index >= 0 && last === undefined; index--) if (messages[index]!.runId === run.id && messages[index]!.authorType === 'agent') last = messages[index]!.text;
     const body = run.reply?.trim() || last?.trim() || summary?.trim() || '';
@@ -253,7 +258,7 @@ export class CodeHostSync {
   }
   /** Comments go to a possibly public work item, so they carry no secrets the agent may have printed. */
   postComment(project: Project, task: Task, body: string, runId: string | null = null): void {
-    const number = task.workItem?.number, host = this.activeHost(project); if (!number || !host?.comments) return;
+    const number = task.workItem?.number, host = this.workHost(project); if (!number || !host?.comments) return;
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
     }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
