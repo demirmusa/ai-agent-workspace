@@ -185,7 +185,7 @@ See [GitHub Integration](GitHub-Integration).
 ## Docker
 
 - In Docker mode the control service has access to the Docker socket, which is high privilege on the host.
-- Workers do not mount the socket. They start with `--cap-drop=ALL`, `no-new-privileges` and CPU, memory and PID limits.
+- Workers do not mount the socket. They start with `--cap-drop=ALL`, `no-new-privileges` and CPU, memory and PID limits, as the `node` user with the root group added, so they can write the worktrees the service created group-writable (umask `0002`).
 - Workers receive a [run token](#run-tokens), not the control token.
 - Compose publishes the HTTP port on the host's `127.0.0.1` only and refuses to start without a token and a workspace root.
 

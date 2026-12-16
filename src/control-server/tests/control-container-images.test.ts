@@ -77,4 +77,24 @@ describe('container images', () => {
     expect(dockerfile).toContain('COPY --from=deps /app/node_modules ./node_modules');
     expect(dockerfile).toMatch(/npm ci --omit=dev --ignore-scripts && npm rebuild node-pty/);
   });
+
+  it('lets Docker workers mount task worktrees and join the network of any Compose project name', () => {
+    const environment = compose.services.control.environment;
+    // Worktrees live in the folder mounted at the same path on the host, never in the control-data volume.
+    const mount = compose.services.control.volumes.find((item: string) => item.startsWith('${AIWS_WORKSPACE_ROOT'));
+    expect(mount).toMatch(/:\$\{AIWS_WORKSPACE_ROOT\}$/);
+    expect(environment.AIWS_CONTROL_WORKTREES_ROOT).toBe('${AIWS_WORKSPACE_ROOT}/.aiws-worktrees');
+    expect(environment.AIWS_CONTROL_DATA_DIR).toBe('/data');
+    expect(environment.AIWS_CONTROL_DOCKER_NETWORK).toBe('${AIWS_CONTROL_DOCKER_NETWORK:-${COMPOSE_PROJECT_NAME}_default}');
+    // The service runs as root; what it creates stays writable for its group, which workers join (--group-add 0).
+    expect(dockerfile).toMatch(/^CMD \["sh", "-c", "umask 0002; /m);
+  });
+
+  it('gives commits a default identity below the repository and user ones, configurable when the service starts', () => {
+    // Git's system level has the lowest precedence, so a repository's or user's own user.name and user.email win.
+    expect(dockerfile).toContain('git config --system user.name "AI Agent Workspace" && git config --system user.email "aiws@localhost"');
+    expect(dockerfile).toContain('[ -z \\"$AIWS_GIT_USER_NAME\\" ] || git config --system user.name \\"$AIWS_GIT_USER_NAME\\"');
+    expect(dockerfile).toContain('exec node dist/cli/index.js control serve');
+    expect(compose.services.control.environment).toMatchObject({ AIWS_GIT_USER_NAME: '${AIWS_GIT_USER_NAME:-}', AIWS_GIT_USER_EMAIL: '${AIWS_GIT_USER_EMAIL:-}' });
+  });
 });
