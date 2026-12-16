@@ -350,11 +350,13 @@ export class ControlService extends EventEmitter {
   /** The state served to a newly connected client; read-only and shared with the live state. */
   /** A plugin was turned on or off: clients receive the new state (the code host switches are part of it). */
   /**
-   * The plugins started or one changed (a code host registered, left, or was turned on): projects of a host that is on
-   * now and that this controller has not seen itself own check their repository claim, also those connected before
-   * repository claims existed (an upgrade).
+   * The plugins started: the code hosts are known to be on or off only now, so with repository claims on, projects of a
+   * host that is on and that this controller has not seen itself own check their claim, also those connected before
+   * repository claims existed (an upgrade). No client is connected yet, so nothing is broadcast.
    */
-  pluginsChanged(): void { this.codeHostSync.claims.checkUnclaimed(); this.broadcaster.changed(); }
+  pluginsStarted(): void { this.codeHostSync.claims.checkUnclaimed(); }
+  /** A plugin changed (a code host registered, left, or was turned on or off): claims are checked as at start, and clients receive the new state. */
+  pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed(); }
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }

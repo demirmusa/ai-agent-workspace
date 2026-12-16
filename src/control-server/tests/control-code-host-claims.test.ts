@@ -284,11 +284,11 @@ describe('repository claims between controllers', () => {
     expect(organization.calls).toEqual([]);
     await old.service.close(); services.splice(services.indexOf(old.service), 1);
     // After the upgrade the service starts with the project unchecked: no run until the check, which the plugins'
-    // start (server.ts calls pluginsChanged) runs without a manual step.
+    // start (server.ts calls pluginsStarted) runs without a manual step.
     const upgraded = controller(organization, 'u', dataDir);
     upgraded.service.updateSettings({ systemEnabled: true });
     expect(startTask(upgraded.service, connected.id)).toThrow(`The repository claim of acme/legacy has not been checked yet; sync the project or run \`aiws control projects claim ${connected.id}\`.`);
-    upgraded.service.pluginsChanged();
+    upgraded.service.pluginsStarted();
     await upgraded.settle();
     expect(organization.claims.get('acme/legacy')).toBe(upgraded.id);
     expect(upgraded.sync.claims.refusal(upgraded.service.store.state.projects.find((item) => item.id === connected.id))).toBeUndefined();
