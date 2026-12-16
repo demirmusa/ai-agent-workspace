@@ -10,7 +10,7 @@ import { providerExecutionInfo } from '../provider-args.js';
 import { executionBackends, type RuntimeCallbacks, type RuntimeOptions } from '../execution-backends/index.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
-import { ControlError, type Project, type Run, type Task, type TaskSession } from '../types.js';
+import { ControlError, DEFAULT_REVIEW_SLOT, type Project, type Run, type Task, type TaskSession } from '../types.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { isRepository, prepareTaskBranch } from '../workspace.js';
 import { hasStaleMainInstall, linkWorktreeDependencies, refreshStaleMainInstalls, skippedDependencyReasons } from '../worktree-dependencies.js';
@@ -196,11 +196,18 @@ export class RunLauncher {
     return { ...(total >= ctx.state.settings.maxConcurrent ? { global: new ExecutionCapacityError('All execution slots are occupied.', 409) } : {}),
       ...(!room(task.projectId) ? { project: new ExecutionCapacityError('All execution slots of this project are occupied.', 409) } : {}) };
   }
-  /** Active processes always count; archived delivery records no longer reserve capacity. */
+  /**
+   * Active processes always count; archived delivery records no longer reserve capacity. A task waiting in review counts
+   * only while it keeps its slot; once released, answering the review (a follow-up, a conflict recovery) waits for a free one.
+   */
   private occupiedTasks(excludeTaskId: string): Task[] {
     const working = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
     return this.ctx.state.tasks.filter((task) => task.id !== excludeTaskId && (working.has(task.id)
-      || (!task.archivedAt && (task.status === 'completing' || task.queuedContinuation?.mergeRecovery || (task.status === 'review' && this.deps.hasMergeTarget(task))))));
+      || (!task.archivedAt && (task.status === 'completing' || task.queuedContinuation?.mergeRecovery || (task.status === 'review' && this.deps.hasMergeTarget(task) && this.reviewKeepsSlot(task))))));
+  }
+  /** The project's reviewSlot, else the global one. */
+  private reviewKeepsSlot(task: Task): boolean {
+    return (this.ctx.project(task.projectId).reviewSlot ?? this.ctx.state.settings.reviewSlot ?? DEFAULT_REVIEW_SLOT) === 'keep';
   }
   private prepareWorkspace<T>(taskId: string, prepare: () => T): T {
     try { return prepare(); } catch (error) {
