@@ -108,6 +108,11 @@ export class GitHubApi {
   }
   /** The GitHub App's installations changed (a webhook said so): they are read again on next use. */
   installationsChanged(installation?: number): void { this.app?.installationsChanged(installation); }
+  /** The accounts the GitHub App acts for (its installations), or undefined without an app. */
+  async appAccounts(): Promise<string[] | undefined> {
+    if (this.appError) throw new ControlError(`GitHub App: ${this.appError}`, 503);
+    return this.app ? (await this.app.installations()).map((installation) => installation.account) : undefined;
+  }
   /** Tokens held in memory (GitHub App installation tokens), for redaction. */
   secrets(): string[] { return this.app?.secrets() ?? []; }
 

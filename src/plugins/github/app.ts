@@ -118,8 +118,14 @@ export class GitHubApp {
   async describe(): Promise<{ name: string; slug: string; installations: GitHubAppInstallation[] }> {
     const { status, value } = await this.asApp<{ name?: string; slug?: string; message?: string }>('app');
     if (status !== 200 || !value?.slug) throw new ControlError(`GitHub: ${value?.message ?? status}`, 502);
-    const installations = [...(await this.list(true)).values()];
-    return { name: String(value.name ?? value.slug), slug: value.slug, installations: this.settings.installations ? installations.filter((entry) => this.settings.installations!.has(entry.account.toLowerCase())) : installations };
+    await this.list(true);
+    return { name: String(value.name ?? value.slug), slug: value.slug, installations: await this.installations() };
+  }
+
+  /** The installations AIWS may act through: every one of the app, or those AIWS_GITHUB_APP_INSTALLATIONS lists. */
+  async installations(): Promise<GitHubAppInstallation[]> {
+    const installations = [...(await this.list()).values()];
+    return this.settings.installations ? installations.filter((entry) => this.settings.installations!.has(entry.account.toLowerCase())) : installations;
   }
 
   /** Every installation of the app by lowercase account login; read once and again when it is old or `fresh` is asked for. */

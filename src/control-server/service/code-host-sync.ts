@@ -96,14 +96,18 @@ export class CodeHostSync {
     return host.identity;
   }
   authStatus(hostId: string): Promise<CodeHostAuthStatus> { return this.identity(hostId).status(); }
-  /** The repositories a host lists for "clone from URL"; entries without a name or an HTTPS URL are left out. */
+  /** The repositories a host lists for "clone from URL" and onboarding; entries without a name or an HTTPS URL are left out. */
   async repositories(hostId: string): Promise<CodeHostRepository[]> {
     const host = this.hosts.get(hostId);
     if (!host) throw new ControlError(`Unknown code host ${hostId}.`, 404);
     if (!host.repositories?.list) throw new ControlError(`${host.name} cannot list repositories.`, 409);
     const listed = await host.repositories.list();
     return (Array.isArray(listed) ? listed : []).filter((item) => typeof item?.repository === 'string' && item.repository && typeof item.url === 'string' && gitAuthUrl(item.url))
-      .slice(0, MAX_LISTED_REPOSITORIES).map((item) => ({ repository: item.repository, url: item.url, ...(typeof item.private === 'boolean' ? { private: item.private } : {}) }));
+      .slice(0, MAX_LISTED_REPOSITORIES).map((item) => {
+        const topics = Array.isArray(item.topics) ? item.topics.filter((topic): topic is string => typeof topic === 'string' && topic.length <= 100).slice(0, 50) : undefined;
+        return { repository: item.repository, url: item.url, ...(typeof item.private === 'boolean' ? { private: item.private } : {}), ...(topics?.length ? { topics } : {}),
+          ...(typeof item.pushedAt === 'string' && item.pushedAt.length <= 40 ? { pushedAt: item.pushedAt } : {}), ...(item.archived === true ? { archived: true } : {}) };
+      });
   }
   /** Starts the host's sign-in on this computer, or says which command to run. */
   async authorize(hostId: string): Promise<CodeHostAuthorization> {

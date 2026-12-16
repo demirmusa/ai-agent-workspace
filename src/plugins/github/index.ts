@@ -93,6 +93,7 @@ export function githubCodeHost(github: ControlGitHub, imageToken?: string, signI
       detect: async (path) => ({ ...await github.detect(path) }),
       cloneUrl: (repository) => `https://github.com/${repository}.git`,
       list: () => github.repositories(),
+      file: (repository, path) => github.repositoryFile(repository, path),
     },
     connections: {
       validate: validateConnection,
