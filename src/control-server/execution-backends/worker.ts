@@ -28,7 +28,8 @@ export const WORKER_USER = Object.freeze({ uid: 1000, gid: 1000 });
 const MiB = 1024 ** 2, GiB = 1024 ** 3, TiB = 1024 ** 4;
 /** The smallest and largest value of each worker setting. */
 export const WORKER_BOUNDS = Object.freeze({ cpuMillicores: [10, 128_000], memoryBytes: [64 * MiB, TiB], pidsLimit: [64, 65_536], timeoutMinutes: [1, 7 * 24 * 60] } as const);
-const RESOURCE_FIELDS = Object.keys(DEFAULT_WORKER_RESOURCES) as (keyof WorkerResources)[];
+/** The resource settings, in the order the API, the CLI and the interface list them. */
+export const WORKER_RESOURCE_FIELDS = Object.freeze(Object.keys(DEFAULT_WORKER_RESOURCES) as (keyof WorkerResources)[]);
 const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 /** Most entries of the image allow-list. */
 const IMAGE_LIST_LIMIT = 100;
@@ -82,9 +83,9 @@ function assertKnown(value: Record<string, unknown>, fields: readonly string[], 
 /** The global worker defaults after a settings change: each given field replaces the current one. */
 export function validateWorkerResources(input: unknown, current: WorkerResources = DEFAULT_WORKER_RESOURCES): WorkerResources {
   if (input === undefined) return { ...current };
-  const value = jsonObject(input, 'worker'); assertKnown(value, RESOURCE_FIELDS, 'worker');
+  const value = jsonObject(input, 'worker'); assertKnown(value, WORKER_RESOURCE_FIELDS, 'worker');
   const result = { ...current } as Record<keyof WorkerResources, unknown>;
-  for (const field of RESOURCE_FIELDS) if (value[field] !== undefined) result[field] = RESOURCE_CHECKS[field](value[field], `worker.${field}`);
+  for (const field of WORKER_RESOURCE_FIELDS) if (value[field] !== undefined) result[field] = RESOURCE_CHECKS[field](value[field], `worker.${field}`);
   assertRequests(result as WorkerResources, 'worker.');
   return result as WorkerResources;
 }
@@ -97,7 +98,7 @@ export function validateWorkerResources(input: unknown, current: WorkerResources
 export function validateProjectWorker(input: unknown, previous: ProjectWorkerSettings | undefined): ProjectWorkerSettings | undefined {
   if (input === undefined) return previous && { ...previous };
   if (input === null) return undefined;
-  const value = jsonObject(input, 'worker'), fields = ['image', ...RESOURCE_FIELDS]; assertKnown(value, fields, 'worker');
+  const value = jsonObject(input, 'worker'), fields = ['image', ...WORKER_RESOURCE_FIELDS]; assertKnown(value, fields, 'worker');
   const result: Record<string, unknown> = { ...previous };
   for (const field of fields) {
     const given = value[field];
