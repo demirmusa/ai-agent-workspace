@@ -122,6 +122,53 @@ A project does not need a folder that already exists on the server. In the new p
 
 Deleting the project removes the project record only; its folder stays in the projects root.
 
+## Add many repositories at once
+
+Adding a hundred repositories one by one is not practical. **Bulk onboarding** turns many repositories of a code host into projects in one go: in the new project dialog choose **Clone from URL**, then **Add <host> repositories in bulk…** (or run `aiws control projects onboard`). Pick the repositories (filter, select what is shown), optionally set the defaults every new project gets, and start. Only system administrators can do it, like adding one project.
+
+- **Same clone path.** Each repository is cloned exactly like [Clone from a URL](#clone-from-a-url): the same URL checks, the projects root and the code host's credentials through askpass.
+- **A queue.** A few repositories are cloned at a time (3 by default, at most 8 per job and 8 for all jobs together). The dialog, `aiws control projects onboarding <job>` and `GET /api/onboarding/<job>` show each repository's outcome: **added**, **already a project**, **failed** with the reason, or **cancelled**. One failure never stops the others. Closing the dialog does not stop the job; **Stop** (or `--cancel`) skips the repositories still queued.
+- **Running it again is safe.** A repository that already is a project (a project connected to it, or a project whose folder's remote is it, also one added from an existing folder) is skipped, so no repository becomes two projects, and two jobs never clone the same repository at once. Running the same selection again only adds what failed before, and connects a skipped project that is not connected yet when **Connect** is on.
+- **Defaults.** Maximum agents at once, the worker (image and resources), automatic start of new work items and its label, labels, the task merge mode, automatic merge and a description. They are checked once, before any clone.
+- **Team.** With sign-in, each new project can be moved to a team (`--team`, or the **Team** field). The move is the same as the team admin's and is audited as such.
+- **Connect.** With **Connect**, each project is connected to the code host's work tracking (GitHub: the Projects board linked to the repository). A project that cannot be connected is still added, with a warning.
+- **Audit.** The request is recorded as `project.onboarding`, and every project it adds as `project.created` with the job and the repository.
+
+### `.aiws.yml`
+
+A repository can carry its own project defaults in a `.aiws.yml` at its root. When the repository is onboarded, the file's values win over the defaults of the batch; labels of both are kept.
+
+```yaml
+# .aiws.yml
+name: Payments API            # project name (default: the repository's name)
+description: Card payments service
+maxConcurrent: 2              # most agents of this project at once
+autoStartWorkItems: true      # new work items start without the trigger word
+autoStartLabel: aiws          # ...only those with this label
+taskMergeMode: pull-request
+autoMerge: false
+worker:                       # worker image and resources (Docker and Kubernetes)
+  image: registry.example.com/team-a/worker:1.4
+  cpuLimit: "2"
+  memoryLimit: 4Gi
+labels:
+  - name: payments
+    color: 0e8a16
+    description: Payment flows
+```
+
+- Only these keys are read. Others are reported as warnings and ignored, so a newer file still works.
+- Whoever can push to a repository wrote its file, so a worker **image** from it is used only when team administrators could choose it too (the global worker image or the **workerImages** list in the settings); otherwise it is left out with a warning, and the defaults' or the global image is used.
+- The file is read from the clone, at most 64 KiB, and only when it is a plain file (not a link). An invalid file fails that repository with the reason; nothing is left behind.
+
+### Opt-in discovery
+
+With **Automatic discovery** (the button in the bulk dialog, or `aiws control settings set --discovery github`), the service scans one code host every interval (60 minutes by default, 5 to 1440) and onboards every repository that opted in: it has a `.aiws.yml`, or it carries the configured **topic**. A new repository with the file becomes a project on the next scan; `aiws control projects discover` (or **Scan now**) scans at once.
+
+- The first scan runs a minute after the service starts; changing the settings scans at once.
+- Archived repositories and repositories that already are projects are skipped. A repository's file is read again only after a new push, at most 200 files per scan; a repository whose onboarding failed is tried again after its next push.
+- Discovered projects belong to the default team, are optionally connected (`--discovery-connect true`), and are audited as `project.created` by the service. The last scan is shown in the dialog and in `GET /api/onboarding`.
+
 ## Where data lives
 
 Everything is stored on the machine that runs the control service, by default in `~/.aiws/control` (SQLite database, settings, run files, the General workspace folder, and `projects`, where repositories cloned from a URL go unless a projects root is configured). Only one service opens a data directory at a time. GitHub is optional; see [GitHub Integration](GitHub-Integration).
