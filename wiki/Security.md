@@ -276,7 +276,7 @@ this:
 
 | What the repository's `.git` can set | What the service's Git does |
 |---|---|
-| Hooks in `.git/hooks`, `core.hooksPath` | No hook runs: `core.hooksPath` names an empty private folder. AIWS relies on no hook (Git LFS's `pre-push` hook does not run either, see below) |
+| Hooks in `.git/hooks`, `core.hooksPath` | No hook runs: `core.hooksPath` names an empty private folder. AIWS relies on no hook; Git LFS's `pre-push` hook does not run either, so a push uploads LFS objects itself (see below) |
 | `core.fsmonitor` | Off |
 | `core.sshCommand`, `core.askPass`, `credential.helper` (also per URL), `core.gitProxy` | Taken only from the user's own (system and global) configuration and the service's environment; the repository's are ignored. Credentials the service gives Git still go only through the [askpass helper](GitHub-Integration#git-credentials) |
 | `core.editor`, `sequence.editor` | No editor is opened (`GIT_EDITOR=:`) |
@@ -284,10 +284,11 @@ this:
 | `filter.<driver>.clean/smudge/process`, `merge.<driver>.driver`, `lfs.customtransfer.<name>.path`, `lfs.extension.*`, `core.alternateRefsCommand`, `gpg.ssh.defaultKeyCommand` | The user's own value for the same key, else a harmless one (an empty filter; a merge driver that fails, which leaves the file conflicted) |
 | `gpg.program` (and the per-format ones), `http.sslVerify`, `http.saveCookies`, `http.<url>.sslVerify` | The user's own value, else Git's default |
 | `remote.<name>.uploadpack` and `receivepack` | A fetch, pull or push runs `--upload-pack=git-upload-pack` / `--receive-pack=git-receive-pack` (Git uses the first value it reads, so a later setting cannot replace it). Another command refuses such a repository when it is a partial clone, because a partial clone fetches missing objects on its own |
+| A remote on this computer (`remote.<name>.url` a path, `file://`, or a URL `url.<base>.insteadOf` rewrites to one; also `.`) | Git runs that repository's upload-pack or receive-pack here, in the other repository, with that repository's hooks and configuration and without the service's settings (Git clears the configuration variables for it). The command gets them on its own command line instead: no hook, no fsmonitor, no alternate refs command, and a push never updates the files of a branch checked out there (`receive.denyCurrentBranch=refuse`, so that repository's filters do not run; such a push is refused). The URL is the one Git resolves for the command |
 | `protocol.ext.allow`, a remote URL `ext::…` | The `ext::` transport is never allowed |
 | `submodule.recurse`, `fetch/push.recurseSubmodules` | Off: a submodule's own configuration is not read by these rules |
-| `include.path`, `includeIf` | Followed when the configuration is read, so included entries are treated like the repository's own |
-| `core.worktree`; `http.sslCAInfo` / `sslCAPath` (for commands that talk to a remote); `core.sshCommand` while `GIT_SSH` is set and no SSH command of the user's own is | No harmless value exists: the command fails with an error that names the key and the file. Remove it, or set it in your global configuration |
+| `core.worktree`; `include.path` and `includeIf.<condition>.path`; `http.sslCAInfo` / `sslCAPath` (for commands that talk to a remote); `core.sshCommand` while `GIT_SSH` is set and no SSH command of the user's own is | No harmless value exists: the command fails with an error that names the key and the file. Remove it, or set it in your global configuration. An include is refused because its condition (`gitdir:`, `onbranch:`, `hasconfig:`) can be false where the service reads the configuration and true in a child Git a command starts, for example the checkout `worktree add` runs in the new worktree on the new branch |
+| `config.worktree` of a worktree (with `extensions.worktreeConfig`) | Read like the repository's own configuration when a command runs in that worktree. Git also runs a child Git in another worktree's context for two commands, which the reading did not cover: `worktree add` runs only with `--no-checkout`, and the service then checks the new worktree out with a command of its own inside it; `worktree remove` runs only with `--force`, after the service checked the worktree is clean with a command inside it (Git's own check would run there with that worktree's configuration) |
 
 `alias.*` needs nothing: Git never lets an alias replace one of its own commands, which is all the service runs.
 
@@ -310,8 +311,9 @@ Limits:
 - A native agent runs as the service's account, so it can change what the service runs in other ways (its files, the
   user's global Git configuration). The rules keep a planted `.git` from running code in the service's later Git
   commands; they do not make a native agent a separate trust domain.
-- Git LFS: with hooks off, the service's pushes do not upload LFS objects through the `pre-push` hook. Push LFS
-  objects yourself (`git lfs push`) for repositories that use LFS.
+- Git LFS: with hooks off, the `pre-push` hook of Git LFS does not run. Instead, a push of the service (the Git panel,
+  delivery, pull requests) first runs `git lfs push <remote> <refs>` itself, with the same credentials, when the
+  repository keeps LFS objects (`.git/lfs/objects`) and Git LFS is installed; like the hook, a failure stops the push.
 - The `aiws` command line's repository commands (`aiws init`, `aiws review` and the others that work in the current
   repository) run Git as you, in your own checkout, like any Git command you type; these rules are for the service and
   for `aiws control transfer`, which uses the service's Git code.

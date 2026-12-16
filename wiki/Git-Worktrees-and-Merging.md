@@ -124,8 +124,9 @@ Network commands never prompt for credentials; Git authentication must already b
 The service's Git (this panel, merges, deliveries, worktrees) runs no Git hooks and takes programs such as the SSH
 command, credential helpers, filters and merge drivers only from your own (system or global) Git configuration, not
 from the repository's `.git/config`, because an agent can write that folder. Your `pre-commit` or `pre-push` hooks do
-not run for commits and pushes made here; a repository whose own configuration sets `core.worktree` is refused. See
-[Security](Security#the-services-git-in-a-repository-an-agent-wrote-to).
+not run for commits and pushes made here, but a push still uploads Git LFS objects (the service runs `git lfs push`
+first). A repository whose own configuration sets `core.worktree` or includes another configuration file
+(`include.path`, `includeIf`) is refused. See [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to).
 
 ### Merge into main and delete
 
