@@ -7,6 +7,7 @@ import { startControlServer, type RunningControlServer } from '../server.js';
 import { prepareRuntime } from '../runner.js';
 import type { Project, Run, Task } from '../types.js';
 import { CONTINUE_MESSAGE } from '../service/run-prompt.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 const jsonl = (rows: unknown[]) => `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
@@ -228,9 +229,9 @@ describe('read-only scoped provider session history', () => {
     for (const item of items) {
       const task: Task = { id: 'fixture', projectId: project.id, title: 'Never repeat historical task', description: '', provider: item.provider, priority: 0, status: 'ready', dependsOn: [], autoStart: false, currentRunId: null, createdAt: item.createdAt, updatedAt: item.updatedAt };
       const run: Run = { id: 'run_fixture', taskId: task.id, status: 'running', provider: item.provider, startedAt: item.createdAt, finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'pty', inputDirectory: 'C:/bridge-input', historyResume: { sourceId: item.id, sessionId: item.sessionId, provider: item.provider, initialMessage: '' } };
-      const native = prepareRuntime(project, task, run, 'SHOULD_NOT_BE_SENT', { image: 'fixture', controlUrl: 'http://localhost', providerHome: server.service.history.home(item.provider) });
+      const native = prepareRuntime(project, task, run, 'SHOULD_NOT_BE_SENT', { worker: defaultWorker('fixture'), controlUrl: 'http://localhost', providerHome: server.service.history.home(item.provider) });
       expect(native.args).toContain(item.sessionId); expect(native.args).toContain(item.provider === 'codex' ? 'resume' : '--resume'); expect(native.input).toBe(''); expect(native.args.join(' ')).not.toMatch(/SHOULD_NOT_BE_SENT|prompt\.md|Never repeat/); expect(native.args).not.toContain('--model');
-      run.terminalMode = 'stream'; run.historyResume!.initialMessage = 'Only this new turn'; const stream = prepareRuntime(project, task, run, 'Only this new turn with bridge', { image: 'fixture', controlUrl: 'http://localhost' });
+      run.terminalMode = 'stream'; run.historyResume!.initialMessage = 'Only this new turn'; const stream = prepareRuntime(project, task, run, 'Only this new turn with bridge', { worker: defaultWorker('fixture'), controlUrl: 'http://localhost' });
       expect(stream.args).toContain(item.sessionId); expect(stream.input).toBe('Only this new turn with bridge'); expect(stream.args).not.toContain('--fork-session');
     }
   });
@@ -240,8 +241,8 @@ describe('read-only scoped provider session history', () => {
     const sessionId = randomUUID();
     const task: Task = { id: 'fixture', projectId: project.id, title: 'Resume', description: '', provider: 'claude', priority: 0, status: 'ready', dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '' };
     const run: Run = { id: 'run_fixture', taskId: task.id, status: 'running', provider: 'claude', startedAt: '', finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'pty', historyResume: { sourceId: 'hist_x', sessionId, provider: 'claude', initialMessage: '' } };
-    expect(prepareRuntime(project, task, run, '', { image: 'fixture', controlUrl: 'http://localhost', providerHome: join(homedir(), '.claude') }).env.CLAUDE_CONFIG_DIR).toBeUndefined();
-    expect(prepareRuntime(project, task, run, '', { image: 'fixture', controlUrl: 'http://localhost', providerHome: join(project.repositoryPath, 'claude-home') }).env.CLAUDE_CONFIG_DIR).toBe(join(project.repositoryPath, 'claude-home'));
+    expect(prepareRuntime(project, task, run, '', { worker: defaultWorker('fixture'), controlUrl: 'http://localhost', providerHome: join(homedir(), '.claude') }).env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(prepareRuntime(project, task, run, '', { worker: defaultWorker('fixture'), controlUrl: 'http://localhost', providerHome: join(project.repositoryPath, 'claude-home') }).env.CLAUDE_CONFIG_DIR).toBe(join(project.repositoryPath, 'claude-home'));
   });
 
   it('continues a history session off the board, reuses its record and reopens a finished task session without a new turn', async () => {

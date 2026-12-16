@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { WORKER_RESOURCE_FIELDS } from '../../../control-server/execution-backends/worker.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { replacedControlToken, resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
@@ -66,6 +67,24 @@ export function booleanOption(value: string | undefined, flag: string): boolean 
   if (value === undefined) return undefined;
   if (value !== 'true' && value !== 'false') throw new Error(`${flag} must be true or false.`);
   return value === 'true';
+}
+const WORKER_NUMBERS = new Set<string>(['pidsLimit', 'timeoutMinutes']), workerKey = (field: string): string => `worker${field[0]!.toUpperCase()}${field.slice(1)}`;
+const WORKER_HELP: Record<string, string> = { cpuRequest: 'CPU Kubernetes reserves, such as 250m', cpuLimit: 'most CPU, such as 2', memoryRequest: 'memory Kubernetes reserves, such as 512Mi', memoryLimit: 'most memory, such as 4Gi', pidsLimit: 'most processes', timeoutMinutes: 'longest run of one worker in minutes' };
+/** Adds a `--worker-<field>` option per worker resource (and `--worker-image` with `image`); `inherit` notes the word that clears a project's value. */
+export function addWorkerOptions(command: Command, { image = false, inherit = false } = {}): Command {
+  for (const field of [...(image ? ['image'] : []), ...WORKER_RESOURCE_FIELDS]) {
+    const help = field === 'image' ? 'worker image, such as ghcr.io/org/worker:1.0' : WORKER_HELP[field]!;
+    command.option(`--worker-${field.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)} <value>`, inherit ? `${help}; inherit uses the global setting` : help);
+  }
+  return command;
+}
+/** The `worker` object of the request from the options addWorkerOptions added; `inherit` becomes null. Undefined when none was given. */
+export function workerOptions(options: Record<string, unknown>): Record<string, unknown> | undefined {
+  const entries = ['image', ...WORKER_RESOURCE_FIELDS].filter((field) => options[workerKey(field)] !== undefined).map((field) => {
+    const value = String(options[workerKey(field)]);
+    return [field, value === 'inherit' ? null : WORKER_NUMBERS.has(field) ? Number(value) : value];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 /** `true`, `false` or `inherit` (null: use the project setting). */
 export function inheritableBooleanOption(value: string | undefined, flag: string): boolean | null | undefined {

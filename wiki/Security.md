@@ -92,7 +92,7 @@ Every API request passes one permission check (`src/control-server/auth/permissi
 | `answer` | Members and higher | Answer an agent's question or approval |
 | `merge` | Members and higher | Merge, delete and other Git commands of the Git panel; revert or stage changed files |
 | `terminal` | Members and higher | Project terminals, run scripts, writing and creating files |
-| `manage` | Team admins | The project's settings (a different repository folder needs a system administrator), labels, code host connection |
+| `manage` | Team admins | The project's settings (a different repository folder, or a worker image that is neither the global one nor on the global **images projects may use** list, needs a system administrator; see [Worker image and resources](Configuration#worker-image-and-resources)), labels, code host connection |
 | `system` | System administrators | Global settings, providers and their accounts, plugins and plugin routes, agents, skills and workflows, adding, ordering and removing projects, folder browsing, live sessions, metrics |
 | `signed-in` | Everyone signed in | Lists such as `/api/state`, `/api/projects` and `/api/tasks`, which show only the projects the person sees |
 

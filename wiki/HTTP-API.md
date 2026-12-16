@@ -110,7 +110,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/events` | GET | SSE stream |
-| `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot |
+| `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot; `dockerImage`, `worker` (`{ cpuRequest, cpuLimit, memoryRequest, memoryLimit, pidsLimit, timeoutMinutes }`, a PATCH changes the fields it gives) and `workerImages` (the images team admins may choose) are the [worker defaults](Configuration#worker-image-and-resources) |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
 | `/api/providers/:id/models/refresh` | POST | Refresh and store the provider's model list |
 | `/api/providers/:id/accounts` | GET | Provider accounts (Claude Code: claude-swap) |
@@ -146,7 +146,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects; `reviewSlot` (`keep`, `release`, `null` to follow the global setting) overrides the global one; `autoStartWorkItems` (boolean) and `autoStartLabel` (label name, `null` for none) start new code host work items without the trigger word. A POST with `clone: { url, folder? }` instead of `repositoryPath` clones the URL into the projects root first and answers when the project exists ([Clone from a URL](Core-Concepts#clone-from-a-url)) |
+| `/api/projects`, `/api/projects/:id` | GET, POST / GET, PATCH, DELETE | Projects; `reviewSlot` (`keep`, `release`, `null` to follow the global setting) overrides the global one; `autoStartWorkItems` (boolean) and `autoStartLabel` (label name, `null` for none) start new code host work items without the trigger word; `worker` overrides the [worker image and resources](Configuration#worker-image-and-resources) (`image` and the fields of the global `worker`; a PATCH changes the fields it gives, `null` or `""` clears one, `worker: null` clears all; an image outside the allow-list needs a system administrator). A POST with `clone: { url, folder? }` instead of `repositoryPath` clones the URL into the projects root first and answers when the project exists ([Clone from a URL](Core-Concepts#clone-from-a-url)) |
 | `/api/projects/:id/connect`, `/sync` | POST | Connect to a code host (`host` optional, the rest is the host's options, such as a GitHub Projects board); sync |
 | `/api/projects/:id/work-items/download` | POST | Download repository work items (GitHub issues) that have no task yet |
 | `/api/projects/:id/labels`, `/labels/import`, `/labels/export` | PUT / POST | Project labels and code host label sync |

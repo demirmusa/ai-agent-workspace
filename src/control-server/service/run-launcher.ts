@@ -8,6 +8,7 @@ import { gitQuery, type GitAuthLookup } from '../git.js';
 import type { SessionHistory } from '../history.js';
 import { providerExecutionInfo } from '../provider-args.js';
 import { executionBackends, type RuntimeCallbacks, type RuntimeOptions } from '../execution-backends/index.js';
+import { resolveWorker } from '../execution-backends/worker.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
 import { ControlError, DEFAULT_REVIEW_SLOT, type Project, type Run, type Task, type TaskSession } from '../types.js';
@@ -240,12 +241,12 @@ export class RunLauncher {
     const base = this.ctx.project(this.ctx.task(run.taskId).projectId);
     return { ...base, repositoryPath: run.workspacePath ?? base.repositoryPath };
   }
-  /** What a provider turn of the run gets: the image, provider arguments, the control address and its own token. */
+  /** What a provider turn of the run gets: the project's worker, provider arguments, the control address and its own token. */
   private options(run: Run, projectId: string, accountEnv?: Record<string, string>): { options: RuntimeOptions; token: string | undefined; controlToken: string | undefined } {
     const { ctx, deps } = this, { url, token: controlToken } = deps.connection();
     // The worker's finish step may still upload its result after the run ended, until its process exits.
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
-    const options: RuntimeOptions = { image: ctx.state.settings.dockerImage, providerArgs: deps.execution.launchProviderArgs(projectId),
+    const options: RuntimeOptions = { worker: resolveWorker(ctx.state.settings, ctx.project(projectId)), providerArgs: deps.execution.launchProviderArgs(projectId),
       controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };
   }

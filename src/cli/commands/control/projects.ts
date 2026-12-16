@@ -1,6 +1,6 @@
 import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
-import { booleanOption, print, readLocalJson, request, segment } from './client.js';
+import { addWorkerOptions, booleanOption, print, readLocalJson, request, segment, workerOptions } from './client.js';
 
 /** A clone may take as long as the service lets Git run (10 minutes), plus the project's creation. */
 const CLONE_TIMEOUT = 11 * 60_000;
@@ -20,13 +20,15 @@ export function registerProjectCommands(control: Command): void {
       print(options.clone ? await request(command, '/api/projects', 'POST', { ...fields, clone: { url: options.clone, ...(options.folder ? { folder: options.folder } : {}) } }, CLONE_TIMEOUT)
         : await request(command, '/api/projects', 'POST', { defaultBranch: 'main', ...fields, repositoryPath: resolve(options.path) }));
     });
-  projects.command('update <id>').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'task pull request auto-merge: true or false')
+  const update = projects.command('update <id>').description('Change project settings; --worker-* options override the global worker settings for this project.').option('--name <name>').option('--path <path>').option('--description <text>').option('--default-branch <branch>').option('--auto-merge <boolean>', 'task pull request auto-merge: true or false')
     .addOption(new Option('--use-worktree <boolean>').choices(['true', 'false'])).option('--main-branch <branch>').option('--max-concurrent <count>', 'most agents this project runs at once, or none to remove the limit')
     .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it (release); inherit uses the global setting').choices(['keep', 'release', 'inherit']))
     .option('--auto-start-work-items <boolean>', 'start new work items that people with write access open on the code host without the trigger word: true or false').option('--auto-start-label <label>', 'start only new work items with this label, or none for every new one')
-    .action(async (id, options, command) => {
+    .option('--worker-defaults', 'remove every worker override, so the global worker settings apply');
+  addWorkerOptions(update, { image: true, inherit: true }).action(async (id, options, command) => {
       const autoMerge = booleanOption(options.autoMerge, '--auto-merge'), autoStartWorkItems = booleanOption(options.autoStartWorkItems, '--auto-start-work-items');
-      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { ...options, ...(options.useWorktree === undefined ? {} : { useWorktree: options.useWorktree === 'true' }), ...(autoMerge === undefined ? {} : { autoMerge }), ...(autoStartWorkItems === undefined ? {} : { autoStartWorkItems }), ...(options.autoStartLabel === undefined ? {} : { autoStartLabel: options.autoStartLabel === 'none' ? null : options.autoStartLabel }), ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: options.maxConcurrent === 'none' ? null : Number(options.maxConcurrent) }), ...(options.reviewSlot === undefined ? {} : { reviewSlot: options.reviewSlot === 'inherit' ? null : options.reviewSlot }), ...(options.path ? { repositoryPath: resolve(options.path) } : {}) }));
+      const worker = options.workerDefaults ? null : workerOptions(options), fields = Object.fromEntries(Object.entries(options).filter(([key]) => !key.startsWith('worker')));
+      print(await request(command, `/api/projects/${segment(id)}`, 'PATCH', { ...fields, ...(worker === undefined ? {} : { worker }), ...(options.useWorktree === undefined ? {} : { useWorktree: options.useWorktree === 'true' }), ...(autoMerge === undefined ? {} : { autoMerge }), ...(autoStartWorkItems === undefined ? {} : { autoStartWorkItems }), ...(options.autoStartLabel === undefined ? {} : { autoStartLabel: options.autoStartLabel === 'none' ? null : options.autoStartLabel }), ...(options.maxConcurrent === undefined ? {} : { maxConcurrent: options.maxConcurrent === 'none' ? null : Number(options.maxConcurrent) }), ...(options.reviewSlot === undefined ? {} : { reviewSlot: options.reviewSlot === 'inherit' ? null : options.reviewSlot }), ...(options.path ? { repositoryPath: resolve(options.path) } : {}) }));
     });
   projects.command('branches <id>').description('List local Git branches for a project.').action(async (id, _options, command) => { const project = await request(command, `/api/projects/${segment(id)}`); print(await request(command, '/api/repository/branches', 'POST', { path: project.repositoryPath })); });
   projects.command('delete <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'DELETE')));

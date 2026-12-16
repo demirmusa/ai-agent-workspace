@@ -6,6 +6,7 @@ import { ControlService } from '../service.js';
 import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchSpec, type PreparedLaunch, type ReattachSpec, type RuntimeCallbacks, type RuntimeHandle } from '../execution-backends/index.js';
 import { prepareRuntime } from '../runner.js';
 import type { Run } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 /**
  * A backend outside the core, the shape of a remote one (Kubernetes): the agent runs elsewhere, sees its own paths,
@@ -156,10 +157,10 @@ describe('execution backends', () => {
     const project = { id: 'project', name: 'P', repositoryPath: root, createdAt: '', updatedAt: '' } as never;
     const task = { id: 'task', projectId: 'project', title: 'T', description: '', provider: 'command', command: { executable: 'tool', args: ['--flag'] }, status: 'running', priority: 0, dependsOn: [], autoStart: false, createdAt: '', updatedAt: '' } as never;
     const run = { id: 'run_1', taskId: 'task', provider: 'command', status: 'running', startedAt: '', finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'stream', inputDirectory: join(root, 'input') } as Run;
-    const native = prepareRuntime(project, task, run, 'prompt', { image: 'worker', controlUrl: 'http://control' });
+    const native = prepareRuntime(project, task, run, 'prompt', { worker: defaultWorker('worker'), controlUrl: 'http://control' });
     expect(native).toMatchObject({ executable: 'tool', args: ['--flag'], input: 'prompt' });
     expect(native.env.AIWS_AGENT_DIRECTORY_FILE).toBe(join(root, 'input', 'agents.json'));
-    const docker = prepareRuntime(project, task, { ...run, executionMode: 'docker' }, 'prompt', { image: 'worker', controlUrl: 'http://control', token: 'aiws_run_x' });
+    const docker = prepareRuntime(project, task, { ...run, executionMode: 'docker' }, 'prompt', { worker: defaultWorker('worker'), controlUrl: 'http://control', token: 'aiws_run_x' });
     expect(docker.executable).toBe('docker');
     expect(docker.args.slice(0, 4)).toEqual(['run', '--rm', '--init', '--name']);
     expect(docker.args).toContain('AIWS_AGENT_DIRECTORY_FILE=/run/aiws/input/agents.json');

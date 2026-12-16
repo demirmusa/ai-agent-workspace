@@ -1,19 +1,23 @@
 import { Option, type Command } from 'commander';
 import { aiProviders } from '../../../control-server/ai-providers/index.js';
 import { executionBackends } from '../../../control-server/execution-backends/index.js';
-import { print, request, segment } from './client.js';
+import { addWorkerOptions, print, request, segment, workerOptions } from './client.js';
 
 /** Control-service settings, the code host accounts it uses and the general workspace. */
 export function registerSettingsCommands(control: Command): void {
   const settings = control.command('settings').description('Configure worker execution and code host polling.');
   settings.command('show').action(async (_options, command) => print((await request(command, '/api/state')).settings));
-  settings.command('set').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
+  const set = settings.command('set').description('Change settings; --worker-* options set the worker defaults of every project that sets none.').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
     .addOption(new Option('--execution-mode <mode>').choices(executionBackends.ids()))
     .addOption(new Option('--default-provider <provider>').choices(aiProviders.ids()))
     .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it for the next task (release)').choices(['keep', 'release']))
     .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>').option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
-    .action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
+    .option('--worker-images <list>', 'comma-separated images team administrators may choose for their projects besides --docker-image; a prefix ends in *, none empties the list');
+  addWorkerOptions(set);
+  set.action(async (options, command) => print(await request(command, '/api/settings', 'PATCH', {
+      ...(workerOptions(options) ? { worker: workerOptions(options) } : {}),
+      ...(options.workerImages === undefined ? {} : { workerImages: options.workerImages === 'none' ? [] : String(options.workerImages).split(',').map((item) => item.trim()).filter(Boolean) }),
       ...(options.taskMergeMode ? { taskMergeMode: options.taskMergeMode } : {}), ...(options.reviewSlot ? { reviewSlot: options.reviewSlot } : {}),
       ...(options.defaultProvider ? { defaultProvider: options.defaultProvider } : {}),
       ...(options.executionMode ? { executionMode: options.executionMode } : {}), ...(options.dockerImage ? { dockerImage: options.dockerImage } : {}),

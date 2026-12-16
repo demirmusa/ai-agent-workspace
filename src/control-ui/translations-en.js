@@ -2351,5 +2351,21 @@ window.AIWSTranslationsEn = {
   "Anahtarlara dön": "Back to tokens",
   "Anahtar geçersiz kılınsın mı?": "Revoke the token?",
   "{name} anahtarı hemen çalışmayı bırakır; onu kullanan CLI, masaüstü uygulaması veya otomasyon artık bağlanamaz.": "The token {name} stops working at once; the CLI, desktop app or automation that uses it can no longer connect.",
-  "Anahtar geçersiz kılındı": "Token revoked"
+  "Anahtar geçersiz kılındı": "Token revoked",
+  "CPU isteği": "CPU request",
+  "CPU sınırı": "CPU limit",
+  "Bellek isteği": "Memory request",
+  "Bellek sınırı": "Memory limit",
+  "Süreç sınırı": "Process limit",
+  "Çalışma zaman aşımı (dakika)": "Run timeout (minutes)",
+  "Sistem yöneticisinin izin verdiği imajlardan biri olmalı; listede olmayan bir imajı yalnız sistem yöneticisi seçebilir.": "Must be one of the images a system administrator allows; only a system administrator can choose an image that is not on the list.",
+  "CPU ve bellek Kubernetes birimleriyle yazılır: 250m, 2, 512Mi, 4Gi. İstek, Kubernetes’in worker için ayırdığı miktardır; Docker yalnız sınırları uygular.": "CPU and memory use Kubernetes units: 250m, 2, 512Mi, 4Gi. A request is what Kubernetes reserves for the worker; Docker applies only the limits.",
+  "Boş alanlar genel ayarı kullanır.": "Empty fields use the global setting.",
+  "Çalıştırma ayar bölümleri": "Execution settings sections",
+  "Altyapı": "Runtime",
+  "Worker kaynakları": "Worker resources",
+  "Kendi değerini belirlemeyen her projenin worker’ı bu değerlerle çalışır.": "The workers of every project that sets no value of its own use these values.",
+  "Projelerin seçebileceği imajlar": "Images projects may use",
+  "Her satıra bir imaj; * ile biten satır o önekle başlayan her imajı kabul eder. Takım yöneticileri projelerine yalnız bunları ve genel worker imajını seçebilir.": "One image per line; a line ending in * accepts every image that starts with it. Team administrators can choose only these and the global worker image for their projects.",
+  "Docker ve Kubernetes worker’larının bu projedeki imajı, CPU, bellek ve süreç sınırları ve zaman aşımı.": "The image, CPU, memory and process limits and the timeout of this project’s Docker and Kubernetes workers."
 };

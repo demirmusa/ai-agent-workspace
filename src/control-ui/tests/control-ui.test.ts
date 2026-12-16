@@ -4152,6 +4152,32 @@ describe('control center renderer with the real local API', () => {
     expect(element(`[data-terminal-pane="${terminal.id}"] .terminal-instance`)).toBe(terminalView);
     await wait(()=>expect(terminalView.textContent!.split('RUN_SCRIPT_OK').length).toBeGreaterThan(2));
   },20000);
+  it('sets the global worker defaults and a project\'s own worker image and limits', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    click('#settings-button');click('#settings-tab-execution');click('#settings-subtab-work-execution-worker');
+    expect(element<HTMLInputElement>('#field-worker-cpuLimit').value).toBe('2');expect(element<HTMLInputElement>('#field-worker-timeoutMinutes').value).toBe('1440');
+    // The fields come from the settings the service sends: the counts take numbers, CPU and memory take quantities.
+    expect(([...window.document.querySelectorAll('[name^="worker-"]')] as HTMLInputElement[]).map(field=>`${field.name}:${field.type}`)).toEqual(['worker-cpuRequest:text','worker-cpuLimit:text','worker-memoryRequest:text','worker-memoryLimit:text','worker-pidsLimit:number','worker-timeoutMinutes:number']);
+    edit('#field-worker-cpuLimit','4');edit('#field-worker-memoryLimit','8Gi');edit('#field-workerImages','ghcr.io/acme/python-worker:3.13\n registry.example.com/team-a/* \n');
+    submit('#settings-form');
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({worker:{cpuRequest:'250m',cpuLimit:'4',memoryRequest:'512Mi',memoryLimit:'8Gi',pidsLimit:512,timeoutMinutes:1440},workerImages:['ghcr.io/acme/python-worker:3.13','registry.example.com/team-a/*']}));
+    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));
+    // A value the service refuses is shown and nothing is saved.
+    edit('#field-worker-cpuLimit','-1');submit('#settings-form');
+    await wait(()=>expect(element('#settings-save-status').textContent).toContain('worker.cpuLimit must be'));expect(server.service.snapshot().settings.worker.cpuLimit).toBe('4');
+    edit('#field-worker-cpuLimit','4');edit('#field-worker-pidsLimit','10');submit('#settings-form');
+    await wait(()=>expect(element('#settings-save-status').textContent).toContain('worker.pidsLimit must be a whole number of processes from 64 to 65536'));expect(server.service.snapshot().settings.worker.pidsLimit).toBe(512);
+    click('#settings-discard');
+    click('#settings-back');click('#project-tab-settings');click('#settings-tab-execution');click('#settings-subtab-project-execution-worker');
+    // Empty project fields show the global values they inherit.
+    expect(element<HTMLInputElement>('#settings-field-worker-cpuLimit').placeholder).toBe('4');expect(element<HTMLInputElement>('#settings-field-worker-image').placeholder).toBe('aiws-control-worker:local');
+    input('#settings-field-worker-image','ghcr.io/acme/python-worker:3.13');input('#settings-field-worker-memoryLimit','16Gi');input('#settings-field-worker-pidsLimit','2048');
+    submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.worker).toEqual({image:'ghcr.io/acme/python-worker:3.13',memoryLimit:'16Gi',pidsLimit:2048}));
+    await wait(()=>expect(element('#project-settings-save-state').textContent).toBe('Tüm değişiklikler kaydedildi'));
+    input('#settings-field-worker-image','');submit('#project-settings-form');
+    await wait(()=>expect(server.service.project(project.id).worker).toEqual({memoryLimit:'16Gi',pidsLimit:2048}));
+  });
   it('adds, edits and removes run scripts, including custom commands, from a modal in project settings', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     click('#project-tab-settings');click('#settings-tab-execution');click('#settings-subtab-project-execution-scripts');expect(element('.run-scripts-empty').textContent).toContain('Henüz run scripti yok');

@@ -9,6 +9,7 @@ import { emptyControlState } from '../store.js';
 import type { AgentDefinition, SkillDefinition, Task, Run } from '../types.js';
 import { prepareRuntime } from '../runner.js';
 import { materializeRunSkills } from '../catalog.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const servers: RunningControlServer[] = []; const services: ControlService[] = []; const roots: string[] = [];
 function temp(): string { const path = mkdtempSync(join(tmpdir(), 'aiws-catalog-test-')); roots.push(path); return path; }
@@ -149,7 +150,7 @@ describe('reusable agent profiles and skill library', () => {
     run.skillsDirectory = materializeRunSkills(join(root, 'data'), run.id, run.executionSnapshot!)!;
     expect(readFileSync(join(run.skillsDirectory, skill.id, 'assets', 'binary.dat'))).toEqual(Buffer.from([0, 255, 1]));
     vi.stubEnv('AIWS_CONTROL_SKILLS_VOLUME', 'aiws-control_control-data');
-    const options = { image: 'aiws-worker:test', controlUrl: 'http://control:4317', token: 'test-token-for-docker' };
+    const options = { worker: defaultWorker('aiws-worker:test'), controlUrl: 'http://control:4317', token: 'test-token-for-docker' };
     const namedVolume = prepareRuntime(project, task, run, 'Frozen prompt', options);
     expect(namedVolume.args).toContain('type=volume,src=aiws-control_control-data,dst=/run/aiws/skills,volume-subpath=runs/run_docker_contract/skills,readonly');
     expect(namedVolume.args).toContain('AIWS_SKILLS_DIR=/run/aiws/skills'); expect(namedVolume.args).toContain('AIWS_CONTROL_URL=http://control:4317');
@@ -164,7 +165,7 @@ describe('reusable agent profiles and skill library', () => {
     const project = service.createProject({ name: 'Read-only planning', repositoryPath: workspace });
     const task = service.createTask({ projectId: project.id, title: 'Plan', provider: 'codex' });
     const run: Run = { id: 'planner_policy', taskId: task.id, provider: 'codex', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'stream' };
-    const options = { image: 'worker:test', controlUrl: 'http://control:4317', readOnly: true };
+    const options = { worker: defaultWorker('worker:test'), controlUrl: 'http://control:4317', readOnly: true };
     const codex = prepareRuntime(project, task, run, 'Planning must not write files', options);
     expect(codex.args[codex.args.indexOf('--sandbox') + 1]).toBe('read-only'); expect(codex.args).not.toContain('workspace-write');
     const claude = prepareRuntime(project, { ...task, provider: 'claude' }, { ...run, provider: 'claude' }, 'Plan', options);
@@ -182,7 +183,7 @@ describe('reusable agent profiles and skill library', () => {
     const project = server.service.createProject({ name: 'Native argument boundaries', repositoryPath: workspace });
     const task = server.service.createTask({ projectId: project.id, title: 'Native task', provider: 'claude' });
     const run: Run = { id: 'native_arguments', taskId: task.id, provider: 'claude', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', inputDirectory: join(root, 'input'), pendingCommands: [], continuation: 0 };
-    const options = { image: 'worker:test', controlUrl: 'http://control:4317' };
+    const options = { worker: defaultWorker('worker:test'), controlUrl: 'http://control:4317' };
     const claude = prepareRuntime(project, task, run, 'Instructions are in the runtime file.', options);
     expect(claude.args.at(-2)).toBe('--');
     expect(claude.args.slice(claude.args.indexOf('--allowedTools') + 1, claude.args.indexOf('--'))).toEqual(['Bash,Read,Edit,Write,Glob,Grep']);

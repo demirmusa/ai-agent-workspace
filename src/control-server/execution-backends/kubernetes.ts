@@ -7,19 +7,17 @@ import { aiProviders } from '../ai-providers/index.js';
 import { ControlError, type Run } from '../types.js';
 import { connectKubernetes, type KubernetesClient, type KubernetesConnection } from './kubernetes-client.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle } from './types.js';
-import { WORKER_LIMITS, WORKER_PATHS, workerAgentPaths } from './worker.js';
+import { WORKER_PATHS, WORKER_USER, workerAgentPaths } from './worker.js';
 
 /** What the operator configures for Kubernetes workers (see wiki Configuration). */
 export interface KubernetesSettings {
   connection: KubernetesConnection;
   /** The Secret whose keys are provider credential variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...); a missing Secret or key is skipped. */
   providerSecret: string;
-  /** `activeDeadlineSeconds` of each Job: the longest a provider turn may run. */
-  deadlineSeconds: number;
   /** `ttlSecondsAfterFinished` of each Job: how long a finished Job the service could not remove stays. */
   ttlSeconds: number;
 }
-export const DEFAULT_KUBERNETES_SETTINGS = Object.freeze({ providerSecret: 'aiws-provider-keys', deadlineSeconds: 24 * 3600, ttlSeconds: 600 });
+export const DEFAULT_KUBERNETES_SETTINGS = Object.freeze({ providerSecret: 'aiws-provider-keys', ttlSeconds: 600 });
 
 /** The settings from the AIWS_CONTROL_K8S_* variables. */
 export function kubernetesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): KubernetesSettings {
@@ -33,7 +31,6 @@ export function kubernetesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env):
   return {
     connection: { ...(context ? { context } : {}), ...(namespace ? { namespace } : {}) },
     providerSecret: env.AIWS_CONTROL_K8S_PROVIDER_SECRET?.trim() || DEFAULT_KUBERNETES_SETTINGS.providerSecret,
-    deadlineSeconds: seconds('AIWS_CONTROL_K8S_DEADLINE_SECONDS', DEFAULT_KUBERNETES_SETTINGS.deadlineSeconds),
     ttlSeconds: seconds('AIWS_CONTROL_K8S_TTL_SECONDS', DEFAULT_KUBERNETES_SETTINGS.ttlSeconds),
   };
 }
@@ -45,10 +42,6 @@ const CONTAINERS = { download: 'download', agent: 'agent' } as const;
 const TOKEN_FOLDER = '/run/aiws/token', TOKEN_KEY = 'token';
 /** The provider's standard input travels in the run input as this file. */
 export const PROVIDER_INPUT_FILE = 'provider-input.txt';
-/** The worker image's user (node); its home and the emptyDir volumes belong to it. */
-const WORKER_UID = 1000;
-/** What the scheduler reserves for a worker; WORKER_LIMITS is the most it may use. */
-const WORKER_REQUESTS = Object.freeze({ cpu: '250m', memory: '512Mi' });
 /** Waiting reasons after which a pod never starts by itself. */
 const STUCK_REASONS = new Set(['ImagePullBackOff', 'ErrImageNeverPull', 'InvalidImageName', 'CreateContainerConfigError', 'CreateContainerError']);
 /** How long polling may keep failing before the run is given up. */
@@ -114,7 +107,6 @@ export class KubernetesBackend implements ExecutionBackend {
   prepare({ run, options, invocation, env, providerEnv }: LaunchSpec): PreparedLaunch {
     // Planning, drafting and organizing turns are not runs of the state: the transfer API cannot serve them.
     if (!run.inputDirectory || !options.token || options.readOnly) throw new ControlError('Kubernetes workers run task runs only, which move their workspace through the run transfer API. Planning, drafting and organizing need the native or Docker execution mode.', 409);
-    if (!options.image) throw new ControlError('Set the worker image (dockerImage) for Kubernetes workers.', 409);
     const names = ['AIWS_RUN_ID', 'AIWS_TASK_ID', 'AIWS_AGENT_ID', 'AIWS_SKILLS_DIR', 'AIWS_AGENT_DIRECTORY_FILE', 'AIWS_CONTROL_URL', ...Object.keys(providerEnv)];
     const values: Record<string, string> = Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]!]));
     return { executable: 'sh', args: ['-c', AGENT_SCRIPT, 'aiws-agent', invocation.executable, ...invocation.args], input: invocation.input,
@@ -181,12 +173,13 @@ function labels({ run, task, project }: Pick<LaunchSpec, 'run' | 'task' | 'proje
 
 /** The Job of one provider turn. */
 export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: string, settings: KubernetesSettings): V1Job {
-  const { run, options } = spec, image = options.image;
+  const { run, options } = spec, { image, ...worker } = options.worker;
   const env = (values: Record<string, string>): V1EnvVar[] => Object.entries(values).map(([name, value]) => ({ name, value }));
   // Provider credentials come from the operator's Secret, by the names the providers declare; a missing one is skipped.
   const credentials: V1EnvVar[] = [...new Set(aiProviders.list().flatMap((provider) => provider.credentialEnv))]
     .map((name) => ({ name, valueFrom: { secretKeyRef: { name: settings.providerSecret, key: name, optional: true } } }));
-  const resources = { requests: { ...WORKER_REQUESTS }, limits: { cpu: String(WORKER_LIMITS.cpus), memory: `${WORKER_LIMITS.memoryGiB}Gi` } };
+  // The run's worker resources; Kubernetes has no per-pod PID limit (the kubelet's podPidsLimit sets it for every pod).
+  const resources = { requests: { cpu: worker.cpuRequest, memory: worker.memoryRequest }, limits: { cpu: worker.cpuLimit, memory: worker.memoryLimit } };
   const securityContext = { allowPrivilegeEscalation: false, runAsNonRoot: true, capabilities: { drop: ['ALL'] } };
   const mounts = (readOnly: boolean) => [{ name: 'workspace', mountPath: WORKER_PATHS.workspace },
     { name: 'input', mountPath: WORKER_PATHS.input, readOnly }, { name: 'skills', mountPath: WORKER_PATHS.skills, readOnly },
@@ -200,12 +193,12 @@ export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: str
   return {
     apiVersion: 'batch/v1', kind: 'Job', metadata: { name: job, ...metadata },
     spec: {
-      backoffLimit: 0, activeDeadlineSeconds: settings.deadlineSeconds, ttlSecondsAfterFinished: settings.ttlSeconds,
+      backoffLimit: 0, activeDeadlineSeconds: worker.timeoutMinutes * 60, ttlSecondsAfterFinished: settings.ttlSeconds,
       template: {
         metadata,
         spec: {
           restartPolicy: 'Never', automountServiceAccountToken: false, enableServiceLinks: false, terminationGracePeriodSeconds: 10,
-          securityContext: { runAsUser: WORKER_UID, runAsGroup: WORKER_UID, fsGroup: WORKER_UID, seccompProfile: { type: 'RuntimeDefault' } },
+          securityContext: { runAsUser: WORKER_USER.uid, runAsGroup: WORKER_USER.gid, fsGroup: WORKER_USER.gid, seccompProfile: { type: 'RuntimeDefault' } },
           initContainers: [download], containers: [agent],
           volumes: [{ name: 'workspace', emptyDir: {} }, { name: 'input', emptyDir: {} }, { name: 'skills', emptyDir: {} },
             { name: 'token', secret: { secretName: tokenSecret(job), defaultMode: 0o440, items: [{ key: TOKEN_KEY, path: TOKEN_KEY }] } }],

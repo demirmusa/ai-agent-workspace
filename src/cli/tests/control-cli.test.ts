@@ -188,6 +188,27 @@ describe('Control CLI', () => {
       { method: 'POST', path: '/api/system/vacuum', body: {} },
     ]);
   });
+  it('sets the worker defaults, the image allow-list and a project\'s worker overrides', async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const server = createServer((request, response) => {
+      let body = ''; request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => { calls.push({ path: request.url ?? '', body: JSON.parse(body) }); response.setHeader('content-type', 'application/json'); response.end('{}'); });
+    });
+    servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    await run('settings', 'set', '--worker-cpu-limit', '4', '--worker-memory-request', '1Gi', '--worker-timeout-minutes', '120', '--worker-images', 'ghcr.io/acme/*, ghcr.io/other/py:1');
+    await run('settings', 'set', '--worker-images', 'none');
+    await run('projects', 'update', 'project_a', '--worker-image', 'ghcr.io/acme/python:3.13', '--worker-pids-limit', '2048', '--worker-memory-limit', 'inherit', '--name', 'Python');
+    await run('projects', 'update', 'project_a', '--worker-defaults');
+    expect(calls).toEqual([
+      { path: '/api/settings', body: { worker: { cpuLimit: '4', memoryRequest: '1Gi', timeoutMinutes: 120 }, workerImages: ['ghcr.io/acme/*', 'ghcr.io/other/py:1'] } },
+      { path: '/api/settings', body: { workerImages: [] } },
+      { path: '/api/projects/project_a', body: { name: 'Python', worker: { image: 'ghcr.io/acme/python:3.13', memoryLimit: null, pidsLimit: 2048 } } },
+      { path: '/api/projects/project_a', body: { worker: null } },
+    ]);
+  });
   it('offers the registered execution backends as execution modes', async () => {
     const calls: unknown[] = [];
     const server = createServer((request, response) => {

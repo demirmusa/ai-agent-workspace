@@ -1,5 +1,6 @@
 import type { ProviderInvocation } from '../ai-providers/types.js';
 import type { Project, ProviderArgs, Run, Task } from '../types.js';
+import type { WorkerSpec } from './worker.js';
 
 export interface RuntimeCallbacks {
   output(stream: 'stdout' | 'stderr' | 'terminal', text: string): void;
@@ -25,7 +26,9 @@ export interface RuntimeHandle {
   detach?(): void;
 }
 export interface RuntimeOptions {
-  image: string; controlUrl: string; token?: string;
+  /** The image and resources of a worker backend (resolveWorker); a backend that runs on this machine ignores it. */
+  worker: WorkerSpec;
+  controlUrl: string; token?: string;
   readOnly?: boolean;
   providerHome?: string;
   providerArgs?: ProviderArgs;
