@@ -132,10 +132,10 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `labels` | `list(project)`, `export(project, labels)` | Label import and export |
 | `comments` | `list(project, since)` → `[{ id, workItem, body, author, trusted, createdAt, url, own? }]`, `post(project, workItem, body, images?)`, `react?(project, id, 'seen'\|'failed')` | Questions and answers, run replies, requests with the trigger word |
 | `pullRequests` | `create(project, task)`, `changes(project, task)`, `merge(project, task)`, `deleteBranch(project, branch)` | Task delivery when the merge mode is pull request |
-| `changes` | `mark(project)` → a string that changes when the host changes | Automatic sync polling |
+| `changes` | `scope(project)` → the account one poll covers (such as the organization) or null; `poll({ scope, projects, cursor })` → `{ changes: [{ kind, repository, workItem? }], cursor, budget?: [{ resource, limit, remaining, resetAt }] }`; or per project `mark(project)` → a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval, a full sync only of projects whose repository changed (plus one per project every 15 minutes); `mark` is asked per project when there is no `poll` |
 | `images` | `allows(url)`, `headers?(url)` | Downloading images in work item bodies |
 | `signIn` | `authorizationUrl({ redirectUri, state, codeChallenge })` → URL string; `complete({ redirectUri, code, codeVerifier })` → `{ subject, login, name?, email?, emailVerified?, groups? }` (`subject` = the host's stable user id, `groups` = organizations/teams). AIWS owns state, PKCE (S256), sessions and the allow list; register it only while your OAuth app is configured, and never keep or log the user's token | The sign-in dialog of a multi-user service whose `AIWS_AUTH_CODE_HOST` names your host |
-| `webhooks`, `users` | `verify`/`parse`; `lookup(login)` | Declared; AIWS does not call them yet |
+| `webhooks`, `users` | `verify`/`parse` (→ the same changes as `changes.poll`); `lookup(login)` | Declared; AIWS does not call them yet |
 
 `sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
 item; give new tasks an id such as `task_<uuid>`); AIWS keeps local edits made meanwhile and applies the rest. Never
@@ -147,6 +147,14 @@ to write back. Leave out work items from before the connection, so they never st
 comments that contain the trigger word (`settings.agentTrigger`, `/ai` by default) become requests; `own: true` marks a
 comment AIWS posted. A host's sync work runs only while its plugin is on, and its journal events start with its id
 (`acme.sync`, `acme.error`, `acme.merge`, ...).
+
+Change detection: AIWS groups connected projects by `changes.scope(project)` and calls `changes.poll` once per scope
+every `autoSyncSeconds` with the scope's projects and the `cursor` the previous poll returned (`null` the first time,
+when every project of the scope synchronizes once). Name each change's `repository` exactly as the project's connection
+does; only projects of this service connected to a changed repository synchronize, other repositories are ignored. AIWS
+stores the cursor, so put no secret in it. Throw an error with a numeric `retryAt` (ms, when to try again) when the
+host asks to wait, and return `budget` from the poll so settings show the requests left. Each project still
+runs a full sync every 15 minutes for what a poll cannot see.
 
 The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
 settings); the host's connection form, status rows and texts come from the plugin's browser module with
