@@ -131,7 +131,7 @@ These sessions are read-only: you can follow the conversation and the subagent t
 How the list stays cheap:
 
 - A session whose provider process AIWS started itself (a task run or an agent terminal) needs no proof from the operating system; AIWS asks only about the other session files, and not at all when none is left.
-- On Windows one PowerShell helper per service answers these questions. It starts with the first scan and stays running while scans come; it ends with the service or after 2 minutes without a scan. A helper that does not answer within 8 seconds is restarted.
+- On Windows one PowerShell helper per service answers these questions. It starts with the first scan and stays running while scans come; it ends with the service or after 2 minutes without a scan. A helper that does not answer within 8 seconds is restarted. When PowerShell cannot start the helper or it keeps failing before its first answer, AIWS waits before the next try, 5 seconds at first and twice as long after each further failure, up to 5 minutes; meanwhile the list shows the warning at once without starting PowerShell, and the first good answer ends the wait.
 - A scan is reused for 10 seconds. A run or agent terminal that starts, exits or changes its session makes the next request scan again at once.
 - The console of a task run follows the run's own state; it never scans the machine unless the task follows a session started outside AIWS.
 

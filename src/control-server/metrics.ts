@@ -97,9 +97,15 @@ export class ServiceMetrics {
   readonly terminalSaves: RollingTimings;
   /** Full live-session scans, which look for sessions started outside the app. */
   readonly liveSessionScans: RollingTimings;
-  /** The native process discovery inside a scan: the Windows helper's answer, or ps, lsof and /proc elsewhere. A scan that AIWS's own processes explain skips it. */
+  /**
+   * The native process discovery inside a scan: the Windows helper's answer, or ps, lsof and /proc elsewhere. A scan that
+   * AIWS's own processes explain skips it, and so does one the Windows helper refuses while it backs off after failures.
+   */
   readonly liveSessionDiscovery: RollingTimings;
-  /** Windows discovery helper processes started since the service started: one, unless a helper timed out or exited. */
+  /**
+   * Windows discovery helper processes started since the service started: one, unless a helper timed out, exited or sat
+   * idle. Helpers that fail before answering are started again only after a backoff (5 s doubling up to 5 minutes).
+   */
   liveSessionHelperStarts = 0;
   readonly terminalBytes: RollingCounter;
   private readonly startedAt = Date.now();

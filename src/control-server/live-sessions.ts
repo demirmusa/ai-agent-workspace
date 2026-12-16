@@ -6,7 +6,7 @@ import { aiProviders } from './ai-providers/index.js';
 import { pathKey } from '../shared/core/paths.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DiscoveryHelper } from './discovery-helper.js';
+import { DiscoveryBackoffError, DiscoveryHelper } from './discovery-helper.js';
 import { SessionHistory, type HistoryPointer } from './history.js';
 import type { ServiceMetrics } from './metrics.js';
 import { runEnded } from './service/common.js';
@@ -173,9 +173,12 @@ export class LiveSessions {
     const unexplained = paths.filter((path) => ownPid('codex', basename(path, '.lock')) === undefined);
     let evidence: ProcessEvidence = { processes: [], owners: {} };
     if (unexplained.length || registries.some((meta) => !ownRegistry(meta))) {
-      const started = performance.now();
-      try { evidence = await this.evidence(unexplained); } catch { return { expires: Date.now() + FAILED_SCAN_TTL_MS, external, page: { items, managedTitles, warnings: ['Native process ownership could not be inspected on this host. External sessions are not inferred from file timestamps.'] }, scoped, activities }; }
-      finally { this.metrics?.liveSessionDiscovery.record(performance.now() - started); }
+      const started = performance.now(), asked = (): void => this.metrics?.liveSessionDiscovery.record(performance.now() - started);
+      try { evidence = await this.evidence(unexplained); asked(); } catch (error) {
+        // A refusal during the helper's backoff asked nobody, so it is no discovery.
+        if (!(error instanceof DiscoveryBackoffError)) asked();
+        return { expires: Date.now() + FAILED_SCAN_TTL_MS, external, page: { items, managedTitles, warnings: ['Native process ownership could not be inspected on this host. External sessions are not inferred from file timestamps.'] }, scoped, activities };
+      }
     }
     const processes = new Map(evidence.processes.filter((entry) => Number.isSafeInteger(entry.pid) && entry.pid > 0 && providerOf(entry)).map((entry) => [entry.pid, entry]));
     const candidates: Candidate[] = [];
