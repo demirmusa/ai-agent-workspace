@@ -10,7 +10,7 @@ function apiTokenDetail(token){
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,date=value=>dateTime(value,{dateStyle:'medium'});
   return [token.hint,token.kind==='service'?f('{team} ekibinde {role}',{team:token.teamName||token.teamId,role:teamRoleLabel(token.role)}):token.userName||'',
     f('Oluşturulma: {date}',{date:date(token.createdAt)}),token.expiresAt?f('Bitiş: {date}',{date:date(token.expiresAt)}):t('Süresi dolmaz'),
-    token.lastUsedAt?f('Son kullanım: {time} önce',{time:relative(token.lastUsedAt)}):t('Hiç kullanılmadı')].filter(Boolean).join(' · ');
+    token.lastUsedAt?f('Son kullanım: {time}',{time:historyAgo(token.lastUsedAt)}):t('Hiç kullanılmadı')].filter(Boolean).join(' · ');
 }
 
 /** Opens the token list with fresh data. A connection that itself uses an API token lists and revokes, but cannot create. */

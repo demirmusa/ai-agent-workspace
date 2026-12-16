@@ -2323,7 +2323,7 @@ window.AIWSTranslationsEn = {
   "Oluşturulma: {date}": "Created {date}",
   "Bitiş: {date}": "Expires {date}",
   "Süresi dolmaz": "Does not expire",
-  "Son kullanım: {time} önce": "Last used {time} ago",
+  "Son kullanım: {time}": "Last used {time}",
   "Hiç kullanılmadı": "Never used",
   "Servis": "Service",
   "Kişisel": "Personal",
