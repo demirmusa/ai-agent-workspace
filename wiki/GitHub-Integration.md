@@ -37,6 +37,7 @@ aiws control projects connect project_ID --number 12
 aiws control projects connect project_ID --create-project --project-title 'App development'
 aiws control projects connect project_ID --create-repository --repository-name my-app
 aiws control projects sync project_ID
+aiws control projects claim project_ID     # which control center owns the repository, see Several control centers
 ```
 
 ## Tokens and permissions
@@ -53,7 +54,7 @@ The token is resolved in this order and stays on the backend. You never enter a 
 | Token type | Needs |
 |---|---|
 | Classic PAT | `repo` and `project` (`read:project` is enough for read-only queries) |
-| Fine-grained token | Repository **Issues** read/write, **Projects** read/write for the user or organization, access to the repository |
+| Fine-grained token | Repository **Issues** read/write, **Variables** read/write (the [repository claim](#several-control-centers)), **Projects** read/write for the user or organization, access to the repository |
 | GitHub App | See [GitHub App](#github-app) |
 
 Organization SSO and policies still apply. The Docker image has no `gh`; pass the token through the environment there.
@@ -80,6 +81,7 @@ organization: the organization's **Settings → Developer settings → GitHub Ap
   | Issues | Read and write | Issues, comments, reactions, labels and milestones |
   | Pull requests | Read and write | Opening, reading and merging task pull requests |
   | Metadata | Read-only | Required by GitHub |
+  | Variables | Read and write | The `AIWS_CONTROLLER` variable that records which control center owns the repository ([Several control centers](#several-control-centers)) |
   | Workflows | Read and write | Only if agents change files under `.github/workflows` |
 
 - Organization permissions: **Projects** read and write, for the organization's Projects boards.
@@ -332,6 +334,8 @@ listening on loopback behind a proxy must accept the public host name in `Host`:
 - GitHub sends no webhooks for Projects boards owned by a user (only organization boards); card moves there are found
   by the fallback poll or the periodic full sync.
 - The counts in Settings start at zero when the service starts.
+- A GitHub App has one webhook URL. When several control centers share one app, see
+  [Several control centers](#several-control-centers).
 
 ### Status mapping
 
@@ -438,13 +442,73 @@ aiws control tasks update task_ID --pull-request 42 --head-sha EXPECTED_SHA --au
 
 Details: [Git, Worktrees and Merging](Git-Worktrees-and-Merging).
 
+## Several control centers
+
+Several control centers (for example one per team, see [Kubernetes Deployment](Kubernetes-Deployment#per-team-mode))
+can watch the same GitHub organization. Each repository is worked on by exactly one of them: the one that **claims** it.
+The others ignore it, so two control centers never take the same issue.
+
+**The claim.** Each control center has an id: `AIWS_CONTROLLER_ID` when it is set (letters, digits and `. _ : @ / -`,
+at most 100 characters; the Helm chart sets it from `controllerId`), otherwise one generated at first start
+(`<host name>-<8 hex digits>`) and kept in the data folder. When a project connects to a repository, AIWS writes this id
+to the repository's Actions variable `AIWS_CONTROLLER` (**Settings → Secrets and variables → Actions → Variables** on
+GitHub shows it). GitHub creates a variable only once: when two control centers claim the same repository at the same
+moment, one creation succeeds and the other is told the variable exists, so exactly one of them wins, and the claim
+outlives restarts of both. Reading the claim is a conditional request: an unchanged claim costs no rate limit.
+
+- **Connect** (**Connect** in the project settings, `aiws control projects connect`) claims the repository before it
+  links a board or changes anything else; a repository another control center claims is refused with its id.
+- A connection saved by hand (the connection form, `projects connect --repository`) is claimed at its first sync.
+- Every sync and **Download all issues** read the claim first. A project whose repository another control center
+  claims does not sync, is left out of the organization poll, ignores webhook deliveries, starts no run and posts no
+  comment. The project settings show the owner under **Connection status → Owning control center**, and the journal
+  records `github.claim` (claimed), `github.claim.refused`, `github.claim.released` and `github.claim.error` events.
+- **Take over.** A system administrator can move a repository to this control center: **Take over repository** in the
+  connection status card, `aiws control projects claim project_ID --take-over`, or `connect --take-over`. The audit log
+  records it as `project.claim.taken-over`. The previous owner stops at its next sync or manual **Sync**; runs it
+  already started go on until they end, so stop them there first when that matters.
+- **Release.** Removing the connection, connecting the project to another repository or deleting the project deletes
+  the variable, but only while it still holds this control center's id. A claim that was taken over is left alone.
+- `aiws control projects claim project_ID` reads the claim again (and claims a free repository); use it after the
+  other control center released a repository, since a refused project is not re-checked on its own.
+
+The token needs to write repository variables: a GitHub App the **Variables** repository permission (read and write),
+a classic token `repo`, a fine-grained token **Variables** read and write. Without it the first sync fails with a
+message saying so, and the project does nothing until the permission is granted. An existing app asks the organization
+to approve the new permission: on the app's installation page choose **Review request**.
+
+**One control center, or one per team.**
+
+| | One control center | One per team |
+|---|---|---|
+| Who works on what | Every connected repository | Only the repositories it claimed |
+| Controller id | Generated, nothing to set | Set `AIWS_CONTROLLER_ID` (or Helm `controllerId`) per team, so the owner is readable on GitHub |
+| GitHub App | One app, installed on the organization | One app, shared: every control center gets the same App ID and private key |
+| Change detection | Polling, or the app's webhook | Polling, or one organization webhook per team (below) |
+
+**Sharing one GitHub App.** Every control center can use the same app (same `AIWS_GITHUB_APP_ID` and private key);
+each mints its own installation tokens, and they share the installation's rate limit (5,000 requests an hour, more
+for large organizations). Polling needs nothing else: each control center polls only the repositories it claimed.
+A GitHub App has a single webhook URL, so it can call only one control center. With several:
+
+- leave the app's webhook inactive and use polling, or
+- add one **organization webhook** per control center (organization **Settings → Webhooks**, events as in
+  [Webhooks](#webhooks)), each with that control center's own address and secret. Every control center receives every
+  delivery of the organization and acts only on the repositories it claimed; the rest are acknowledged and ignored.
+  In Kubernetes each team's Ingress can give its control center its own public path
+  ([Kubernetes Deployment](Kubernetes-Deployment#webhook-endpoint)).
+
+Limits: a claim taken over while the previous owner is offline is noticed by that control center at its next sync; a
+code host other than GitHub that records no claims is not protected, so connect each of its repositories to one
+control center only. Copying a data folder copies the generated id too: set `AIWS_CONTROLLER_ID` on the copy.
+
 ## Not synced, and other limits
 
 - Assignees, custom Project fields and card order are not synced.
 - Deleting a linked task does not delete or close the issue. The issue goes on an ignore list so it is not imported again; changing or re-creating the connection resets that list.
 - Removing the connection keeps local tasks and deletes nothing on GitHub.
 - **Download all issues** in the project settings imports every issue of the repository that an owner, member or collaborator opened as tasks without needing a board, and writes nothing to GitHub.
-- Do not run two control centers as active executors of the same GitHub project or repository. With one controller per team ([Kubernetes Deployment](Kubernetes-Deployment#per-team-mode)), give each controller only its own repositories.
+- Two control centers never work on the same repository: the one that claimed it does, see [Several control centers](#several-control-centers). Two projects of the same control center connected to one repository are not prevented.
 - If the repository also uses the [GitHub Actions Runner](GitHub-Actions-Runner), update it (`aiws sync`, then `aiws up`) before connecting, so the runner skips issues owned by the control center.
 
 ## Related pages

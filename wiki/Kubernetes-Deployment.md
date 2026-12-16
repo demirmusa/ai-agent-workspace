@@ -112,9 +112,61 @@ helm install aiws-search src/control-server/helm/aiws-control -n aiws-search --c
   -f src/control-server/helm/aiws-control/examples/per-team.yaml --set team=search --set ingress.host=search.aiws.example.com
 ```
 
-Choose this mode when teams must be separated at the cluster level (own credentials, quota and administrators). **Never connect one repository to two controllers**: both would act on the same issues and pull requests ([Not synced, and other limits](GitHub-Integration#not-synced-and-other-limits)). Give each team's controller only its own repositories, for example a GitHub App installation or a token limited to them.
+Choose this mode when teams must be separated at the cluster level (own credentials, quota and administrators). Every team's controller may see the whole organization; each works only on the repositories it claimed, see [Several controllers](#several-controllers). Set `controllerId` per team (for example `--set controllerId=prod-payments`) so GitHub shows which team owns a repository.
 
 The chart refuses a runs namespace equal to the release namespace, so two releases cannot share one by accident; Helm also refuses to create a runs namespace another release owns.
+
+## Several controllers
+
+Whatever the mode, two controllers never work on the same repository. When a project connects, its controller records
+its id (`controllerId`, or one generated at first start and kept on the data volume) on the repository through the code
+host plugin; for GitHub that is the repository variable `AIWS_CONTROLLER`, created atomically, so when two controllers
+connect the same repository at once exactly one wins. A controller ignores repositories another controller claimed: it
+does not poll or sync them, ignores their webhook deliveries and starts no run for them. A system administrator can
+take a repository over, and disconnecting releases it. Details, permissions and limits:
+[Several control centers](GitHub-Integration#several-control-centers).
+
+All controllers can share one GitHub App: put the same App ID and private key in each team's
+`controlSecrets.existingSecrets`. A GitHub App has a single webhook URL, so with several controllers either poll (the
+default) or give each team an organization webhook on its own path, as below.
+
+## Webhook endpoint
+
+The [webhook](GitHub-Integration#webhooks) endpoint (`POST /api/code-hosts/github/webhook`) must be reachable from
+GitHub while the rest of the API can stay internal. `webhook.ingress` adds a separate Ingress `<release>-webhook` that
+routes exactly this one path (`pathType: Exact`) to the service and nothing else, so it can sit on a public ingress
+controller while `ingress` stays on an internal one. The chart mounts the webhook secret as a file and points the
+plugin at it; the secret never becomes an environment variable.
+
+```yaml
+webhook:
+  secret:
+    existingSecret: aiws-webhook      # kubectl -n aiws create secret generic aiws-webhook --from-literal=secret=$(openssl rand -hex 32)
+  ingress:
+    enabled: true
+    className: nginx-public
+    host: hooks.aiws.example.com
+    tls:
+      secretName: hooks-tls
+networkPolicy:
+  controlIngressFrom:                 # the internal ingress controller
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+  webhookIngressFrom:                 # the public one, allowed to the service port too
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx-public } }
+env:
+  AIWS_CONTROL_PUBLIC_URL: https://hooks.aiws.example.com
+```
+
+The secret is mounted read-only at `/run/secrets/aiws-webhook/secret` and `AIWS_GITHUB_WEBHOOK_SECRET_FILE` names that
+file (`webhook.secretFileEnv` and `webhook.codeHost` change it for another code host plugin). Then turn webhooks on in
+the service (`aiws control settings set --change-detection webhook`) and add the webhook on GitHub with the URL
+`https://hooks.aiws.example.com/api/code-hosts/github/webhook` and the same secret.
+
+**Per team.** Each team's release has its own secret and its own path. Teams can share one public host: give each a
+path such as `/payments/github/webhook` in `webhook.ingress.path` and let the ingress controller rewrite it to the
+service's path (`examples/per-team.yaml` does this for ingress-nginx with
+`nginx.ingress.kubernetes.io/rewrite-target`). Each team adds an organization webhook with its URL and secret; every
+team's controller then receives the organization's deliveries and acts only on the repositories it claimed.
 
 ## Values
 
@@ -123,6 +175,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | Value | Default | Meaning |
 |---|---|---|
 | `mode`, `team` | `single-controller`, empty | Deployment mode; `team` is required in `per-team` |
+| `controllerId` | empty (generated) | This controller's id in repository claims (`AIWS_CONTROLLER_ID`), see [Several controllers](#several-controllers) |
 | `image.repository`, `image.tag`, `worker.image` | published images, chart `appVersion` | Service and default worker images |
 | `worker.jobTtlSeconds` | `600` | How long a finished Job the service could not delete stays |
 | `runs.namespace`, `runs.createNamespace`, `runs.podSecurity` | `<namespace>-runs`, `true`, `restricted` | The runs namespace |
@@ -133,10 +186,12 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
 | `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName` | off | Public access |
-| `networkPolicy.enabled`, `.controlIngressFrom`, `.dns`, `.workerEgress` | on, anyone, `kube-dns`, public IPv4 | See [Network](#network) |
+| `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
+| `webhook.ingress.enabled`, `.host`, `.path`, `.className`, `.annotations`, `.tls.secretName` | off | An Ingress for the webhook path only |
+| `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
 | `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
-The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port and the token itself; `env` cannot override them.
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID` and the webhook secret file; `env` cannot override them.
 
 ## Secrets
 
@@ -155,7 +210,7 @@ The chart does not restart the service when a Secret you manage changes: run `ku
 With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
 
 - **Workers** (every pod in the runs namespace): no incoming connections. Outgoing only to this release's service pods on port 4317, to the cluster DNS (`networkPolicy.dns`) on port 53, and to addresses outside the cluster (`networkPolicy.workerEgress`: all IPv4 except the private `10/8`, `172.16/12` and `192.168/16`, the link-local `169.254/16`, which includes cloud metadata services, and the shared `100.64/10` ranges). Workers therefore cannot reach the Kubernetes API, other teams' services, databases or anything else inside the cluster, but they can reach provider APIs and package registries. If your cluster's pod or service addresses are public, add them to the `except` list; for a dual-stack or IPv6 cluster add the public IPv6 range you allow.
-- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
+- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster; `networkPolicy.webhookIngressFrom` adds the controller of the [webhook Ingress](#webhook-endpoint) when it is another one. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 

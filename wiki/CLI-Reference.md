@@ -60,7 +60,8 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
 | `projects detect <path>` | Discover the GitHub repository and Projects boards from the Git remote |
-| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync |
+| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync; `connect --take-over` takes the repository from another control center (system administrators) |
+| `projects claim <id> [--take-over]` | Which control center owns the connected repository; claims it when free, or takes it over ([Several control centers](GitHub-Integration#several-control-centers)) |
 | `projects draft <id> <message>` | Prepare an editable task draft with a read-only AI; creates nothing |
 | `projects plan <id> <message>` | Planning conversation that creates validated tasks |
 | `projects organize <id> [--cancel]` | Let an AI order the backlog, record dependencies and move actionable tasks to Ready |
