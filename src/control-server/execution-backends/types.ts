@@ -78,7 +78,14 @@ export interface ExecutionCapabilities {
   pause: boolean;
   /** Runs can use an interactive terminal (PTY); without it every run streams its output. */
   pty: boolean;
+  /**
+   * The highest limit on concurrent runs (global, team or project) this backend accepts; absent: MACHINE_MAX_CONCURRENT.
+   * A backend that runs agents on this machine stays at that bound; one that spreads them over a cluster may allow more.
+   */
+  maxConcurrent?: number;
 }
+/** The highest limit on concurrent runs for agents that all run on one machine. */
+export const MACHINE_MAX_CONCURRENT = 50;
 
 /** The backend list as settings, the interface and the CLI show it. */
 export interface ExecutionBackendInfo { id: string; name: string; label: string; capabilities: ExecutionCapabilities }

@@ -24,8 +24,8 @@ export class SettingsManager {
     const current = this.ctx.state.settings, value = jsonObject(input); const settings = { ...current, ...value };
     if (typeof settings.systemEnabled !== 'boolean') throw new ControlError('systemEnabled must be a boolean.');
     if (!aiProviders.has(settings.defaultProvider)) throw new ControlError(`Invalid defaultProvider. Choose ${aiProviders.names('or', 'id')}.`);
-    if (!Number.isInteger(settings.maxConcurrent) || settings.maxConcurrent < 1 || settings.maxConcurrent > 50) throw new ControlError('maxConcurrent must be between 1 and 50.');
     if (!executionBackends.has(settings.executionMode)) throw new ControlError(`Invalid executionMode. Choose ${executionBackends.names()}.`);
+    executionBackends.concurrencyLimit(settings.maxConcurrent, settings.executionMode, 'maxConcurrent');
     const dockerImage = validateWorkerImage(settings.dockerImage, 'dockerImage'), worker = validateWorkerResources(value.worker, current.worker), workerImages = validateWorkerImages(settings.workerImages ?? []);
     if (!Number.isInteger(settings.autoSyncSeconds) || settings.autoSyncSeconds < 0 || settings.autoSyncSeconds > 3600) throw new ControlError('autoSyncSeconds must be 0 to 3600.');
     if (settings.autoSyncSeconds > 0 && settings.autoSyncSeconds < 10) throw new ControlError('Automatic sync must be at least 10 seconds apart.');

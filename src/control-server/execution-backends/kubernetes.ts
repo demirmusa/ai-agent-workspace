@@ -45,6 +45,8 @@ export const PROVIDER_INPUT_FILE = 'provider-input.txt';
 const STUCK_REASONS = new Set(['ImagePullBackOff', 'ErrImageNeverPull', 'InvalidImageName', 'CreateContainerConfigError', 'CreateContainerError']);
 /** How long polling may keep failing before the run is given up. */
 const API_OUTAGE_MS = 5 * 60_000;
+/** The highest limit on concurrent runs with this backend: the namespace's ResourceQuota and the nodes bound what really runs. */
+const KUBERNETES_MAX_CONCURRENT = 500;
 
 /**
  * The agent container: the provider reads its standard input from the run input; when it ends, the finish step uploads
@@ -88,7 +90,7 @@ export class KubernetesBackend implements ExecutionBackend {
   readonly id = 'kubernetes';
   readonly name = 'Kubernetes Job';
   readonly label = 'Kubernetes Job';
-  readonly capabilities: ExecutionCapabilities = { host: false, pause: false, pty: false };
+  readonly capabilities: ExecutionCapabilities = { host: false, pause: false, pty: false, maxConcurrent: KUBERNETES_MAX_CONCURRENT };
   /** Workers this service follows, by run: their own Job is removed once their pod ended, not by cleanup. */
   private readonly workers = new Map<string, KubernetesWorker>();
   private client: { key: string; value: Promise<KubernetesClient> } | undefined;
