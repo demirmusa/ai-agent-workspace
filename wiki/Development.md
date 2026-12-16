@@ -25,6 +25,7 @@ src/
   templates/        generated repository integration files
   assets/           shipped runtime, workflows, agent skills, built-in plugins
 examples/plugins/   installable example plugins
+.github/workflows/  container image publishing (container-images.yml)
 media/              demo video and screenshots used by the README and this wiki
 wiki/               source of this wiki
 ```
@@ -209,6 +210,28 @@ Docker images are built from the repository root:
 ```bash
 docker compose -f src/control-server/docker/compose.control.yaml --profile build build
 ```
+
+The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the production dependencies, with the native `node-pty`, are installed per target platform. A multi-platform build therefore emulates only that step:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/control-server/docker/Dockerfile.control .
+```
+
+### Releasing the images
+
+`.github/workflows/container-images.yml` builds the `server` and `worker` targets for `linux/amd64` and `linux/arm64` and pushes them to `ghcr.io/<owner>/aiws-control` and `ghcr.io/<owner>/aiws-control-worker` with an SBOM, a `mode=max` provenance attestation and, in a public repository, a keyless cosign signature. It needs no secret beyond the workflow's own `GITHUB_TOKEN`.
+
+- A push to `main` publishes `edge` and `sha-<commit>`.
+- A release is a tag `vX.Y.Z` equal to the `version` in `src/package.json`; the workflow fails on any other tag. Bump the version, merge to `main`, then:
+
+  ```bash
+  git tag v0.2.0 && git push origin v0.2.0
+  ```
+
+  This publishes `0.2.0`, `0.2`, `latest` and, from 1.0 on, the major tag.
+- `workflow_dispatch` runs the same build for the selected ref.
+
+New packages are private; the owner makes them public once in the package settings. `control-server/tests/control-container-images.test.ts` keeps the workflow, the Dockerfile targets and the Compose image names in step. Users pull the images as described in [Docker Deployment](Docker-Deployment#published-images).
 
 ## Related pages
 

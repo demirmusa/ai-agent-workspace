@@ -92,7 +92,7 @@ Open **Settings** at the bottom of the sidebar, or use `aiws control settings sh
 | Concurrent agents | `3` | `--max-concurrent` | Global limit; a project can set its own with `projects update --max-concurrent` |
 | Task merge method | `pull-request` | `--task-merge-mode` | `pull-request` or `branch`; projects can inherit or override it |
 | Execution mode | `native` | `--execution-mode` | `native` or `docker` |
-| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode |
+| Docker image | `aiws-control-worker:local` | `--docker-image` | Worker image for Docker mode: the local build or a published `ghcr.io/demirmusa/aiws-control-worker:<tag>` |
 | GitHub sync interval (seconds) | `30` | `--auto-sync-seconds` | `0` turns automatic sync off |
 | GitHub AI trigger | `/ai` | `--github-trigger` | Word that addresses the agent in issues and comments |
 | Voice typing provider | `claude` | | Settings only; see [Terminals, Files and Voice](Terminals-Files-and-Voice) |
