@@ -49,6 +49,7 @@ vi.mock('electron', () => ({
       session: {
         setPermissionRequestHandler: (handler: unknown) => { (this.webContents as any).permission = handler; },
         setPermissionCheckHandler: (handler: unknown) => { (this.webContents as any).permissionCheck = handler; },
+        webRequest: { onBeforeSendHeaders: (filter: unknown, handler: unknown) => { (this.webContents as any).sendHeaders = { filter, handler }; } },
       },
     };
     constructor(options: unknown) { this.options = options; mocks.windows.push(this); }
@@ -233,6 +234,30 @@ describe('Electron control center boundary', () => {
     expect(mocks.windows[0].loadURL).toHaveBeenCalledWith('https://control.example.test/');
     const quit = { preventDefault: vi.fn() }; mocks.events.get('before-quit')!(quit);
     expect(quit.preventDefault).not.toHaveBeenCalled(); expect(mocks.close).not.toHaveBeenCalled();
+  });
+  it('connects to a remote service with an API token that only the main process adds, and only for that service', async () => {
+    vi.stubEnv('AIWS_CONTROL_URL', 'https://control.example.test');
+    vi.stubEnv('AIWS_CONTROL_TOKEN', 'aiws_pat_personal-token-of-the-desktop-test');
+    await import('../main.js');
+    await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+    const { handler } = mocks.windows[0].webContents.sendHeaders;
+    const headers = (url: string): Record<string, string> => { let sent: Record<string, string> = {}; handler({ url, requestHeaders: { Accept: '*/*' } }, (result: { requestHeaders: Record<string, string> }) => { sent = result.requestHeaders; }); return sent; };
+    expect(headers('https://control.example.test/api/state')).toEqual({ Accept: '*/*', Authorization: 'Bearer aiws_pat_personal-token-of-the-desktop-test' });
+    expect(headers('https://control.example.test.evil.example/api/state')).toEqual({ Accept: '*/*' });
+    expect(headers('http://control.example.test/api/state')).toEqual({ Accept: '*/*' });
+    expect(headers('https://github.com/')).toEqual({ Accept: '*/*' });
+    expect(mocks.windows[0].loadURL).toHaveBeenCalledWith('https://control.example.test/');
+  });
+  it('sends no token without a remote service, and never over plain http to another computer', async () => {
+    vi.stubEnv('AIWS_CONTROL_TOKEN', 'aiws_pat_personal-token-of-the-desktop-test');
+    await import('../main.js');
+    await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+    expect(mocks.windows[0].webContents.sendHeaders).toBeUndefined();
+    vi.resetModules(); mocks.windows.length = 0; mocks.showError.mockReset();
+    vi.stubEnv('AIWS_CONTROL_URL', 'http://control.example.test');
+    await import('../main.js');
+    await vi.waitFor(() => expect(mocks.showError).toHaveBeenCalled());
+    expect(String(mocks.showError.mock.calls[0]![1])).toMatch(/https/); expect(mocks.windows).toHaveLength(0);
   });
   it('rejects non-HTTP URLs before creating a window', async () => {
     vi.stubEnv('AIWS_CONTROL_URL', 'file:///tmp/page.html');
