@@ -19,7 +19,7 @@ export class RepositoryOperations {
   constructor(private readonly ctx: ControlContext, private readonly codeHosts: CodeHosts, private readonly delivery: TaskDelivery) {}
 
   branches(projectId: string): ReturnType<typeof projectBranches> { return projectBranches(this.ctx.project(projectId)); }
-  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.store.directory); }
+  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.worktrees); }
   changes(projectId: string, worktree?: string): Promise<GitChanges> { return workingChanges(this.ctx.project(projectId), worktree); }
   /** A task's changes against main; `changes` is null once its branch is gone. */
   async taskChanges(taskId: string): Promise<{ changes: GitChanges | null }> { const changes = await this.readTaskChanges(this.ctx.task(taskId)); return { changes: changes && changeList(changes) }; }
@@ -47,7 +47,7 @@ export class RepositoryOperations {
   /** Opens one managed task folder in the file manager; only folders the Git panel lists can be opened. */
   async openFolder(projectId: string, input: unknown): Promise<{ ok: true }> {
     const project = this.ctx.project(projectId), value = jsonObject(input);
-    const folder = (await managedFolders(project, this.ctx.state.tasks, this.ctx.store.directory)).find((item) => item.path === value.path);
+    const folder = (await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees)).find((item) => item.path === value.path);
     if (!folder) throw new ControlError('Folder not found.', 404);
     return openDirectory(folder.path);
   }
@@ -55,7 +55,7 @@ export class RepositoryOperations {
   async deleteFolders(projectId: string, input: unknown): Promise<{ removed: string[]; errors: Array<{ path: string; error: string }> }> {
     const project = this.ctx.project(projectId), value = jsonObject(input), all = value.all === true;
     return this.exclusive(projectId, async () => {
-      const folders = await managedFolders(project, this.ctx.state.tasks, this.ctx.store.directory);
+      const folders = await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees);
       const working = (path: string) => this.ctx.state.runs.some((run) => this.ctx.busy(run) && run.workspacePath && resolve(run.workspacePath) === path);
       const targets = all ? folders : folders.filter((folder) => folder.path === value.path);
       if (!all && !targets.length) throw new ControlError('Folder not found.', 404);

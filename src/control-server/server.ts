@@ -48,6 +48,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
     ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
+    ...(options.worktreesRoot ? {} : process.env.AIWS_CONTROL_WORKTREES_ROOT ? { worktreesRoot: process.env.AIWS_CONTROL_WORKTREES_ROOT } : {}),
     transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication;

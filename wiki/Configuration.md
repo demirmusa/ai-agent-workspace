@@ -16,7 +16,7 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   runs/<runId>/skills/...       skill snapshot of each run
   runs/<runId>/input/           prompt.md, agents.json, images/
   attachments/                  uploaded files that do not belong to a project
-  wt/<project>/<task>           task worktrees
+  wt/<project>/<task>           task worktrees (another root with AIWS_CONTROL_WORKTREES_ROOT)
   workspace/                    the general workspace folder
   plugins/<id>/, plugins.json   installed plugins, their state, settings and storage
   logs/errors.log               service errors with stack traces
@@ -69,6 +69,7 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*` | Multi-user sign-in, see [Sign-in](#sign-in) |
 | `AIWS_CONTROL_ALLOWED_HOSTS` | Extra allowed `Host` names on loopback (comma-separated), for example behind a reverse proxy |
 | `AIWS_CONTROL_DATA_DIR` | Data directory |
+| `AIWS_CONTROL_WORKTREES_ROOT` | Where new task worktrees go (`aiws control serve --worktrees-root`); default `wt` in the data directory. Worktrees made earlier keep working where they are. Compose sets it so Docker workers can mount them, see [Docker Deployment](Docker-Deployment#task-worktrees) |
 | `AIWS_CONTROL_PROJECTS_ROOT` | Where repositories added with **Clone from URL** go (`aiws control serve --projects-root`); default `projects` in the data directory. See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `AIWS_CONTROL_URL` | Service the CLI and the desktop app connect to. When set, the desktop app does not start its own service |
 | `AIWS_CONTROL_TRANSFER_MAX_MB`, `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` | Largest source or result bundle of a [workspace transfer](HTTP-API#workspace-transfer) (default 2048 MiB) and the longest one may take (default 900 seconds) |

@@ -10,7 +10,7 @@ vi.mock('../windows-launch.js', async (original) => ({
   ...await original<typeof import('../windows-launch.js')>(),
   execCli: (_path: string, _args: readonly string[], options: { cwd?: string }) => { npm.calls.push(options.cwd!); return new Promise((done) => setTimeout(() => { npm.onRun(options.cwd!); done({ error: null, stdout: '', stderr: '' }); }, 20)); },
 }));
-import { cleanupTaskWorktree } from '../worktrees.js';
+import { cleanupTaskWorktree, worktreeFolders } from '../worktrees.js';
 import { ControlService } from '../service.js';
 
 const roots: string[] = [];
@@ -53,7 +53,7 @@ describe('worktree dependency linking', () => {
       expect(readFileSync(join(worktree, 'result.txt'), 'utf8')).toBe('true');
       rmSync(join(worktree, 'result.txt'));
       service.store.state.tasks.find(item => item.id === task.id)!.worktree!.mergedSha = git(repo, 'rev-parse', 'main');
-      cleanupTaskWorktree(service.task(task.id), join(root, 'data'));
+      cleanupTaskWorktree(service.task(task.id), worktreeFolders(join(root, 'data')));
       expect(existsSync(worktree)).toBe(false);
       expect(existsSync(join(repo, 'app', 'node_modules', 'pkg', 'index.js'))).toBe(true);
     } finally { await service.close(); }

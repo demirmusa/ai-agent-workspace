@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import * as gitModule from '../git.js';
 import { changeDiff, managedFolders } from '../repository-git.js';
-import { cleanupTaskWorktree } from '../worktrees.js';
+import { cleanupTaskWorktree, worktreeFolders } from '../worktrees.js';
 import { ControlService } from '../service.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { prepareRuntime } from '../runner.js';
@@ -49,13 +49,13 @@ describe('task Git worktrees', () => {
     git(repo, 'worktree', 'add', '-b', branch, legacyPath);
     const legacy = { id: legacyId, projectId: project.id, worktree: { path: legacyPath, branch, mainBranch: 'main', repositoryPath: repo, mergedSha: git(repo, 'rev-parse', 'HEAD') } } as unknown as Task;
 
-    const folders = await managedFolders(project, [service.task(item.id)], data);
+    const folders = await managedFolders(project, [service.task(item.id)], worktreeFolders(data));
     expect(folders.map(folder => folder.path).sort()).toEqual([shortPath, legacyPath].sort());
     expect(folders.find(folder => folder.path === shortPath)?.task?.id).toBe(item.id);
 
-    cleanupTaskWorktree(legacy, data);
+    cleanupTaskWorktree(legacy, worktreeFolders(data));
     expect(existsSync(legacyPath)).toBe(false);
-    expect(() => cleanupTaskWorktree({ ...legacy, worktree: { ...legacy.worktree!, path: join(data, 'elsewhere'), cleanedAt: undefined } } as Task, data)).toThrow(/unexpected path/);
+    expect(() => cleanupTaskWorktree({ ...legacy, worktree: { ...legacy.worktree!, path: join(data, 'elsewhere'), cleanedAt: undefined } } as Task, worktreeFolders(data))).toThrow(/unexpected path/);
   }, 30000);
 
   it('uses the selected source branch while retaining the separate merge target', async () => {

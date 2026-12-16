@@ -148,7 +148,7 @@ export class Conversations {
       // A completed run may still be finishing its answer; a new instruction takes over now.
       if (previousRun && deps.isSettling(previousRun.id)) await deps.release(previousRun);
       if (previousRun && ctx.handles.has(previousRun.id)) throw new ControlError('The previous provider process is still stopping. Wait for it to exit before continuing.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
       const project = ctx.taskWorkspace(task); const source = task.externalHistory ?? task.historyResume;
       const provider = source?.provider ?? previousRun?.provider;
       if (!provider) throw new ControlError('No previous provider session exists.', 409);
@@ -327,7 +327,7 @@ export class Conversations {
       // The new agent works in the same workspace; wait for the old process to release it.
       for (let waited = 0; ctx.handles.has(previous.id) && waited < 15_000; waited += 100) await delay(100);
       if (ctx.handles.has(previous.id)) throw new ControlError('The previous provider process is still stopping. Retry shortly.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch, deps.gitAuth);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
       const workspacePath = task.worktree?.path ?? previous.workspacePath ?? project.repositoryPath;
       const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch;
       const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.state.messages.filter((message) => message.taskId === taskId) });

@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { git, gitAsync, isBranchName, latestBaseRef, remoteGit, type GitAuthLookup, type GitAuthResolver } from './git.js';
 import { isRepository } from './workspace.js';
 import { ControlError, type Task, type Project } from './types.js';
@@ -10,11 +10,25 @@ const shortId = (id: string): string => id.replace(/^[a-z]+_/, '').slice(0, 8);
 /** Folder name of a task under its project's short worktree root. */
 export const taskFolderName = (taskId: string): string => shortId(taskId);
 /**
- * Roots of a project's task folders, current first. Windows build tools (Gradle, CMake, the NDK) fail near 260 characters,
- * so the path stays short; tasks created earlier keep working in the long legacy root.
+ * Where the service keeps task worktrees: new ones under `root`, by default `wt` in the data directory. A service whose
+ * agents run in Docker workers next to it (Compose) sets a root the Docker daemon can mount, because the data directory
+ * is a volume there (ControlServiceOptions.worktreesRoot). Worktrees made earlier keep working where they are.
  */
-export const projectWorktreeRoots = (directory: string, projectId: string): [string, string] =>
-  [resolve(directory, 'wt', shortId(projectId)), resolve(directory, 'worktrees', projectId)];
+export interface WorktreeFolders { root: string; dataDirectory: string }
+export const worktreeFolders = (dataDirectory: string, root?: string): WorktreeFolders => ({ root: resolve(root ?? join(dataDirectory, 'wt')), dataDirectory: resolve(dataDirectory) });
+/**
+ * Roots of a project's task folders, current first, each with the folder name it gives a task. Windows build tools
+ * (Gradle, CMake, the NDK) fail near 260 characters, so the path stays short; tasks created earlier keep working in the
+ * data directory's `wt` and in the long legacy root.
+ */
+function worktreeRoots(folders: WorktreeFolders, projectId: string): Array<{ root: string; folder: (taskId: string) => string }> {
+  const roots = [{ root: resolve(folders.root, shortId(projectId)), folder: taskFolderName }, { root: resolve(folders.dataDirectory, 'wt', shortId(projectId)), folder: taskFolderName },
+    { root: resolve(folders.dataDirectory, 'worktrees', projectId), folder: (taskId: string) => taskId }];
+  return roots.filter((item, index) => roots.findIndex((other) => other.root === item.root) === index);
+}
+export const projectWorktreeRoots = (folders: WorktreeFolders, projectId: string): string[] => worktreeRoots(folders, projectId).map((item) => item.root);
+/** The folders a task's worktree may be in, the one for a new worktree first. */
+export const taskWorktreePaths = (folders: WorktreeFolders, projectId: string, taskId: string): string[] => worktreeRoots(folders, projectId).map((item) => join(item.root, item.folder(taskId)));
 
 export function validateMainBranch(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 200) throw new ControlError('mainBranch must be a Git branch name.');
@@ -78,7 +92,7 @@ export function discardTaskWorktree(task: Task): void {
   delete task.worktree; delete task.taskBranch; delete task.pullRequest;
 }
 /** `auth` gives the fetch of the base branch the code host's credentials (latestBaseRef). */
-export function prepareTaskWorktree(project: Project, task: Task, directory: string, mainBranch: string, auth?: GitAuthLookup): NonNullable<Task['worktree']> {
+export function prepareTaskWorktree(project: Project, task: Task, folders: WorktreeFolders, mainBranch: string, auth?: GitAuthLookup): NonNullable<Task['worktree']> {
   if (task.worktree && !worktreeNeedsRestore(task)) {
     if (resolve(task.worktree.repositoryPath) !== resolve(project.repositoryPath)) throw new ControlError('The task worktree belongs to another repository.', 409);
     if (git(task.worktree.path, 'symbolic-ref', '--short', 'HEAD') !== task.worktree.branch) throw new ControlError('Task worktree branch changed. Restore it before continuing.', 409);
@@ -90,11 +104,10 @@ export function prepareTaskWorktree(project: Project, task: Task, directory: str
   const baseRef = latestBaseRef(project.repositoryPath, baseBranch, auth);
   if (!baseRef) throw new ControlError(`Git: base branch ${baseBranch} was not found locally or on origin.`, 409);
   const branch = `aiws/${task.id}`;
-  const [parent, legacyParent] = projectWorktreeRoots(directory, project.id); mkdirSync(parent, { recursive: true });
-  const path = join(parent, taskFolderName(task.id));
+  const [path, ...earlier] = taskWorktreePaths(folders, project.id, task.id) as [string, ...string[]]; mkdirSync(dirname(path), { recursive: true });
   // A deleted folder leaves its registration behind, which would block the branch and the path.
   git(project.repositoryPath, 'worktree', 'prune');
-  if (task.worktree?.cleanedAt) { removeManagedFolder(project.repositoryPath, path, true); removeManagedFolder(project.repositoryPath, join(legacyParent, task.id), true); }
+  if (task.worktree?.cleanedAt) for (const folder of [path, ...earlier]) removeManagedFolder(project.repositoryPath, folder, true);
   else removeStaleFolder(project.repositoryPath, path);
   const branchExists = git(project.repositoryPath, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`) === `refs/heads/${branch}`;
   let reuse = false;
@@ -149,13 +162,12 @@ export function mergeTargetRef(task: Task): string {
   return task.pullRequest?.merged ? `refs/remotes/origin/${tree.mainBranch}` : `refs/heads/${tree.mainBranch}`;
 }
 /** Only remove managed, clean work that has already reached its merge target, including pushed task branches. */
-export function cleanupTaskWorktree(task: Task, directory: string): void {
+export function cleanupTaskWorktree(task: Task, folders: WorktreeFolders): void {
   const tree = task.worktree;
   if (!tree?.mergedSha || tree.cleanedAt) return;
   const repository = tree.repositoryPath;
-  const [root, legacyRoot] = projectWorktreeRoots(directory, task.projectId);
   const expected = resolve(tree.path);
-  if ((expected !== join(root, taskFolderName(task.id)) && expected !== join(legacyRoot, task.id)) || resolve(tree.path) === resolve(repository) || tree.branch !== `aiws/${task.id}` || tree.branch === tree.mainBranch) throw new ControlError('Task worktree cleanup refused: unexpected path or branch.', 409);
+  if (!taskWorktreePaths(folders, task.projectId, task.id).includes(expected) || resolve(tree.path) === resolve(repository) || tree.branch !== `aiws/${task.id}` || tree.branch === tree.mainBranch) throw new ControlError('Task worktree cleanup refused: unexpected path or branch.', 409);
   assertMergedIntoTarget(task);
   const refs = git(repository, 'for-each-ref', '--format=%(refname)', `refs/heads/${tree.branch}`).split('\n');
   // A squash- or rebase-merged pull request branch is never an ancestor of main; the code host confirmed that merge.

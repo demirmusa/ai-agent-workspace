@@ -19,7 +19,7 @@ aiws control tasks create project_ID 'Fix cart rounding' --base-branch feature/s
 
 Without worktrees, a task switches the project's own checkout to `aiws/<task-id>`. Only one agent can then work in that folder at a time, and you should commit or stash your changes before switching tasks.
 
-Turn on **Run tasks in separate Git worktrees** in **Project settings** (off by default, per project) and choose the main branch. From then on each new task runs in its own persistent worktree under the control data directory, and separate tasks run concurrently.
+Turn on **Run tasks in separate Git worktrees** in **Project settings** (off by default, per project) and choose the main branch. From then on each new task runs in its own persistent worktree, and separate tasks run concurrently. Worktrees live under the worktrees root: `wt/<project>/<task>` in the control data directory, or the folder `AIWS_CONTROL_WORKTREES_ROOT` (`aiws control serve --worktrees-root`) names. The Compose setup puts them next to your projects so Docker workers can mount them; see [Docker Deployment](Docker-Deployment#task-worktrees).
 
 ```sh
 aiws control projects branches <project-id>
