@@ -13,6 +13,7 @@ aiws control code-hosts repositories [host]
 aiws control projects update <project-id> --description "Updated description"
 aiws control projects update <project-id> --auto-start-work-items true --auto-start-label ai-ready
 aiws control projects update <project-id> --review-slot release
+aiws control projects update <project-id> --max-concurrent 2   # most agents this project runs at once; none removes the limit
 aiws control projects update <project-id> --worker-image ghcr.io/acme/python-worker:3.13 --worker-memory-limit 8Gi   # Docker/Kubernetes worker; inherit clears one
 aiws control projects branches <project-id>
 aiws control projects draft <project-id> "Prepare a task to fix the login error"

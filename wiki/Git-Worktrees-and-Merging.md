@@ -88,7 +88,7 @@ To let the queue go on, release the slot of tasks in review: **Slot of a task in
 
 With the slot released:
 
-- A task in review does not count against the global or the project concurrency limit, so the next Ready task starts. With **Concurrent agents** at 1, a second task starts while the first waits in review.
+- A task in review does not count against the global, team or project [concurrency limit](Configuration#concurrency-limits), so the next Ready task starts. With **Concurrent agents** at 1, a second task starts while the first waits in review.
 - Answering the review needs a slot again. A follow-up request (from Agent Console, a code host comment or moving the task back to Ready) and a conflict recovery wait in Ready until a slot is free. Like every continuation, they take the next free slot ahead of other Ready tasks.
 - The merge itself runs no agent and starts at once. While it runs, the task is **Completing** and holds a slot as described above.
 

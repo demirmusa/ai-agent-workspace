@@ -40,7 +40,7 @@ In `~/.aiws/control` on the computer that runs the service: a SQLite database, s
 Yes. Enable **Run tasks in separate Git worktrees** in the project settings: every task gets its own `aiws/<task-id>` branch and folder, so agents do not touch each other's files. Without worktrees, only one agent runs in a project folder at a time. See [Git, Worktrees and Merging](Git-Worktrees-and-Merging).
 
 **How many agents run at once?**
-Three by default. Change **Concurrent agents** in Settings or run `aiws control settings set --max-concurrent 5`. A project can have its own limit.
+Three by default. Change **Concurrent agents** in Settings or run `aiws control settings set --max-concurrent 5`. A project can have its own limit, and with sign-in a team can too; see [Concurrency limits](Configuration#concurrency-limits).
 
 **Can I manage work from my phone?**
 Yes, through GitHub. With a connected project and the desktop app running on your computer, open an issue or move a card to Ready from the GitHub mobile app. Agents run on your computer and write their answers and questions back to the issue. Mention the trigger (default `/ai`) in a comment to send a follow-up.

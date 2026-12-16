@@ -42,7 +42,7 @@ Things worth knowing:
 
 A Ready task starts when all of these hold:
 
-1. **A concurrency slot is free.** The limit is a global setting (`aiws control settings set --max-concurrent 3`).
+1. **A concurrency slot is free.** Three limits count together: the global one (`aiws control settings set --max-concurrent 3`), the project's own (`projects update --max-concurrent`) and, with sign-in, the limit of the team that owns the project (`teams update --max-concurrent`). See [Concurrency limits](Configuration#concurrency-limits).
 2. **A suitable agent is free.** An unassigned task gets an idle agent that matches its provider and capability tags.
 3. **The workspace is available.** Two agents never run in the same working folder at once. With Git worktrees enabled per project, every task gets its own folder and branch, so tasks run in parallel.
 4. **All dependencies are delivered.** Every task listed under **Blocked by** must be `done`. `review` does not count.
@@ -52,7 +52,7 @@ Ordering:
 
 - The Ready column is processed top to bottom. Drag cards inside the column to change the order.
 - Tasks you have not ordered by hand come after the ordered ones, higher priority first, then oldest first.
-- A task that cannot start is skipped and the next one is tried. The card shows the reason, for example "All execution slots are occupied."
+- A task that cannot start is skipped and the next one is tried. The card shows the reason, for example "All execution slots are occupied." or "All execution slots of team Platform are occupied (team limit 4)." A task held back by its project's or team's limit does not hold up tasks of other projects and teams.
 - Continuing a finished task while all slots are busy does not fail: the task goes to Ready and takes the first free slot, ahead of other Ready tasks.
 
 Dependency cycles and dependencies on tasks in another project are rejected. To keep a task from running, leave it in **Backlog**.
