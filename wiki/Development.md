@@ -240,6 +240,18 @@ Every performance change measures this scenario before and after, on the same ma
 
 Compare the new snapshot with the one taken before the change with `--compare`.
 
+### Terminal input latency
+
+The terminal measures its own input latency when asked. In DevTools (Ctrl+Shift+I), run `AIWSTerminal.latency.start()`, type into one or more terminals, then run `AIWSTerminal.latency.stop()`. The result has one entry per run:
+
+- `written`: from the keydown to the moment xterm has written the first live output that followed it (the echo, in a shell)
+- `frame`: from the keydown to the start of the next frame after that write
+- `samples`: the raw times in milliseconds
+
+Each of `written` and `frame` gives the count, p50, p95 and max. Keys typed together before an echo share that echo. The measurement is off by default and costs one check per key while it is off. Measure at least 200 keys, both on an idle service and during the reference scenario.
+
+A key travels this path: an HTTP `POST .../input` from `control-ui/terminal.js`, the PTY host (`pty-host.ts`), and back through `StateBroadcaster.terminal` as a `terminal` event on the SSE stream `/api/events`. The PTY host and the broadcaster both send a quiet terminal's first output chunk at once. Output that follows within their interval (10 ms in the PTY host, 16 ms in the broadcaster) goes out together in one message. A plain trailing timer is wrong here: on Windows a 16 ms timer fires after about 31 ms, because timers wake in steps of 15.6 ms. Before December 2026 the broadcaster used one, and it added 28-31 ms to every echo.
+
 ### Startup
 
 The page sets the performance mark `aiws:first-state` when the first state has arrived and rendered (the `firstState` promise in `app/live-state.js`). DevTools shows it in the Performance panel's Timings track, and `performance.getEntriesByName('aiws:first-state')[0].startTime` is the time from navigation start to the first rendered state. Startup changes are measured as the median of 5 cold starts of the desktop app (quit and start again), read from that mark.
