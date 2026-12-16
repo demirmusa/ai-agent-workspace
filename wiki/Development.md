@@ -286,6 +286,21 @@ All times are in ms.
 
 The page sets the performance mark `aiws:first-state` when the first state has arrived and rendered (the `firstState` promise in `app/live-state.js`). DevTools shows it in the Performance panel's Timings track, and `performance.getEntriesByName('aiws:first-state')[0].startTime` is the time from navigation start to the first rendered state. Startup changes are measured as the median of 5 cold starts of the desktop app (quit and start again), read from that mark.
 
+### Series summary
+
+The performance series of December 2026: Perf 1/9 (PR #29) added `perf:snapshot` and the service metrics above, and each later part measured its change before and after on the same machine. The numbers are the final ones, after review fixes, each from its own scenario.
+
+| Part | Change | Measured | Before → after | PR |
+|---|---|---|---|---|
+| Perf 2/9 | xterm.js WebGL renderer | Reference scenario, DevTools time per second on the renderer main thread, mean of 3 runs; renderer process CPU | Scripting 14.3 → 8.4 ms/s; rendering 54.0 → 4.9 ms/s; renderer CPU 10.8–11.8 → 4.2–5.1 % of one core | #30 |
+| Perf 3/9 | Cheap Windows live-session discovery | Sessions page open for 2 minutes (`perf:snapshot --compare`) | Live-session scan avg 603.2 → 99.1 ms, p99 634.7 → 106.9 ms; PowerShell processes started 20 → 1 | #31 |
+| Perf 4/9 | Smaller control database (replay compaction, retention, vacuum) | A copy of a real 900 MB `control.db` | File 899.8 → 23.5 MB; stored replays 286.7 → 8.3 MB; reopen median about 56 → 49.1 ms | #32 |
+| Perf 5/9 | One shared PTY host, no per-terminal watchdogs | Reference scenario (8 terminals), AIWS processes | Processes 33 → 10; private memory 575.8 → 263.9 MB; working set 1.1 GB → 334 MB | #38 |
+| Perf 6/9 | Dirty records instead of re-serializing the whole state | `GET /api/system/metrics`, mean of 4 runs | Broadcast build p99 12.22 → 3.09 ms; save p99 29.0 → 17.6 ms; service RSS 178 → 125 MB | #42 |
+| Perf 7/9 | Incremental Codex quota scan | 7 rollout files (about 47 MB), a scan with nothing changed | Bytes read 8,257,998 → 0; time about 14.5–16.8 → 0.5 ms | #33 |
+| Perf 8/9 | Terminal input latency | keydown → echo written, p50 / p95, desktop app (see [Terminal input latency](#terminal-input-latency)) | Reference load 26.6 / 31.1 → 2.2 / 3.0 ms; another terminal during a 50 MB `cat` 30.6 / 278.5 → 3.9 / 6.8 ms | #56 |
+| Perf 9/9 | Bundled UI scripts and styles | Desktop app start to `aiws:first-state`, median of 5 | Caches kept 293.6 → 191.8 ms; caches cleared 395.3 → 208.7 ms; requests per page load 250 → 13–20 | #34 |
+
 ## Packaging
 
 The publishable package is prepared from `src`:
