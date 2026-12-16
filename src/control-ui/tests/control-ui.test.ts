@@ -1261,6 +1261,32 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#modal').hasAttribute('open')).toBe(false));
   });
 
+  it('clones a repository URL from the new project dialog, picked from a code host that lists repositories', async () => {
+    server.service.codeHosts.register('test.lister',{id:'lister',name:'Lister',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[{repository:'acme/app',url:'https://lister.test/acme/app.git',private:true},{repository:'acme/docs',url:'https://lister.test/acme/docs.git'}]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('lister'));
+    const clone=vi.spyOn(server.service,'cloneProject').mockImplementation(async (body)=>server.service.createProject({name:(body as {name:string}).name,repositoryPath:directory}));
+    const change=(selector: string, type='change')=>element(selector).dispatchEvent(new window.Event(type,{bubbles:true}) as unknown as Event);
+    click('#create-project');
+    // The folder is the default source; the clone fields are neither shown nor validated until chosen.
+    expect(element('.repository-folder-field').hidden).toBe(false);expect(element<HTMLInputElement>('#field-cloneUrl').disabled).toBe(true);
+    element<HTMLInputElement>('input[name="projectSource"][value="clone"]').checked=true;change('input[name="projectSource"][value="clone"]');
+    expect(element('.repository-folder-field').hidden).toBe(true);expect(element<HTMLInputElement>('#field-repositoryPath').disabled).toBe(true);expect(element<HTMLInputElement>('#field-cloneUrl').disabled).toBe(false);
+    click('[data-clone-host="lister"]');await wait(()=>expect(element('#clone-repository-browser').textContent).toContain('acme/docs'));
+    expect(element('#clone-repository-browser').textContent).toContain('Gizli');
+    input('[data-clone-filter]','app');change('[data-clone-filter]','input');expect(element('#clone-repository-browser').textContent).not.toContain('acme/docs');
+    click('[data-clone-repository="https://lister.test/acme/app.git"]');
+    expect(element<HTMLInputElement>('#field-cloneUrl').value).toBe('https://lister.test/acme/app.git');expect(element<HTMLInputElement>('#field-name').value).toBe('app');expect(element('#clone-repository-browser').hidden).toBe(true);
+    // Branches come from the clone: worktrees stay on and the main branch is the one the repository's HEAD names.
+    click('#new-project-tab-git');expect(element('#field-mainBranch').textContent).toBe('Klonlanan deponun varsayılan branch’i');expect(element<HTMLInputElement>('input[name="useWorktree"]').checked).toBe(true);
+    input('#field-cloneFolder','my-app');click('#new-project-tab-review');
+    expect(element('#new-project-summary').textContent).toContain('Klonlanacak depo');expect(element('#new-project-summary').textContent).toContain('https://lister.test/acme/app.git');expect(element('#new-project-summary').textContent).toContain('my-app');
+    submit('#modal form');await wait(()=>expect(clone).toHaveBeenCalledTimes(1));
+    const body=clone.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body).toMatchObject({name:'app',clone:{url:'https://lister.test/acme/app.git',folder:'my-app'}});
+    for(const key of ['repositoryPath','defaultBranch','mainBranch','useWorktree'])expect(body,key).not.toHaveProperty(key);
+    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
+  });
+
   it('keeps an in-flight AI workspace request alive across views and dialogs without creating tasks', async () => {
     await createProject();let resolveDraft!: (value: unknown) => void;
     const draft=vi.spyOn(server.service,'draft').mockImplementation(()=>new Promise(resolve=>{resolveDraft=resolve;}) as never);

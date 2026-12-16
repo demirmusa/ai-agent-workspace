@@ -4,6 +4,8 @@
 const project = () => state.projects.find(item => item.id === projectId) || (projectId && state.generalWorkspace?.id === projectId ? state.generalWorkspace : undefined);
 /** Code hosts come from plugins (state.codeHosts): the ones that connect projects and whose plugin is on, in registration order. */
 const connectionHosts = () => (state.codeHosts || []).filter(host => host.enabled && host.capabilities.includes('connections'));
+/** Hosts that list the repositories their identity reaches, for the clone picker of the new project dialog. */
+const repositoryListHosts = () => (state.codeHosts || []).filter(host => host.listsRepositories);
 /** Their sync, work items and project connections show only while a plugin that connects projects is on. */
 const codeHostEnabled = () => !state.codeHosts || connectionHosts().length > 0;
 /** A project's code host connection as the interface may use it: none while the plugin of its host is off. */
