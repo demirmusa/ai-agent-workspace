@@ -2645,6 +2645,12 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-subtab-work-git-code-hosts').textContent).toBe('Forge');expect(element('label[for="field-autoSyncSeconds"]').textContent).toBe('Forge eşitleme aralığı (saniye)');
     expect(element('label[for="field-agentTrigger"]').textContent).toBe('Forge AI çağrısı');expect(element('#settings-subpanel-work-git-code-hosts').textContent).toContain('Forge tetikleyici açıklaması.');
     expect(element('#settings-subpanel-work-git-code-hosts .settings-subpanel-description').textContent).toBe('Forge eşitlemesi.');
+    // Under the sync settings: what automatic sync watches and the budget the host has left.
+    await wait(()=>expect(element('#code-host-polling').textContent).toBe(server.service.snapshot().settings.autoSyncSeconds?'Henüz izlenen bağlı proje yok.':'Otomatik eşitleme kapalı.'));
+    const polling=window.document.createElement('div');polling.innerHTML=window.eval(`codeHostPollingMarkup(${JSON.stringify({autoSyncSeconds:30,reconcileMinutes:15,probed:2,pending:0,scopes:[{host:'forge',scope:'acme',projects:3,lastPollAt:'2026-12-16T09:00:00Z',waitingUntil:'2026-12-16T09:10:00Z',budget:[{resource:'graphql',limit:5000,remaining:4321,resetAt:'2026-12-16T10:00:00Z'}]}]})})`);
+    const lines=[...polling.querySelectorAll('li')].map(item=>[...item.children].map(child=>child.textContent));
+    expect(lines[0]![0]).toBe('Forge · acme');expect(lines[0]![1]).toMatch(/^3 proje · son denetim /);expect(lines[0]![2]).toMatch(/^graphql: 4\.321 \/ 5\.000 istek kaldı, /);expect(lines[0]![3]).toMatch(/^Forge beklemeyi istedi; /);
+    expect(lines[1]).toEqual(['2 proje tek tek denetleniyor']);
   });
   it('shows Blocked by on the card and focuses the blinking blocker card when clicked', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const blocker=server.service.createTask({projectId:project.id,title:'Card blocker'});const child=server.service.createTask({projectId:project.id,title:'Card dependent',dependsOn:[blocker.id]});

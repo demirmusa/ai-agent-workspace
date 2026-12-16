@@ -74,6 +74,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET terminal-agents': 'signed-in',
   'GET agent-templates': 'signed-in',
   'GET code-hosts': 'signed-in',
+  // The organizations and accounts every project's sync watches, and their request budgets: service-wide, like the sync settings.
+  'GET code-hosts/polling': 'system',
   'GET code-hosts/:host/auth': 'signed-in',
   'POST code-hosts/:host/authorize': 'system',
   // Lists repositories with the service's code host sign-in, to add a project by cloning one: a system administrator action like adding a project.

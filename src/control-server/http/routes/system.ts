@@ -70,6 +70,7 @@ export const systemRoutes: readonly Route[] = [
   route('POST', 'repository/detect', async (c) => c.send(200, await c.service.detectRepository(await c.body()))),
   /** Registered code hosts, and the sign-in of one. */
   route('GET', 'code-hosts', (c) => c.send(200, c.service.codeHosts.info())),
+  route('GET', 'code-hosts/polling', (c) => c.send(200, c.service.codeHostPolling())),
   route('GET', 'code-hosts/:host/auth', async (c) => c.send(200, await c.service.codeHostAuth(c.args.host!))),
   route('POST', 'code-hosts/:host/authorize', async (c) => { await c.body(); return c.send(200, await c.service.authorizeCodeHost(c.args.host!)); }),
   route('GET', 'code-hosts/:host/repositories', async (c) => c.send(200, await c.service.codeHostRepositories(c.args.host!))),

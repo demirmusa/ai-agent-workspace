@@ -17,6 +17,7 @@ function renderSettingsPage(force=false){
     placeSettingsPill($('#work-settings-tabs',board));
     syncZoomSetting();
     window.AIWSPlugins?.renderSettings($('#plugins-settings',board));
+    void renderCodeHostPolling($('#code-host-polling',board));
   }
   window.AIWSUI.motion.enter(board,'[data-motion-key]','data-motion-key',{stagger:30,max:6});
   updateSettingsDynamic();
