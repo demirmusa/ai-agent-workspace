@@ -160,7 +160,7 @@ export async function activate(context) {
 }
 ```
 
-Routes are served under `/api/plugins/<id>/routes/` with the same authentication as the rest of the API; an agent in a Docker worker holds a [run token](Security#run-tokens), which does not reach them. Route handlers do not learn who calls them, so on a multi-user service only system administrators reach plugin routes and change plugin storage; everyone signed in may read the plugin list and storage (see [Permissions](Security#permissions)). Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
+Routes are served under `/api/plugins/<id>/routes/` with the same authentication as the rest of the API; an agent in a Docker worker holds a [run token](Security#run-tokens), which does not reach them. Route handlers do not learn who calls them, so on a multi-user service only system administrators reach plugin routes and change plugin storage (with an [API token](Security#api-tokens), only one with the `admin` scope); everyone signed in may read the plugin list and storage (see [Permissions](Security#permissions)). Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
 
 ### Code hosts
 
