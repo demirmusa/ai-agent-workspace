@@ -21,7 +21,7 @@ Read these references before writing code; they are the contract:
 
 1. **Clarify the goal and where it appears.** Map the request to extension points (sidebar item, page, top bar button,
    project tab, task form section/tab, task detail section/tab/action, card badge, command, theme, settings panel, server
-   route, prompt context, DOM decoration). Prefer a dedicated extension point; use `aiws.dom.onElement` only when none fits.
+   route, prompt context, code host (server provider plus its connection form), DOM decoration). Prefer a dedicated extension point; use `aiws.dom.onElement` only when none fits.
 2. **Choose a plugin id** like `acme.task-timer` (3-64 chars: lowercase letters, digits, `.`, `-`, `_`). It is permanent:
    task data, storage, settings and URLs are keyed by it. Never reuse another plugin's id.
 3. **Create a separate folder** outside the AIWS source tree unless the user says otherwise, e.g. `<workspace>/aiws-plugins/<id>/`:

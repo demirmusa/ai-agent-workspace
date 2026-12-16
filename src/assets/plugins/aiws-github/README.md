@@ -15,5 +15,8 @@ requests keep working with the plugin off.
 
 Its server code is compiled with AIWS in `src/plugins/github` and implements the code host extension point
 (`src/control-server/code-hosts.ts`, see the Plugins and Themes wiki page); the AIWS core reaches GitHub only through it.
+Its browser module, `client.js` (styles in `client.css`), registers the GitHub interface with `aiws.codeHosts.register`:
+the connection form (repository detection, GitHub Projects boards, a new repository, access check, label transfer and the
+manual fields), the GitHub Project row of the connection status card and the GitHub texts of the sync settings.
 When the service starts it moves the `github` fields older AIWS versions stored on projects, tasks and milestones to
 the provider-neutral `connection`, `workItem` and `remote` fields.

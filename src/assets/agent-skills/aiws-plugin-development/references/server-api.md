@@ -139,6 +139,10 @@ comments that contain the trigger word (`settings.agentTrigger`, `/ai` by defaul
 comment AIWS posted. A host's sync work runs only while its plugin is on, and its journal events start with its id
 (`acme.sync`, `acme.error`, `acme.merge`, ...).
 
+The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
+settings); the host's connection form, status rows and texts come from the plugin's browser module with
+`aiws.codeHosts.register` (client-api.md, "`aiws.codeHosts`"). A host without one gets the neutral parts only.
+
 ## HTTP API (control server)
 
 All paths are under the AIWS server (default `http://127.0.0.1:4317`); send `Authorization: Bearer <token>` when
