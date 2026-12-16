@@ -458,7 +458,14 @@ outlives restarts of both. Reading the claim is a conditional request: an unchan
 
 - **Connect** (**Connect** in the project settings, `aiws control projects connect`) claims the repository before it
   links a board or changes anything else; a repository another control center claims is refused with its id.
-- A connection saved by hand (the connection form, `projects connect --repository`) is claimed at its first sync.
+- A connection saved by hand (the connection form, `projects connect --repository`, a project created with a
+  connection) is claimed in the background right after it is saved. Until this control center has seen itself hold the
+  claim, the project starts no run and posts no comment: a start is refused with the reason ("being checked", "has not
+  been checked yet", or the host's error) and a ready task waits in the queue and starts once the claim is recorded.
+- **After an upgrade.** Projects connected by a version without claims are claimed automatically when the service
+  starts (and when the GitHub plugin is turned on); a single control center needs no manual step. A project whose
+  check failed (for example a missing permission, below) stays refused until a **Sync** or
+  `aiws control projects claim project_ID` succeeds.
 - Every sync and **Download all issues** read the claim first. A project whose repository another control center
   claims does not sync, is left out of the organization poll, ignores webhook deliveries, starts no run and posts no
   comment. The project settings show the owner under **Connection status → Owning control center**, and the journal
@@ -473,8 +480,9 @@ outlives restarts of both. Reading the claim is a conditional request: an unchan
   other control center released a repository, since a refused project is not re-checked on its own.
 
 The token needs to write repository variables: a GitHub App the **Variables** repository permission (read and write),
-a classic token `repo`, a fine-grained token **Variables** read and write. Without it the first sync fails with a
-message saying so, and the project does nothing until the permission is granted. An existing app asks the organization
+a classic token `repo`, a fine-grained token **Variables** read and write. Without it the claim check fails with a
+message saying so (in the journal as `github.claim.error` and on every refused start), and the project syncs no
+issues and starts no run until the permission is granted and the project is synced again. An existing app asks the organization
 to approve the new permission: on the app's installation page choose **Review request**.
 
 **One control center, or one per team.**
@@ -498,9 +506,21 @@ A GitHub App has a single webhook URL, so it can call only one control center. W
   In Kubernetes each team's Ingress can give its control center its own public path
   ([Kubernetes Deployment](Kubernetes-Deployment#webhook-endpoint)).
 
-Limits: a claim taken over while the previous owner is offline is noticed by that control center at its next sync; a
-code host other than GitHub that records no claims is not protected, so connect each of its repositories to one
-control center only. Copying a data folder copies the generated id too: set `AIWS_CONTROLLER_ID` on the copy.
+Limits:
+
+- The claim coordinates control centers; it is not access control. Anyone with write or admin access to the
+  repository can edit or delete the `AIWS_CONTROLLER` variable on GitHub (settings or API), and a control center then
+  follows what it reads at its next check. Agent runs never receive the token AIWS uses for it: Git credentials go only
+  to the one Git command that needs them ([Git credentials](#git-credentials)).
+- One control center with several GitHub App installations has no mapping from teams to installations: a team
+  administrator who connects a project (or creates its board or repository) can name an organization of any
+  installation the control center has, and AIWS uses that installation's token for it. The supported model is one
+  company per control center, that is one GitHub organization and one installation; a team-to-installation mapping is
+  planned follow-up work.
+- A claim taken over while the previous owner is offline is noticed by that control center at its next sync.
+- A code host other than GitHub that records no claims is not protected, so connect each of its repositories to one
+  control center only.
+- Copying a data folder copies the generated id too: set `AIWS_CONTROLLER_ID` on the copy.
 
 ## Not synced, and other limits
 

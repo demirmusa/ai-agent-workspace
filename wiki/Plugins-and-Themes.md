@@ -252,7 +252,10 @@ stores the claim on the host:
 - Throw a `ControlError` that names the missing permission when the host refuses; it shows on the project.
 
 A project whose repository another control center owns is left out of `changes.poll`, `CodeHostChangeFeed.received`,
-syncs, comments and run start. A host without `claims` is not protected.
+syncs, comments and run start. Until the core has seen this control center hold the claim (a connection just saved, a
+project connected before the host offered `claims`, a failed check), the project starts no run and posts no comment;
+the core checks such projects in the background when a connection is saved, when the plugins start and when a code
+host registers or its plugin is turned on. A host without `claims` is not protected.
 
 `identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL (system or global configuration; a repository's own is ignored), Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials). A host that mints short-lived tokens (the GitHub host as a [GitHub App](GitHub-Integration#github-app)) returns `expiresAt` and lists the tokens it holds in `identity.secrets()` (replaced ones until they expire), so the journal, task messages and posted comments redact them.
 
