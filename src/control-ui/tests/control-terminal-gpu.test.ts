@@ -11,7 +11,9 @@ afterEach(async () => { for (const window of windows.splice(0)) { await window.h
 async function mount({ supported = true } = {}) {
   const window = new Window(); windows.push(window);
   const document = window.document as unknown as Document;
-  const state = { supported, lostContexts: 0 };
+  const state = { supported, lostContexts: 0, fits: 0 };
+  const frames: Array<() => void> = [];
+  class FakeFit { activate() {} fit() { state.fits++; } }
   const addons: FakeWebgl[] = [], writes: string[] = [];
   class FakeWebgl {
     canvas: HTMLCanvasElement | null = null; disposed = false; atlasClears = 0; lose: (() => void) | null = null;
@@ -30,7 +32,7 @@ async function mount({ supported = true } = {}) {
     element: HTMLElement | null = null; addons: FakeWebgl[] = []; input: ((data: string) => void) | null = null;
     constructor(readonly options: Record<string, unknown>) {}
     open(target: HTMLElement) { this.element = target; }
-    loadAddon(addon: FakeWebgl) { this.addons.push(addon); addon.activate(this); }
+    loadAddon(addon: FakeWebgl | FakeFit) { if (addon instanceof FakeFit) return; this.addons.push(addon); addon.activate(this); }
     attachCustomKeyEventHandler() {}
     focus() {}
     onData(listener: (data: string) => void) { this.input = listener; return { dispose() {} }; }
@@ -46,8 +48,8 @@ async function mount({ supported = true } = {}) {
   }
   const ratioListeners: Array<() => void> = [];
   Object.assign(window, {
-    Terminal: FakeTerminal, WebglAddon: { WebglAddon: FakeWebgl }, ResizeObserver: FakeResizeObserver,
-    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    Terminal: FakeTerminal, WebglAddon: { WebglAddon: FakeWebgl }, FitAddon: { FitAddon: FakeFit }, ResizeObserver: FakeResizeObserver,
+    requestAnimationFrame: (callback: () => void) => frames.push(callback), cancelAnimationFrame: () => {},
     matchMedia: () => ({ addEventListener: (_type: string, listener: () => void) => ratioListeners.push(listener) }),
   });
   window.eval(await readFile(new URL('../terminal.js', import.meta.url), 'utf8'));
@@ -61,7 +63,8 @@ async function mount({ supported = true } = {}) {
   const size = (host: Element, width: number, height: number) => observed.get(host)!([{ contentRect: { width, height } }]);
   const show = (host: Element) => size(host, 640, 320), hide = (host: Element) => size(host, 0, 0);
   const gpuOf = (view: { terminal: FakeTerminal }) => view.terminal.addons.find(addon => !addon.disposed && addon.canvas) || null;
-  return { window, document, state, addons, writes, AIWSTerminal, open, show, hide, size, gpuOf, ratioListeners };
+  const frame = () => { for (const callback of frames.splice(0)) callback(); };
+  return { window, document, state, addons, writes, AIWSTerminal, open, show, hide, size, gpuOf, ratioListeners, frame };
 }
 
 describe('terminal GPU rendering', () => {
@@ -160,6 +163,22 @@ describe('terminal GPU rendering', () => {
     terminals[5]!.view.destroy();
     expect(addons.length).toBe(created);
     expect(gpuOf(terminals[0]!.view)).toBeNull();
+  });
+
+  it('fits a terminal again whenever its renderer changes, since the two measure the cells differently', async () => {
+    const { AIWSTerminal, open, show, gpuOf, state, frame } = await mount();
+    const { host, view } = open('run-fit');
+    show(host); frame();
+    expect(gpuOf(view)).not.toBeNull();
+    // Let the fit that follows the first one (while a layout settles) run.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const fitted = state.fits;
+    AIWSTerminal.setGpu(false); frame();
+    expect(state.fits).toBe(fitted + 1);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    AIWSTerminal.setGpu(true); frame();
+    expect(gpuOf(view)).not.toBeNull();
+    expect(state.fits).toBeGreaterThan(fitted + 1);
   });
 
   it('redraws the GPU glyph atlas when the theme or the pixel ratio changes', async () => {

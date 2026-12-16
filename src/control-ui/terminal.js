@@ -68,7 +68,8 @@
   // renderer, but a page gets only about 16 live WebGL contexts. This is their one owner: only shown terminals hold a
   // context, at most GPU_LIMIT at a time, a hidden or destroyed terminal gives its context back at once, and every other
   // terminal draws with the DOM renderer. A terminal whose WebGL renderer could not start or lost its context stays on
-  // the DOM renderer for good, so a failing GPU is never retried in a loop.
+  // the DOM renderer for good, so a failing GPU is never retried in a loop. The two renderers measure the cells a little
+  // differently, so a terminal is fitted again whenever its renderer changes (else its last column could end under the scrollbar).
   const GPU_LIMIT = 12;
   const gpu = (() => {
     const members = new Map(), holding = new Set();
@@ -79,6 +80,7 @@
       if (!addon) return;
       member.addon = null; member.canvases = []; holding.delete(member);
       try { addon.dispose(); } catch { /* The terminal goes on with the DOM renderer. */ }
+      member.view.resize();
       // A disposed renderer leaves its context to the garbage collector, and until then the context still counts
       // against the page's limit; losing it now frees the slot. The addon's 2D layer canvases answer null here.
       for (const canvas of canvases) canvas.getContext?.('webgl2')?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
@@ -97,6 +99,7 @@
       }
       member.addon = addon; holding.add(member);
       member.canvases = [...member.element.querySelectorAll('canvas')].filter(canvas => !before.has(canvas));
+      member.view.resize();
       addon.onContextLoss?.(() => { member.failed = true; release(member); fill(); });
     };
     // Shown terminals waiting for a context get the free ones, oldest terminal first.
@@ -113,7 +116,7 @@
     const refresh = member => { try { member?.addon?.clearTextureAtlas?.(); } catch { /* The next frame redraws anyway. */ } };
     return {
       /** Registers a terminal view; `shown()` tells whether it is on screen now. */
-      add(view, terminal, element, shown) { const member = { terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
+      add(view, terminal, element, shown) { const member = { view, terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
       remove(view) { const member = members.get(view); if (!member) return; members.delete(view); if (member.addon) { release(member); fill(); } },
       /** Re-evaluates a view after it was shown or hidden. */
       sync(view) { const member = members.get(view); if (member) sync(member); },
@@ -138,7 +141,8 @@
   function themeOptions(host) {
     const style = window.getComputedStyle?.(host);
     const color = name => style?.getPropertyValue(`--terminal${name}`)?.trim() || undefined;
-    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection') };
+    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection'),
+      scrollbarSliderBackground: color('-scrollbar'), scrollbarSliderHoverBackground: color('-scrollbar-hover'), scrollbarSliderActiveBackground: color('-scrollbar-active') };
     for (const name of ANSI_COLORS) {
       theme[name] = color(`-ansi-${name}`);
       theme[`bright${name[0].toUpperCase()}${name.slice(1)}`] = color(`-ansi-bright-${name}`);
@@ -175,7 +179,10 @@
       const buffer = terminal?.buffer?.active;
       return { atBottom: !buffer || buffer.viewportY >= buffer.baseY, revision };
     };
-    const publish = () => { for (const listener of listeners) listener(viewport()); };
+    // xterm draws its own scrollbar and shows it only while the pointer is over the terminal or it scrolls; terminals.css
+    // keeps it shown while the active buffer has scrollback (with none, its slider would fill the whole track).
+    const markScrollback = () => element.classList.toggle('terminal-scrollback', (terminal?.buffer?.active?.baseY || 0) > 0);
+    const publish = () => { markScrollback(); for (const listener of listeners) listener(viewport()); };
     // Tell the PTY the final size only after the layout settles: every resize makes
     // a TUI repaint the whole screen, and racing repaints garble the output.
     const sendSize = () => {
@@ -287,6 +294,7 @@
       });
       subscriptions.push(terminal.onData(send));
       subscriptions.push(terminal.onResize(size => {
+        markScrollback();
         lastSize = `${size.cols}x${size.rows}`;
         if (interactive()) scheduleSize();
       }));
@@ -366,7 +374,7 @@
     };
     const reset = (output, endOffset, resizes) => {
       replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
-      if (revision && terminal) xterm(() => terminal.reset?.());
+      if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
       write(output); if (!terminal) renderFallback();
