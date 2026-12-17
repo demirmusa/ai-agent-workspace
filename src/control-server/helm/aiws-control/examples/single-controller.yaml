@@ -3,8 +3,8 @@
 # Teams, roles and sign-in are set up inside AI Agent Workspace (wiki: Security → Users, teams and roles).
 mode: single-controller
 
+# Sign-in with OpenID Connect at https://aiws.example.com: AIWS_CONTROL_PUBLIC_URL comes from the Ingress below.
 env:
-  AIWS_CONTROL_PUBLIC_URL: https://aiws.example.com
   AIWS_AUTH_OIDC_ISSUER: https://login.example.com
   AIWS_AUTH_OIDC_CLIENT_ID: aiws
   AIWS_AUTH_ALLOWED: domain:example.com

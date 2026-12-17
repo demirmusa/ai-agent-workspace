@@ -7,6 +7,7 @@ import { kubernetesSettingsFromEnv } from '../execution-backends/kubernetes.js';
 import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV } from '../service/code-host-claims.js';
 import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
 import { GITHUB_HOST } from '../../plugins/github/api.js';
+import { publicOrigin, signInOptionsFromEnv } from '../auth/authentication.js';
 
 // The Helm chart deploys the service with the Kubernetes execution backend; these checks keep it in step with the
 // server's settings, the published images and the documented Role. Rendering needs `helm` on PATH (CI installs it).
@@ -184,6 +185,38 @@ describe('helm chart', () => {
     expect(renderError('--set', 'webhook.ingress.enabled=true')).toContain('webhook.ingress.host');
     expect(renderError('--set', 'controllerId=-bad')).toContain('controllerId');
     expect(renderError('--set', `env.${CONTROLLER_ID_ENV}=x`)).toContain('is set by the chart');
+  });
+
+  it.skipIf(!helm)('exposes the UI only over TLS unless allowed, at the address sign-in redirects to', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com'];
+    const publicUrl = (manifests: Manifest[]) => (controlContainer(manifests).env as EnvVar[]).filter((item) => item.name === 'AIWS_CONTROL_PUBLIC_URL');
+    // Without TLS the operator token and session cookies would cross the network in plain text.
+    expect(renderError(...ui)).toContain('ingress.enabled needs ingress.tls.secretName');
+    expect(renderError(...ui, '--set', 'ingress.allowInsecure=yes')).toContain('allowInsecure');
+    const secure = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.tls.secretName=aiws-tls');
+    const ingress = one(secure, 'Ingress', 'aiws-control');
+    expect(ingress.spec.tls).toEqual([{ hosts: ['aiws.example.com'], secretName: 'aiws-tls' }]);
+    expect(ingress.spec.rules[0].http.paths).toEqual([{ path: '/', pathType: 'Prefix', backend: { service: { name: one(secure, 'Service').metadata.name, port: { name: 'http' } } } }]);
+    // Sign-in builds its redirect addresses from AIWS_CONTROL_PUBLIC_URL (auth/authentication.ts): the Ingress's https origin.
+    expect(publicUrl(secure)).toHaveLength(1);
+    expect(publicOrigin(plainEnv(secure).AIWS_CONTROL_PUBLIC_URL!).origin).toBe('https://aiws.example.com');
+    const example = plainEnv(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`));
+    expect(publicOrigin(signInOptionsFromEnv(example)!.publicUrl).origin).toBe('https://aiws.example.com');
+    // A value in env wins (TLS ending before the Ingress, another address) and is set once.
+    const explicit = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.allowInsecure=true', '--set', 'env.AIWS_CONTROL_PUBLIC_URL=https://aiws.corp.example');
+    expect(publicUrl(explicit)).toEqual([{ name: 'AIWS_CONTROL_PUBLIC_URL', value: 'https://aiws.corp.example' }]);
+    // Plain HTTP only when asked for (a local test cluster such as minikube).
+    const insecure = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.allowInsecure=true');
+    expect(one(insecure, 'Ingress', 'aiws-control').spec.tls).toBeUndefined();
+    expect(plainEnv(insecure).AIWS_CONTROL_PUBLIC_URL).toBe('http://aiws.example.com');
+    // No UI Ingress, or only the webhook Ingress: no address is made up.
+    expect(publicUrl(render('aiws-control', 'aiws'))).toEqual([]);
+    expect(publicUrl(render('aiws-control', 'aiws', '--set', 'webhook.ingress.enabled=true', '--set', 'webhook.ingress.host=hooks.example.com'))).toEqual([]);
+    // The ingress controller reaches the service port: anyone may by default, only the listed peers once they are set.
+    const policy = (manifests: Manifest[]) => one(manifests, 'NetworkPolicy', 'aiws-control-control').spec.ingress.map((rule: { from?: unknown[] }) => rule.from);
+    expect(policy(secure)).toEqual([expect.any(Array), undefined]);
+    const controller = [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } } }];
+    expect(policy(render('aiws-control', 'aiws', ...ui, '--set', 'ingress.tls.secretName=aiws-tls', '--set-json', `networkPolicy.controlIngressFrom=${JSON.stringify(controller)}`))).toEqual([expect.any(Array), controller]);
   });
 
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {

@@ -82,9 +82,9 @@ controlToken:
   # across upgrades.
   existingSecret: ""
 
-# Further settings of the service that are not secret, as environment variables, such as AIWS_CONTROL_PUBLIC_URL,
-# AIWS_AUTH_ALLOWED, AIWS_AUTH_OIDC_ISSUER, AIWS_AUTH_OIDC_CLIENT_ID, AIWS_AUTH_CODE_HOST, AIWS_GIT_USER_NAME and
-# AIWS_GIT_USER_EMAIL. Names that look like secrets are refused here: put them in controlSecrets.
+# Further settings of the service that are not secret, as environment variables, such as AIWS_CONTROL_PUBLIC_URL (by
+# default the UI Ingress's address), AIWS_AUTH_ALLOWED, AIWS_AUTH_OIDC_ISSUER, AIWS_AUTH_OIDC_CLIENT_ID,
+# AIWS_AUTH_CODE_HOST, AIWS_GIT_USER_NAME and AIWS_GIT_USER_EMAIL. Names that look like secrets are refused here: put them in controlSecrets.
 env: {}
 
 persistence:
@@ -100,6 +100,10 @@ service:
   type: ClusterIP
   port: 4317
 
+# The UI and the API at `host` (wiki: Kubernetes Deployment → Expose the UI). AIWS_CONTROL_PUBLIC_URL becomes
+# https://<host> unless env sets it. Beyond a local test cluster, turn on sign-in (OpenID Connect or GitHub) through env
+# and controlSecrets: without it the operator token is the only credential. With networkPolicy.controlIngressFrom set,
+# it must include the ingress controller's namespace.
 ingress:
   enabled: false
   className: ""
@@ -107,8 +111,12 @@ ingress:
   annotations: {}
   host: ""
   tls:
-    # A TLS Secret in the release namespace; empty serves plain HTTP.
+    # A TLS Secret in the release namespace. Required: the chart refuses an Ingress without it unless allowInsecure.
     secretName: ""
+  # Serve the Ingress without TLS: tokens and session cookies then cross the network in plain text. Only for a local
+  # test cluster (minikube), or when TLS ends before the Ingress (a cloud load balancer); in that case set
+  # env.AIWS_CONTROL_PUBLIC_URL to the https address. Without TLS, AIWS_CONTROL_PUBLIC_URL defaults to http://<host>.
+  allowInsecure: false
 
 # Code host webhooks (wiki: GitHub Integration → Webhooks): the webhook secret as a file, and an Ingress that makes only
 # the webhook path public, so the rest of the API can stay internal. In per-team mode every release has its own secret,
@@ -140,7 +148,8 @@ webhook:
 networkPolicy:
   enabled: true
   # Who may reach the service's port besides the workers, as NetworkPolicy peers (for example the ingress controller's
-  # namespace). Empty: any client may reach that port; no other port is open.
+  # namespace). Empty: any client may reach that port; no other port is open. With `ingress` on, include the namespace
+  # of that Ingress's controller (ingress-nginx for ingress-nginx and minikube's ingress addon), or it cannot reach the UI.
   controlIngressFrom: []
   # With controlIngressFrom set: the peers of the webhook Ingress's controller (a public ingress controller in another
   # namespace, for example), which may then reach the service's port too.

@@ -99,7 +99,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": { "secretName": { "type": "string" } }
-        }
+        },
+        "allowInsecure": { "type": "boolean" }
       }
     },
     "webhook": {

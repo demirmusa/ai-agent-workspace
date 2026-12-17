@@ -3,7 +3,23 @@ Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
 
 Open the UI:
 {{- if .Values.ingress.enabled }}
-  http{{ if .Values.ingress.tls.secretName }}s{{ end }}://{{ .Values.ingress.host }}/
+  {{ include "aiws.publicUrl" . | default (printf "https://%s" .Values.ingress.host) }}/
+{{- if not .Values.ingress.tls.secretName }}
+
+WARNING: the Ingress has no TLS (ingress.allowInsecure). Tokens and session cookies cross the network in plain text
+unless TLS ends before the Ingress. Use this only on a local test cluster.
+{{- end }}
+{{- if not (include "aiws.signIn" .) }}
+
+WARNING: no sign-in method is set in env (AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST), so the operator token below
+is the only credential of the UI at that address. Keep that to a local test cluster; anywhere else turn on sign-in
+with OpenID Connect or GitHub (wiki: Kubernetes Deployment → Expose the UI).
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.controlIngressFrom) }}
+
+The service port is open to every pod in the cluster. Set networkPolicy.controlIngressFrom to your ingress
+controller's namespace (ingress-nginx for ingress-nginx and minikube's ingress addon) to let only it in.
+{{- end }}
 {{- else }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.fullname" . }} 4317:{{ .Values.service.port }}
   then http://127.0.0.1:4317/
