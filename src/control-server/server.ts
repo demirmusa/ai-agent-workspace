@@ -83,6 +83,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
+  service.pluginsStarted();
   const permissions = new Permissions({ state: () => service.store.state, directory });
   // Code host triggers act as the person their account is linked to, with that person's roles.
   service.codeHostTrigger = (project, host, account, action) => permissions.codeHostTrigger(project, host, account, action);

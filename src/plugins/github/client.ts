@@ -5,6 +5,7 @@ import { connectRepository, createRepository, detectRepository, listRepositories
 import { createTaskPullRequest, deleteRemoteBranch, mergePullRequest, pullRequestChanges } from './pulls.js';
 import type { CodeHostChangePoll, CodeHostChangeQuery, CodeHostUser, PullRequestMerge } from '../../control-server/code-hosts.js';
 import { pollChanges } from './changes.js';
+import { claimRepository, releaseRepository, repositoryClaim, takeOverRepository } from './claims.js';
 import { syncProject, type SyncOptions, type SyncResult } from './sync.js';
 import { lookupUser } from './users.js';
 import type { ImageStore } from '../../control-server/attachments.js';
@@ -62,4 +63,9 @@ export class ControlGitHub extends GitHubApi {
   }
   /** What changed since the cursor in the repositories and boards of one account's connected projects. */
   pollChanges(query: CodeHostChangeQuery): Promise<CodeHostChangePoll> { return pollChanges(this, query); }
+  /** The controller that claims the repository (its AIWS_CONTROLLER variable), or null. */
+  repositoryClaim(repository: string): Promise<string | null> { return repositoryClaim(this, repository); }
+  claimRepository(repository: string, controller: string): Promise<string> { return claimRepository(this, repository, controller); }
+  takeOverRepository(repository: string, controller: string): Promise<void> { return takeOverRepository(this, repository, controller); }
+  releaseRepository(repository: string, controller: string): Promise<void> { return releaseRepository(this, repository, controller); }
 }

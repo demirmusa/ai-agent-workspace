@@ -195,6 +195,7 @@ Every capability is optional; the core uses the ones a provider has, and `GET /a
 | `images` | Which image URLs tasks may download, with which headers | Task images |
 | `signIn` | People sign in to a multi-user service with their account on the host: `authorizationUrl({ redirectUri, state, codeChallenge })` and `complete({ redirectUri, code, codeVerifier })` returning `{ subject, login, name?, email?, emailVerified?, groups? }`. The service owns state, PKCE, sessions and who may sign in; include it only while the host's OAuth app is configured | The sign-in dialog when `AIWS_AUTH_CODE_HOST` names the host, see [Security](Security#sign-in-multi-user-mode) |
 | `webhooks` | `verify(request)` checks the signature of a delivery over its raw body (`{ headers, body: Buffer }`); `parse(request, projects)` returns `{ id, changes }`, the same changes `changes.poll` reports; `error` names a configuration problem. Include it only while the host has a webhook secret (from its own environment or secret file) | `POST /api/code-hosts/<id>/webhook`, see [Webhooks](#webhooks) |
+| `claims` | Record on the host which control center owns a repository: `read(project)` → controller id or null, `claim(project, controller)` → the owner after the attempt (atomic: when two claim at once exactly one wins), `takeOver(project, controller)`, `release(project, controller)` (deletes only its own claim) | Connect, sync, polling, webhooks and run start; see [Repository claims](#repository-claims) |
 | `users` | `lookup(login)` → `{ id, login, name?, email?, url? }` or null: an account by its login (or id); `id` is the host's stable account id, which stays when the account is renamed | A system administrator links someone's account to their AIWS user, see [Security](Security#linked-code-host-accounts) |
 
 #### Change detection
@@ -236,6 +237,26 @@ A host that can call AIWS when something changes offers `webhooks`; the core own
   interval, to catch lost deliveries; `both` keeps polling at full speed. The 15-minute full sync runs in every mode.
 - `GET /api/code-hosts/polling` lists each host's endpoint (`path`, `url` with `AIWS_CONTROL_PUBLIC_URL`), whether it
   is `active`, its `error` and the deliveries `accepted`, `duplicates` and `refused` since the service started.
+
+#### Repository claims
+
+Several control centers can watch the same organization; `claims` makes sure exactly one works on each repository
+(`src/control-server/service/code-host-claims.ts` owns the rest). Claims are opt-in per control center (the
+`controllerClaims` setting, `AIWS_CONTROLLER_CLAIMS`): while they are off the core calls none of these methods. The
+core decides when to claim; the plugin only stores the claim on the host:
+
+- `claim` must be atomic on the host (GitHub: creating a repository variable, which fails when it exists) and return
+  whoever owns the repository afterwards, so two control centers claiming at once agree on one owner.
+- `read` is called before every sync and work item download, so make it cheap (GitHub: a conditional GET with the
+  ETag, free when unchanged).
+- `release` deletes the claim only while it still names the given controller.
+- Throw a `ControlError` that names the missing permission when the host refuses; it shows on the project.
+
+A project whose repository another control center owns is left out of `changes.poll`, `CodeHostChangeFeed.received`,
+syncs, comments and run start. Until the core has seen this control center hold the claim (a connection just saved, a
+project connected before the host offered `claims`, a failed check), the project starts no run and posts no comment;
+the core checks such projects in the background when a connection is saved, when claims are turned on, when the
+plugins start and when a code host registers or its plugin is turned on. A host without `claims` is not protected.
 
 `identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL (system or global configuration; a repository's own is ignored), Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials). A host that mints short-lived tokens (the GitHub host as a [GitHub App](GitHub-Integration#github-app)) returns `expiresAt` and lists the tokens it holds in `identity.secrets()` (replaced ones until they expire), so the journal, task messages and posted comments redact them.
 

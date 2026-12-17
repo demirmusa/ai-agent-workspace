@@ -44,6 +44,7 @@ import { ExecutionResolver } from './service/execution.js';
 import { CodeHostSync } from './service/code-host-sync.js';
 import type { CodeHostPollingStatus } from './service/code-host-changes.js';
 import type { CodeHostWebhookStatus, WebhookReceipt } from './service/code-host-webhooks.js';
+import type { ProjectClaimStatus } from './service/code-host-claims.js';
 import { Journal } from './service/journal.js';
 import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { Permissions } from './auth/permissions.js';
@@ -211,11 +212,11 @@ export class ControlService extends EventEmitter {
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
       planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.activeHost(this.store.state.projects.find((project) => project.id === task.projectId)),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.workHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
       pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source),
-      team: (project) => this.projectTeam(project) });
+      team: (project) => this.projectTeam(project), claimRefusal: (project) => this.codeHostSync.claims.refusal(project) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
       clearUsageWait: (runId) => this.reports.clearWait(runId) });
@@ -250,7 +251,7 @@ export class ControlService extends EventEmitter {
     const projectsRoot = resolve(options.projectsRoot ?? join(this.store.directory, 'projects'));
     this.projects = new ProjectManager(ctx, { codeHosts: this.codeHosts, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.codeHostSync.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
-      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, projectsRoot: () => projectsRoot });
+      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, connectionChanged: (before, after) => this.codeHostSync.claims.changed(before, after), projectsRoot: () => projectsRoot });
     this.onboarding = new RepositoryOnboarding(ctx, this.codeHosts, { audit: this.auditLog, clone: (input, fieldsOf) => this.projects.clone(input, fieldsOf), checkFields: (fields) => this.projects.checkFields(fields),
       repositories: (hostId) => this.codeHostSync.repositories(hostId), connect: (projectId, input) => this.codeHostSync.connectProject(projectId, input),
       // The team a project with this teamId belongs to (the default team without one): only the teamId is read.
@@ -348,7 +349,14 @@ export class ControlService extends EventEmitter {
   snapshot(): ControlState { return structuredClone(this.view()); }
   /** The state served to a newly connected client; read-only and shared with the live state. */
   /** A plugin was turned on or off: clients receive the new state (the code host switches are part of it). */
-  pluginsChanged(): void { this.broadcaster.changed(); }
+  /**
+   * The plugins started: the code hosts are known to be on or off only now, so with repository claims on, projects of a
+   * host that is on and that this controller has not seen itself own check their claim, also those connected before
+   * repository claims existed (an upgrade). No client is connected yet, so nothing is broadcast.
+   */
+  pluginsStarted(): void { this.codeHostSync.claims.checkUnclaimed(); }
+  /** A plugin changed (a code host registered, left, or was turned on or off): claims are checked as at start, and clients receive the new state. */
+  pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed(); }
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
@@ -364,7 +372,12 @@ export class ControlService extends EventEmitter {
   runProject(run: Run): Project { return this.ctx.runProject(run); }
   /** The run's workspace and files as its agent sees them. */
   agentPaths(run: Run): AgentPaths { return this.ctx.agentPaths(run); }
-  updateSettings(input: unknown): ControlSettings { return this.settings.update(input); }
+  /** Changes the service settings; turning repository claims on checks the connected projects' claims in the background. */
+  updateSettings(input: unknown): ControlSettings {
+    const claimsBefore = this.codeHostSync.claims.on, settings = this.settings.update(input);
+    if (!claimsBefore && this.codeHostSync.claims.on) this.codeHostSync.claims.checkUnclaimed();
+    return settings;
+  }
 
   // Projects
   createProject(input: unknown): Project { return this.projects.create(input); }
@@ -519,8 +532,10 @@ export class ControlService extends EventEmitter {
   /** Starts the code host's sign-in on this computer. */
   authorizeCodeHost(hostId: string): Promise<CodeHostAuthorization> { return this.codeHostSync.authorize(hostId); }
   sync(projectId: string): Promise<Project> { return this.codeHostSync.sync(projectId); }
-  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget, and the webhook endpoints. */
-  codeHostPolling(): CodeHostPollingStatus & { webhooks: CodeHostWebhookStatus[] } { return { ...this.codeHostSync.changes.status(), webhooks: this.codeHostSync.webhooks.status() }; }
+  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget, the webhook endpoints, and this controller's id. */
+  codeHostPolling(): CodeHostPollingStatus & { webhooks: CodeHostWebhookStatus[]; controller: string } { return { ...this.codeHostSync.changes.status(), webhooks: this.codeHostSync.webhooks.status(), controller: this.codeHostSync.claims.controller }; }
+  /** Reads the claim of the project's repository again and claims it when no controller does; `takeOver` replaces another controller's claim. */
+  claimRepository(projectId: string, input: unknown): Promise<ProjectClaimStatus> { return this.codeHostSync.claims.check(projectId, input); }
   /** The code host taking webhook deliveries at this id, or 404; checked before the delivery's body is read. */
   codeHostWebhookHost(hostId: string): CodeHostProvider { return this.codeHostSync.webhooks.host(hostId); }
   /** One webhook delivery: verified over its raw body, deduplicated, then handed to change detection. */
@@ -565,7 +580,7 @@ export class ControlService extends EventEmitter {
     this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
   private view(includeJournal = true): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project) }, includeJournal);
+    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view() }, includeJournal);
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;

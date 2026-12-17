@@ -136,6 +136,7 @@ Every capability is optional; AIWS uses the ones present (`GET /api/code-hosts` 
 | `images` | `allows(url)`, `headers?(url)` | Downloading images in work item bodies |
 | `signIn` | `authorizationUrl({ redirectUri, state, codeChallenge })` → URL string; `complete({ redirectUri, code, codeVerifier })` → `{ subject, login, name?, email?, emailVerified?, groups? }` (`subject` = the host's stable user id, `groups` = organizations/teams). AIWS owns state, PKCE (S256), sessions and the allow list; register it only while your OAuth app is configured, and never keep or log the user's token | The sign-in dialog of a multi-user service whose `AIWS_AUTH_CODE_HOST` names your host |
 | `webhooks` | `verify(request)` → boolean (signature over the raw body, constant-time, never throws); `parse(request, projects)` → `{ id, changes: [{ kind, repository, workItem? }] }` (or a promise); `error?` (a configuration problem: every delivery is refused and settings show it). `request` is `{ headers, body: Buffer }` | `POST /api/code-hosts/<id>/webhook` (no session or token): AIWS checks `verify` first, drops a delivery whose `id` it has seen, and hands the changes to the same place as `changes.poll`. Offered while the change detection mode is `webhook` or `both` and automatic sync is on |
+| `claims` | `read(project)` → controller id or null, `claim(project, controller)` → the owner afterwards (atomic on the host), `takeOver(project, controller)`, `release(project, controller)` (only its own claim) | Making sure one control center works on each repository: connect, sync, polling, webhooks, run start. A project starts no run and posts no comment until the core has seen this control center hold the claim; it checks saved connections, and at plugin start or registration unchecked ones, in the background |
 | `users` | `lookup(login)` → `{ id, login, name?, email?, url? }` or null; accept the login or the stable id, return `id` as the host's stable account id (a string) | A system administrator links a person's account (`PUT /api/users/:user/accounts/:host`, `aiws control users link`) |
 
 `sync` returns the project's tasks updated plus new ones (`workItem: { number, url, ... }` links a task to its work
@@ -169,6 +170,13 @@ host's delivery id (the same on a redelivery), `changes` name repositories as th
 (drop the rest), and events you do not use give no changes. AIWS reads at most 1 MiB, answers 401 alike for every
 refused delivery, and in mode `webhook` still polls each scope every 5 minutes as a fallback. A delivery only makes
 projects synchronize sooner: never put its content into tasks yourself, the sync reads the host.
+
+Repository claims: when several control centers watch the same organization, `claims` records on the host which one
+owns a repository. `claim` must be atomic (when two claim at once, exactly one wins; GitHub creates a repository
+variable, which fails when it exists) and return the owner afterwards; `read` runs before every sync, so keep it cheap;
+`release` deletes only a claim that names the given controller. AIWS decides when to claim, release and take over, and
+ignores repositories another control center owns. Claims are opt-in per control center (`controllerClaims`,
+`AIWS_CONTROLLER_CLAIMS`); while they are off AIWS calls none of the methods.
 
 The app draws the host-neutral parts of the interface itself (a subtab per host, the connection status card, the sync
 settings); the host's connection form, status rows and texts come from the plugin's browser module with

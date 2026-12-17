@@ -171,6 +171,32 @@ describe('Control CLI', () => {
     expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
     expect(calls[11]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
   });
+  it('turns repository claims on and off, checks and takes over the claim of a project, and connects with a takeover', async () => {
+    const calls: Array<{ path: string; method: string; body: any }> = [];
+    const server = createServer((request, response) => {
+      let body = ''; request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => { calls.push({ path: request.url ?? '', method: request.method ?? '', body: JSON.parse(body) }); response.setHeader('content-type', 'application/json'); response.end('{}'); });
+    });
+    servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    await run('projects', 'claim', 'project_a');
+    await run('projects', 'claim', 'project_a', '--take-over');
+    await run('projects', 'connect', 'project_a', '--take-over');
+    await run('settings', 'set', '--controller-claims', 'on');
+    await run('settings', 'set', '--controller-claims', 'off');
+    await expect(run('settings', 'set', '--controller-claims', 'yes')).rejects.toThrow();
+    await expect(run('projects', 'connect', 'project_a', '--repository', 'acme/app', '--owner', 'acme', '--number', '1', '--take-over')).rejects.toThrow('--take-over needs Git discovery');
+    expect(calls).toEqual([
+      { path: '/api/projects/project_a/claim', method: 'POST', body: {} },
+      { path: '/api/projects/project_a/claim', method: 'POST', body: { takeOver: true } },
+      { path: '/api/projects/project_a/connect', method: 'POST', body: { createProject: false, takeOver: true } },
+      { path: '/api/settings', method: 'PATCH', body: { controllerClaims: true } },
+      { path: '/api/settings', method: 'PATCH', body: { controllerClaims: false } },
+    ]);
+  });
+
   it('sets the replay retention and asks the service to vacuum its database', async () => {
     const calls: Array<{ method: string; path: string; body: unknown }> = [];
     const server = createServer((request, response) => {

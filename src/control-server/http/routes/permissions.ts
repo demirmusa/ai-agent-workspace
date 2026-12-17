@@ -28,6 +28,8 @@ const projectSettings: ProjectRule = { action: 'manage', system: async (request,
   const project = lookup.project(request.args.project!), folder = await field(request, 'repositoryPath');
   return (folder !== undefined && folder !== project?.repositoryPath) || workerChangeNeedsSystem(await field(request, 'worker'), project, lookup.settings());
 } };
+/** A project action that needs a system administrator when the body asks to take over a repository another controller claims (service/code-host-claims.ts). */
+const takeOver = (action: ProjectAction): ProjectRule => ({ action, system: async (request) => await field(request, 'takeOver') === true });
 /** A workflow by id: one of a project needs the action in that project; one shared by every project is open to everyone signed in (a missing one is not found by the route). */
 const workflow = (action: ProjectAction): ProjectRule => ({ action, shared: async (request, lookup) => !lookup.workflowProject(request.args.workflow!), projects: async (request, lookup) => [lookup.workflowProject(request.args.workflow!) ?? undefined] });
 const generalWorkspace: ProjectRule = { action: 'view', projects: async () => [GENERAL_WORKSPACE_ID] };
@@ -212,7 +214,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST projects/:project/milestones/assign': 'run',
   'PATCH projects/:project/milestones/:milestone': 'run',
   'DELETE projects/:project/milestones/:milestone': 'run',
-  'POST projects/:project/connect': 'manage',
+  'POST projects/:project/connect': takeOver('manage'),
+  'POST projects/:project/claim': takeOver('run'),
 
   // Tasks and runs (http/routes/tasks.ts).
   'POST tasks/archive': bodyTasks('run'),

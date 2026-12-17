@@ -29,6 +29,8 @@ export interface ProjectDependencies {
   deleteTasks(projectId: string): void;
   /** Removes the project's schedules and other records kept by other parts of the service. */
   forget(projectId: string): void;
+  /** The project's code host connection changed or was removed (`before` null: a project created with one; `after` null also when the project is deleted). */
+  connectionChanged(before: Project | null, after: Project | null): void;
   refreshInheritedProviders(projectId: string): void;
   /** The managed folder repositories cloned by URL go to (ControlServiceOptions.projectsRoot). */
   projectsRoot(): string;
@@ -55,6 +57,7 @@ export class ProjectManager {
     const project = { id: newId('project'), ...this.validate(jsonObject(input)), createdAt: now(), updatedAt: now() };
     this.ctx.state.projects.push(project); this.ctx.changed();
     this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
+    if (project.connection) this.deps.connectionChanged(null, project);
     return structuredClone(project);
   }
   /**
@@ -88,6 +91,7 @@ export class ProjectManager {
     const disconnected = JSON.stringify(project.connection) !== JSON.stringify(value.connection);
     if (disconnected && this.deps.syncing(projectId)) throw new ControlError('Wait for synchronization before changing the code host connection.', 409);
     if (value.repositoryPath !== project.repositoryPath) this.ctx.background(this.deps.codeHosts.warmGitAuth([value.repositoryPath]));
+    const before = disconnected ? structuredClone(project) : undefined;
     Object.assign(project, value, { updatedAt: now() });
     if (value.maxConcurrent === undefined) delete project.maxConcurrent;
     if (value.reviewSlot === undefined) delete project.reviewSlot;
@@ -101,6 +105,7 @@ export class ProjectManager {
       unlinkMilestones(project);
       if (this.ctx.state.ignoredWorkItems) delete this.ctx.state.ignoredWorkItems[projectId];
       if (this.ctx.state.codeHostWatch) delete this.ctx.state.codeHostWatch[projectId];
+      this.deps.connectionChanged(before!, project);
     }
     this.ctx.changed(); return structuredClone(project);
   }
@@ -125,6 +130,7 @@ export class ProjectManager {
     if (this.deps.openTerminals(projectId)) throw new ControlError('Close project terminals before deleting the project.', 409);
     if (this.deps.syncing(projectId)) throw new ControlError('Wait for project synchronization before deleting it.', 409);
     this.deps.deleteTasks(projectId);
+    this.deps.connectionChanged(structuredClone(this.ctx.project(projectId)), null);
     const state = this.ctx.state;
     state.projects = state.projects.filter((project) => project.id !== projectId);
     state.workflows = state.workflows.filter((workflow) => workflow.projectId !== projectId);

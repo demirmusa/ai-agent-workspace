@@ -185,13 +185,16 @@ export class GitHubApi {
   }
   /**
    * A GET that GitHub may answer with 304 Not Modified (its ETag), which does not count against the rate limit; for
-   * listings that are read again and again and rarely change.
+   * listings and records that are read again and again and rarely change. With `missing`, a 404 answers undefined.
    */
-  async conditionalApi<T = any>(path: string, scope = pathScope(path)): Promise<T> {
+  async conditionalApi<T = any>(path: string, scope?: string): Promise<T>;
+  async conditionalApi<T = any>(path: string, scope: string | undefined, missing: true): Promise<T | undefined>;
+  async conditionalApi<T = any>(path: string, scope = pathScope(path), missing = false): Promise<T | undefined> {
     const cached = this.conditional.get(path);
     const response = await this.send(path, 'GET', undefined, scope, cached ? { 'if-none-match': cached.etag } : {});
     this.conditional.delete(path);
     if (response.status === 304 && cached) { this.conditional.set(path, cached); return structuredClone(cached.value) as T; }
+    if (missing && response.status === 404) return undefined;
     const value = await this.read<T>(response, resourceOf(path)), etag = response.headers.get('etag');
     if (etag) {
       this.conditional.set(path, { etag, value: structuredClone(value) });

@@ -1,4 +1,5 @@
 import type { CodeHostInfo } from '../code-hosts.js';
+import type { CodeHostClaimsView } from './code-host-claims.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
@@ -17,6 +18,8 @@ export interface StateViewSources {
   codeHosts: () => CodeHostInfo[];
   /** The team that owns a project and its limit; undefined without sign-in. */
   projectTeam: (project: Project) => ProjectTeam | undefined;
+  /** This controller's id and the repository claims of the connected projects. */
+  claims: () => CodeHostClaimsView;
 }
 
 /** Whether each agent profile can take work now, and the run or planning request that holds it. */
@@ -46,10 +49,10 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   const current = Date.now();
   const runs = state.runs.map(({ terminalOutput: _output, ...run }) => ({ ...run, activeMs: activeMs(run, current) }));
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
-  const { events: _events, messages: _messages, terminals: _terminals, ...rest } = state;
+  const { events: _events, messages: _messages, terminals: _terminals, ...rest } = state, claims = sources.claims();
   return { ...rest, ...(includeJournal ? { events: state.events, messages: state.messages } : {}), runs, agentAvailability: agentAvailability(state, sources),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
-    organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),
+    controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),
     systemStatus: state.settings.systemEnabled ? 'running' : sources.draining() ? 'draining' : 'stopped' } as ControlState;
 }

@@ -3,6 +3,7 @@ import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
 import type { CodeHostInfo } from './code-hosts.js';
 import type { RepositoryDiscoverySettings } from './repository-onboarding.js';
+import type { ProjectClaimStatus } from './service/code-host-claims.js';
 import type { ExecutionBackendInfo } from './execution-backends/types.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
@@ -370,6 +371,11 @@ export interface ControlSettings {
   replayRetentionDays: number;
   /** Days the audit log keeps a record (audit-log.ts); 0 keeps every record. */
   auditRetentionDays: number;
+  /**
+   * Opt-in repository claims between controllers (service/code-host-claims.ts): a controller works only on repositories
+   * it claims on the code host. Absent or false: no claim is read or written. AIWS_CONTROLLER_CLAIMS sets it at every start.
+   */
+  controllerClaims?: boolean;
   /** Opt-in discovery (service/onboarding.ts): repositories of this code host with a `.aiws.yml` or the topic become projects; absent turns it off. */
   repositoryDiscovery?: RepositoryDiscoverySettings;
 }
@@ -390,6 +396,9 @@ export interface ControlState {
   resolvedProviderSettings?: Record<string, ControlSettings>;
   /** The owning team of each project, by project id; only with sign-in, where every project belongs to a team. */
   projectTeams?: Record<string, ProjectTeam>;
+  /** This service's controller id, and the repository claim of each connected project as last read (service/code-host-claims.ts); computed, never persisted. */
+  controllerId?: string;
+  projectClaims?: Record<string, ProjectClaimStatus>;
   systemStatus?: 'running' | 'draining' | 'stopped';
   schemaVersion: 1; projects: Project[]; tasks: Task[]; runs: Run[];
   questions: Question[]; events: ControlEvent[]; settings: ControlSettings;

@@ -60,7 +60,8 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
 | `projects detect <path>` | Discover the GitHub repository and Projects boards from the Git remote |
-| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync |
+| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync; `connect --take-over` takes the repository from another control center (system administrators) |
+| `projects claim <id> [--take-over]` | Which control center owns the connected repository; claims it when free, or takes it over ([Several control centers](GitHub-Integration#several-control-centers)). Needs repository claims on (`settings set --controller-claims on`) |
 | `projects draft <id> <message>` | Prepare an editable task draft with a read-only AI; creates nothing |
 | `projects plan <id> <message>` | Planning conversation that creates validated tasks |
 | `projects organize <id> [--cancel]` | Let an AI order the backlog, record dependencies and move actionable tasks to Ready |
@@ -198,6 +199,7 @@ aiws control projects update project_ID --worker-image ghcr.io/acme/python-worke
 aiws control projects update project_ID --worker-memory-limit inherit   # back to the global value
 aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
 aiws control settings set --change-detection webhook   # polling (default), webhook or both; see GitHub Integration → Webhooks
+aiws control settings set --controller-claims on   # several control centers share repositories: claim each one; off (default) claims nothing
 aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
 aiws control settings set --audit-retention-days 365   # days the audit log keeps a record; 0 keeps every record
 aiws control settings set --discovery github --discovery-interval 60 --discovery-topic aiws   # opt-in discovery; --discovery off turns it off

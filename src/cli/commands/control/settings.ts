@@ -16,6 +16,7 @@ export function registerSettingsCommands(control: Command): void {
     .addOption(new Option('--change-detection <mode>', 'how automatic sync learns about changes on code hosts that send webhooks: polling, webhook (webhooks, with a slow poll as fallback) or both').choices([...CHANGE_DETECTION_MODES])).option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
     .option('--replay-retention-days <days>', 'after this many days a finished task run keeps only the end of its terminal replay; 0 keeps replays whole')
     .option('--audit-retention-days <days>', 'days the audit log keeps a record; 0 keeps every record')
+    .addOption(new Option('--controller-claims <state>', 'repository claims between controllers: on makes this controller claim each connected repository on the code host and work only on the ones it holds (several control centers); off (default) reads and writes no claim').choices(['on', 'off']))
     .option('--worker-images <list>', 'comma-separated images team administrators may choose for their projects besides --docker-image; a prefix ends in *, none empties the list')
     .option('--discovery <host>', 'opt-in discovery: scan this code host for repositories with a .aiws.yml (or --discovery-topic) and add them as projects; off turns it off')
     .option('--discovery-interval <minutes>', 'minutes between discovery scans (5 to 1440, default 60)').option('--discovery-topic <topic>', 'repositories with this topic opt in too; none removes it')
@@ -33,6 +34,7 @@ export function registerSettingsCommands(control: Command): void {
       ...(options.agentTrigger !== undefined ? { agentTrigger: options.agentTrigger } : {}),
       ...(options.replayRetentionDays !== undefined ? { replayRetentionDays: Number(options.replayRetentionDays) } : {}),
       ...(options.auditRetentionDays !== undefined ? { auditRetentionDays: Number(options.auditRetentionDays) } : {}),
+      ...(options.controllerClaims ? { controllerClaims: options.controllerClaims === 'on' } : {}),
     })));
   control.command('workspace').description('Show the general workspace: a folder for automations outside any repository.').action(async (_options, command) => print(await request(command, '/api/workspace')));
   const hosts = control.command('code-hosts').description('Code hosts (such as GitHub) that plugins provide: repositories, work items, comments and pull requests.');

@@ -132,4 +132,5 @@ export const projectRoutes: readonly Route[] = [
   route('PATCH', 'projects/:project/milestones/:milestone', async (c) => c.send(200, c.service.updateMilestone(project(c), c.args.milestone!, await c.body()))),
   route('DELETE', 'projects/:project/milestones/:milestone', (c) => c.send(200, c.service.deleteMilestone(project(c), c.args.milestone!))),
   route('POST', 'projects/:project/connect', async (c) => c.send(200, await c.service.connectProject(project(c), await c.body()))),
+  route('POST', 'projects/:project/claim', async (c) => c.send(200, await c.service.claimRepository(project(c), await c.body()))),
 ];

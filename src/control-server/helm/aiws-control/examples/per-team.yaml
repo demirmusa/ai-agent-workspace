@@ -1,9 +1,13 @@
 # One release per team, each in its own namespace with its own data, runs namespace and quota, for example
 #   helm install aiws-payments src/control-server/helm/aiws-control -n aiws-payments --create-namespace \
 #     -f examples/per-team.yaml --set team=payments --set ingress.host=payments.aiws.example.com
-# Never connect one repository to two controllers (wiki: Kubernetes Deployment → Per-team mode).
+# Each controller works only on the repositories it claims, so two teams' controllers never work on the same repository
+# (wiki: Kubernetes Deployment → Several controllers).
 mode: per-team
 team: payments
+# Optional: a readable controller id, unique across clusters, such as --set controllerId=prod-payments. Empty: the
+# service generates one and keeps it on its volume. Repository claims are on in per-team mode (controllerClaims: on);
+# the team's code host credential needs write access to repository variables (GitHub: Variables read and write).
 
 controlSecrets:
   # Created per team in the team's namespace: the team's code host credentials.
@@ -17,11 +21,32 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
 
+# The team's own GitHub webhook: only POST /payments/github/webhook on the shared public host reaches this release, as
+# /api/code-hosts/github/webhook; the UI above stays on the internal ingress. Its secret, in the team's namespace:
+#   kubectl -n aiws-payments create secret generic aiws-webhook --from-file=secret=payments-webhook-secret.txt
+# Per team: --set webhook.ingress.path=/<team>/github/webhook
+webhook:
+  secret:
+    existingSecret: aiws-webhook
+  ingress:
+    enabled: true
+    className: nginx-public
+    host: hooks.aiws.example.com
+    path: /payments/github/webhook
+    annotations:
+      nginx.ingress.kubernetes.io/rewrite-target: /api/code-hosts/github/webhook
+    tls:
+      secretName: hooks-tls
+
 networkPolicy:
   controlIngressFrom:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: ingress-nginx
+  webhookIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx-public
 
 persistence:
   size: 10Gi

@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 import { kubernetesSettingsFromEnv } from '../execution-backends/kubernetes.js';
+import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV } from '../service/code-host-claims.js';
+import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
+import { GITHUB_HOST } from '../../plugins/github/api.js';
 
 // The Helm chart deploys the service with the Kubernetes execution backend; these checks keep it in step with the
 // server's settings, the published images and the documented Role. Rendering needs `helm` on PATH (CI installs it).
@@ -93,12 +96,12 @@ describe('helm chart', () => {
   });
 
   it.skipIf(!helm)('keeps secrets out of plain values and gives the service rights only in the runs namespace', () => {
-    for (const manifests of [render('aiws-control', 'aiws'), render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`)]) {
+    for (const manifests of [render('aiws-control', 'aiws'), render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`), render('aiws-control', 'aiws', '-f', `${chartPath}/examples/per-team.yaml`)]) {
       expect(find(manifests, 'ConfigMap')).toHaveLength(0);
       expect(find(manifests, 'ClusterRole')).toHaveLength(0);
       expect(find(manifests, 'ClusterRoleBinding')).toHaveLength(0);
-      // Plain environment values hold no credential (AIWS_CONTROL_K8S_PROVIDER_SECRET is only the name of a Secret).
-      for (const name of Object.keys(plainEnv(manifests))) if (name !== 'AIWS_CONTROL_K8S_PROVIDER_SECRET') expect(name).not.toMatch(/TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY/);
+      // Plain environment values hold no credential: AIWS_CONTROL_K8S_PROVIDER_SECRET is only the name of a Secret, the webhook secret's variable only the path of its mounted file.
+      for (const [name, value] of Object.entries(plainEnv(manifests))) if (name !== 'AIWS_CONTROL_K8S_PROVIDER_SECRET' && !(name.endsWith('_FILE') && value.startsWith('/run/secrets/'))) expect(name).not.toMatch(/TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY/);
       const role = one(manifests, 'Role'), binding = one(manifests, 'RoleBinding');
       expect(role.metadata.namespace).toBe('aiws-runs');
       expect(binding.metadata.namespace).toBe('aiws-runs');
@@ -142,6 +145,47 @@ describe('helm chart', () => {
     expect(find(render('aiws-control', 'aiws', '--set', 'networkPolicy.enabled=false'), 'NetworkPolicy')).toHaveLength(0);
   });
 
+  it.skipIf(!helm)('exposes only the webhook path publicly and mounts the webhook secret as the file the GitHub plugin reads', () => {
+    const plain = render('aiws-control', 'aiws');
+    expect(find(plain, 'Ingress', 'aiws-control-webhook')).toHaveLength(0);
+    expect(controlContainer(plain).volumeMounts.map((item: { name: string }) => item.name)).not.toContain('webhook-secret');
+    expect(plainEnv(plain)).not.toHaveProperty(GITHUB_WEBHOOK_ENV.secretFile);
+    expect(plainEnv(plain)).not.toHaveProperty(CONTROLLER_ID_ENV);
+    // Single-controller mode leaves repository claims to the service setting (off by default) unless controllerClaims is set.
+    expect(plainEnv(plain)).not.toHaveProperty(CONTROLLER_CLAIMS_ENV);
+    expect(plainEnv(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`))).not.toHaveProperty(CONTROLLER_CLAIMS_ENV);
+    expect(plainEnv(render('aiws-control', 'aiws', '--set', 'controllerClaims=on'))[CONTROLLER_CLAIMS_ENV]).toBe('on');
+    expect(renderError('--set', 'controllerClaims=yes')).toContain('controllerClaims');
+    expect(renderError('--set', `env.${CONTROLLER_CLAIMS_ENV}=on`)).toContain('is set by the chart');
+    const values = parse(read('src/control-server/helm/aiws-control/values.yaml'));
+    expect(values.webhook).toMatchObject({ codeHost: GITHUB_HOST, secretFileEnv: GITHUB_WEBHOOK_ENV.secretFile });
+    const manifests = render('aiws-control', 'aiws', '--set', 'webhook.ingress.enabled=true', '--set', 'webhook.ingress.host=hooks.example.com', '--set-string', 'webhook.secret.value=0123456789abcdef0123', '--set', 'controllerId=prod-main');
+    const ingress = one(manifests, 'Ingress', 'aiws-control-webhook');
+    // Exactly one path: the service's webhook route (http/routes/system.ts: POST code-hosts/:host/webhook), nothing else of the API.
+    expect(ingress.spec.rules).toEqual([{ host: 'hooks.example.com', http: { paths: [{ path: `/api/code-hosts/${GITHUB_HOST}/webhook`, pathType: 'Exact', backend: { service: { name: one(manifests, 'Service').metadata.name, port: { name: 'http' } } } }] } }]);
+    // The secret is a file of a read-only Secret volume, and the plugin's variable names that file.
+    const deployment = one(manifests, 'Deployment'), container = controlContainer(manifests), env = plainEnv(manifests);
+    const mount = container.volumeMounts.find((item: { name: string }) => item.name === 'webhook-secret'), volume = deployment.spec.template.spec.volumes.find((item: { name: string }) => item.name === 'webhook-secret');
+    expect(mount).toEqual({ name: 'webhook-secret', mountPath: '/run/secrets/aiws-webhook', readOnly: true });
+    expect(env[GITHUB_WEBHOOK_ENV.secretFile]).toBe(`${mount.mountPath}/${volume.secret.items[0].path}`);
+    expect(volume.secret).toMatchObject({ secretName: 'aiws-control-webhook', defaultMode: 0o440, items: [{ key: 'secret', path: 'secret' }] });
+    const secret = one(manifests, 'Secret', 'aiws-control-webhook');
+    expect(secret.metadata.namespace).toBe('aiws');
+    expect(Buffer.from(secret.data.secret, 'base64').toString()).toBe('0123456789abcdef0123');
+    expect(JSON.stringify(deployment)).not.toContain('0123456789abcdef0123');
+    expect(env[CONTROLLER_ID_ENV]).toBe('prod-main');
+    // A Secret the operator created is only named; none is generated.
+    const existing = render('aiws-control', 'aiws', '--set', 'webhook.secret.existingSecret=hooks', '--set', 'webhook.secret.key=github');
+    expect(find(existing, 'Secret', 'aiws-control-webhook')).toHaveLength(0);
+    expect(one(existing, 'Deployment').spec.template.spec.volumes.find((item: { name: string }) => item.name === 'webhook-secret').secret).toMatchObject({ secretName: 'hooks', items: [{ key: 'github', path: 'secret' }] });
+    // With the service closed to the cluster, the webhook Ingress's controller is let in too.
+    const closed = render('aiws-control', 'aiws', '--set', 'networkPolicy.controlIngressFrom[0].namespaceSelector.matchLabels.ns=internal', '--set', 'networkPolicy.webhookIngressFrom[0].namespaceSelector.matchLabels.ns=public');
+    expect(one(closed, 'NetworkPolicy', 'aiws-control-control').spec.ingress.map((rule: { from?: unknown[] }) => rule.from)).toEqual([expect.any(Array), [{ namespaceSelector: { matchLabels: { ns: 'internal' } } }], [{ namespaceSelector: { matchLabels: { ns: 'public' } } }]]);
+    expect(renderError('--set', 'webhook.ingress.enabled=true')).toContain('webhook.ingress.host');
+    expect(renderError('--set', 'controllerId=-bad')).toContain('controllerId');
+    expect(renderError('--set', `env.${CONTROLLER_ID_ENV}=x`)).toContain('is set by the chart');
+  });
+
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {
     const plain = render('aiws-control', 'aiws');
     expect(one(plain, 'Namespace').metadata.labels).toMatchObject({ 'pod-security.kubernetes.io/enforce': 'restricted', 'app.kubernetes.io/component': 'runs' });
@@ -164,10 +208,16 @@ describe('helm chart', () => {
       expect(one(manifests, 'Role').metadata.namespace).toBe(`aiws-${name}-runs`);
       expect(one(manifests, 'ResourceQuota').spec.hard.pods).toBe('4');
       expect(plainEnv(manifests).AIWS_CONTROL_K8S_NAMESPACE).toBe(`aiws-${name}-runs`);
+      // Several teams' controllers share organizations: each one claims its repositories.
+      expect(plainEnv(manifests)[CONTROLLER_CLAIMS_ENV]).toBe('on');
+      // Each team's controller has its own webhook Ingress and secret, in its own namespace.
+      expect(one(manifests, 'Ingress', `aiws-${name}-webhook`).metadata.namespace).toBe(`aiws-${name}`);
+      expect(one(manifests, 'Deployment').spec.template.spec.volumes.find((item: { name: string }) => item.name === 'webhook-secret').secret.secretName).toBe('aiws-webhook');
     }
     // No object of one team has the same namespace and name as one of the other's.
     const keys = (manifests: Manifest[]) => manifests.map((item) => `${item.kind}/${item.metadata.namespace ?? ''}/${item.metadata.name}`);
     expect(keys(a).filter((key) => keys(b).includes(key))).toEqual([]);
+    expect(plainEnv(render('aiws-x', 'aiws-x', '-f', `${chartPath}/examples/per-team.yaml`, '--set', 'team=x', '--set', 'controllerClaims=off'))[CONTROLLER_CLAIMS_ENV]).toBe('off');
     expect(renderError('--set', 'mode=per-team')).toContain('per-team mode needs `team`');
     expect(renderError('--set', 'mode=per-team', '--set', 'team=Not_A_Label')).toContain('team');
   });

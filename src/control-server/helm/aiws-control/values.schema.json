@@ -6,6 +6,8 @@
     "global": { "type": "object" },
     "mode": { "type": "string", "enum": ["single-controller", "per-team"] },
     "team": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$" },
+    "controllerId": { "type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9._:@/-]{0,99})?$" },
+    "controllerClaims": { "type": "string", "enum": ["", "on", "off"] },
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "clusterDomain": { "type": "string", "minLength": 1 },
@@ -100,12 +102,46 @@
         }
       }
     },
+    "webhook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "codeHost": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$" },
+        "secretFileEnv": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+        "secret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 },
+            "value": { "type": "string" }
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "className": { "type": "string" },
+            "annotations": { "type": "object" },
+            "host": { "type": "string" },
+            "path": { "type": "string" },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "secretName": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
         "controlIngressFrom": { "type": "array" },
+        "webhookIngressFrom": { "type": "array" },
         "dns": { "type": "array" },
         "workerEgress": { "type": "array" }
       }

@@ -3,11 +3,12 @@ import type { Attachments } from '../attachments.js';
 import { MissingRemote, triggeredRequest, type CodeHostAccount, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostComment, type CodeHostProvider, type CodeHostRepository, type CodeHosts, type MilestoneSync } from '../code-hosts.js';
 import { gitAsync, gitAuthUrl } from '../git.js';
 import { labelKey, mergeLabels } from '../labels.js';
-import { ControlError, type CodeHostWatch, type Project, type ProjectMilestone, type Question, type Run, type RunTrigger, type Task, type TaskMessage } from '../types.js';
+import { ControlError, type CodeHostWatch, type Project, type ProjectConnection, type ProjectMilestone, type Question, type Run, type RunTrigger, type Task, type TaskMessage } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { now, runEnded, text } from './common.js';
 import { CodeHostChangeFeed } from './code-host-changes.js';
 import { CodeHostWebhookIntake } from './code-host-webhooks.js';
+import { RepositoryClaims } from './code-host-claims.js';
 import type { ControlContext } from './context.js';
 import type { AuditActor, AuditLog } from '../audit-log.js';
 import type { CodeHostTrigger } from '../auth/permissions.js';
@@ -64,13 +65,24 @@ export class CodeHostSync {
   readonly changes: CodeHostChangeFeed;
   /** Webhook deliveries, verified and handed to `changes`. */
   readonly webhooks: CodeHostWebhookIntake;
+  /** Which controller owns each connected repository; a repository another controller claims gets no sync work here. */
+  readonly claims: RepositoryClaims;
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostSyncDependencies) {
+    this.claims = new RepositoryClaims(ctx, hosts, (projectId) => this.changes.resume(projectId));
     this.changes = new CodeHostChangeFeed(ctx, hosts, { activeHost: (project) => this.activeHost(project), sync: (projectId, remoteMark) => this.sync(projectId, remoteMark), syncing: (projectId) => this.syncing(projectId) });
     this.webhooks = new CodeHostWebhookIntake(ctx, hosts, this.changes);
   }
 
-  /** The project's host when its plugin is on, so its sync work may run. */
-  activeHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.hosts.ofProject(project); return host && this.hosts.enabled(host) ? host : undefined; }
+  /**
+   * The project's host when its plugin is on and no other controller claims the project's repository, so its sync work
+   * may run here: automatic syncs, polling and webhook changes (CodeHostChangeFeed), comments and requests from the host.
+   */
+  activeHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.hosts.ofProject(project); return host && this.hosts.enabled(host) && !this.claims.holder(project) ? host : undefined; }
+  /**
+   * The project's host when this controller may also act on it: `activeHost`, and this controller holds the repository
+   * claim (RepositoryClaims.refusal). Comments, run replies and remote instructions go through it; a sync claims first.
+   */
+  workHost(project: Project | undefined): CodeHostProvider | undefined { const host = this.activeHost(project); return host && !this.claims.refusal(project) ? host : undefined; }
   /** True once the service closes or the host's plugin is turned off. Checked after every network wait, so nothing that was in flight is applied afterwards. */
   private stopped(host: CodeHostProvider): boolean { return this.ctx.closing || !this.hosts.enabled(host); }
   syncing(projectId: string): boolean { return this.syncingProjects.has(projectId); }
@@ -87,14 +99,26 @@ export class CodeHostSync {
     catch (error) { if (error instanceof MissingRemote) return { repository: null, host: host.id, canCreateRepository: !!host.connections, suggestedName: basename(path), warning: error.message }; throw error; }
   }
   async connectProject(projectId: string, input: unknown): Promise<Project> {
-    const { host: hostId, importLabels, exportLabels, ...options } = jsonObject(input), project = this.ctx.project(projectId);
+    const { host: hostId, importLabels, exportLabels, takeOver, ...options } = jsonObject(input), project = this.ctx.project(projectId);
     // Without a named host, the one the folder's remote belongs to connects it.
     const remote = hostId === undefined ? await this.hosts.ofFolder({ connection: null, repositoryPath: project.repositoryPath }) : undefined;
     const host = remote?.connections ? remote : this.hosts.forConnection(hostId);
     this.hosts.requireEnabled(host);
     if (project.general) throw new ControlError(`The general workspace cannot connect to ${host.name}.`, 409);
-    if ((importLabels !== undefined && typeof importLabels !== 'boolean') || (exportLabels !== undefined && typeof exportLabels !== 'boolean')) throw new ControlError('importLabels and exportLabels must be boolean.');
-    const connection = await host.connections!.connect(structuredClone(project), options, (created) => this.ctx.event(null, null, `${host.id}.repository`, `Created ${host.name} repository ${created.repository}.${created.warning ? ` ${created.warning}` : ''}`, { projectId, url: created.url, pushed: created.pushed }));
+    if ((importLabels !== undefined && typeof importLabels !== 'boolean') || (exportLabels !== undefined && typeof exportLabels !== 'boolean') || (takeOver !== undefined && typeof takeOver !== 'boolean')) throw new ControlError('importLabels, exportLabels and takeOver must be boolean.');
+    if (takeOver === true) this.claims.requireOn();
+    // The repository the folder's remote names is claimed before anything changes on the host, so a repository another controller claims is refused untouched.
+    const remoteRepository = host.claims && this.claims.on ? this.hosts.fromRemotes(await gitAsync(project.repositoryPath, ['remote', '-v'], 10_000).catch(() => '')) : undefined;
+    const candidate = remoteRepository?.provider === host ? { ...structuredClone(project), connection: { host: host.id, repository: remoteRepository.repository } } : undefined;
+    const claimedNow = candidate ? await this.claims.ensure(candidate, host, { takeOver: takeOver === true }) : false;
+    // A claim made only for this connection is given back when the connection fails or names another repository.
+    const giveBack = (repository?: string) => { if (claimedNow && candidate && repository !== candidate.connection.repository && project.connection?.repository !== candidate.connection.repository) this.claims.changed(candidate, null); };
+    let connection: ProjectConnection;
+    try {
+      connection = await host.connections!.connect(structuredClone(project), options, (created) => this.ctx.event(null, null, `${host.id}.repository`, `Created ${host.name} repository ${created.repository}.${created.warning ? ` ${created.warning}` : ''}`, { projectId, url: created.url, pushed: created.pushed }));
+      await this.claims.ensure({ ...structuredClone(project), connection }, host, { takeOver: takeOver === true });
+    } catch (error) { giveBack(); throw error; }
+    giveBack(connection.repository);
     const connected = this.deps.updateProject(projectId, { connection });
     // The connection is saved first; a label failure is reported without undoing it.
     try {
@@ -144,6 +168,8 @@ export class CodeHostSync {
     state.codeHostWatch ??= {};
     const watch = state.codeHostWatch[projectId] ??= { connectedAt: now(), issuesSince: now(), commentsSince: now(), seenComments: [] };
     try {
+      // Nothing is read from or written to the host for a repository another controller claims.
+      await this.claims.ensure(project, host);
       const result = await host.workItems.sync(structuredClone(project), before, { defaultProvider: ctx.providerSettings(projectId).defaultProvider, intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, ignored: state.ignoredWorkItems?.[projectId] ?? [], images: this.deps.attachments });
       if (this.stopped(host)) return structuredClone(project);
       // Preserve edits that arrived while network requests were in flight, but retain remote IDs.
@@ -205,6 +231,7 @@ export class CodeHostSync {
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
     this.syncingProjects.add(projectId);
     try {
+      if (this.hosts.ofProject(project) === host) await this.claims.ensure(project, host);
       const tasks = state.tasks.filter((task) => task.projectId === projectId);
       const result = await host.workItems.download(structuredClone(project), tasks.map((task) => structuredClone(task)), { defaultProvider: ctx.providerSettings(projectId).defaultProvider, images: this.deps.attachments });
       if (this.stopped(host)) return { imported: 0, repository: result.repository };
@@ -222,7 +249,7 @@ export class CodeHostSync {
   /** Mirror the outcome of a run on its work item: the explicit reply, else the agent's last message. */
   postRunReply(task: Task, run: Run, status: Run['status'], summary?: string): void {
     const project = this.ctx.state.projects.find((item) => item.id === task.projectId);
-    if (!project || !this.activeHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
+    if (!project || !this.workHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
     const messages = this.ctx.state.messages; let last: string | undefined;
     for (let index = messages.length - 1; index >= 0 && last === undefined; index--) if (messages[index]!.runId === run.id && messages[index]!.authorType === 'agent') last = messages[index]!.text;
     const body = run.reply?.trim() || last?.trim() || summary?.trim() || '';
@@ -232,7 +259,7 @@ export class CodeHostSync {
   }
   /** Comments go to a possibly public work item, so they carry no secrets the agent may have printed. */
   postComment(project: Project, task: Task, body: string, runId: string | null = null): void {
-    const number = task.workItem?.number, host = this.activeHost(project); if (!number || !host?.comments) return;
+    const number = task.workItem?.number, host = this.workHost(project); if (!number || !host?.comments) return;
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
     }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
