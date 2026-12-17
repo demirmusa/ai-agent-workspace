@@ -26,6 +26,11 @@ function renderError(...args: string[]): string {
   expect(result.status).not.toBe(0);
   return result.stderr;
 }
+// The install notes, rendered without a cluster (no kubeconfig): lookups find nothing, as in `helm template`.
+function notes(...args: string[]): string {
+  const output = execFileSync('helm', ['install', 'aiws', chartPath, '--namespace', 'aiws', '--dry-run=client', ...args], { encoding: 'utf8', env: { ...process.env, KUBECONFIG: `${chartPath}/no-kubeconfig` } });
+  return output.slice(output.indexOf('NOTES:'));
+}
 const find = (manifests: Manifest[], kind: string, name?: string): Manifest[] => manifests.filter((item) => item.kind === kind && (!name || item.metadata.name === name));
 const one = (manifests: Manifest[], kind: string, name?: string): Manifest => {
   const found = find(manifests, kind, name);
@@ -217,6 +222,29 @@ describe('helm chart', () => {
     expect(policy(secure)).toEqual([expect.any(Array), undefined]);
     const controller = [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } } }];
     expect(policy(render('aiws-control', 'aiws', ...ui, '--set', 'ingress.tls.secretName=aiws-tls', '--set-json', `networkPolicy.controlIngressFrom=${JSON.stringify(controller)}`))).toEqual([expect.any(Array), controller]);
+  });
+
+  it.skipIf(!helm)('tells in the install notes where the UI is and warns only when sign-in is really missing', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls'];
+    const noSignIn = 'WARNING: no sign-in method is set', unread = 'could not be read here';
+    // The address is aiws.publicUrl's; a wildcard host has none, so the notes show the pattern with the Ingress's scheme.
+    expect(notes(...ui)).toContain('https://aiws.example.com/');
+    expect(notes('--set', 'ingress.enabled=true', '--set', 'ingress.host=*.example.com', '--set', 'ingress.allowInsecure=true')).toContain('  http://*.example.com/');
+    expect(notes('--set', 'ingress.enabled=true', '--set', 'ingress.host=*.example.com', '--set', 'ingress.tls.secretName=aiws-tls')).toContain('  https://*.example.com/');
+    expect(notes(...ui, '--set', 'env.AIWS_CONTROL_PUBLIC_URL=https://aiws.corp.example')).toContain('https://aiws.corp.example/');
+    // Sign-in turns on wherever the service reads AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST from: env or the chart's Secret.
+    expect(notes(...ui)).toContain(noSignIn);
+    expect(notes(...ui, '--set', 'env.AIWS_AUTH_CODE_HOST=github')).not.toContain('WARNING');
+    expect(notes(...ui, '--set-string', 'controlSecrets.values.AIWS_AUTH_OIDC_ISSUER=https://idp.example.com')).not.toContain('WARNING');
+    // An empty value is no sign-in method, and another Secret key is none either.
+    expect(signInOptionsFromEnv({ AIWS_AUTH_CODE_HOST: '' })).toBeUndefined();
+    expect(notes(...ui, '--set-string', 'env.AIWS_AUTH_CODE_HOST=')).toContain(noSignIn);
+    expect(notes(...ui, '--set-string', 'controlSecrets.values.AIWS_GITHUB_TOKEN=ghp_example')).toContain(noSignIn);
+    // A Secret the operator created cannot be read without the cluster: the warning says so instead of claiming none is set.
+    const existing = notes(...ui, '--set', 'controlSecrets.existingSecrets[0]=aiws-auth');
+    expect(existing).toContain(unread);
+    expect(existing).not.toContain(noSignIn);
+    expect(notes(...ui, '--set', 'controlSecrets.existingSecrets[0]=aiws-auth', '--set', 'env.AIWS_AUTH_CODE_HOST=github')).not.toContain('WARNING');
   });
 
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {

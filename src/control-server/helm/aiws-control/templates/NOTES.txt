@@ -3,17 +3,24 @@ Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
 
 Open the UI:
 {{- if .Values.ingress.enabled }}
-  {{ include "aiws.publicUrl" . | default (printf "https://%s" .Values.ingress.host) }}/
+  {{ include "aiws.publicUrl" . | default (include "aiws.ingressUrl" .) }}/
 {{- if not .Values.ingress.tls.secretName }}
 
 WARNING: the Ingress has no TLS (ingress.allowInsecure). Tokens and session cookies cross the network in plain text
 unless TLS ends before the Ingress. Use this only on a local test cluster.
 {{- end }}
-{{- if not (include "aiws.signIn" .) }}
+{{- $signIn := include "aiws.signIn" . }}
+{{- if eq $signIn "unknown" }}
 
-WARNING: no sign-in method is set in env (AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST), so the operator token below
-is the only credential of the UI at that address. Keep that to a local test cluster; anywhere else turn on sign-in
-with OpenID Connect or GitHub (wiki: Kubernetes Deployment → Expose the UI).
+WARNING: the Secrets of controlSecrets.existingSecrets could not be read here. Unless one of them sets
+AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST, the operator token below is the only credential of the UI at that
+address. Keep that to a local test cluster; anywhere else turn on sign-in with OpenID Connect or GitHub (wiki:
+Kubernetes Deployment → Expose the UI).
+{{- else if ne $signIn "yes" }}
+
+WARNING: no sign-in method is set (AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST in env or controlSecrets), so the
+operator token below is the only credential of the UI at that address. Keep that to a local test cluster; anywhere
+else turn on sign-in with OpenID Connect or GitHub (wiki: Kubernetes Deployment → Expose the UI).
 {{- end }}
 {{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.controlIngressFrom) }}
 

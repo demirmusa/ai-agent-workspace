@@ -62,13 +62,41 @@ else the UI Ingress's host, https with ingress.tls.secretName (plain http only w
 {{- if hasKey .Values.env "AIWS_CONTROL_PUBLIC_URL" -}}
 {{- .Values.env.AIWS_CONTROL_PUBLIC_URL | toString -}}
 {{- else if and $ingress.enabled $ingress.host (not (hasPrefix "*" $ingress.host)) -}}
-{{- printf "%s://%s" (ternary "https" "http" (not (empty $ingress.tls.secretName))) $ingress.host -}}
+{{- include "aiws.ingressUrl" . -}}
 {{- end -}}
 {{- end -}}
 
-{{/* Whether a sign-in method is configured in `env` (AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST); without one the operator token is the only credential. */}}
+{{/* The UI Ingress's address as written in values: https with ingress.tls.secretName, else http (ingress.allowInsecure). A wildcard host stays a pattern. */}}
+{{- define "aiws.ingressUrl" -}}
+{{- printf "%s://%s" (ternary "https" "http" (not (empty .Values.ingress.tls.secretName))) .Values.ingress.host -}}
+{{- end -}}
+
+{{/*
+Whether a sign-in method is configured; without one the operator token is the only credential. The service turns
+sign-in on when AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST is not empty (signInOptionsFromEnv in
+auth/authentication.ts), and it takes them from env, controlSecrets.values or a Secret of controlSecrets.existingSecrets.
+"yes" when one of these sets one; "unknown" when not, but an existing Secret cannot be read at render time (helm
+template, --dry-run=client, a Secret not created yet); empty when none sets one.
+*/}}
 {{- define "aiws.signIn" -}}
-{{- if or .Values.env.AIWS_AUTH_OIDC_ISSUER .Values.env.AIWS_AUTH_CODE_HOST -}}true{{- end -}}
+{{- $methods := list "AIWS_AUTH_OIDC_ISSUER" "AIWS_AUTH_CODE_HOST" -}}
+{{- $state := "" -}}
+{{- range $method := $methods -}}
+{{- if or (index $.Values.env $method) (index $.Values.controlSecrets.values $method) -}}
+{{- $state = "yes" -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := $.Values.controlSecrets.existingSecrets -}}
+{{- $secret := lookup "v1" "Secret" $.Release.Namespace $name -}}
+{{- if not $secret -}}
+{{- if not $state -}}{{- $state = "unknown" -}}{{- end -}}
+{{- else -}}
+{{- range $method := $methods -}}
+{{- if index ($secret.data | default dict) $method -}}{{- $state = "yes" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $state -}}
 {{- end -}}
 
 {{/* Environment variables the chart sets itself; `env` may not set them. */}}
