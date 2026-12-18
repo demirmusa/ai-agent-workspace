@@ -7,6 +7,7 @@ import { kubernetesSettingsFromEnv } from '../execution-backends/kubernetes.js';
 import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV } from '../service/code-host-claims.js';
 import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
 import { GITHUB_HOST } from '../../plugins/github/api.js';
+import { publicOrigin, signInOptionsFromEnv } from '../auth/authentication.js';
 
 // The Helm chart deploys the service with the Kubernetes execution backend; these checks keep it in step with the
 // server's settings, the published images and the documented Role. Rendering needs `helm` on PATH (CI installs it).
@@ -14,6 +15,9 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const chartPath = `${root}src/control-server/helm/aiws-control`;
 const read = (path: string): string => readFileSync(root + path, 'utf8');
 const helm = spawnSync('helm', ['version', '--short'], { encoding: 'utf8' }).status === 0;
+
+// Helm prints a template's text with the line endings of its file, which a Windows checkout writes as CRLF.
+const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 
 type Manifest = { apiVersion: string; kind: string; metadata: { name: string; namespace?: string; labels?: Record<string, string> }; [key: string]: any };
 function render(release: string, namespace: string, ...args: string[]): Manifest[] {
@@ -23,7 +27,12 @@ function render(release: string, namespace: string, ...args: string[]): Manifest
 function renderError(...args: string[]): string {
   const result = spawnSync('helm', ['template', 'aiws', chartPath, '--namespace', 'aiws', ...args], { encoding: 'utf8' });
   expect(result.status).not.toBe(0);
-  return result.stderr;
+  return lf(result.stderr);
+}
+// The install notes, rendered without a cluster (no kubeconfig): lookups find nothing, as in `helm template`.
+function notes(...args: string[]): string {
+  const output = lf(execFileSync('helm', ['install', 'aiws', chartPath, '--namespace', 'aiws', '--dry-run=client', ...args], { encoding: 'utf8', env: { ...process.env, KUBECONFIG: `${chartPath}/no-kubeconfig` } }));
+  return output.slice(output.indexOf('NOTES:'));
 }
 const find = (manifests: Manifest[], kind: string, name?: string): Manifest[] => manifests.filter((item) => item.kind === kind && (!name || item.metadata.name === name));
 const one = (manifests: Manifest[], kind: string, name?: string): Manifest => {
@@ -184,6 +193,86 @@ describe('helm chart', () => {
     expect(renderError('--set', 'webhook.ingress.enabled=true')).toContain('webhook.ingress.host');
     expect(renderError('--set', 'controllerId=-bad')).toContain('controllerId');
     expect(renderError('--set', `env.${CONTROLLER_ID_ENV}=x`)).toContain('is set by the chart');
+  });
+
+  it.skipIf(!helm)('exposes the UI only over TLS unless allowed, at the address sign-in redirects to', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com'];
+    const publicUrl = (manifests: Manifest[]) => (controlContainer(manifests).env as EnvVar[]).filter((item) => item.name === 'AIWS_CONTROL_PUBLIC_URL');
+    // Without TLS the operator token and session cookies would cross the network in plain text.
+    expect(renderError(...ui)).toContain('ingress.enabled needs ingress.tls.secretName');
+    expect(renderError(...ui, '--set', 'ingress.allowInsecure=yes')).toContain('allowInsecure');
+    const secure = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.tls.secretName=aiws-tls');
+    const ingress = one(secure, 'Ingress', 'aiws-control');
+    expect(ingress.spec.tls).toEqual([{ hosts: ['aiws.example.com'], secretName: 'aiws-tls' }]);
+    expect(ingress.spec.rules[0].http.paths).toEqual([{ path: '/', pathType: 'Prefix', backend: { service: { name: one(secure, 'Service').metadata.name, port: { name: 'http' } } } }]);
+    // Sign-in builds its redirect addresses from AIWS_CONTROL_PUBLIC_URL (auth/authentication.ts): the Ingress's https origin.
+    expect(publicUrl(secure)).toHaveLength(1);
+    expect(publicOrigin(plainEnv(secure).AIWS_CONTROL_PUBLIC_URL!).origin).toBe('https://aiws.example.com');
+    const example = plainEnv(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`));
+    expect(publicOrigin(signInOptionsFromEnv(example)!.publicUrl).origin).toBe('https://aiws.example.com');
+    // A value in env wins (TLS ending before the Ingress, another address) and is set once.
+    const explicit = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.allowInsecure=true', '--set', 'env.AIWS_CONTROL_PUBLIC_URL=https://aiws.corp.example');
+    expect(publicUrl(explicit)).toEqual([{ name: 'AIWS_CONTROL_PUBLIC_URL', value: 'https://aiws.corp.example' }]);
+    // Plain HTTP only when asked for (a local test cluster such as minikube).
+    const insecure = render('aiws-control', 'aiws', ...ui, '--set', 'ingress.allowInsecure=true');
+    expect(one(insecure, 'Ingress', 'aiws-control').spec.tls).toBeUndefined();
+    expect(plainEnv(insecure).AIWS_CONTROL_PUBLIC_URL).toBe('http://aiws.example.com');
+    // No UI Ingress, or only the webhook Ingress: no address is made up.
+    expect(publicUrl(render('aiws-control', 'aiws'))).toEqual([]);
+    expect(publicUrl(render('aiws-control', 'aiws', '--set', 'webhook.ingress.enabled=true', '--set', 'webhook.ingress.host=hooks.example.com'))).toEqual([]);
+    // The ingress controller reaches the service port: anyone may by default, only the listed peers once they are set.
+    const policy = (manifests: Manifest[]) => one(manifests, 'NetworkPolicy', 'aiws-control-control').spec.ingress.map((rule: { from?: unknown[] }) => rule.from);
+    expect(policy(secure)).toEqual([expect.any(Array), undefined]);
+    const controller = [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } } }];
+    expect(policy(render('aiws-control', 'aiws', ...ui, '--set', 'ingress.tls.secretName=aiws-tls', '--set-json', `networkPolicy.controlIngressFrom=${JSON.stringify(controller)}`))).toEqual([expect.any(Array), controller]);
+  });
+
+  it.skipIf(!helm)('tells in the install notes where the UI is and warns only when sign-in is really missing', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls', '--set', 'trustedProxies[0]=10.244.0.0/16'];
+    const noSignIn = 'WARNING: no sign-in method is set', unread = 'could not be read here';
+    // The address is aiws.publicUrl's; a wildcard host has none, so the notes show the pattern with the Ingress's scheme.
+    expect(notes(...ui)).toContain('https://aiws.example.com/');
+    expect(notes('--set', 'ingress.enabled=true', '--set', 'ingress.host=*.example.com', '--set', 'ingress.allowInsecure=true')).toContain('  http://*.example.com/');
+    expect(notes('--set', 'ingress.enabled=true', '--set', 'ingress.host=*.example.com', '--set', 'ingress.tls.secretName=aiws-tls')).toContain('  https://*.example.com/');
+    expect(notes(...ui, '--set', 'env.AIWS_CONTROL_PUBLIC_URL=https://aiws.corp.example')).toContain('https://aiws.corp.example/');
+    // Sign-in turns on wherever the service reads AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST from: env or the chart's Secret.
+    expect(notes(...ui)).toContain(noSignIn);
+    expect(notes(...ui, '--set', 'env.AIWS_AUTH_CODE_HOST=github')).not.toContain('WARNING');
+    expect(notes(...ui, '--set-string', 'controlSecrets.values.AIWS_AUTH_OIDC_ISSUER=https://idp.example.com')).not.toContain('WARNING');
+    // An empty value is no sign-in method, and another Secret key is none either.
+    expect(signInOptionsFromEnv({ AIWS_AUTH_CODE_HOST: '' })).toBeUndefined();
+    expect(notes(...ui, '--set-string', 'env.AIWS_AUTH_CODE_HOST=')).toContain(noSignIn);
+    expect(notes(...ui, '--set-string', 'controlSecrets.values.AIWS_GITHUB_TOKEN=ghp_example')).toContain(noSignIn);
+    // A Secret the operator created cannot be read without the cluster: the warning says so instead of claiming none is set.
+    const existing = notes(...ui, '--set', 'controlSecrets.existingSecrets[0]=aiws-auth');
+    expect(existing).toContain(unread);
+    expect(existing).not.toContain(noSignIn);
+    expect(notes(...ui, '--set', 'controlSecrets.existingSecrets[0]=aiws-auth', '--set', 'env.AIWS_AUTH_CODE_HOST=github')).not.toContain('WARNING');
+    // Without a local aiws's port: the desktop app's own service listens on 4317.
+    expect(notes()).toContain('port-forward svc/aiws 14317:4317\n  then http://127.0.0.1:14317/');
+  });
+
+  it.skipIf(!helm)('tells the service its ingress controller, so one client\'s wrong tokens do not refuse every client', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls', '--set', 'env.AIWS_AUTH_CODE_HOST=github'];
+    const proxies = (manifests: Manifest[]) => (controlContainer(manifests).env as EnvVar[]).filter((item) => item.name === 'AIWS_CONTROL_TRUSTED_PROXIES');
+    const unset = 'WARNING: trustedProxies is empty';
+    // None by default: the chart cannot know the controller's addresses, and a listed address may name any client.
+    expect(proxies(render('aiws-control', 'aiws', ...ui))).toEqual([]);
+    expect(notes(...ui)).toContain(unset);
+    // Set once, comma-separated as the service reads it, in both modes; the notes no longer warn.
+    const list = ['--set-json', 'trustedProxies=["10.244.0.0/16","fd00:10:244::/56","10.0.0.7"]'];
+    const value = [{ name: 'AIWS_CONTROL_TRUSTED_PROXIES', value: '10.244.0.0/16,fd00:10:244::/56,10.0.0.7' }];
+    expect(proxies(render('aiws-control', 'aiws', ...ui, ...list))).toEqual(value);
+    expect(proxies(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`, ...list))).toEqual(value);
+    expect(proxies(render('aiws-payments', 'aiws-payments', '-f', `${chartPath}/examples/per-team.yaml`, ...list))).toEqual(value);
+    expect(notes(...ui, ...list)).not.toContain('WARNING');
+    // Only the UI Ingress needs it: no warning without one, and a proxy of your own may still be listed.
+    expect(notes()).not.toContain(unset);
+    expect(proxies(render('aiws-control', 'aiws', ...list))).toEqual(value);
+    // The value is the only owner; a host name or a free text is refused before the service would refuse to start.
+    expect(renderError('--set', 'env.AIWS_CONTROL_TRUSTED_PROXIES=10.0.0.0/8')).toContain('is set by the chart');
+    expect(renderError('--set', 'trustedProxies[0]=ingress-nginx.svc')).toContain('trustedProxies');
+    expect(renderError('--set', 'trustedProxies=10.0.0.0/8')).toContain('trustedProxies');
   });
 
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {

@@ -20,6 +20,13 @@ ingress:
   annotations:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  tls:
+    # Each team's TLS Secret, in the team's namespace.
+    secretName: aiws-tls
+
+# The ingress controller's pod address range, so wrong-token limits count each client on its own; find it with
+#   kubectl get pods -n ingress-nginx -o wide
+# trustedProxies: [10.0.0.0/16]
 
 # The team's own GitHub webhook: only POST /payments/github/webhook on the shared public host reaches this release, as
 # /api/code-hosts/github/webhook; the UI above stays on the internal ingress. Its secret, in the team's namespace:

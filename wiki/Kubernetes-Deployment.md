@@ -7,7 +7,7 @@ The Helm chart in `src/control-server/helm/aiws-control` runs the control servic
 | Deployment (1 replica, `Recreate`) | release namespace | The service. Never two at once, also not during an upgrade: one service owns the data and the runs |
 | PersistentVolumeClaim `<release>-data` | release namespace | The data directory `/data`: database, settings, logs, cloned repositories and task worktrees. Kept when the release is uninstalled (`persistence.keepOnUninstall`) |
 | Service `<release>` (port 4317) | release namespace | The UI, the API, and the address workers call (`AIWS_CONTROL_AGENT_URL`) |
-| Ingress (optional) | release namespace | Public access at `ingress.host` |
+| Ingress (optional) | release namespace | The UI and the API at `ingress.host`, over TLS, see [Expose the UI](#expose-the-ui) |
 | ServiceAccount, Role and RoleBinding | Role and RoleBinding in the runs namespace | The service's only Kubernetes rights: the Role in [Kubernetes workers](Configuration#kubernetes-workers). No ClusterRole, no rights in its own namespace |
 | Namespace `<release namespace>-runs` | cluster | The runs namespace (`runs.namespace`, `runs.createNamespace`), with Pod Security Admission `restricted` enforced |
 | Secrets | see [Secrets](#secrets) | The operator token, the service's credentials, the provider keys |
@@ -54,14 +54,15 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    kubectl --context aiws -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...
    ```
 
-5. Open the UI. The operator token is in the Secret `aiws-control-control-token`:
+5. Open the UI. The operator token is in the Secret `aiws-control-control-token`. The local port 14317 keeps clear of
+   an AI Agent Workspace running on this computer, which uses 4317:
 
    ```bash
-   kubectl --context aiws -n aiws port-forward svc/aiws-control 4317:4317
+   kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
    kubectl --context aiws -n aiws get secret aiws-control-control-token -o jsonpath='{.data.token}' | base64 -d
    ```
 
-   Open `http://127.0.0.1:4317/` and sign in with the token.
+   Open `http://127.0.0.1:14317/` and sign in with the token.
 
 6. Connect a repository. The service clones it into its volume with the token from step 2:
 
@@ -133,6 +134,93 @@ All controllers can share one GitHub App: put the same App ID and private key in
 `controlSecrets.existingSecrets`. A GitHub App has a single webhook URL, so with several controllers either poll (the
 default) or give each team an organization webhook on its own path, as below.
 
+## Expose the UI
+
+Without an Ingress the UI is reached with `kubectl port-forward` only. `ingress.enabled` publishes the whole UI and API
+at `ingress.host` through your ingress controller:
+
+- **TLS is required.** The chart refuses an Ingress without `ingress.tls.secretName`, because the operator token and
+  the session cookies would cross the network in plain text. `ingress.allowInsecure: true` lifts this for a local test
+  cluster such as minikube, or when TLS ends before the Ingress (a cloud load balancer that holds the certificate); in
+  that case also set `env.AIWS_CONTROL_PUBLIC_URL` to the https address.
+- **The public address comes from the Ingress.** The chart sets `AIWS_CONTROL_PUBLIC_URL` to `https://<ingress.host>`
+  (`http://` with `allowInsecure` and no TLS Secret) unless `env` sets it. [Sign-in](Configuration#sign-in) builds its
+  redirect addresses from it and makes the cookies `Secure` under https. The webhook Ingress never changes it.
+- **Who may sign in.** Beyond a test cluster, turn on sign-in with OpenID Connect or GitHub: `AIWS_AUTH_*` in `env`,
+  their secrets in `controlSecrets` (`examples/single-controller.yaml`; the redirect URI to register is
+  `<public URL>/auth/callback/oidc` or `/auth/callback/github`). People then connect the CLI and the desktop app with a
+  [personal API token](Security#api-tokens). Without sign-in, the operator token is the only credential and anyone who
+  reaches the host can try it; keep that to a local test cluster. The install notes warn in both cases.
+- **The network policy.** `networkPolicy.controlIngressFrom` empty lets every pod reach the service port, the ingress
+  controller included. Set it to the ingress controller's namespace to let only it in; when it is set, it must include
+  that controller, or the Ingress cannot reach the UI.
+- **Tell the service its proxy.** Every request through the Ingress comes from the ingress controller's address, so
+  without `trustedProxies` the [wrong-token limits](Security#exposing-the-service) count all clients as one: one
+  client's wrong tokens refuse everyone, the break-glass token included, for up to fifteen minutes. Set `trustedProxies`
+  to the pod address range of the ingress controller (`kubectl get pods -n ingress-nginx -o wide` shows its address);
+  the chart passes it as `AIWS_CONTROL_TRUSTED_PROXIES`, and the service then counts each client by the address the
+  controller adds to `X-Forwarded-For`. A pod at a listed address may name any client, so list the narrowest range
+  that holds the controller. When that range also holds the workers, or `controlIngressFrom` is empty and so holds every
+  pod, those pods can avoid the limit by naming other clients, one more reason to keep every token long and random.
+  The chart has no default because it cannot know the controller's addresses; the install notes warn while the Ingress
+  is on and `trustedProxies` is empty.
+- **Server-sent events.** Turn off response buffering and allow long reads (see [Network](#network)).
+
+### On minikube
+
+On top of the [quick start](#quick-start-on-minikube), with a self-signed certificate:
+
+1. Turn on the ingress addon (ingress-nginx, in the namespace `ingress-nginx`) and make a certificate for a local host
+   name:
+
+   ```bash
+   minikube -p aiws addons enable ingress
+   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=aiws.local" -addext "subjectAltName=DNS:aiws.local" \
+     -keyout aiws-local.key -out aiws-local.crt
+   kubectl --context aiws -n aiws create secret tls aiws-tls --cert=aiws-local.crt --key=aiws-local.key
+   ```
+
+2. Save these values as `expose-minikube.yaml` and upgrade the release with them:
+
+   ```yaml
+   ingress:
+     enabled: true
+     className: nginx
+     host: aiws.local
+     annotations:
+       nginx.ingress.kubernetes.io/proxy-buffering: "off"
+       nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+     tls:
+       secretName: aiws-tls
+   networkPolicy:
+     controlIngressFrom:
+       - namespaceSelector:
+           matchLabels:
+             kubernetes.io/metadata.name: ingress-nginx
+   trustedProxies: [10.244.0.0/16]
+   ```
+
+   `10.244.0.0/16` is minikube's pod range, which holds the ingress-nginx controller
+   (`kubectl --context aiws -n ingress-nginx get pods -o wide` shows its address in it). It holds the workers too, which
+   is acceptable on a test cluster (see [Tell the service its proxy](#expose-the-ui)).
+
+   ```bash
+   helm --kube-context aiws upgrade aiws-control src/control-server/helm/aiws-control -n aiws \
+     --reset-then-reuse-values -f expose-minikube.yaml --wait
+   ```
+
+3. Point the host name at the cluster. With minikube's VM drivers that is its address:
+   `echo "$(minikube -p aiws ip) aiws.local" | sudo tee -a /etc/hosts`. With the Docker driver on Windows or macOS that
+   address is not reachable from the host: keep `minikube -p aiws tunnel` running and map `aiws.local` to `127.0.0.1`
+   (on Windows in `C:\Windows\System32\drivers\etc\hosts`, as administrator).
+
+4. Open `https://aiws.local/`. The browser warns about the self-signed certificate: accept it for this test, or trust
+   `aiws-local.crt`. Sign in with the operator token (step 5 of the quick start), or set up sign-in as above. The
+   desktop app does not accept a self-signed certificate; connect it through `kubectl port-forward` instead.
+
+Plain HTTP instead of step 1's certificate: leave out `tls` and add `allowInsecure: true` under `ingress`; the UI is
+then at `http://aiws.local/` and the token crosses the network unencrypted, so do this only on your own machine.
+
 ## Webhook endpoint
 
 The [webhook](GitHub-Integration#webhooks) endpoint (`POST /api/code-hosts/github/webhook`) must be reachable from
@@ -165,6 +253,10 @@ file (`webhook.secretFileEnv` and `webhook.codeHost` change it for another code 
 the service (`aiws control settings set --change-detection webhook`) and add the webhook on GitHub with the URL
 `https://hooks.aiws.example.com/api/code-hosts/github/webhook` and the same secret.
 
+`AIWS_CONTROL_PUBLIC_URL` in this example only makes settings show the full webhook address. When the UI has its own
+Ingress, leave it out: the chart then sets it to the UI's address, which sign-in needs, and the address GitHub gets is
+still the one on the webhook host.
+
 **Per team.** Each team's release has its own secret and its own path. Teams can share one public host: give each a
 path such as `/payments/github/webhook` in `webhook.ingress.path` and let the ingress controller rewrite it to the
 service's path (`examples/per-team.yaml` does this for ingress-nginx with
@@ -189,13 +281,14 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `controlToken.existingSecret` | empty (generated) | Secret with the key `token` for `AIWS_CONTROL_TOKEN` |
 | `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
-| `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName` | off | Public access |
+| `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName`, `.allowInsecure` | off | The UI at `host`; TLS required unless `allowInsecure`, see [Expose the UI](#expose-the-ui) |
+| `trustedProxies` | empty | Addresses or CIDR ranges of the proxies in front of the service, such as the ingress controller's pod range (`AIWS_CONTROL_TRUSTED_PROXIES`), see [Expose the UI](#expose-the-ui) |
 | `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
 | `webhook.ingress.enabled`, `.host`, `.path`, `.className`, `.annotations`, `.tls.secretName` | off | An Ingress for the webhook path only |
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
 | `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
-The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS` and the webhook secret file; `env` cannot override them.
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
 
 ## Secrets
 
@@ -214,11 +307,11 @@ The chart does not restart the service when a Secret you manage changes: run `ku
 With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
 
 - **Workers** (every pod in the runs namespace): no incoming connections. Outgoing only to this release's service pods on port 4317, to the cluster DNS (`networkPolicy.dns`) on port 53, and to addresses outside the cluster (`networkPolicy.workerEgress`: all IPv4 except the private `10/8`, `172.16/12` and `192.168/16`, the link-local `169.254/16`, which includes cloud metadata services, and the shared `100.64/10` ranges). Workers therefore cannot reach the Kubernetes API, other teams' services, databases or anything else inside the cluster, but they can reach provider APIs and package registries. If your cluster's pod or service addresses are public, add them to the `except` list; for a dual-stack or IPv6 cluster add the public IPv6 range you allow.
-- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster; `networkPolicy.webhookIngressFrom` adds the controller of the [webhook Ingress](#webhook-endpoint) when it is another one. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
+- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster; with the [UI Ingress](#expose-the-ui) on it must include that controller; `networkPolicy.webhookIngressFrom` adds the controller of the [webhook Ingress](#webhook-endpoint) when it is another one. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 
-The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). Set `AIWS_CONTROL_PUBLIC_URL` in `env` to the address people use.
+The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). The chart sets `AIWS_CONTROL_PUBLIC_URL` to the Ingress's address, and `trustedProxies` tells the service which addresses are the controller's ([Expose the UI](#expose-the-ui)).
 
 ## Upgrade
 
@@ -266,10 +359,10 @@ To restore, do the same with the service stopped and unpack instead: `kubectl -n
 ## Production notes
 
 - Use the published images with a fixed tag, or your own registry; do not use `latest`.
-- Put the service behind TLS (Ingress with `ingress.tls.secretName`) and turn on [sign-in](Configuration) through `env` and `controlSecrets`.
+- Put the service behind TLS (Ingress with `ingress.tls.secretName`; the chart refuses an Ingress without it unless `ingress.allowInsecure`) and turn on [sign-in](Configuration#sign-in) with OpenID Connect or GitHub through `env` and `controlSecrets`. The operator token alone is for local test clusters.
 - Keep `persistence.keepOnUninstall` on and back up the volume regularly. A `ReadWriteOnce` volume is enough; the service never runs twice.
 - Turn on the runs quota and size it to the number of concurrent runs you allow. Kubernetes has no per-pod process limit, so set `podPidsLimit` on the kubelet.
-- Set `networkPolicy.controlIngressFrom` to your ingress controller's namespace.
+- Set `networkPolicy.controlIngressFrom` to your ingress controller's namespace and `trustedProxies` to its pod range.
 - Planning, drafting and the task queue organizer are not available in `kubernetes` execution mode ([Kubernetes workers](Configuration#kubernetes-workers)).
 
 ## Checks
