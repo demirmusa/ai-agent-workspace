@@ -103,7 +103,7 @@ service:
 # The UI and the API at `host` (wiki: Kubernetes Deployment → Expose the UI). AIWS_CONTROL_PUBLIC_URL becomes
 # https://<host> unless env sets it. Beyond a local test cluster, turn on sign-in (OpenID Connect or GitHub) through env
 # and controlSecrets: without it the operator token is the only credential. With networkPolicy.controlIngressFrom set,
-# it must include the ingress controller's namespace.
+# it must include the ingress controller's namespace. Set trustedProxies to the ingress controller's addresses.
 ingress:
   enabled: false
   className: ""
@@ -117,6 +117,13 @@ ingress:
   # test cluster (minikube), or when TLS ends before the Ingress (a cloud load balancer); in that case set
   # env.AIWS_CONTROL_PUBLIC_URL to the https address. Without TLS, AIWS_CONTROL_PUBLIC_URL defaults to http://<host>.
   allowInsecure: false
+
+# The reverse proxies in front of the service (AIWS_CONTROL_TRUSTED_PROXIES): IP addresses or CIDR ranges whose
+# X-Forwarded-For names the client, such as the pod range of the ingress controller (10.244.0.0/16 on minikube). Behind
+# an Ingress, without them every request comes from the controller: wrong-token limits count all clients as one, and one
+# client's wrong tokens refuse everyone, the break-glass token included. A pod at a listed address may name any client,
+# so list the narrowest range that holds the controller. Empty: none (the chart cannot know your controller's addresses).
+trustedProxies: []
 
 # Code host webhooks (wiki: GitHub Integration → Webhooks): the webhook secret as a file, and an Ingress that makes only
 # the webhook path public, so the rest of the API can stay internal. In per-team mode every release has its own secret,

@@ -22,14 +22,21 @@ WARNING: no sign-in method is set (AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST 
 operator token below is the only credential of the UI at that address. Keep that to a local test cluster; anywhere
 else turn on sign-in with OpenID Connect or GitHub (wiki: Kubernetes Deployment → Expose the UI).
 {{- end }}
+{{- if not .Values.trustedProxies }}
+
+WARNING: trustedProxies is empty, so every request through the Ingress comes from the ingress controller's address.
+Wrong-token limits then count all clients as one: one client's wrong tokens refuse everyone, the break-glass token
+included, for up to fifteen minutes. Set trustedProxies to the pod address range of the ingress controller (wiki:
+Kubernetes Deployment → Expose the UI).
+{{- end }}
 {{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.controlIngressFrom) }}
 
 The service port is open to every pod in the cluster. Set networkPolicy.controlIngressFrom to your ingress
 controller's namespace (ingress-nginx for ingress-nginx and minikube's ingress addon) to let only it in.
 {{- end }}
 {{- else }}
-  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.fullname" . }} 4317:{{ .Values.service.port }}
-  then http://127.0.0.1:4317/
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.fullname" . }} 14317:{{ .Values.service.port }}
+  then http://127.0.0.1:14317/
 {{- end }}
 
 The operator token (AIWS_CONTROL_TOKEN):

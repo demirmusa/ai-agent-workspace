@@ -88,6 +88,10 @@ spec:
             - name: AIWS_CONTROLLER_CLAIMS
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.trustedProxies }}
+            - name: AIWS_CONTROL_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if include "aiws.webhookSecret" . }}
             - name: {{ .Values.webhook.secretFileEnv }}
               value: /run/secrets/aiws-webhook/secret

@@ -25,6 +25,10 @@ ingress:
   tls:
     secretName: aiws-tls
 
+# The ingress controller's pod address range, so wrong-token limits count each client on its own; find it with
+#   kubectl get pods -n ingress-nginx -o wide
+# trustedProxies: [10.0.0.0/16]
+
 networkPolicy:
   controlIngressFrom:
     - namespaceSelector:

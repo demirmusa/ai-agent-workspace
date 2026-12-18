@@ -16,6 +16,9 @@ const chartPath = `${root}src/control-server/helm/aiws-control`;
 const read = (path: string): string => readFileSync(root + path, 'utf8');
 const helm = spawnSync('helm', ['version', '--short'], { encoding: 'utf8' }).status === 0;
 
+// Helm prints a template's text with the line endings of its file, which a Windows checkout writes as CRLF.
+const lf = (text: string): string => text.replace(/\r\n/g, '\n');
+
 type Manifest = { apiVersion: string; kind: string; metadata: { name: string; namespace?: string; labels?: Record<string, string> }; [key: string]: any };
 function render(release: string, namespace: string, ...args: string[]): Manifest[] {
   const output = execFileSync('helm', ['template', release, chartPath, '--namespace', namespace, ...args], { encoding: 'utf8' });
@@ -24,11 +27,11 @@ function render(release: string, namespace: string, ...args: string[]): Manifest
 function renderError(...args: string[]): string {
   const result = spawnSync('helm', ['template', 'aiws', chartPath, '--namespace', 'aiws', ...args], { encoding: 'utf8' });
   expect(result.status).not.toBe(0);
-  return result.stderr;
+  return lf(result.stderr);
 }
 // The install notes, rendered without a cluster (no kubeconfig): lookups find nothing, as in `helm template`.
 function notes(...args: string[]): string {
-  const output = execFileSync('helm', ['install', 'aiws', chartPath, '--namespace', 'aiws', '--dry-run=client', ...args], { encoding: 'utf8', env: { ...process.env, KUBECONFIG: `${chartPath}/no-kubeconfig` } });
+  const output = lf(execFileSync('helm', ['install', 'aiws', chartPath, '--namespace', 'aiws', '--dry-run=client', ...args], { encoding: 'utf8', env: { ...process.env, KUBECONFIG: `${chartPath}/no-kubeconfig` } }));
   return output.slice(output.indexOf('NOTES:'));
 }
 const find = (manifests: Manifest[], kind: string, name?: string): Manifest[] => manifests.filter((item) => item.kind === kind && (!name || item.metadata.name === name));
@@ -225,7 +228,7 @@ describe('helm chart', () => {
   });
 
   it.skipIf(!helm)('tells in the install notes where the UI is and warns only when sign-in is really missing', () => {
-    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls'];
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls', '--set', 'trustedProxies[0]=10.244.0.0/16'];
     const noSignIn = 'WARNING: no sign-in method is set', unread = 'could not be read here';
     // The address is aiws.publicUrl's; a wildcard host has none, so the notes show the pattern with the Ingress's scheme.
     expect(notes(...ui)).toContain('https://aiws.example.com/');
@@ -245,6 +248,31 @@ describe('helm chart', () => {
     expect(existing).toContain(unread);
     expect(existing).not.toContain(noSignIn);
     expect(notes(...ui, '--set', 'controlSecrets.existingSecrets[0]=aiws-auth', '--set', 'env.AIWS_AUTH_CODE_HOST=github')).not.toContain('WARNING');
+    // Without a local aiws's port: the desktop app's own service listens on 4317.
+    expect(notes()).toContain('port-forward svc/aiws 14317:4317\n  then http://127.0.0.1:14317/');
+  });
+
+  it.skipIf(!helm)('tells the service its ingress controller, so one client\'s wrong tokens do not refuse every client', () => {
+    const ui = ['--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls', '--set', 'env.AIWS_AUTH_CODE_HOST=github'];
+    const proxies = (manifests: Manifest[]) => (controlContainer(manifests).env as EnvVar[]).filter((item) => item.name === 'AIWS_CONTROL_TRUSTED_PROXIES');
+    const unset = 'WARNING: trustedProxies is empty';
+    // None by default: the chart cannot know the controller's addresses, and a listed address may name any client.
+    expect(proxies(render('aiws-control', 'aiws', ...ui))).toEqual([]);
+    expect(notes(...ui)).toContain(unset);
+    // Set once, comma-separated as the service reads it, in both modes; the notes no longer warn.
+    const list = ['--set-json', 'trustedProxies=["10.244.0.0/16","fd00:10:244::/56","10.0.0.7"]'];
+    const value = [{ name: 'AIWS_CONTROL_TRUSTED_PROXIES', value: '10.244.0.0/16,fd00:10:244::/56,10.0.0.7' }];
+    expect(proxies(render('aiws-control', 'aiws', ...ui, ...list))).toEqual(value);
+    expect(proxies(render('aiws-control', 'aiws', '-f', `${chartPath}/examples/single-controller.yaml`, ...list))).toEqual(value);
+    expect(proxies(render('aiws-payments', 'aiws-payments', '-f', `${chartPath}/examples/per-team.yaml`, ...list))).toEqual(value);
+    expect(notes(...ui, ...list)).not.toContain('WARNING');
+    // Only the UI Ingress needs it: no warning without one, and a proxy of your own may still be listed.
+    expect(notes()).not.toContain(unset);
+    expect(proxies(render('aiws-control', 'aiws', ...list))).toEqual(value);
+    // The value is the only owner; a host name or a free text is refused before the service would refuse to start.
+    expect(renderError('--set', 'env.AIWS_CONTROL_TRUSTED_PROXIES=10.0.0.0/8')).toContain('is set by the chart');
+    expect(renderError('--set', 'trustedProxies[0]=ingress-nginx.svc')).toContain('trustedProxies');
+    expect(renderError('--set', 'trustedProxies=10.0.0.0/8')).toContain('trustedProxies');
   });
 
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {

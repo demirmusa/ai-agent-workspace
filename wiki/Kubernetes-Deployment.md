@@ -54,14 +54,15 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    kubectl --context aiws -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...
    ```
 
-5. Open the UI. The operator token is in the Secret `aiws-control-control-token`:
+5. Open the UI. The operator token is in the Secret `aiws-control-control-token`. The local port 14317 keeps clear of
+   an AI Agent Workspace running on this computer, which uses 4317:
 
    ```bash
-   kubectl --context aiws -n aiws port-forward svc/aiws-control 4317:4317
+   kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
    kubectl --context aiws -n aiws get secret aiws-control-control-token -o jsonpath='{.data.token}' | base64 -d
    ```
 
-   Open `http://127.0.0.1:4317/` and sign in with the token.
+   Open `http://127.0.0.1:14317/` and sign in with the token.
 
 6. Connect a repository. The service clones it into its volume with the token from step 2:
 
@@ -153,6 +154,16 @@ at `ingress.host` through your ingress controller:
 - **The network policy.** `networkPolicy.controlIngressFrom` empty lets every pod reach the service port, the ingress
   controller included. Set it to the ingress controller's namespace to let only it in; when it is set, it must include
   that controller, or the Ingress cannot reach the UI.
+- **Tell the service its proxy.** Every request through the Ingress comes from the ingress controller's address, so
+  without `trustedProxies` the [wrong-token limits](Security#exposing-the-service) count all clients as one: one
+  client's wrong tokens refuse everyone, the break-glass token included, for up to fifteen minutes. Set `trustedProxies`
+  to the pod address range of the ingress controller (`kubectl get pods -n ingress-nginx -o wide` shows its address);
+  the chart passes it as `AIWS_CONTROL_TRUSTED_PROXIES`, and the service then counts each client by the address the
+  controller adds to `X-Forwarded-For`. A pod at a listed address may name any client, so list the narrowest range
+  that holds the controller. When that range also holds the workers, or `controlIngressFrom` is empty and so holds every
+  pod, those pods can avoid the limit by naming other clients, one more reason to keep every token long and random.
+  The chart has no default because it cannot know the controller's addresses; the install notes warn while the Ingress
+  is on and `trustedProxies` is empty.
 - **Server-sent events.** Turn off response buffering and allow long reads (see [Network](#network)).
 
 ### On minikube
@@ -186,7 +197,12 @@ On top of the [quick start](#quick-start-on-minikube), with a self-signed certif
        - namespaceSelector:
            matchLabels:
              kubernetes.io/metadata.name: ingress-nginx
+   trustedProxies: [10.244.0.0/16]
    ```
+
+   `10.244.0.0/16` is minikube's pod range, which holds the ingress-nginx controller
+   (`kubectl --context aiws -n ingress-nginx get pods -o wide` shows its address in it). It holds the workers too, which
+   is acceptable on a test cluster (see [Tell the service its proxy](#expose-the-ui)).
 
    ```bash
    helm --kube-context aiws upgrade aiws-control src/control-server/helm/aiws-control -n aiws \
@@ -266,12 +282,13 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
 | `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName`, `.allowInsecure` | off | The UI at `host`; TLS required unless `allowInsecure`, see [Expose the UI](#expose-the-ui) |
+| `trustedProxies` | empty | Addresses or CIDR ranges of the proxies in front of the service, such as the ingress controller's pod range (`AIWS_CONTROL_TRUSTED_PROXIES`), see [Expose the UI](#expose-the-ui) |
 | `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
 | `webhook.ingress.enabled`, `.host`, `.path`, `.className`, `.annotations`, `.tls.secretName` | off | An Ingress for the webhook path only |
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
 | `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
-The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
 
 ## Secrets
 
@@ -294,7 +311,7 @@ With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 
-The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). The chart sets `AIWS_CONTROL_PUBLIC_URL` to the Ingress's address ([Expose the UI](#expose-the-ui)).
+The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). The chart sets `AIWS_CONTROL_PUBLIC_URL` to the Ingress's address, and `trustedProxies` tells the service which addresses are the controller's ([Expose the UI](#expose-the-ui)).
 
 ## Upgrade
 
@@ -345,7 +362,7 @@ To restore, do the same with the service stopped and unpack instead: `kubectl -n
 - Put the service behind TLS (Ingress with `ingress.tls.secretName`; the chart refuses an Ingress without it unless `ingress.allowInsecure`) and turn on [sign-in](Configuration#sign-in) with OpenID Connect or GitHub through `env` and `controlSecrets`. The operator token alone is for local test clusters.
 - Keep `persistence.keepOnUninstall` on and back up the volume regularly. A `ReadWriteOnce` volume is enough; the service never runs twice.
 - Turn on the runs quota and size it to the number of concurrent runs you allow. Kubernetes has no per-pod process limit, so set `podPidsLimit` on the kubelet.
-- Set `networkPolicy.controlIngressFrom` to your ingress controller's namespace.
+- Set `networkPolicy.controlIngressFrom` to your ingress controller's namespace and `trustedProxies` to its pod range.
 - Planning, drafting and the task queue organizer are not available in `kubernetes` execution mode ([Kubernetes workers](Configuration#kubernetes-workers)).
 
 ## Checks
