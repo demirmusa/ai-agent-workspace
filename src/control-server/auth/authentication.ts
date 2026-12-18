@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import { randomSecret } from '../../shared/core/hash.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { TokenGrant } from '../run-tokens.js';
-import { readCookie, tokenMatches } from '../http/request.js';
+import type { BlockList } from 'node:net';
+import { readCookie, requestClient, tokenMatches, type RequestClient } from '../http/request.js';
 import { ControlError } from '../types.js';
 import { OidcClient, SignInError, type IdTokenClaims } from './oidc.js';
 import { AuthStore, type ApiToken, type AuthUser, type Session, type SignInProfile } from './store.js';
-import { ApiTokens } from './api-tokens.js';
+import { ApiTokens, type VerifiedToken } from './api-tokens.js';
+import { TOKEN_AUDIT_LIMIT, TokenAttempts } from './token-attempts.js';
 
 /**
  * Who may use the control API, and the owner of sign-in. Without sign-in configured the service works as it always
@@ -72,7 +74,6 @@ export const OIDC_METHOD = 'oidc';
 const BREAK_GLASS_USER: AuthUser = { id: 'break-glass', name: 'Break-glass administrator', groups: [], admin: true, identities: [], createdAt: new Date(0).toISOString(), lastSignInAt: new Date(0).toISOString() };
 const BREAK_GLASS_MAX_MS = 60 * 60 * 1000, BREAK_GLASS_IDLE_MS = 15 * 60 * 1000;
 const LOGIN_MAX_AGE_MS = 10 * 60 * 1000, MAX_PENDING_LOGINS = 500;
-const FAILED_TOKEN_LIMIT = 10, FAILED_TOKEN_WINDOW_MS = 15 * 60 * 1000;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ALLOW_ENTRY = /^(?:\*|email:[^\s@]+@[^\s@]+|domain:[^\s@]+\.[^\s@]+|group:.+)$/i;
 
@@ -119,6 +120,8 @@ export interface AuthenticationDeps {
   codeHost(id: string): CodeHostProvider | undefined;
   /** Writes an `auth.*` record to the audit log (audit-log.ts); `person` is who signed in, when the request had no principal yet. */
   audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void;
+  /** The reverse proxies whose `X-Forwarded-For` names the client (AIWS_CONTROL_TRUSTED_PROXIES, http/request.ts). */
+  trustedProxies?: BlockList | undefined;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -133,7 +136,7 @@ export class Authentication {
   readonly sessionCookie: string; readonly loginCookie: string;
   private readonly oidc: OidcClient | undefined;
   private readonly pending = new Map<string, PendingLogin>();
-  private readonly failures = new Map<string, number[]>();
+  private readonly attempts: TokenAttempts;
   private readonly now: () => number;
   private bootstrapSecret: string | undefined;
   /** Where the generated first-run token is, while the first administrator has not signed in yet. */
@@ -141,6 +144,7 @@ export class Authentication {
 
   constructor(options: SignInOptions | undefined, private readonly deps: AuthenticationDeps) {
     this.now = deps.now ?? Date.now;
+    this.attempts = new TokenAttempts(this.now);
     this.options = options;
     const url = options ? publicOrigin(options.publicUrl) : undefined;
     this.secure = url?.protocol === 'https:';
@@ -191,22 +195,19 @@ export class Authentication {
 
   /**
    * The principal of an API request, or a 401/403 ControlError. Run tokens are checked by the server before this.
-   * `credential` is the bearer token (or, for the event stream and voice, the `token` query parameter).
+   * `credential` is the bearer token (or, for the event stream and voice, the `token` query parameter). A wrong one
+   * counts against the client's address, and an address with too many is refused before its token is looked at (429).
    */
   authenticate(request: IncomingMessage, method: string, credential: string | undefined): Principal {
     const token = this.deps.controlToken;
     if (!this.signIn) {
-      // Single-user mode, exactly as before sign-in existed.
-      if (token && !tokenMatches(credential, token)) throw new ControlError('Control token is required.', 401);
-      return token ? { kind: 'control-token' } : { kind: 'local' };
+      // Single-user mode, exactly as before sign-in existed: no credential on loopback, else the control token.
+      if (!token) return { kind: 'local' };
+      if (credential === undefined) throw new ControlError('Control token is required.', 401);
+      return this.bearer(request, credential);
     }
     // A bearer is judged alone: a cookie that comes with it is not looked at, so it cannot stand in for a missing CSRF token.
-    if (credential !== undefined) {
-      if (token && tokenMatches(credential, token)) return { kind: 'control-token' };
-      const verified = this.tokens!.verify(credential);
-      if (verified) return { kind: 'api-token', ...verified };
-      throw new ControlError(ApiTokens.looksLike(credential) ? 'The API token is not valid: it is unknown, expired or revoked, or its owner or team was removed.' : 'The access token is not valid.', 401);
-    }
+    if (credential !== undefined) return this.bearer(request, credential);
     const found = this.session(request);
     if (!found) throw new ControlError('Sign in to continue.', 401);
     const csrf = request.headers[CSRF_HEADER];
@@ -224,6 +225,51 @@ export class Authentication {
     if (!this.store?.isLive(principal.session)) return undefined;
     const user = principal.user.id === BREAK_GLASS_USER.id ? BREAK_GLASS_USER : this.store.user(principal.user.id);
     return user && { ...principal, user };
+  }
+  /**
+   * The API token a public route was sent as its bearer (`/api/auth/session`), or undefined for none. Any bearer is
+   * checked and counted as on every other route (the control token passes, a wrong token counts and a refused client
+   * gets 429), so a public route answers no guesses either; only the 401 is left out, the route answers without a token.
+   */
+  apiToken(request: IncomingMessage, credential: string | undefined): VerifiedToken | undefined {
+    if (credential === undefined || (!this.signIn && !this.deps.controlToken)) return undefined;
+    try {
+      const principal = this.bearer(request, credential);
+      return principal.kind === 'api-token' ? principal : undefined;
+    } catch (error) {
+      if (error instanceof ControlError && error.statusCode === 401) return undefined;
+      throw error;
+    }
+  }
+  /** The principal of a bearer: the control token or, with sign-in, an API token. A wrong one counts against the client (401). */
+  private bearer(request: IncomingMessage, credential: string): Extract<Principal, { kind: 'control-token' | 'api-token' }> {
+    const client = this.checkedClient(request), token = this.deps.controlToken;
+    if (token && tokenMatches(credential, token)) return { kind: 'control-token' };
+    const verified = this.tokens?.verify(credential);
+    if (verified) return { kind: 'api-token', ...verified };
+    throw this.wrongToken(client, 'bearer', !this.signIn ? 'Control token is required.' : ApiTokens.looksLike(credential) ? 'The API token is not valid: it is unknown, expired or revoked, or its owner or team was removed.' : 'The access token is not valid.');
+  }
+  /** The client a request came from: the socket's peer, or behind a trusted proxy the address it forwarded (http/request.ts). */
+  client(request: IncomingMessage): RequestClient { return requestClient(request, this.deps.trustedProxies); }
+  /** The request's client, unless it sent too many wrong tokens: then 429 with Retry-After, before its token is compared. */
+  private checkedClient(request: IncomingMessage): RequestClient {
+    const client = this.client(request), wait = this.attempts.retryAfter(client);
+    if (wait > 0) { const seconds = Math.ceil(wait / 1000); throw new ControlError(`Too many wrong tokens. Try again in ${seconds} seconds.`, 429, { 'Retry-After': String(seconds) }); }
+    return client;
+  }
+  /**
+   * Counts a wrong token of the client and writes the audit record TokenAttempts allows: `auth.token-failed` for each of
+   * the first wrong tokens of a client, `auth.token-blocked` when it is refused, and `auth.token-flood` once when too
+   * many clients failed at once, so a flood of guesses writes a bounded number of records. Never records the token.
+   * Returns the 401 to throw.
+   */
+  private wrongToken(client: RequestClient, via: 'bearer' | 'sign-in', message: string): ControlError {
+    const { count, refusedMs, audit } = this.attempts.fail(client), where = via === 'bearer' ? 'with an API request' : 'on the sign-in page';
+    const data = { address: client.address, via, failures: count, ...(client.local ? { local: true } : {}) };
+    if (audit === 'record' && refusedMs) { const seconds = Math.ceil(refusedMs / 1000); this.deps.audit('auth.token-blocked', `${client.address} is refused for ${seconds} seconds after too many wrong tokens.`, { ...data, seconds }); }
+    else if (audit === 'record') this.deps.audit('auth.token-failed', `A wrong token was sent ${where} from ${client.address}${client.local ? ' (this computer)' : ''}.`, data);
+    else if (audit !== 'none') { const until = new Date(audit.until).toISOString(); this.deps.audit('auth.token-flood', `More than ${TOKEN_AUDIT_LIMIT} wrong tokens were recorded in fifteen minutes. Until ${until} wrong tokens are still counted and refused, but not recorded.`, { limit: TOKEN_AUDIT_LIMIT, until }); }
+    return new ControlError(message, 401);
   }
   /** The live session of the request's cookie and its user. */
   session(request: IncomingMessage): { user: AuthUser; session: Session } | undefined {
@@ -288,12 +334,12 @@ export class Authentication {
 
   /**
    * Signs in with a token on the sign-in page: the bootstrap token starts the first administrator's sign-in with
-   * `method`; the break-glass token opens a short administrator session. Repeated wrong tokens from one address are refused.
+   * `method`; the break-glass token opens a short administrator session. Wrong tokens count against the client's
+   * address like wrong bearers do.
    */
-  async tokenSignIn(token: unknown, methodId: unknown, address: string): Promise<{ start: LoginStart } | { session: string }> {
+  async tokenSignIn(token: unknown, methodId: unknown, request: IncomingMessage): Promise<{ start: LoginStart } | { session: string }> {
     if (!this.signIn) throw new ControlError('Sign-in is not configured on this service.', 404);
-    const at = this.now(), recent = (this.failures.get(address) ?? []).filter((time) => at - time < FAILED_TOKEN_WINDOW_MS);
-    if (recent.length >= FAILED_TOKEN_LIMIT) throw new ControlError('Too many wrong tokens. Try again later.', 429);
+    const client = this.checkedClient(request);
     const presented = typeof token === 'string' ? token.trim() : undefined;
     if (this.bootstrapPending && tokenMatches(presented, this.bootstrapSecret!)) {
       const methods = this.methods().filter((item) => item.available), chosen = typeof methodId === 'string' ? methodId : methods.length === 1 ? methods[0]!.id : undefined;
@@ -302,12 +348,10 @@ export class Authentication {
     }
     if (this.options!.breakGlassToken && tokenMatches(presented, this.options!.breakGlassToken)) {
       const { id } = await this.store!.createSession(BREAK_GLASS_USER.id, 'break-glass', Math.min(BREAK_GLASS_MAX_MS, this.sessionMaxMs()), Math.min(BREAK_GLASS_IDLE_MS, this.idleMs()));
-      this.deps.audit('auth.break-glass', `The break-glass token opened an administrator session from ${address}.`, { address });
+      this.deps.audit('auth.break-glass', `The break-glass token opened an administrator session from ${client.address}.`, { address: client.address });
       return { session: id };
     }
-    recent.push(at); this.failures.set(address, recent);
-    if (this.failures.size > 10_000) this.failures.delete(this.failures.keys().next().value!);
-    throw new ControlError('The token is not valid.', 401);
+    throw this.wrongToken(client, 'sign-in', 'The token is not valid.');
   }
 
   /** Ends the request's session. */

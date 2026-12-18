@@ -88,13 +88,23 @@ spec:
             - name: AIWS_CONTROLLER_CLAIMS
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.trustedProxies }}
+            - name: AIWS_CONTROL_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if include "aiws.webhookSecret" . }}
             - name: {{ .Values.webhook.secretFileEnv }}
               value: /run/secrets/aiws-webhook/secret
             {{- end }}
             {{- range $name, $value := .Values.env }}
+            {{- if ne $name "AIWS_CONTROL_PUBLIC_URL" }}
             - name: {{ $name }}
               value: {{ $value | toString | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with include "aiws.publicUrl" . }}
+            - name: AIWS_CONTROL_PUBLIC_URL
+              value: {{ . | quote }}
             {{- end }}
           {{- if or .Values.controlSecrets.existingSecrets .Values.controlSecrets.values }}
           envFrom:

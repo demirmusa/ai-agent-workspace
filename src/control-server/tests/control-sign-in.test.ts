@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
@@ -181,8 +181,10 @@ describe('OpenID Connect sign-in with a mock provider', () => {
     expect((await fetch(`${restarted.url}/api/state`, { headers: { cookie } })).status).toBe(200);
   });
   it('opens a short administrator session with the break-glass token and limits wrong guesses', async () => {
+    // Guesses come through a proxy: a request straight from this computer is never refused (auth/token-attempts.ts).
+    vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', '127.0.0.1');
     const idp = await provider(), { server } = await boot(options(idp, { breakGlassToken: BREAK_GLASS }));
-    const post = (token: string) => fetch(`${server.url}/api/auth/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+    const post = (token: string) => fetch(`${server.url}/api/auth/token`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.5' }, body: JSON.stringify({ token }) });
     expect(await (await fetch(`${server.url}/api/auth/config`)).json()).toMatchObject({ breakGlass: true });
     const opened = await post(BREAK_GLASS);
     expect(opened.status).toBe(200);

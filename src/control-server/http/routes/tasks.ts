@@ -77,6 +77,8 @@ const runRoutes: Route[] = [
   route('GET', 'runs/:run/context', async (c) => c.send(200, await c.service.runContext(run(c), c.query.get('agent') || undefined))),
   route('POST', 'runs/:run/context', async (c) => c.send(200, await c.service.openRunContextFile(run(c), await c.body()))),
   route('GET', 'runs/:run', (c) => c.send(200, c.service.run(run(c)))),
+  /** The run's newest worker (execution-backends/types.ts RunWorkerReport); its output stays in `runs/:run/events`. 409 when its execution mode has no workers. */
+  route('GET', 'runs/:run/worker', async (c) => c.send(200, await c.service.runWorker(run(c)))),
   // The bootstrap message only names the prompt file; this lets the console show what the agent was given.
   route('GET', 'runs/:run/prompt', async (c) => {
     const item = c.service.run(run(c)); if (!item.inputDirectory) throw new ControlError('This run has no prompt file.', 404);

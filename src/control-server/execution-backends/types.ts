@@ -83,6 +83,11 @@ export interface ExecutionCapabilities {
    * A backend that runs agents on this machine stays at that bound; one that spreads them over a cluster may allow more.
    */
   maxConcurrent?: number;
+  /**
+   * The backend runs each agent as a worker the service can list (ExecutionBackend.workloads): its Job, pod, containers
+   * and recent events. The workers screen and `GET system/workers` exist only for such a backend.
+   */
+  workloads?: boolean;
 }
 /** The highest limit on concurrent runs for agents that all run on one machine. */
 export const MACHINE_MAX_CONCURRENT = 50;
@@ -115,6 +120,102 @@ export interface LaunchSpec {
 export interface PreparedLaunch { executable: string; args: string[]; input: string; env: NodeJS.ProcessEnv }
 /** What a backend needs to find a run again after the service restarted. */
 export interface ReattachSpec { project: Project; task: Task; run: Run; options: RuntimeOptions }
+
+/**
+ * Where a worker is, summed up for the workers screen: `creating` (the Job has no pod yet), `pending` (the pod waits
+ * for a node or its image), `starting` (the init step downloads the workspace), `running`, `succeeded`, `failed`,
+ * `stuck` (a container cannot start: ImagePullBackOff, CrashLoopBackOff, ...), `terminating` (being deleted) or
+ * `unknown` (the node stopped reporting).
+ */
+export type WorkerState = 'creating' | 'pending' | 'starting' | 'running' | 'succeeded' | 'failed' | 'stuck' | 'terminating' | 'unknown';
+/** One container of a worker pod. Times are ISO 8601. */
+export interface WorkerContainer {
+  name: string;
+  /** An init container, which ends before the others start (Kubernetes: `download`). */
+  init: boolean;
+  state: 'waiting' | 'running' | 'terminated' | 'unknown';
+  /** Why it waits or ended: ContainerCreating, PodInitializing, ImagePullBackOff, Completed, Error, OOMKilled, ... */
+  reason?: string;
+  message?: string;
+  exitCode?: number;
+  restarts: number;
+  ready: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+}
+/** A cluster event about a worker's Job or pod (Scheduled, FailedScheduling, Pulling, Failed, BackOff, ...). */
+export interface WorkerEvent {
+  /** `Normal` or `Warning`. */
+  type: string;
+  reason: string;
+  message: string;
+  /** The object it is about, as `Kind/name`: `Pod/aiws-run-1-ab12cd-x7k2p`, `Job/aiws-run-1-ab12cd`. */
+  object: string;
+  /** How often it happened. */
+  count: number;
+  /** When it last happened (ISO 8601). */
+  lastSeen?: string;
+}
+/** One worker: the Job of one provider turn and its pod. Times are ISO 8601. */
+export interface WorkerWorkload {
+  /** From the worker's labels; absent when a label is missing. */
+  runId?: string;
+  taskId?: string;
+  projectId?: string;
+  namespace: string;
+  job: string;
+  /** Absent while the Job has no pod. */
+  pod?: string;
+  state: WorkerState;
+  /** The pod's phase: Pending, Running, Succeeded, Failed or Unknown. */
+  phase?: string;
+  /** What explains the state, when something does: a stuck container's reason, Unschedulable, DeadlineExceeded, ... */
+  reason?: string;
+  message?: string;
+  /** The node the pod was scheduled on. */
+  node?: string;
+  /** When the Job was created. */
+  createdAt?: string;
+  /** When the pod started on its node. */
+  startedAt?: string;
+  /** Container restarts, all containers together. */
+  restarts: number;
+  /** Init containers first, in pod order. */
+  containers: WorkerContainer[];
+  /** The latest events, newest first; read only for workers that are not running or finished cleanly. */
+  events: WorkerEvent[];
+  /**
+   * A run of this service follows the worker. False for a leftover Job: its run ended and its removal failed, or another
+   * service started it. Leftovers are shown, not removed: Kubernetes deletes a finished Job after its TTL.
+   */
+  followed: boolean;
+}
+/** What ExecutionBackend.workloads returns. */
+export interface WorkloadsSnapshot {
+  /** Where the workers run (Kubernetes: the runs namespace). */
+  namespace: string;
+  /** Newest first. */
+  workers: WorkerWorkload[];
+  /** What could not be read and why, such as events without the rights for them; the rest is still reported. */
+  warnings: string[];
+}
+/** `GET /api/system/workers`: the workers of the active execution backend. */
+export interface WorkersReport extends WorkloadsSnapshot {
+  /** The execution mode whose workers these are. */
+  backend: string;
+  /** When the report was made (ISO 8601). */
+  generatedAt: string;
+}
+/** `GET /api/runs/:run/worker`: the newest worker of one run, null when it has none (not started yet, or ended and removed). */
+export interface RunWorkerReport {
+  runId: string;
+  backend: string;
+  namespace: string;
+  generatedAt: string;
+  worker: WorkerWorkload | null;
+  /** One generic sentence when part of the worker could not be read; why is only in the workers report and the service log. */
+  warnings: string[];
+}
 
 /**
  * Where and how agent processes run. Each backend is one class registered in ExecutionBackendsService
@@ -153,4 +254,9 @@ export interface ExecutionBackend {
   reattach?(spec: ReattachSpec, callbacks: RuntimeCallbacks): Promise<RuntimeHandle | undefined>;
   /** Removes what the backend kept for a run once it ended for good (completed, failed, cancelled or interrupted). */
   cleanup?(run: Run): Promise<void>;
+  /**
+   * The backend's workers as they are now, also leftovers no run follows; with `runId`, only that run's. Present
+   * exactly when `capabilities.workloads` is true. Logs are not part of it: a worker's output is its run's output.
+   */
+  workloads?(filter?: { runId?: string }): Promise<WorkloadsSnapshot>;
 }

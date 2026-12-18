@@ -60,6 +60,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'DELETE task-draft': 'signed-in',
   'GET system/metrics': 'system',
   'POST system/vacuum': 'system',
+  // Every worker of the service, of every team's projects, with the cluster's node names and events.
+  'GET system/workers': 'system',
   'GET state': 'signed-in',
   'GET events': 'signed-in',
   'GET settings': 'signed-in',
@@ -248,6 +250,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET runs/:run': 'view',
   'GET runs/:run/prompt': 'view',
   'GET runs/:run/events': 'view',
+  'GET runs/:run/worker': 'view',
   // Workspace transfer: a remote worker downloads its run's input and source and uploads its result, with its run token.
   'GET runs/:run/workspace/input': 'view',
   'GET runs/:run/workspace/source': 'view',

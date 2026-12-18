@@ -38,6 +38,10 @@ export function registerRunCommands(control: Command): void {
     const taskIds = new Set(state.tasks.filter((task: any) => task.projectId === options.project).map((task: any) => task.id));
     print(state.runs.filter((run: any) => (!options.project || taskIds.has(run.taskId)) && (!options.task || run.taskId === options.task) && (!options.status || run.status === options.status)));
   });
+  runs.command('worker <id>').description('Show the run\'s newest worker: its Kubernetes Job, pod, containers and recent events. Its output is `runs events`.')
+    .action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/worker`)));
+  control.command('workers').description('List the workers (Kubernetes Jobs and pods) of the active execution mode, leftover Jobs included. System administrators only.')
+    .action(async (_options, command) => print(await request(command, '/api/system/workers')));
   runs.command('events <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/events`)));
   runs.command('terminal <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/terminal`)));
   runs.command('input <id> <data>').option('--enter', 'append carriage return', false).action(async (id, data, options, command) => print(await request(command, `/api/runs/${segment(id)}/input`, 'POST', { data: `${data}${options.enter ? '\r' : ''}` })));

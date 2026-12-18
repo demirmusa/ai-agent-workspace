@@ -2020,6 +2020,114 @@ describe('control center renderer with the real local API', () => {
     expect(window.document.querySelectorAll('[data-access-denied]')).toHaveLength(0);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);
   });
 
+  it('workers page: shows Kubernetes workers to system administrators only, with leftover Jobs, warnings and the run summary Worker line', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const item=server.service.createTask({ projectId:project.id, title:'Build in the cluster', status:'ready' });
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
+    // The native mode lists no workers, so the entry stays hidden; the Kubernetes backend does.
+    expect(element('#workers-nav').hidden).toBe(true);
+    expect(window.eval("state.executionBackends.find(backend=>backend.id==='kubernetes').capabilities.workloads")).toBe(true);
+    const at=new Date(Date.now()-90_000).toISOString(),run=`run_${randomUUID()}`;
+    const containers=[{ name:'download', init:true, state:'terminated', reason:'Completed', exitCode:0, restarts:0, ready:false },{ name:'agent', init:false, state:'running', restarts:0, ready:true }];
+    const report={ backend:'kubernetes', generatedAt:at, namespace:'aiws-runs', warnings:['Kubernetes refused to list events (403 Forbidden): events is forbidden'], workers:[
+      { runId:run, taskId:item.id, projectId:project.id, namespace:'aiws-runs', job:'aiws-run-live', pod:'aiws-run-live-x7k2p', state:'running', phase:'Running', node:'minikube', createdAt:at, startedAt:at, restarts:0, containers, events:[], followed:true },
+      { runId:'run_gone', taskId:'task_gone', projectId:project.id, namespace:'aiws-runs', job:'aiws-run-old', pod:'aiws-run-old-q9', state:'failed', phase:'Failed', reason:'DeadlineExceeded', message:'Job was active longer than specified deadline', createdAt:at, restarts:2, containers,
+        events:[{ type:'Warning', reason:'DeadlineExceeded', message:'Job was active longer than specified deadline', object:'Job/aiws-run-old', count:1, lastSeen:at }], followed:false }] };
+    const liveWorker=report.workers[0]!;let workersStatus=200;const requests: string[]=[];
+    const base=window.fetch;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path);
+      if(url==='/api/system/workers'){requests.push(url);return new window.Response(JSON.stringify(workersStatus===200?report:{ error:'The kubernetes execution mode has no workers to show.' }),{ status:workersStatus });}
+      if(url===`/api/runs/${run}/worker`){requests.push(url);return new window.Response(JSON.stringify({ runId:run, backend:'kubernetes', namespace:'aiws-runs', generatedAt:at, worker:{ ...liveWorker, state:'pending', phase:'Pending', reason:'Unschedulable', events:[{ type:'Warning', reason:'FailedScheduling', message:'0/1 nodes are available: 1 Insufficient memory.', object:'Pod/aiws-run-live-x7k2p', count:3, lastSeen:at }] }, warnings:['Some details of the worker could not be read.'] }),{ status:200 });}
+      return base(path,init);
+    }) as unknown as Window['fetch'];
+    try {
+      const mode=(value: string)=>window.eval(`applyState({settings:{...state.settings,executionMode:${JSON.stringify(value)}}});render();`);
+      mode('kubernetes');
+      expect(element('#workers-nav').hidden).toBe(false);
+      // A project member who does not administer the service never sees it.
+      window.eval(`applyState(${JSON.stringify({ access:{ roles:{ [project.id]:'member' }, actions:{ view:'viewer', run:'member' } } })});render();`);
+      expect(element('#workers-nav').hidden).toBe(true);
+      window.eval(`applyState(${JSON.stringify({ access:{ all:true, system:true, actions:{ view:'viewer', run:'member' } } })});render();`);
+      expect(element('#workers-nav').hidden).toBe(false);
+      click('#workers-nav');
+      expect(element('#workers-nav').classList.contains('active')).toBe(true);
+      await wait(()=>expect(window.document.querySelectorAll('.worker-card')).toHaveLength(2));
+      expect(element('#breadcrumb-project').textContent).toBe('Workerlar');expect(element('#task-count').textContent).toBe('Worker sayısı: 2 · artık Job: 1');
+      // The report's warning, such as missing rights to read events, shows above the workers.
+      expect(element('.worker-warning').textContent).toBe('Kubernetes refused to list events (403 Forbidden): events is forbidden');
+      const live=element('[data-worker="aiws-run-live"]'),leftover=element('[data-worker="aiws-run-old"]');
+      expect(live.querySelector(`[data-open-task="${item.id}"]`)?.textContent).toContain('Build in the cluster');expect(live.querySelector('[data-worker-leftover]')).toBeNull();
+      expect(live.querySelector('.status-pill')?.textContent).toBe('Çalışıyor');expect(live.textContent).toContain('aiws-run-live-x7k2p');expect(live.textContent).toContain('minikube');expect(live.textContent).toContain('download · Completed');
+      // A leftover Job carries its badge, the unknown task's id, its events and no delete action.
+      expect(leftover.querySelector('[data-worker-leftover]')?.textContent).toBe('Artık Job');expect(leftover.querySelector('.status-pill')?.textContent).toBe('Başarısız');
+      expect(leftover.querySelector('.worker-task')?.textContent).toBe('Görev GONE');expect(leftover.querySelector('.worker-event')?.textContent).toContain('DeadlineExceeded');
+      expect(leftover.querySelector('.worker-restarts')?.textContent).toBe('2');expect(leftover.querySelectorAll('button:not(.copy-field)')).toHaveLength(0);
+      // No workers: the empty state.
+      report.workers=[];report.warnings=[];click('[data-workers-refresh]');
+      await wait(()=>expect(element('.workers-empty').textContent).toContain('Çalışan worker yok'));
+      // A project member's run summary shows the run's worker: its pod, state, phase, last event and the generic warning.
+      const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
+      server.service.store.state.runs.push(record as never);await window.eval('refresh()');mode('kubernetes');
+      click('#overview-nav');click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('FailedScheduling'));
+      const line=element(`[data-run-worker="${run}"]`);
+      expect(line.querySelector('.status-pill')?.textContent).toBe('Node veya imaj bekliyor');expect(line.textContent).toContain('aiws-run-live-x7k2p');expect(line.textContent).toContain('Pending · Unschedulable');
+      expect(line.textContent).toContain('0/1 nodes are available: 1 Insufficient memory.');expect(line.textContent).toContain('Some details of the worker could not be read.');
+      // The server answers 409 when its execution mode has no workers: the entry goes away and the page falls back to the dashboard.
+      click('#workers-nav');workersStatus=409;click('[data-workers-refresh]');
+      await wait(()=>expect(element('#workers-nav').hidden).toBe(true));
+      expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(window.document.querySelector('.workers-page')).toBeNull();
+      expect(requests.filter(url=>url==='/api/system/workers').length).toBeGreaterThanOrEqual(3);
+      mode('native');
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+  });
+
+  it('workers: backs off after a failed read of a run\'s worker and never asks again after a 409', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const item=server.service.createTask({ projectId:project.id, title:'Wait for the cluster', status:'ready' });
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
+    const at=new Date().toISOString(),run=`run_${randomUUID()}`;let status=500;const requests: string[]=[];
+    const worker={ runId:run, taskId:item.id, projectId:project.id, namespace:'aiws-runs', job:'aiws-run-wait', pod:'aiws-run-wait-p1', state:'running', phase:'Running', createdAt:at, restarts:0, containers:[], events:[], followed:true };
+    const base=window.fetch;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path);
+      if(url===`/api/runs/${run}/worker`){requests.push(url);return new window.Response(JSON.stringify(status===200?{ runId:run, backend:'kubernetes', namespace:'aiws-runs', generatedAt:at, worker, warnings:[] }:{ error:status===409?'No workers in this mode.':'The cluster is unreachable.' }),{ status });}
+      return base(path,init);
+    }) as unknown as Window['fetch'];
+    // Lets the back-off of the run's entry pass without waiting for it, as if its time had come.
+    const elapse=()=>window.eval(`(()=>{const entry=runWorkers.get(${JSON.stringify(run)});if(entry)Object.assign(entry,{at:0,retryAt:0});})()`);
+    const entry=()=>window.eval(`runWorkers.get(${JSON.stringify(run)})`);
+    const poll=()=>window.eval('pollWorkers();render();');
+    try {
+      const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
+      server.service.store.state.runs.push(record as never);await window.eval('refresh()');
+      window.eval(`applyState({settings:{...state.settings,executionMode:'kubernetes'}});render();`);
+      click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
+      // A failed read shows its error and is not repeated by renders or the timer until its back-off has passed.
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('The cluster is unreachable.'));
+      expect(requests).toHaveLength(1);expect(entry().failures).toBe(1);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(6000);
+      window.eval(`(()=>{runWorkers.get(${JSON.stringify(run)}).at=0;})()`);poll();poll();
+      expect(requests).toHaveLength(1);
+      // Each failure in a row doubles the wait.
+      elapse();poll();
+      await wait(()=>expect(entry().failures).toBe(2));
+      expect(requests).toHaveLength(2);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(12000);
+      // A successful read ends the back-off: the timer reads the worker on every tick again.
+      status=200;elapse();poll();
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('aiws-run-wait-p1'));
+      await wait(()=>expect(entry()?.loading).toBeFalsy());expect(entry().failures).toBeUndefined();
+      const read=requests.length;poll();
+      await wait(()=>expect(requests.length).toBe(read+1));
+      // A 409 means the run's execution mode has no workers: the line goes away and the worker is never asked for again.
+      await wait(()=>expect(entry()?.loading).toBeFalsy());status=409;poll();
+      await wait(()=>expect(window.document.querySelector(`[data-run-worker="${run}"]`)).toBeNull());
+      const asked=requests.length;elapse();poll();poll();
+      await new Promise(resolve=>setTimeout(resolve,50));
+      expect(requests).toHaveLength(asked);expect(entry().refused).toBe(true);
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+  });
+
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const done=server.service.createTask({projectId:project.id,title:'Finished work',status:'done'});
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${done.id}"]`)).not.toBeNull());click(`[data-open-task="${done.id}"]`);
