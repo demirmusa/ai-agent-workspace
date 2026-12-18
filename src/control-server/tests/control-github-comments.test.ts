@@ -297,6 +297,8 @@ describe('GitHub issue conversation', () => {
     await waitFor(() => removed.mock.calls, (calls) => calls.length === 1);
     expect(removed.mock.calls[0]![1]).toBe('feature/phone');
     await waitFor(() => service.store.state.events, (events) => events.some((event) => event.type === 'github.branch.deleted'));
+    // The service's credential deleted it on GitHub: the audit log names the service, with the task and its run.
+    expect(service.auditLog.query({ type: 'git.delete' }).items).toEqual([expect.objectContaining({ source: 'service', actor: { kind: 'service', name: 'AIWS' }, category: 'merge', projectId: project.id, taskId: task.id, message: 'AIWS deleted merged branch feature/phone of task PR task on GitHub.', data: { runId: service.task(task.id).currentRunId, branch: 'feature/phone', remote: 'GitHub' } })]);
   });
 
   it('validates the trigger setting', () => {

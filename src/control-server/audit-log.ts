@@ -17,7 +17,8 @@ import { newId } from './service/common.js';
  * with the principal and the client it came from, and `http/routes/audit-rules.ts` records the service actions of the
  * API centrally after a request succeeded. Sign-in, tokens, users and teams record their own events
  * (auth/authentication.ts, auth/api-tokens.ts, auth/directory.ts); code host triggers record theirs
- * (service/code-host-sync.ts) with the code host as their source.
+ * (service/code-host-sync.ts) with the code host as their source, and the delivery of finished tasks records what it
+ * writes to the code host with the service's credential (service/delivery.ts) as the service's own.
  */
 
 /** What a record is about; the admin view filters by it. */
@@ -97,7 +98,8 @@ export interface AuditOrigin { actor: AuditActor; source: AuditSource }
 const origins = new AsyncLocalStorage<AuditOrigin>();
 /** Runs `work` with `origin` as the actor and source of the records it writes. */
 export function auditOrigin<T>(origin: AuditOrigin, work: () => T): T { return origins.run(origin, work); }
-const SERVICE_ORIGIN: AuditOrigin = { actor: { kind: 'service', name: 'AIWS' }, source: 'service' };
+/** The service acting on its own: records written outside a request, and the writes it makes with its own credentials. */
+export const SERVICE_ORIGIN: AuditOrigin = { actor: { kind: 'service', name: 'AIWS' }, source: 'service' };
 
 export interface AuditDependencies {
   /** The journal's redaction (service/journal.ts): control, run and API tokens and the secrets the service knows. */

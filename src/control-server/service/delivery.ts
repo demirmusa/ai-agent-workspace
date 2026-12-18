@@ -1,3 +1,4 @@
+import { SERVICE_ORIGIN, type AuditLog } from '../audit-log.js';
 import { git, gitAsync, gitQuery, gitResult, remoteGit } from '../git.js';
 import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type CodeHostProvider, type CodeHosts } from '../code-hosts.js';
 import { deleteBranchAfterMerge } from '../repository-git.js';
@@ -31,6 +32,8 @@ class LocalMainPullFailure extends ControlError {}
 
 export interface DeliveryDependencies {
   codeHosts: CodeHosts;
+  /** What delivery writes to the code host with the service's credential is audited as the service's own. */
+  audit: AuditLog;
   /** Automatic merge applies to the task's completed work. */
   autoMerge(task: Task): boolean;
   /** A session operation (continuation, handoff, transfer) of the task is in progress. */
@@ -179,7 +182,11 @@ export class TaskDelivery {
           ctx.event(task.currentRunId, task.id, `${events}.merge`, `${task.taskBranch} was already merged into the main branch; no pull request is needed.`);
           return;
         }
-        try { this.setPullRequest(task, await this.pullRequests(ctx.project(task.projectId)).pullRequests.create(ctx.project(task.projectId), task)); ctx.changed({ tasks: [task] }); }
+        try {
+          const project = ctx.project(task.projectId), { host, pullRequests } = this.pullRequests(project), previous = task.pullRequest?.number;
+          const pull = await pullRequests.create(project, task);
+          this.setPullRequest(task, pull); this.recordPullRequest(task, host, pull, previous); ctx.changed({ tasks: [task] });
+        }
         catch (error) {
           if (!(error instanceof NoPullRequestChanges)) throw error;
           const project = ctx.project(task.projectId), branch = task.worktree?.branch ?? task.taskBranch!;
@@ -229,6 +236,26 @@ export class TaskDelivery {
       if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed({ tasks: [task] }); }
     }
     finally { this.merging.delete(task.id); }
+  }
+  /**
+   * Records a write delivery made to the code host with the service's credential: a journal event of the task and an
+   * audit record whose actor is the service (the request that led to it, such as a merge request, has its own record).
+   */
+  private recordDelivery(task: Task, event: string, message: string, audit: { type: string; action: string }, data: Record<string, unknown>): void {
+    this.ctx.event(task.currentRunId, task.id, event, message, data);
+    const { actor, source } = SERVICE_ORIGIN;
+    this.deps.audit.record({ category: 'merge', type: audit.type, actor, source, message: `${actor.name} ${audit.action}.`, projectId: task.projectId, taskId: task.id, data: { ...(task.currentRunId ? { runId: task.currentRunId } : {}), ...data } });
+  }
+  /** The host plugin pushed the task branch and opened its pull request, or pushed to the one already open (`previous`). */
+  private recordPullRequest(task: Task, host: CodeHostProvider, pull: NonNullable<Task['pullRequest']>, previous: number | undefined): void {
+    const branch = task.worktree?.branch ?? task.taskBranch ?? '', data = { host: host.id, branch, number: pull.number, ...(pull.url ? { url: pull.url } : {}), ...(pull.headSha ? { headSha: pull.headSha } : {}) };
+    this.recordDelivery(task, `${host.id}.branch.pushed`, `Pushed ${branch}${pull.headSha ? ` (${pull.headSha.slice(0, 7)})` : ''} to ${host.name}.`, { type: 'git.push', action: `pushed branch ${branch} of task ${task.title} to ${host.name}` }, data);
+    if (pull.number !== previous) this.recordDelivery(task, `${host.id}.pull-request.opened`, `Opened pull request #${pull.number} for ${branch} on ${host.name}${pull.url ? `: ${pull.url}` : '.'}`, { type: 'pull-request.opened', action: `opened pull request #${pull.number} for task ${task.title} on ${host.name}` }, data);
+  }
+  /** A merged branch deleted on a remote (`git push --delete`) or through the code host's API (`where` names the remote or the host). */
+  private recordBranchDeleted(task: Task, branch: string, where: string): void {
+    const prefix = this.usesPullRequests(task) ? this.eventPrefix(this.ctx.project(task.projectId)) : 'worktree';
+    this.recordDelivery(task, `${prefix}.branch.deleted`, `Deleted merged branch ${branch} on ${where}.`, { type: 'git.delete', action: `deleted merged branch ${branch} of task ${task.title} on ${where}` }, { branch, remote: where });
   }
   /** The task forgets a merged pull request when it continues, so the run that delivered it keeps its own record. */
   private setPullRequest(task: Task, pull: NonNullable<Task['pullRequest']>): void {
@@ -317,9 +344,14 @@ export class TaskDelivery {
     task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed({ tasks: [task] });
     try {
       cleanupTaskWorktree(task, ctx.worktrees);
-      const warnings = await deleteMergedRemoteBranches(tree, this.deps.codeHosts.gitAuth);
+      const removed = await deleteMergedRemoteBranches(tree, this.deps.codeHosts.gitAuth), warnings = removed.warnings;
+      for (const remote of removed.deletedFrom) this.recordBranchDeleted(task, tree.branch, remote);
       if (task.pullRequest?.merged) await this.cleanupPullRequestBranch(task, tree.branch);
-      if (tree.sourceBranch) warnings.push(...await deleteBranchAfterMerge(tree.repositoryPath, tree.mainBranch, tree.sourceBranch, this.deps.codeHosts.gitAuth));
+      if (tree.sourceBranch) {
+        const source = await deleteBranchAfterMerge(tree.repositoryPath, tree.mainBranch, tree.sourceBranch, this.deps.codeHosts.gitAuth);
+        for (const remote of source.deletedFrom) this.recordBranchDeleted(task, tree.sourceBranch, remote);
+        warnings.push(...source.warnings);
+      }
       if (warnings.length) throw new ControlError(warnings.join('\n'), 409);
       // Recheck main after network operations, before releasing dependencies or capacity.
       assertMergedIntoTarget(task);
@@ -392,7 +424,7 @@ export class TaskDelivery {
   private async cleanupPullRequestBranch(task: Task, branch: string): Promise<void> {
     const project = this.ctx.project(task.projectId);
     const { host, pullRequests } = this.pullRequests(project);
-    if (await pullRequests.deleteBranch(project, branch)) this.ctx.event(task.currentRunId, task.id, `${host.id}.branch.deleted`, `Deleted merged branch ${branch} on ${host.name}.`);
+    if (await pullRequests.deleteBranch(project, branch)) this.recordBranchDeleted(task, branch, host.name);
     await deleteMergedLocalBranch(project.repositoryPath, branch);
     if (git(project.repositoryPath, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`).split('\n').includes(`refs/heads/${branch}`)) throw new ControlError(`Merged local branch ${branch} could not be removed.`, 409);
     this.ctx.changed({ tasks: [task] });

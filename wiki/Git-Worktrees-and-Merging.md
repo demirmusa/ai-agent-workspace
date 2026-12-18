@@ -46,7 +46,7 @@ The merge method (**Pull request (PR) / branch merge**) in the general settings 
 
 | Method | What happens |
 |---|---|
-| Pull request (default) | The task branch is committed and pushed to `origin`, and a pull request linked to the task is created. Needs a GitHub remote. |
+| Pull request (default) | The task branch is committed and pushed to `origin`, and a pull request linked to the task is created. Needs a remote on a code host that opens pull requests, such as GitHub or Azure DevOps. |
 | Direct branch merge | Task changes are committed, the latest local main is merged into the task branch, then main is fast-forwarded to the result. Nothing is pushed. |
 
 Worktree pull requests use a merge commit that keeps history, so the repository must allow that method.
@@ -105,6 +105,21 @@ Tasks that run a custom command keep their conflicts for you to resolve by hand.
 After a successful merge, AIWS removes the task worktree and its local `aiws/<task>` branch. Copies pushed to a remote are deleted only when they are fully contained in main. When a task pull request is confirmed merged, its head branch is deleted on GitHub; the default branch is never deleted.
 
 Merge metadata and the conversation are kept. A failed cleanup is recorded and retried in the background without undoing the merge. Continuing a cleaned-up task recreates its worktree at the same path from the latest merge target.
+
+## Delivery in the journal and the audit log
+
+Each delivery step is a journal event of the task (in the task's activity, `GET /api/state` `events`). Events of a pull request delivery carry the code host's id as their prefix, such as `github.` or `azure-devops.`; a local merge uses `worktree.`.
+
+| Event | When |
+|---|---|
+| `<host>.branch.pushed` | AIWS pushed the task branch to the code host (each time it delivers new commits) |
+| `<host>.pull-request.opened` | AIWS opened the task's pull request, or took over the one the agent opened for the branch |
+| `<host>.merge`, `.merge.waiting`, `.merge.retry`, `.merge.recovery`, `.merge.error` | The merge result the code host reports, waiting for the main workspace, a retry after an outage, a recovery handed to the agent, a failure |
+| `worktree.merge`, `worktree.merge.recovery`, `worktree.merge.error` | A direct branch merge, its conflict recovery and its failure |
+| `<host>.branch.deleted`, `worktree.branch.deleted` | AIWS deleted a merged branch on a remote (`git push --delete`) or through the code host's API; the message names the remote or the host |
+| `worktree.cleanup`, `.cleanup.warning`, `.cleanup.error`, `.cleanup.recovery` | Main verified and the worktree and branches removed; a folder still in use; a failed cleanup and its recovery |
+
+The writes AIWS makes to the code host with its own credential are also in the [audit log](Security#audit-log), with the service as the actor (`source: service`, actor `AIWS`) and the project, the task and the run in the record: `git.push` for the push of the task branch, `pull-request.opened` for a new pull request and `git.delete` for a deleted merged branch. Who asked for the merge is the separate `task.merge-requested` record of their request.
 
 ## Git panel
 

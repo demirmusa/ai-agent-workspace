@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
-import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type WorktreeFolders } from './worktrees.js';
+import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type BranchRemoval, type WorktreeFolders } from './worktrees.js';
 import { gitAsync as git, gitResult as run, gitWorktreeAddAsync, remoteGit, type GitAuthResolver } from './git.js';
 
 /** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
@@ -321,36 +321,37 @@ export async function mergePlainBranch(repository: string, directory: string, ma
       sha = await git(target, ['rev-parse', 'HEAD']);
     } finally { if (temporary) await run(repository, ['worktree', 'remove', '--force', target]); }
   }
-  return { status: 'merged', branch, sha, warnings: keep ? [] : await deleteBranchAfterMerge(repository, mainBranch, branch, auth) };
+  return { status: 'merged', branch, sha, warnings: keep ? [] : (await deleteBranchAfterMerge(repository, mainBranch, branch, auth)).warnings };
 }
 
 /**
  * Remove a branch that main already contains: its clean worktree, the local branch
  * and pushed copies. Anything with unmerged or uncommitted work is kept and reported.
  */
-export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string, auth?: GitAuthResolver): Promise<string[]> {
+export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string, auth?: GitAuthResolver): Promise<BranchRemoval> {
+  const kept = (warning: string): BranchRemoval => ({ deletedFrom: [], warnings: [warning] });
+  if ((await run(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code) return { deletedFrom: [], warnings: [] };
+  if ((await run(repository, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${mainBranch}`])).code) return kept(`Branch ${branch} has commits that are not in ${mainBranch}; it was kept.`);
   const warnings: string[] = [];
-  if ((await run(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code) return warnings;
-  if ((await run(repository, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${mainBranch}`])).code) return [`Branch ${branch} has commits that are not in ${mainBranch}; it was kept.`];
   const root = resolve(await git(repository, ['rev-parse', '--show-toplevel']));
   const entries = await worktreeEntries(repository);
   let tree = entries.find(entry => entry.branch === branch);
   if (tree && tree.path === root) {
     // The main checkout moves to main first; main already contains the branch, so nothing is lost.
     const mainTree = entries.find(entry => entry.branch === mainBranch);
-    if (mainTree) return [`Branch ${branch} is checked out in the main repository and ${mainBranch} is checked out in ${mainTree.path}; it was kept.`];
-    if (await git(root, ['status', '--porcelain', '--untracked-files=no'])) return [`The main repository has uncommitted changes on ${branch}; it was kept.`];
+    if (mainTree) return kept(`Branch ${branch} is checked out in the main repository and ${mainBranch} is checked out in ${mainTree.path}; it was kept.`);
+    if (await git(root, ['status', '--porcelain', '--untracked-files=no'])) return kept(`The main repository has uncommitted changes on ${branch}; it was kept.`);
     const switched = await run(root, ['checkout', mainBranch, '--']);
-    if (switched.code) return [`Could not switch the main repository to ${mainBranch}; branch ${branch} was kept: ${(switched.stderr || switched.stdout).trim().split('\n')[0]}`];
+    if (switched.code) return kept(`Could not switch the main repository to ${mainBranch}; branch ${branch} was kept: ${(switched.stderr || switched.stdout).trim().split('\n')[0]}`);
     tree = undefined;
   }
   if (tree) {
-    if (!tree.prunable && await git(tree.path, ['status', '--porcelain', '--untracked-files=all'])) return [`Worktree ${tree.path} has uncommitted changes; branch ${branch} was kept.`];
+    if (!tree.prunable && await git(tree.path, ['status', '--porcelain', '--untracked-files=all'])) return kept(`Worktree ${tree.path} has uncommitted changes; branch ${branch} was kept.`);
     warnings.push(...await removeWorktree(repository, tree.path));
   }
   await git(repository, ['branch', '-D', '--', branch]);
-  warnings.push(...await deleteRemoteBranches(repository, branch, mainBranch, auth));
-  return warnings;
+  const remote = await deleteRemoteBranches(repository, branch, mainBranch, auth);
+  return { deletedFrom: remote.deletedFrom, warnings: [...warnings, ...remote.warnings] };
 }
 
 /** Unregisters a linked worktree and deletes its folder, uncommitted changes included; returns a warning when the folder stays in use. */
