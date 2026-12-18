@@ -1,11 +1,12 @@
-import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http';
+import { request as httpRequest, STATUS_CODES, type IncomingMessage, type RequestOptions } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
+import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { ControlError } from '../types.js';
 
 /**
  * The part of the Kubernetes API the Kubernetes execution backend uses, in one namespace. The backend talks only to
- * this interface, so tests give it a fake cluster; `connectKubernetes` is the real one.
+ * this interface, so tests give it a fake cluster; `connectKubernetes` is the real one. A request the API refuses
+ * rejects with an Error whose `code` is the HTTP status and whose message is `kubernetesRefusal`'s.
  */
 export interface KubernetesClient {
   /** The namespace every object below lives in. */
@@ -20,6 +21,11 @@ export interface KubernetesClient {
   /** Deletes a Job and, in the background, its pods; one that is already gone is fine. */
   deleteJob(name: string): Promise<void>;
   listPods(labelSelector: string): Promise<V1Pod[]>;
+  /**
+   * At most `limit` events whose fields match `fieldSelector`, such as `involvedObject.kind=Pod,involvedObject.name=<pod>`;
+   * for the workers screen (needs list on events). Kubernetes returns them in name order, which follows their creation.
+   */
+  listEvents(fieldSelector: string, limit: number): Promise<CoreV1Event[]>;
   /** The last `tailLines` lines a container wrote. */
   readLog(pod: string, container: string, tailLines: number): Promise<string>;
   /**
@@ -33,6 +39,24 @@ export interface LogSink { data(text: string): void; end(error?: Error): void }
 /** Where the backend connects: a kubeconfig context (else the current one, or the in-cluster account) and a namespace (else the context's, else `default`). */
 export interface KubernetesConnection { context?: string; namespace?: string }
 
+/**
+ * One line for a request the Kubernetes API refused: the request, the HTTP status, and the reason and message of the
+ * Status object the API answered with, such as `Kubernetes refused to list events (403 Forbidden): events is forbidden:
+ * User "..." cannot list resource "events" ...`. Never the response headers or the raw body, which the admin warning
+ * and the service log would otherwise carry.
+ */
+export function kubernetesRefusal(request: string, code: number, body: unknown): Error {
+  let status = body;
+  if (typeof body === 'string') try { status = JSON.parse(body); } catch { status = undefined; }
+  const { reason, message } = (status && typeof status === 'object' ? status : {}) as { reason?: unknown; message?: unknown };
+  const why = [code, typeof reason === 'string' && reason ? reason : STATUS_CODES[code]].filter(Boolean).join(' ');
+  return Object.assign(new Error(`Kubernetes refused to ${request} (${why})${typeof message === 'string' && message ? `: ${message}` : ''}`), { code });
+}
+/** Turns the client library's error for a refused request, whose message holds the raw body and every response header, into `kubernetesRefusal`'s; others (no connection) stay as they are. */
+const refusal = (request: string) => (error: unknown): never => {
+  const { code, body } = error as { code?: unknown; body?: unknown };
+  throw typeof code === 'number' ? kubernetesRefusal(request, code, body) : error;
+};
 const notFound = (error: unknown): boolean => (error as { code?: number }).code === 404;
 const ignoreMissing = (error: unknown): void => { if (!notFound(error)) throw error; };
 
@@ -63,8 +87,7 @@ export async function connectKubernetes(connection: KubernetesConnection): Promi
         let body = ''; response.setEncoding('utf8');
         response.on('data', (chunk: string) => { body = `${body}${chunk}`.slice(0, 2_000); });
         response.on('end', () => {
-          let message = body; try { message = (JSON.parse(body) as { message?: string }).message ?? body; } catch { /* Not a Status object. */ }
-          reject(Object.assign(new Error(`Kubernetes log request failed (${response.statusCode}): ${message}`), { code: response.statusCode }));
+          reject(kubernetesRefusal(`read the log of pod ${pod}`, response.statusCode ?? 0, body));
         });
       });
       request.on('error', reject); request.end();
@@ -72,16 +95,17 @@ export async function connectKubernetes(connection: KubernetesConnection): Promi
   };
   return {
     namespace,
-    async createSecret(secret) { await core.createNamespacedSecret({ namespace, body: secret }); },
+    async createSecret(secret) { await core.createNamespacedSecret({ namespace, body: secret }).catch(refusal(`create secret ${secret.metadata?.name}`)); },
     async patchSecret(name, patch) {
       const { ownerReferences, ...body } = patch;
-      await core.patchNamespacedSecret({ name, namespace, body: { ...body, ...(ownerReferences ? { metadata: { ownerReferences } } : {}) } }, mergePatch);
+      await core.patchNamespacedSecret({ name, namespace, body: { ...body, ...(ownerReferences ? { metadata: { ownerReferences } } : {}) } }, mergePatch).catch(refusal(`patch secret ${name}`));
     },
-    async deleteSecret(name) { await core.deleteNamespacedSecret({ name, namespace }).catch(ignoreMissing); },
-    async createJob(job) { return await batch.createNamespacedJob({ namespace, body: job }); },
-    async listJobs(labelSelector) { return (await batch.listNamespacedJob({ namespace, labelSelector })).items; },
-    async deleteJob(name) { await batch.deleteNamespacedJob({ name, namespace, propagationPolicy: 'Background' }).catch(ignoreMissing); },
-    async listPods(labelSelector) { return (await core.listNamespacedPod({ namespace, labelSelector })).items; },
+    async deleteSecret(name) { await core.deleteNamespacedSecret({ name, namespace }).catch(refusal(`delete secret ${name}`)).catch(ignoreMissing); },
+    async createJob(job) { return await batch.createNamespacedJob({ namespace, body: job }).catch(refusal(`create job ${job.metadata?.name}`)); },
+    async listJobs(labelSelector) { return (await batch.listNamespacedJob({ namespace, labelSelector }).catch(refusal('list jobs'))).items; },
+    async deleteJob(name) { await batch.deleteNamespacedJob({ name, namespace, propagationPolicy: 'Background' }).catch(refusal(`delete job ${name}`)).catch(ignoreMissing); },
+    async listPods(labelSelector) { return (await core.listNamespacedPod({ namespace, labelSelector }).catch(refusal('list pods'))).items; },
+    async listEvents(fieldSelector, limit) { return (await core.listNamespacedEvent({ namespace, fieldSelector, limit }).catch(refusal('list events'))).items; },
     async readLog(pod, container, tailLines) {
       const response = await logRequest(pod, new URLSearchParams({ container, tailLines: String(tailLines) }));
       let text = ''; response.setEncoding('utf8');

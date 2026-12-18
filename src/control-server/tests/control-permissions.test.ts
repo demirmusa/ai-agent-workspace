@@ -154,7 +154,7 @@ describe('authorization on a multi-user service', () => {
     expect(await status(call(server, carl, `/tasks/${created.id}`, 'PATCH', { projectId: pb }))).toBe(404);
     expect(await status(call(server, mia, `/projects/${pa}`, 'PATCH', { name: 'x' }))).toBe(403);
     // Service-wide changes are for system administrators.
-    for (const [path, method, body] of [['/settings', 'PATCH', {}], ['/plugins', 'POST', {}], ['/system/metrics', 'GET'], ['/live-sessions', 'GET'], ['/directories', 'GET'], ['/projects', 'POST', { name: 'x', repositoryPath: folder('x') }], ['/agents', 'POST', {}]] as const) {
+    for (const [path, method, body] of [['/settings', 'PATCH', {}], ['/plugins', 'POST', {}], ['/system/metrics', 'GET'], ['/system/workers', 'GET'], ['/live-sessions', 'GET'], ['/directories', 'GET'], ['/projects', 'POST', { name: 'x', repositoryPath: folder('x') }], ['/agents', 'POST', {}]] as const) {
       expect(await status(call(server, mia, path, method, body)), `${method} ${path}`).toBe(403);
     }
     // Plugin routes run with the service's rights, so they are for system administrators too.
@@ -169,6 +169,8 @@ describe('authorization on a multi-user service', () => {
     const full = await ok(call(server, 'token', '/state'));
     expect(full.projects.map((project: any) => project.id).sort()).toEqual([pa, pb].sort()); expect(full.access).toBeUndefined();
     expect(await status(call(server, 'token', '/system/metrics'))).toBe(200);
+    // Native agents are no workers the service can list.
+    expect(await status(call(server, 'token', '/system/workers'))).toBe(409);
   });
 
   it('lets team admins change worker resources and pick only the worker images a system administrator allows', async () => {

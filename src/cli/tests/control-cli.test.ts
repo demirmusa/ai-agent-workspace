@@ -92,7 +92,7 @@ describe('Control CLI', () => {
     expect(readZipArchive(Buffer.from(requests[7]!.body.archive, 'base64')).has('plugin.json')).toBe(true);
     expect(requests[7]!.body.fileName).toBe('example.zip');
   });
-  it('reads individual management resources and scopes task/run lists across projects', async () => {
+  it('reads individual management resources, a run\'s worker and the workers, and scopes task/run lists across projects', async () => {
     const paths: string[] = [];
     const state = {
       tasks: [{ id: 'task_a', projectId: 'project_a', status: 'ready' }, { id: 'task_b', projectId: 'project_b', status: 'ready' }, { id: 'task_c', projectId: 'project_a', status: 'done' }],
@@ -110,7 +110,9 @@ describe('Control CLI', () => {
     await run('runs', 'list', '--project', 'project_a', '--status', 'running');
     await run('runs', 'list', '--task', 'task_c');
     await run('runs', 'list');
+    await run('runs', 'worker', 'run_a'); await run('workers');
     expect(paths.slice(0, 3)).toEqual(['/api/projects/project_a', '/api/tasks/task_a', '/api/runs/run_a']);
+    expect(paths.slice(-2)).toEqual(['/api/runs/run_a/worker', '/api/system/workers']);
     expect(output.slice(0, 3)).toEqual([{ id: 'project_a' }, { id: 'task_a' }, { id: 'run_a' }]);
     expect(output[3]).toEqual([state.tasks[0]]); expect(output[4]).toEqual([state.runs[0]]);
     expect(output[5]).toEqual([state.runs[2]]); expect(output[6]).toEqual(state.runs);

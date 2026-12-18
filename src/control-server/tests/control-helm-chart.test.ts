@@ -64,6 +64,9 @@ describe('helm chart', () => {
     const rules = parse(`rules:\n${/^rules:\r?\n([\s\S]*?)^---\r?$/m.exec(template)![1]}`);
     expect(documented.kind).toBe('Role');
     expect(rules.rules).toEqual(documented.rules);
+    // Events are only read (the workers list explains a worker that does not start), and no rule names everything.
+    expect(rules.rules).toContainEqual({ apiGroups: [''], resources: ['events'], verbs: ['get', 'list', 'watch'] });
+    for (const rule of rules.rules as Array<{ resources: string[]; verbs: string[] }>) expect([...rule.resources, ...rule.verbs]).not.toContain('*');
   });
 
   it('lints and renders the chart in CI for both modes', () => {

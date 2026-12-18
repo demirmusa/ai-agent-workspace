@@ -81,6 +81,8 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 
    The pod downloads the task branch from the service, runs the agent, and uploads the result. The service pushes the branch and opens the pull request (it says `Closes #<issue>`), then deletes the Job and its token Secret, so `get jobs` is empty again.
 
+   The service lists the same workers itself, with the reason a pod waits and its recent events: `kubectl --context aiws -n aiws exec deploy/aiws-control -- aiws control workers` (system administrators; one run: `aiws control runs worker <run id>`). See [Workers](HTTP-API#workers).
+
 8. Clean up:
 
    ```bash
@@ -320,6 +322,8 @@ helm upgrade aiws-control src/control-server/helm/aiws-control -n aiws -f my-val
 ```
 
 Pass the same values as before (`-f`), or `--reset-then-reuse-values` to keep them while taking the new chart's defaults; plain `--reuse-values` keeps old defaults too. The `Recreate` strategy stops the old service before the new one starts, so the service is away for a moment. Jobs keep working meanwhile: the new service finds every unfinished run's Job by its labels and follows it again ([Kubernetes workers](Configuration#kubernetes-workers)). A worker call in the first minute or two after the restart waits until the kubelet delivers the run's new token.
+
+An upgrade from a chart without the `events` rule in the runs Role adds it; until then the workers list answers without events and with a warning.
 
 A new image version may update the database when it starts. Back up first (below); to go back to an older version, restore the backup rather than only `helm rollback`.
 

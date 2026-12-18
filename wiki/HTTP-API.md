@@ -125,6 +125,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/state` | GET | Full state; `?journal=0` leaves out the event log. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
+| `/api/system/workers` | GET | The [workers](#workers) of the active execution mode, leftover Jobs included (system administrators; `aiws control workers`). 409 when the mode has no workers to show (`capabilities.workloads` of `executionBackends` in the state) |
 | `/api/events` | GET | SSE stream |
 | `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot; `dockerImage`, `worker` (`{ cpuRequest, cpuLimit, memoryRequest, memoryLimit, pidsLimit, timeoutMinutes }`, a PATCH changes the fields it gives) and `workerImages` (the images team admins may choose) are the [worker defaults](Configuration#worker-image-and-resources); `auditRetentionDays` (0 to 3650, default 365, `0` keeps every record) how long the [audit log](#audit-log) keeps a record; `changeDetection` (`polling`, `webhook` or `both`) how automatic sync learns about changes on hosts with [webhooks](GitHub-Integration#webhooks); `controllerClaims` (boolean, absent means off) turns [repository claims](GitHub-Integration#several-control-centers) on, and turning it on checks the connected projects' claims in the background |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
@@ -204,6 +205,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 |---|---|---|
 | `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events, the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
 | `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
+| `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |
 | `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input, size |
 | `/api/runs/:id/pause`, `/resume`, `/stop`, `/interrupt` | POST | Process control |
 | `/api/runs/:id/command` | POST | Follow-up instruction `{ "message": "..." }` |
@@ -227,6 +229,51 @@ The result is checked before anything changes: it holds no other ref and no othe
 Both bundles are limited to `AIWS_CONTROL_TRANSFER_MAX_MB` (413, default 2048) and must finish within `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` (408, default 900); see [Configuration](Configuration#environment-variables). Uploads go to a file under the run's data folder, never into memory, and the file is removed afterwards.
 
 The endpoints work while the run is active. After the run completed or failed, only the result upload still works, and only until the worker's process ends: this lets the worker's finish step upload what came after its completion.
+
+### Workers
+
+An execution mode whose `capabilities.workloads` is true (Kubernetes) can list its workers: the Job of each provider turn and its pod. `GET /api/system/workers` lists every worker in the runs namespace for system administrators; `GET /api/runs/:id/worker` shows one run's newest worker to whoever may view the run. The types are `WorkersReport`, `RunWorkerReport` and `WorkerWorkload` in `src/control-server/execution-backends/types.ts`. The answer is read from the cluster and reused for about two seconds, so polling it is cheap.
+
+```json
+{
+  "backend": "kubernetes",
+  "generatedAt": "2026-12-17T10:15:02.000Z",
+  "namespace": "aiws-runs",
+  "warnings": [],
+  "workers": [
+    {
+      "runId": "run_8c1f", "taskId": "task_42aa", "projectId": "project_7d0e",
+      "namespace": "aiws-runs", "job": "aiws-run-8c1f-3fa9b2", "pod": "aiws-run-8c1f-3fa9b2-x7k2p",
+      "state": "pending", "phase": "Pending", "reason": "Unschedulable",
+      "message": "0/1 nodes are available: 1 Insufficient memory.",
+      "createdAt": "2026-12-17T10:14:40.000Z", "restarts": 0,
+      "containers": [
+        { "name": "download", "init": true, "state": "waiting", "restarts": 0, "ready": false },
+        { "name": "agent", "init": false, "state": "waiting", "restarts": 0, "ready": false }
+      ],
+      "events": [
+        { "type": "Warning", "reason": "FailedScheduling", "message": "0/1 nodes are available: 1 Insufficient memory.",
+          "object": "Pod/aiws-run-8c1f-3fa9b2-x7k2p", "count": 3, "lastSeen": "2026-12-17T10:15:00.000Z" }
+      ],
+      "followed": true
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `runId`, `taskId`, `projectId` | From the worker's labels; absent when a label is missing |
+| `job`, `pod`, `namespace`, `node` | Where it runs; `pod` is absent while the Job has none, `node` until the pod is scheduled |
+| `state` | `creating` (no pod yet), `pending` (waits for a node or its image), `starting` (the `download` init step runs, or the agent container is created), `running`, `succeeded`, `failed`, `stuck` (a container cannot start: `ImagePullBackOff`, `ErrImageNeverPull`, `InvalidImageName`, `CreateContainerConfigError`, `CreateContainerError`; the run fails on it), `terminating` or `unknown` (the node stopped reporting) |
+| `phase`, `reason`, `message` | The pod phase, and what explains the state when something does (a stuck container's reason, `Unschedulable`, `DeadlineExceeded`, a failed Job's condition) |
+| `createdAt`, `startedAt`, `restarts` | When the Job was created and the pod started on its node; container restarts together |
+| `containers` | Init containers first: `{ name, init, state (waiting, running, terminated, unknown), reason?, message?, exitCode?, restarts, ready, startedAt?, finishedAt? }` |
+| `events` | The latest five events of the pod (and of the Job while it has no pod or once it failed), newest first: `{ type, reason, message, object, count, lastSeen? }`. Read only for workers that are not `running`, `succeeded` or `terminating`, at most 20 objects a report and 50 events an object |
+| `followed` | A run of this service follows the worker. `false` marks a leftover Job: its run ended and removing the Job failed, or another service started it. Leftovers are shown, not removed; Kubernetes deletes a finished Job after `AIWS_CONTROL_K8S_TTL_SECONDS` |
+| `warnings` | What could not be read while the rest was reported, such as events when the service's Role lacks the rights for them, with the Kubernetes error; the service log (stderr) has it too. A run's report (`/api/runs/:id/worker`) gives its project's viewers one generic sentence instead |
+
+Workers have no log endpoint of their own: the agent's output is the run's output (`/api/runs/:id/events`, the task's console), and a failed download step's log is added to it.
 
 ## Plugins
 

@@ -42,13 +42,14 @@ aiws control runs list --project <project-id>
 aiws control runs list --task <task-id> --status running
 aiws control runs show <run-id>
 aiws control runs events <run-id>
+aiws control runs worker <run-id>
 ```
 
 `tasks create` defaults to backlog with auto-start disabled; leave those defaults for a request to record work. Its description is passed with `--description` (there is no task `--description-file` option); use a PowerShell here-string variable for multiline instructions. Task and project commands accept IDs, not repository names or paths. Read the created task back with `tasks show`.
 
 `ready` with auto-start enabled can start execution. Priorities: 3 high, 2 medium, 1 low. Use `tasks search <query> --project <id>` to resolve dependencies. `--blocked-by` accepts local task IDs or linked GitHub issue numbers. `--workflow <id>`, `--skills <ids>` and `--requested-actions <names>` use comma-separated selections where applicable. Use `tasks update --help` for clearing and inheritance options.
 
-`runs pause`, `resume`, `stop`, `send`, `terminal` and `attach` operate on real provider runs. `attach` connects an interactive PTY; Ctrl+] detaches. Prefer `events` for noninteractive observation. Only the authorized coordinator should use `runs complete <id>` or `control complete --run <id>` after verification; add `--failed` for unsuccessful work.
+`runs pause`, `resume`, `stop`, `send`, `terminal` and `attach` operate on real provider runs. `attach` connects an interactive PTY; Ctrl+] detaches. Prefer `events` for noninteractive observation. With Kubernetes workers, `runs worker <id>` shows the run's Job and pod and why it does not start (pending, image pull errors, recent events); `aiws control workers` lists every worker, leftover Jobs included, for system administrators. Only the authorized coordinator should use `runs complete <id>` or `control complete --run <id>` after verification; add `--failed` for unsuccessful work.
 
 ## Milestones
 
