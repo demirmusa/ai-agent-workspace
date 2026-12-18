@@ -10,6 +10,8 @@
   const catalog = global.AIWSTranslationsEn || {};
   let language = 'en';
   try { if (localStorage.getItem('aiws.language') === 'tr') language = 'tr'; } catch { /* Storage may be disabled. */ }
+  // The desktop app draws its tray menu itself, in the language the page reports (desktop-app/desktop-language.ts).
+  try { global.aiwsDesktop?.setLanguage?.(language)?.catch(() => {}); } catch { /* An older desktop bridge. */ }
   const escapePattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const keys = Object.keys(catalog);
   const pattern = keys.length ? new RegExp('(?<![\\p{L}\\p{N}_])(?:' + keys.sort((a,b) => b.length-a.length).map(escapePattern).join('|') + ')(?![\\p{L}\\p{N}_])', 'gu') : null;

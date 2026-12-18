@@ -12,7 +12,8 @@ function teamRoleOptions(selected,empty=''){return `${empty?`<option value=""${s
 const signInMethodName=(session,id)=>session.methods?.find(method=>method.id===id)?.name||state.codeHosts?.find(host=>host.id===id)?.name||id;
 /** Where a role comes from: added by hand, the team's role for everyone, or a group of a sign-in method. Plain text. */
 function membershipSourceText(session,source){const i18n=globalThis.AIWSI18n,from=source.kind==='manual'?i18n.text('elle eklendi'):source.kind==='everyone'?i18n.text('herkes'):i18n.format('{method} grubu {group}',{method:signInMethodName(session,source.method),group:source.group});return `${from}: ${teamRoleLabel(source.role)}`;}
-const teamAdminChip=text=>`<span class="team-admin-chip">${esc(text)}</span>`;
+/** A list chip; `tone` (foundation.css data-tone, for example `needs` for a warning) colors it. */
+const teamAdminChip=(text,tone)=>`<span class="team-admin-chip"${tone?` data-tone="${esc(tone)}"`:''}>${esc(text)}</span>`;
 function teamAdminPerson(user,detail){return `<span class="team-admin-avatar" aria-hidden="true">${esc(accountInitials(user?.name))}</span><div class="team-admin-main"><span class="team-admin-name">${esc(user?.name||'?')}</span>${detail?`<small>${esc(detail)}</small>`:''}</div>`;}
 const teamAdminList=(rows,empty)=>rows.length?`<ul class="team-admin-list">${rows.join('')}</ul>`:`<p class="form-hint team-admin-empty">${esc(empty)}</p>`;
 const teamAdminToolbar=(summary,action='')=>`<div class="team-admin-toolbar"><span class="team-admin-summary">${esc(summary)}</span>${action}</div>`;

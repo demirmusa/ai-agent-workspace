@@ -73,10 +73,30 @@ Differences from the desktop app:
 - Closing the desktop window minimizes the app to the system tray, where agents and GitHub polling continue. Use the exit item in the tray menu to stop everything, including running agents.
 - In the browser, the folder picker lists folders of the machine that runs the server, not of the machine running the browser.
 
-To point the desktop app at an already running server, set `AIWS_CONTROL_URL` before starting it:
+## Connect the desktop app to another service
+
+The desktop app shows one AIWS service at a time. By default that is **This computer**, the service the app starts itself. To use a service that runs elsewhere (a server, a [Kubernetes](Kubernetes-Deployment#connect-the-desktop-app) or [Docker](Docker-Deployment) deployment), open **Settings → General → Connections**:
+
+1. **Add connection**: a name, the address, and a token. On a multi-user service the token is your [personal API token](Security#api-tokens); on a single-user one it is the service's `AIWS_CONTROL_TOKEN`. A service on your own computer without a control token needs none.
+2. **Test connection** checks that the address answers, is an AIWS control service and accepts the token. While the window shows another service, testing an address that is not saved in the app asks first in a system dialog.
+3. **Save**, then **Use**. The app asks in a system dialog before it saves, removes or switches a connection, and every window reloads on the new service.
+
+The tray menu's **Connection** submenu switches the same way (the tray menu follows the interface language). The service on this computer keeps running in the background while the windows show another one, so its agents, schedules and GitHub polling continue. Switch back to **This computer** to see them.
+
+Rules the app enforces:
+
+- **https for other computers.** Plain http is accepted only for this computer's own addresses (`127.0.0.1`, `localhost`, `::1`), which is what `kubectl port-forward` gives you. A connection to another computer over plain http needs **Allow unencrypted HTTP to another computer**; the token, the session and the pages then travel the network in clear text.
+- **The token stays in the app.** It is stored encrypted with the operating system's key store (Windows DPAPI, macOS Keychain, the Linux secret service), sent only to the address it was saved for, and never given to the page. Changing the address of a connection to another server removes its token. Without a key store (a Linux desktop without a keyring, where Electron would only obscure the token with a built-in key) a connection can be saved without a token only.
+- **Self-signed certificates.** For a service with a self-signed certificate (minikube's Ingress, for example), **Test connection** shows the certificate and its SHA-256 fingerprint. **Trust this certificate** pins that fingerprint for that connection: only that certificate, on that host, is accepted; certificate checks stay on for everything else. The pin applies to every port of that host, because Electron does not tell the app the port of a certificate check. When the service gets a new certificate, test and trust again.
+- **No sign-in inside the app.** OIDC and code host sign-in pages open on another site, which the app window does not navigate to. To use a multi-user service, sign in once in a browser, create a personal API token (account menu → **API tokens**) and enter it in the connection.
+
+### AIWS_CONTROL_URL
+
+`AIWS_CONTROL_URL` (with `AIWS_CONTROL_TOKEN`), set before the app starts, still works and wins over the saved connections: the app then starts no service of its own and has no tray icon, and **Settings → Connections** shows the variable as the connection in use and offers no switch. Start the app without the variable to use the saved connections.
 
 ```powershell
-$env:AIWS_CONTROL_URL = 'http://127.0.0.1:4317'
+$env:AIWS_CONTROL_URL = 'http://127.0.0.1:14317'
+$env:AIWS_CONTROL_TOKEN = '<token>'
 npm run desktop
 ```
 

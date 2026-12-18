@@ -27,6 +27,16 @@ contextBridge.exposeInMainWorld('aiwsDesktop', Object.freeze({
       return () => { ipcRenderer.removeListener('aiws:zoom-changed', listener); };
     },
   }),
+  // Saved connections (connections.ts): tokens are write-only, and every change is confirmed in a native dialog.
+  connections: Object.freeze({
+    list: (): Promise<unknown> => ipcRenderer.invoke('aiws:connections-list'),
+    test: (connection: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('aiws:connections-test', connection),
+    save: (connection: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('aiws:connections-save', connection),
+    remove: (request: { id: string; language?: 'tr' | 'en' }): Promise<unknown> => ipcRenderer.invoke('aiws:connections-remove', request),
+    use: (request: { id: string; language?: 'tr' | 'en' }): Promise<unknown> => ipcRenderer.invoke('aiws:connections-use', request),
+  }),
+  // The interface language, for the tray menu the main process draws itself.
+  setLanguage: (language: 'tr' | 'en'): Promise<void> => ipcRenderer.invoke('aiws:language', language),
   onOpenQuestion: (callback: (request: { taskId: string; questionId: string }) => void): (() => void) => {
     const listener = (_event: unknown, request: { taskId: string; questionId: string }): void => callback(request);
     ipcRenderer.on('aiws:open-question', listener);

@@ -44,7 +44,7 @@ If `docker pull` answers `unauthorized` or `denied`, the package is not public: 
 
 A fork publishes to its own owner (`ghcr.io/<owner>/...`) when its Actions run the workflow.
 
-The desktop app is not containerized. It runs on your machine and can connect to the containerized service through `AIWS_CONTROL_URL`.
+The desktop app is not containerized. It runs on your machine and can connect to the containerized service as a saved connection (**Settings → General → Connections**, see [Installation](Installation#connect-the-desktop-app-to-another-service)) or through `AIWS_CONTROL_URL`.
 
 ## Start the service
 

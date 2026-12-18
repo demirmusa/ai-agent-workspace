@@ -62,7 +62,7 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    kubectl --context aiws -n aiws get secret aiws-control-control-token -o jsonpath='{.data.token}' | base64 -d
    ```
 
-   Open `http://127.0.0.1:14317/` and sign in with the token.
+   Open `http://127.0.0.1:14317/` and sign in with the token. To use the desktop app instead of a browser, see [Connect the desktop app](#connect-the-desktop-app).
 
 6. Connect a repository. The service clones it into its volume with the token from step 2:
 
@@ -98,6 +98,21 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 In `kubernetes` execution mode the UI shows a **Workers** page below **Dashboard** to system administrators. It reads `GET /api/system/workers` every 3 seconds while it is open and shows, for each Job in the runs namespace, the task and project, the run, the Job and pod, the worker state with the pod phase and reason, the node, the start time, container restarts, the `download` and `agent` containers and the recent events of a pod that is not running cleanly. Jobs that no run follows carry a **Leftover Job** badge and have no delete action; `worker.jobTtlSeconds` removes them. A warning above the list names what the service could not read, such as events without the `events` rule in the runs Role (see [Upgrade](#upgrade)). When the service answers that its execution mode has no workers, the entry goes away.
 
 Project members see the worker of an active run in the task's **Information** tab: a **Worker** line in the run summary with the pod, its state and phase and the last event (`GET /api/runs/:run/worker`). They get one generic sentence when part of it could not be read; the details stay on the Workers page and in the service log. See [Board and Tasks](Board-and-Tasks#workers).
+
+## Connect the desktop app
+
+The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. Add it in **Settings → General → Connections** (or the tray menu's **Connection** submenu to switch); the details and the rules are in [Installation](Installation#connect-the-desktop-app-to-another-service).
+
+- **Port-forward** (minikube, or any cluster without an Ingress). Forward a free local port, then add a connection to `http://127.0.0.1:14317`. Plain http is fine here: the traffic stays on this computer and the `kubectl` tunnel.
+
+  ```bash
+  kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
+  ```
+
+  The token is the operator token from the `aiws-control-control-token` Secret (single-user), or your personal API token (multi-user sign-in). The connection works while the port-forward runs.
+- **Ingress with TLS.** Add a connection to `https://<ingress.host>` with your personal API token. Sign-in with OIDC or a code host cannot run inside the app window: sign in once in a browser, create the token in the account menu (**API tokens**) and enter it in the connection. If the Ingress uses a self-signed certificate (a minikube test), **Test connection** offers to trust that certificate by its fingerprint.
+
+`AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN` set before the app starts still work and take precedence over the saved connections.
 
 ## One controller for many teams
 

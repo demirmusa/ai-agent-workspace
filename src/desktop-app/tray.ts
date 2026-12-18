@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appIcon } from './app-icon.js';
+import { localized } from './desktop-language.js';
 
 let tray: Tray | null = null;
 
@@ -26,21 +27,30 @@ function startAtLoginByDefault(): void {
   try { app.setLoginItemSettings({ openAtLogin: true, ...loginItem() }); writeFileSync(marker, new Date().toISOString()); } catch { /* Retried on the next launch. */ }
 }
 
-export function createTray(actions: { showWindow: () => void; openNewWindow: () => void }): void {
-  if (tray || process.env.AIWS_CONTROL_URL) return;
+/** A connection the windows can show (connections.ts); the active one is checked. */
+export interface TrayConnection { label: string; checked: boolean; click: () => void }
+let rebuild: (() => void) | null = null;
+
+/** Rebuilds the menu after something it shows changed (the active connection, the saved list, the language). */
+export function refreshTray(): void { rebuild?.(); }
+
+export function createTray(actions: { showWindow: () => void; openNewWindow: () => void; connections: () => TrayConnection[] }): void {
+  if (tray) return;
   try {
     startAtLoginByDefault();
     tray = new Tray(nativeImage.createFromBuffer(appIcon()));
-    tray.setToolTip('AI Agent Workspace · arka planda çalışır');
     const menu = () => Menu.buildFromTemplate([
-      { label: 'AI Agent Workspace\'i göster', click: actions.showWindow },
-      { label: 'Yeni pencere', click: actions.openNewWindow },
-      { label: 'Bilgisayar açılınca başlat', type: 'checkbox', checked: app.getLoginItemSettings(loginItem()).openAtLogin,
+      { label: localized('AI Agent Workspace\'i göster', 'Show AI Agent Workspace'), click: actions.showWindow },
+      { label: localized('Yeni pencere', 'New window'), click: actions.openNewWindow },
+      { label: localized('Bağlantı', 'Connection'), submenu: actions.connections().map(item => ({ label: item.label, type: 'radio' as const, checked: item.checked, click: item.click })) },
+      { label: localized('Bilgisayar açılınca başlat', 'Start with the computer'), type: 'checkbox', checked: app.getLoginItemSettings(loginItem()).openAtLogin,
         click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, ...loginItem() }); tray?.setContextMenu(menu()); } },
       { type: 'separator' },
-      { label: 'Çıkış (agentları durdurur)', click: () => app.quit() },
+      { label: localized('Çıkış (agentları durdurur)', 'Quit (stops the agents)'), click: () => app.quit() },
     ]);
-    tray.setContextMenu(menu());
+    // The labels follow the interface language (desktop-language.ts), so a language change rebuilds them too.
+    rebuild = () => { tray?.setToolTip(localized('AI Agent Workspace · arka planda çalışır', 'AI Agent Workspace · runs in the background')); tray?.setContextMenu(menu()); };
+    rebuild();
     tray.on('click', actions.showWindow);
-  } catch { tray = null; }
+  } catch { tray = null; rebuild = null; }
 }
