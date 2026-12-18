@@ -57,11 +57,11 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 5. Open the UI. The operator token is in the Secret `aiws-control-control-token`:
 
    ```bash
-   kubectl --context aiws -n aiws port-forward svc/aiws-control 4317:4317
+   kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
    kubectl --context aiws -n aiws get secret aiws-control-control-token -o jsonpath='{.data.token}' | base64 -d
    ```
 
-   Open `http://127.0.0.1:4317/` and sign in with the token.
+   Open `http://127.0.0.1:14317/` and sign in with the token. The local port 14317 stays clear of an AIWS service already running on this computer (port 4317). To use the desktop app instead of a browser, see [Connect the desktop app](#connect-the-desktop-app).
 
 6. Connect a repository. The service clones it into its volume with the token from step 2:
 
@@ -89,6 +89,21 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    ```
 
    Uninstalling deletes the runs namespace with everything in it, including the provider key Secret.
+
+## Connect the desktop app
+
+The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. Add it in **Settings → General → Connections** (or the tray menu's **Connection** submenu to switch); the details and the rules are in [Installation](Installation#connect-the-desktop-app-to-another-service).
+
+- **Port-forward** (minikube, or any cluster without an Ingress). Forward a free local port, then add a connection to `http://127.0.0.1:14317`. Plain http is fine here: the traffic stays on this computer and the `kubectl` tunnel.
+
+  ```bash
+  kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
+  ```
+
+  The token is the operator token from the `aiws-control-control-token` Secret (single-user), or your personal API token (multi-user sign-in). The connection works while the port-forward runs.
+- **Ingress with TLS.** Add a connection to `https://<ingress.host>` with your personal API token. Sign-in with OIDC or a code host cannot run inside the app window: sign in once in a browser, create the token in the account menu (**API tokens**) and enter it in the connection. If the Ingress uses a self-signed certificate (a minikube test), **Test connection** offers to trust that certificate by its fingerprint.
+
+`AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN` set before the app starts still work and take precedence over the saved connections.
 
 ## One controller for many teams
 

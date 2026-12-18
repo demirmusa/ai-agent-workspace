@@ -26,8 +26,15 @@ function startAtLoginByDefault(): void {
   try { app.setLoginItemSettings({ openAtLogin: true, ...loginItem() }); writeFileSync(marker, new Date().toISOString()); } catch { /* Retried on the next launch. */ }
 }
 
-export function createTray(actions: { showWindow: () => void; openNewWindow: () => void }): void {
-  if (tray || process.env.AIWS_CONTROL_URL) return;
+/** A connection the windows can show (connections.ts); the active one is checked. */
+export interface TrayConnection { label: string; checked: boolean; click: () => void }
+let rebuild: (() => void) | null = null;
+
+/** Rebuilds the menu after something it shows changed (the active connection, the saved list). */
+export function refreshTray(): void { rebuild?.(); }
+
+export function createTray(actions: { showWindow: () => void; openNewWindow: () => void; connections: () => TrayConnection[] }): void {
+  if (tray) return;
   try {
     startAtLoginByDefault();
     tray = new Tray(nativeImage.createFromBuffer(appIcon()));
@@ -35,12 +42,14 @@ export function createTray(actions: { showWindow: () => void; openNewWindow: () 
     const menu = () => Menu.buildFromTemplate([
       { label: 'AI Agent Workspace\'i göster', click: actions.showWindow },
       { label: 'Yeni pencere', click: actions.openNewWindow },
+      { label: 'Bağlantı', submenu: actions.connections().map(item => ({ label: item.label, type: 'radio' as const, checked: item.checked, click: item.click })) },
       { label: 'Bilgisayar açılınca başlat', type: 'checkbox', checked: app.getLoginItemSettings(loginItem()).openAtLogin,
         click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, ...loginItem() }); tray?.setContextMenu(menu()); } },
       { type: 'separator' },
       { label: 'Çıkış (agentları durdurur)', click: () => app.quit() },
     ]);
-    tray.setContextMenu(menu());
+    rebuild = () => tray?.setContextMenu(menu());
+    rebuild();
     tray.on('click', actions.showWindow);
-  } catch { tray = null; }
+  } catch { tray = null; rebuild = null; }
 }

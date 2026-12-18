@@ -1,0 +1,13 @@
+/* The desktop app's connections card and form (app/desktop-connections.js). The list itself is the account administration list (team-admin.css). */
+.desktop-connections .team-admin-row[aria-current=true] .team-admin-name{color:var(--accent)}
+.desktop-connections-note{margin:0 0 10px;padding:8px 10px;border-left:3px solid var(--warning);border-radius:var(--radius-sm);background:var(--tone-needs-bg);color:var(--ink);font-size:12.5px}
+.desktop-connection-form .checkbox-field+.desktop-connections-note{margin-top:8px}
+.desktop-connection-form input[name=certificateFingerprint]{font-family:var(--font-mono);font-size:12px}
+.desktop-connection-test{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-top:16px}
+.desktop-connection-test>output{flex:1;min-width:200px;padding-top:4px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+.desktop-connection-test>output[data-state=ok]{color:var(--success)}
+.desktop-connection-test>output[data-state=failed]{color:var(--ink)}
+.desktop-connection-certificate{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:8px 0;color:var(--ink)}
+.desktop-connection-certificate dt{color:var(--muted)}
+.desktop-connection-certificate dd{margin:0;overflow-wrap:anywhere}
+.desktop-connection-certificate code{font-family:var(--font-mono);font-size:11.5px}
