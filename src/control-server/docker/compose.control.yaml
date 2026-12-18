@@ -55,6 +55,9 @@ services:
       AIWS_AUTH_IDLE_MINUTES: "${AIWS_AUTH_IDLE_MINUTES:-}"
       AIWS_AUTH_BOOTSTRAP_TOKEN: "${AIWS_AUTH_BOOTSTRAP_TOKEN:-}"
       AIWS_AUTH_BREAK_GLASS_TOKEN: "${AIWS_AUTH_BREAK_GLASS_TOKEN:-}"
+      # A reverse proxy on the host reaches the service from this network's gateway address; list that address alone
+      # (wiki: Docker Deployment → Security). Empty by default: a listed gateway lets every program on the host name any client.
+      AIWS_CONTROL_TRUSTED_PROXIES: "${AIWS_CONTROL_TRUSTED_PROXIES:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

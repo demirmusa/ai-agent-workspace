@@ -188,8 +188,9 @@ export class KubernetesBackend implements ExecutionBackend {
     const names = [...new Set([...jobs.map((job) => job.metadata?.name ?? ''), ...podsByJob.keys()].filter(Boolean))];
     const workers = names.map((name) => workload(client.namespace, name, jobs.find((job) => job.metadata?.name === name), newest(podsByJob.get(name) ?? []), followed.has(name)))
       .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? '') || 0);
-    const refused = await readEvents(client, workers);
-    this.logEventsRefusal(refused);
+    const { read, refused } = await readEvents(client, workers);
+    // A report that needed no events (every worker running cleanly, or none) says nothing about the rights for them.
+    if (read) this.logEventsRefusal(refused);
     // For system administrators: project viewers of one run get a generic warning (ExecutionBackendsService.runWorker).
     return { namespace: client.namespace, workers,
       warnings: refused ? [`The events of the workers could not be read: ${refused}. The service's Role needs get, list and watch on events in the ${client.namespace} namespace.`] : [] };
@@ -327,10 +328,10 @@ function workerEvent(item: CoreV1Event): WorkerEvent {
 /**
  * Fills in the latest events of the workers that are not running or finished cleanly: their pod's (FailedScheduling,
  * Pulling, BackOff), or their Job's while it has no pod (FailedCreate, a full ResourceQuota) or once it failed
- * (DeadlineExceeded). Returns the Kubernetes error instead of failing when events cannot be read, such as without the
- * rights for them.
+ * (DeadlineExceeded). `read` says whether any events were asked for; `refused` is the Kubernetes error instead of
+ * failing when they cannot be read, such as without the rights for them.
  */
-async function readEvents(client: KubernetesClient, workers: WorkerWorkload[]): Promise<string | undefined> {
+async function readEvents(client: KubernetesClient, workers: WorkerWorkload[]): Promise<{ read: boolean; refused: string | undefined }> {
   const job = (worker: WorkerWorkload) => ({ worker, kind: 'Job', name: worker.job });
   const lookups = workers.filter((worker) => !QUIET_STATES.has(worker.state))
     .flatMap((worker) => worker.pod ? [{ worker, kind: 'Pod', name: worker.pod }, ...worker.state === 'failed' ? [job(worker)] : []] : [job(worker)])
@@ -341,7 +342,7 @@ async function readEvents(client: KubernetesClient, workers: WorkerWorkload[]): 
     catch (error) { refused ??= (error as Error).message; }
   }));
   for (const worker of workers) worker.events = worker.events.sort((a, b) => Date.parse(b.lastSeen ?? '') - Date.parse(a.lastSeen ?? '') || 0).slice(0, WORKER_EVENTS);
-  return refused;
+  return { read: lookups.length > 0, refused };
 }
 
 /** Nanoseconds since the epoch of an RFC 3339 time with up to nine fractional digits, for ordering log lines. */
