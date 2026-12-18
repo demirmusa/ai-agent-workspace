@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import { WebSocket } from 'ws';
 import { Authentication } from '../auth/authentication.js';
@@ -11,6 +11,12 @@ const { temporary, provider, boot } = signInTestKit();
 const request = (remoteAddress: string, headers: Record<string, string> = {}): IncomingMessage => ({ headers, socket: { remoteAddress } }) as unknown as IncomingMessage;
 const remote = { address: '203.0.113.9', local: false }, local = { address: '127.0.0.1', local: true };
 const MINUTE = 60_000;
+/**
+ * Stops the clock before a service starts (it keeps the Date.now it finds then): a refusal is measured from the wrong
+ * token that caused it, so a clock that moved before the next request would shorten the Retry-After the test expects.
+ */
+const stopClock = (): void => { vi.useFakeTimers({ toFake: ['Date'] }); };
+afterEach(() => { vi.useRealTimers(); });
 
 describe('the client of a request', () => {
   it('is the socket peer unless a trusted proxy forwarded the request; only a direct loopback peer is local', () => {
@@ -57,7 +63,7 @@ describe('wrong token attempts', () => {
     expect(attempts.fail(remote)).toEqual({ count: 1, refusedMs: 0, audit: 'record' });
   });
   it('count an IPv6 client by its /64 network, so rotating addresses within it does not give new guesses', () => {
-    const attempts = new TokenAttempts();
+    const attempts = new TokenAttempts(() => 1_000_000);
     const v6 = (address: string) => ({ address, local: false });
     for (let index = 1; index < TOKEN_ATTEMPT_LIMIT; index++) attempts.fail(v6(`2001:db8:0:1::${index.toString(16)}`));
     // Written in full, with leading zeros, or with a zone: still the same network.
@@ -82,7 +88,7 @@ describe('wrong token attempts', () => {
     expect(attempts.fail({ address: '203.0.113.51', local: false }).audit).toBe('record');
   });
   it('never refuse a request straight from this computer, and keep it apart from a proxy on the same address', () => {
-    const attempts = new TokenAttempts();
+    const attempts = new TokenAttempts(() => 1_000_000);
     for (let index = 0; index < 3 * TOKEN_ATTEMPT_LIMIT; index++) expect(attempts.fail(local).refusedMs).toBe(0);
     expect(attempts.fail(local).count).toBe(TOKEN_ATTEMPT_LIMIT + 1);
     expect(attempts.retryAfter(local)).toBe(0);
@@ -137,7 +143,7 @@ describe('wrong tokens at the service', () => {
   });
   it('counts wrong tokens of the voice relay and refuses its upgrade with 429 and Retry-After', async () => {
     vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', '127.0.0.1');
-    const { server } = await boot(null, MASTER);
+    stopClock(); const { server } = await boot(null, MASTER);
     const upgrade = (token: string): Promise<{ status: number; retryAfter?: string }> => new Promise((resolve) => {
       const socket = new WebSocket(`${server.url.replace('http', 'ws')}/api/voice?provider=claude&token=${token}`, { headers: { 'x-forwarded-for': '203.0.113.6' } });
       socket.on('unexpected-response', (upgradeRequest, response) => { resolve({ status: response.statusCode ?? 0, ...(response.headers['retry-after'] ? { retryAfter: response.headers['retry-after'] } : {}) }); upgradeRequest.destroy(); });
@@ -152,7 +158,7 @@ describe('wrong tokens at the service', () => {
   });
   it('limits wrong bearers and sign-in tokens through a trusted proxy and records them in the audit log', async () => {
     vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', '127.0.0.1');
-    const { server } = await boot(null, MASTER);
+    stopClock(); const { server } = await boot(null, MASTER);
     const get = (token: string, forwardedFor?: string) => fetch(`${server.url}/api/state`, { headers: { authorization: `Bearer ${token}`, ...(forwardedFor ? { 'x-forwarded-for': forwardedFor } : {}) } });
     for (let index = 0; index < TOKEN_ATTEMPT_LIMIT; index++) expect((await get(`wrong-${index}`, '203.0.113.7')).status).toBe(401);
     const refused = await get(MASTER, '203.0.113.7');
@@ -171,7 +177,7 @@ describe('wrong tokens at the service', () => {
   });
   it('counts guesses of API tokens at the public session route and sign-in tokens against the same address', async () => {
     vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', '127.0.0.1');
-    const idp = await provider(), { server } = await boot(oidcOptions(idp), MASTER);
+    stopClock(); const idp = await provider(), { server } = await boot(oidcOptions(idp), MASTER);
     const headers = { 'x-forwarded-for': '203.0.113.8' };
     const session = (token: string) => fetch(`${server.url}/api/auth/session`, { headers: { ...headers, authorization: `Bearer ${token}` } });
     const signIn = (token: string) => fetch(`${server.url}/api/auth/token`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
