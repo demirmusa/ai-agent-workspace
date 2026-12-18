@@ -423,6 +423,10 @@ describe('Kubernetes execution backend', () => {
       const runWorker = await new ExecutionBackendsService().register(backend).runWorker({ id: 'run_quota', executionMode: 'kubernetes' });
       expect(runWorker).toMatchObject({ worker: { job: quota }, warnings: [RUN_WORKER_WARNING] });
       expect(JSON.stringify(runWorker)).not.toContain('serviceaccount');
+      // A report in between that needs no events (here a run without a worker) does not make the next refusal look new.
+      expect(await backend.workloads({ runId: 'run_none' })).toMatchObject({ workers: [], warnings: [] });
+      leftover('run_again', '2026-12-17T10:10:00Z');
+      expect((await backend.workloads({ runId: 'run_again' })).warnings).toEqual(refused.warnings);
       expect(stderr.mock.calls.map(([text]) => String(text))).toEqual(['AIWS: The events of the Kubernetes workers could not be read: events is forbidden: User "system:serviceaccount:aiws:aiws-control" cannot list resource "events"\n']);
     } finally { stderr.mockRestore(); }
     // A mode whose agents are no workers it can list.

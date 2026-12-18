@@ -92,6 +92,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Commit identity of the service where neither the repository nor the user has one. Default `AI Agent Workspace <aiws@localhost>`; see [Commit identity](#commit-identity) |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the folder picker. Limit it to the project roots you mean to expose |
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET` | Multi-user sign-in with an identity provider or GitHub; empty keeps single-user mode. See [Configuration](Configuration#sign-in) |
+| `AIWS_CONTROL_TRUSTED_PROXIES` | The reverse proxy in front of the service, so that wrong-token limits count its clients one by one. Empty by default; see [Security](#security) for the value |
 
 To act as a GitHub App, keep the private key in a file outside the repository and mount it as a Compose secret with a
 small override file next to your `.env`, for example `compose.github-app.yaml`:
@@ -209,6 +210,25 @@ Pause maps to `docker pause` and `docker unpause`; stop removes the container. I
 ## Security
 
 - The HTTP port is published on the host's **127.0.0.1** only. For remote access use SSH port forwarding or a TLS reverse proxy.
+- **Requests from the host are not local to the service.** Docker's port publishing hands the host's connections to the
+  container from the Compose network's gateway address (such as `172.18.0.1`), not from loopback, and adds no
+  forwarding header. The service therefore does not count the host's browser and CLI as [local
+  requests](Security#control-center), which are never refused: they share one wrong-token counter, and a program on the
+  host that sends wrong tokens can get the host's own requests refused for a while. The CLI inside the container
+  (`docker compose -f src/control-server/docker/compose.control.yaml exec control aiws control ...`) talks to the service
+  on the container's loopback and is never refused. `AIWS_CONTROL_TRUSTED_PROXIES` does not change this: without an
+  `X-Forwarded-For` header there is no other client to name.
+- **Behind a reverse proxy on the host** (the TLS proxy for remote access), every client of the proxy arrives from that
+  same gateway address, so one client's wrong tokens refuse all of them. Set `AIWS_CONTROL_TRUSTED_PROXIES` in `.env` to
+  the gateway address alone, and Compose passes it on; the service then counts each client by the address the proxy
+  adds to `X-Forwarded-For` ([Exposing the service](Security#exposing-the-service)). Read the address with
+  `docker network inspect aiws-control_default --format '{{(index .IPAM.Config 0).Gateway}}'`, or from an
+  `auth.token-failed` record in the audit log. List only that address, never the network's range: the range holds the
+  workers, which could then name any client. A proxy that runs as a container on the Compose network connects from its
+  own address instead; give it a fixed one and list that. Compose leaves the value empty: the gateway address depends on
+  the network Docker creates, and once it is listed every program on the host can name any client, so the limit no
+  longer holds them. A native install allows the host's programs the same (they are local there and never refused), so
+  with a proxy that is a fair price; without one it buys nothing.
 - The service container has access to the Docker socket, which is effectively high privilege on the host. Use a trusted, preferably dedicated host.
 - The control token grants file access and command execution. Give it only to operators you trust. There are no roles yet.
 - For several people, turn on [sign-in](Security#sign-in-multi-user-mode) behind the TLS reverse proxy instead of sharing the control token; the token then stays with the CLI and automation.

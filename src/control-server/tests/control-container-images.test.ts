@@ -90,6 +90,12 @@ describe('container images', () => {
     expect(dockerfile).toMatch(/^CMD \["sh", "-c", "umask 0002; /m);
   });
 
+  it('publishes the port on the host\'s loopback only and passes the trusted proxy through, empty by default', () => {
+    expect(compose.services.control.ports).toEqual(['127.0.0.1:${AIWS_CONTROL_PORT:-4317}:4317']);
+    // The host reaches the service from the network's gateway; listing it is the operator's choice for a proxy on the host (wiki: Docker Deployment → Security).
+    expect(compose.services.control.environment.AIWS_CONTROL_TRUSTED_PROXIES).toBe('${AIWS_CONTROL_TRUSTED_PROXIES:-}');
+  });
+
   it('gives commits a default identity below the repository and user ones, configurable when the service starts', () => {
     // Git's system level has the lowest precedence, so a repository's or user's own user.name and user.email win.
     expect(dockerfile).toContain('git config --system user.name "AI Agent Workspace" && git config --system user.email "aiws@localhost"');
