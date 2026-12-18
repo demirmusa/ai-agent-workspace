@@ -95,24 +95,19 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 
 ## Workers screen
 
-In `kubernetes` execution mode the UI shows a **Workers** page below **Dashboard** to system administrators. It reads `GET /api/system/workers` every 3 seconds while it is open and shows, for each Job in the runs namespace, the task and project, the run, the Job and pod, the worker state with the pod phase and reason, the node, the start time, container restarts, the `download` and `agent` containers and the recent events of a pod that is not running cleanly. Jobs that no run follows carry a **Leftover Job** badge and have no delete action; `worker.jobTtlSeconds` removes them. A warning above the list names what the service could not read, such as events without the `events` rule in the runs Role (see [Upgrade](#upgrade)). When the service answers that its execution mode has no workers, the entry goes away.
-
-Project members see the worker of an active run in the task's **Information** tab: a **Worker** line in the run summary with the pod, its state and phase and the last event (`GET /api/runs/:run/worker`). They get one generic sentence when part of it could not be read; the details stay on the Workers page and in the service log. See [Board and Tasks](Board-and-Tasks#workers).
+The service shows the Jobs and pods of the runs namespace itself: to system administrators on the **Workers** page of the UI, and to everyone who can view a project in the **Worker** line of its active run's summary. Both are described in [Board and Tasks](Board-and-Tasks#workers), the API in [Workers](HTTP-API#workers). The pods' events need the `events` rule in the runs Role; without it the Workers page shows a warning instead (see [Upgrade](#upgrade)).
 
 ## Connect the desktop app
 
-The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. Add it in **Settings → General → Connections** (or the tray menu's **Connection** submenu to switch); the details and the rules are in [Installation](Installation#connect-the-desktop-app-to-another-service).
+The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. Add a connection in **Settings → General → Connections** as [Installation](Installation#connect-the-desktop-app-to-another-service) describes; that section also has the rules the app enforces and how `AIWS_CONTROL_URL` takes precedence. The token is your [personal API token](Security#api-tokens) when sign-in is on, otherwise the operator token from the `aiws-control-control-token` Secret. The address:
 
-- **Port-forward** (minikube, or any cluster without an Ingress). Forward a free local port, then add a connection to `http://127.0.0.1:14317`. Plain http is fine here: the traffic stays on this computer and the `kubectl` tunnel.
+- **Port-forward** (minikube, or any cluster without an Ingress): `http://127.0.0.1:14317`, while the command below runs. Plain http is fine here: the traffic stays on this computer and the `kubectl` tunnel.
 
   ```bash
   kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
   ```
 
-  The token is the operator token from the `aiws-control-control-token` Secret (single-user), or your personal API token (multi-user sign-in). The connection works while the port-forward runs.
-- **Ingress with TLS.** Add a connection to `https://<ingress.host>` with your personal API token. Sign-in with OIDC or a code host cannot run inside the app window: sign in once in a browser, create the token in the account menu (**API tokens**) and enter it in the connection. If the Ingress uses a self-signed certificate (a minikube test), **Test connection** offers to trust that certificate by its fingerprint.
-
-`AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN` set before the app starts still work and take precedence over the saved connections.
+- **Ingress with TLS:** `https://<ingress.host>`. A self-signed certificate, as in the [minikube recipe](#on-minikube), can be trusted by its fingerprint when you test the connection.
 
 ## One controller for many teams
 
@@ -178,13 +173,12 @@ at `ingress.host` through your ingress controller:
   controller included. Set it to the ingress controller's namespace to let only it in; when it is set, it must include
   that controller, or the Ingress cannot reach the UI.
 - **Tell the service its proxy.** Every request through the Ingress comes from the ingress controller's address, so
-  without `trustedProxies` the [wrong-token limits](Security#exposing-the-service) count all clients as one: one
-  client's wrong tokens refuse everyone, the break-glass token included, for up to fifteen minutes. Set `trustedProxies`
-  to the pod address range of the ingress controller (`kubectl get pods -n ingress-nginx -o wide` shows its address);
-  the chart passes it as `AIWS_CONTROL_TRUSTED_PROXIES`, and the service then counts each client by the address the
-  controller adds to `X-Forwarded-For`. A pod at a listed address may name any client, so list the narrowest range
-  that holds the controller. When that range also holds the workers, or `controlIngressFrom` is empty and so holds every
-  pod, those pods can avoid the limit by naming other clients, one more reason to keep every token long and random.
+  without `trustedProxies` all clients share one wrong-token counter ([Exposing the service](Security#exposing-the-service)).
+  Set `trustedProxies` to the pod address range of the ingress controller (`kubectl get pods -n ingress-nginx -o wide`
+  shows its address); the chart passes it as `AIWS_CONTROL_TRUSTED_PROXIES`. A pod at a listed address may name any
+  client, so list the narrowest range that holds the controller. When that range also holds the workers, or
+  `controlIngressFrom` is empty and so holds every pod, those pods can avoid the limit by naming other clients, one more
+  reason to keep every token long and random.
   The chart has no default because it cannot know the controller's addresses; the install notes warn while the Ingress
   is on and `trustedProxies` is empty.
 - **Server-sent events.** Turn off response buffering and allow long reads (see [Network](#network)).
@@ -238,8 +232,11 @@ On top of the [quick start](#quick-start-on-minikube), with a self-signed certif
    (on Windows in `C:\Windows\System32\drivers\etc\hosts`, as administrator).
 
 4. Open `https://aiws.local/`. The browser warns about the self-signed certificate: accept it for this test, or trust
-   `aiws-local.crt`. Sign in with the operator token (step 5 of the quick start), or set up sign-in as above. The
-   desktop app does not accept a self-signed certificate; connect it through `kubectl port-forward` instead.
+   `aiws-local.crt`. Sign in with the operator token (step 5 of the quick start), or set up sign-in as above. In
+   the desktop app, add a connection to `https://aiws.local` ([Connect the desktop app](#connect-the-desktop-app)):
+   **Test connection** shows the certificate, and **Trust this certificate** pins it. The pin is for the host
+   `aiws.local` on every port, see the self-signed certificate rule in
+   [Installation](Installation#connect-the-desktop-app-to-another-service).
 
 Plain HTTP instead of step 1's certificate: leave out `tls` and add `allowInsecure: true` under `ingress`; the UI is
 then at `http://aiws.local/` and the token crosses the network unencrypted, so do this only on your own machine.
@@ -334,7 +331,7 @@ With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 
-The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). The chart sets `AIWS_CONTROL_PUBLIC_URL` to the Ingress's address, and `trustedProxies` tells the service which addresses are the controller's ([Expose the UI](#expose-the-ui)).
+The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`).
 
 ## Upgrade
 
@@ -379,7 +376,7 @@ kubectl -n aiws delete pod aiws-backup
 kubectl -n aiws scale deploy/aiws-control --replicas=1
 ```
 
-To restore, do the same with the service stopped and unpack instead: `kubectl -n aiws exec -i aiws-backup -- tar -C /data -xzf - < aiws-data.tgz` (into an empty volume). A storage class with CSI snapshots can take a `VolumeSnapshot` of the claim instead, also with the service stopped.
+To restore, do the same with the service stopped and unpack instead: `kubectl -n aiws exec -i aiws-backup -- tar -C /data --strip-components=1 -xzf - < aiws-data.tgz` (into an empty volume). `--strip-components=1` skips the archive's first entry, the volume's root folder itself (`./`), and unpacks everything below it: the backup pod's user 1000 may not change the mode and time of a root folder another user owns, so without the option `tar` restores every file and still exits with status 2. A storage class with CSI snapshots can take a `VolumeSnapshot` of the claim instead, also with the service stopped.
 
 ## Production notes
 

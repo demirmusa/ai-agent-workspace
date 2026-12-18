@@ -124,7 +124,7 @@ The writes AIWS makes to the code host with its own credential are also in the [
 Limits of these records:
 
 - A merge the code host only confirms, because a person or the host's own auto-merge already merged the pull request, is not the service's write: it has the `<host>.merge` journal event but no `pull-request.merged` record.
-- The push and the pull request are recorded when the code host reports the pull request. If the host pushes the branch and then fails to open the pull request (an API error, or a branch with no new commits), that push has no `git.push` record; the journal shows what happened instead.
+- The push and the pull request are recorded when the code host reports the pull request. If AIWS pushes the branch and the code host then fails to open the pull request (an API error, or a branch with no new commits), that push has no `git.push` record; the journal shows what happened instead.
 
 ## Git panel
 

@@ -266,7 +266,7 @@ aiws control tokens revoke <tokenId>          # stops working at once; a token m
 aiws control tokens create ci --service --team Platform --role member --scopes read,write --expires-in 90
 ```
 
-`tokens create` prints `{ token, view }` once and reminds you on stderr to store it. A token cannot create tokens, and the control token has no personal tokens, so `tokens create` without `--service` works only from a browser session. The desktop app connects to a remote multi-user service with `AIWS_CONTROL_URL` and the personal token in `AIWS_CONTROL_TOKEN` (https unless the service is on this computer).
+`tokens create` prints `{ token, view }` once and reminds you on stderr to store it. A token cannot create tokens, and the control token has no personal tokens, so `tokens create` without `--service` works only from a browser session. The desktop app connects to a remote service with a saved connection (**Settings → General → Connections**) and the personal token, or with `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN` set before it starts, which then win over the saved connections; see [Connect the desktop app to another service](Installation#connect-the-desktop-app-to-another-service).
 
 ## Audit log
 
