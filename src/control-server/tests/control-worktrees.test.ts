@@ -694,6 +694,12 @@ describe('task pull request integration', () => {
     expect(service.task(item.id).status).toBe('completing');
     expect(create).toHaveBeenCalledTimes(2);
     expect(merge.mock.calls[0]![1].autoMerge).toBe(true);
+    // Each push to GitHub is audited as the service's; the pull request was opened once and pushed to again.
+    const audited = (type: string) => service.auditLog.query({ type }).items.filter((record) => record.type === type);
+    expect(audited('git.push')).toHaveLength(2);
+    expect(audited('git.push')[0]).toMatchObject({ source: 'service', actor: { kind: 'service' }, taskId: item.id, data: { host: 'github', branch: service.task(item.id).taskBranch, number: 17 } });
+    expect(audited('pull-request.opened')).toEqual([expect.objectContaining({ source: 'service', taskId: item.id, message: 'AIWS opened pull request #17 for task PR review on GitHub.' })]);
+    expect(service.store.state.events.filter((event) => event.taskId === item.id).map((event) => event.type)).toEqual(expect.arrayContaining(['github.branch.pushed', 'github.pull-request.opened']));
   }, 30000);
 
   it('creates PRs for tasks in the shared checkout too', async () => {

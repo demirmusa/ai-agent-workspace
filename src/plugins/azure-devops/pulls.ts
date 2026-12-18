@@ -159,7 +159,7 @@ export async function mergePullRequest(api: AzureDevOpsApi, project: Project, ta
   if (!related) throw new ControlError('Pull request is not linked to this task or its Azure DevOps work item.', 409);
   const headRef = branchName(pull.sourceRefName);
   const result = { number, url: pullUrl(api, repository, number), headSha, ...(headRef ? { headRef } : {}) };
-  if (pull.status === 'completed') return { ...result, merged: true, ...(pull.lastMergeCommit?.commitId ? { mergeSha: String(pull.lastMergeCommit.commitId) } : {}), message: 'Azure DevOps confirms that this task pull request was completed.' };
+  if (pull.status === 'completed') return { ...result, merged: true, alreadyMerged: true, ...(pull.lastMergeCommit?.commitId ? { mergeSha: String(pull.lastMergeCommit.commitId) } : {}), message: 'Azure DevOps confirms that this task pull request was completed.' };
   if (pull.status !== 'active' || pull.isDraft) throw new ControlError('Automatic merge requires an active pull request that is not a draft.', 409);
   if (pull.mergeStatus === 'conflicts') throw new PullRequestConflict('Pull request has merge conflicts.', 409);
   const allowed = await allowedStrategies(api, repository, info, pull.targetRefName);

@@ -126,12 +126,15 @@ export class WorktreeMergeConflict extends ControlError {
   constructor(public readonly files: string[], diagnostics: string) { super(diagnostics, 409); }
 }
 
+/** What removing a merged branch did: the remotes its pushed copy was deleted from, and why anything was kept. */
+export interface BranchRemoval { deletedFrom: string[]; warnings: string[] }
+
 /**
  * Delete pushed copies of a merged branch; return failures so delivery can remain blocked.
  * A copy the host already removed (for example GitHub's delete-on-merge) only leaves a stale local ref, which is dropped.
  */
-export async function deleteRemoteBranches(repository: string, branch: string, mainBranch: string, auth?: GitAuthResolver): Promise<string[]> {
-  const warnings: string[] = [];
+export async function deleteRemoteBranches(repository: string, branch: string, mainBranch: string, auth?: GitAuthResolver): Promise<BranchRemoval> {
+  const warnings: string[] = [], deletedFrom: string[] = [];
   const refs = (await gitAsync(repository, ['for-each-ref', '--format=%(refname)', 'refs/remotes'])).split('\n').filter((ref) => ref.endsWith(`/${branch}`));
   for (const ref of refs) {
     const remote = ref.slice('refs/remotes/'.length, -(branch.length + 1));
@@ -141,13 +144,14 @@ export async function deleteRemoteBranches(repository: string, branch: string, m
     if (!await merged(`refs/heads/${mainBranch}`) && !await merged(`refs/remotes/${remote}/${mainBranch}`)) { warnings.push(`Remote branch ${remote}/${branch} has commits that are not in ${mainBranch}; it was kept.`); continue; }
     try {
       await remoteGit(repository, remote, ['push', remote, '--delete', branch], auth);
+      deletedFrom.push(remote);
     } catch (error) {
       const message = (error as Error).message;
       if (/remote ref does not exist/i.test(message)) await gitAsync(repository, ['update-ref', '-d', ref]);
       else warnings.push(`Remote branch ${remote}/${branch} was kept: ${message.split('\n')[0]}`);
     }
   }
-  return warnings;
+  return { deletedFrom, warnings };
 }
 
 /** Where a task's merge must be visible: `origin/<main>` for pull requests (local main may lag), else the local main. */
@@ -205,7 +209,7 @@ export function cleanupTaskWorktree(task: Task, folders: WorktreeFolders): void 
   else delete tree.cleanupWarning;
 }
 /** Pushed copies of a cleaned task branch are removed over the network, in the background. */
-export function deleteMergedRemoteBranches(tree: NonNullable<Task['worktree']>, auth?: GitAuthResolver): Promise<string[]> {
+export function deleteMergedRemoteBranches(tree: NonNullable<Task['worktree']>, auth?: GitAuthResolver): Promise<BranchRemoval> {
   return deleteRemoteBranches(tree.repositoryPath, tree.branch, tree.mainBranch, auth);
 }
 /** After a pull request merge, remove the local branch when it is fully merged and not checked out anywhere. */

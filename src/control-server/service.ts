@@ -201,7 +201,7 @@ export class ControlService extends EventEmitter {
     this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
     this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
-    this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
+    this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, audit: this.auditLog, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
     this.reports = new RunReports(ctx, { usageSource: () => this.usageTriggers.source, clearPrompt: (runId) => this.output.clearPrompt(runId), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message),
       launch: (run) => this.launcher.launch(run), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), restartTask: (taskId) => this.restartTask(taskId) });
     this.questions = new Questions(ctx, { launch: (run) => this.launcher.launch(run), postComment: (project, task, body, runId) => this.codeHostSync.postComment(project, task, body, runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId) });

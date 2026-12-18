@@ -13,10 +13,25 @@ function parseUsageTrigger(spec: string): Record<string, unknown> {
   return { provider, window: bucket ? `bucket:${id}` : window, windowMinutes, withinMinutes: Number(within) };
 }
 
+/** The custom command of `--executable` and `--args` (a JSON string array); `--executable none` removes it. */
+function commandField(options: Record<string, any>): Record<string, unknown> {
+  if (options.executable === undefined) {
+    if (options.args !== undefined) throw new Error('--args needs --executable');
+    return {};
+  }
+  if (options.executable === 'none') {
+    if (options.args !== undefined) throw new Error('--args cannot be combined with --executable none');
+    return { command: null };
+  }
+  const args: unknown = (() => { try { return JSON.parse(options.args ?? '[]'); } catch { return undefined; } })();
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) throw new Error('--args must be a JSON string array');
+  return { command: { executable: options.executable, args } };
+}
+
 /** Body fields shared by `tasks create` and `tasks update`. */
 function extraTaskFields(options: Record<string, any>): Record<string, unknown> {
   const autoMerge = inheritableBooleanOption(options.autoMerge, '--auto-merge');
-  return { ...(options.baseBranch === undefined ? {} : { baseBranch: options.baseBranch }), ...(options.workflow === undefined ? {} : { workflowId: options.workflow === 'none' ? null : options.workflow }), ...(options.requestedActions === undefined ? {} : { requestedActions: ids(options.requestedActions) }),
+  return { ...commandField(options), ...(options.baseBranch === undefined ? {} : { baseBranch: options.baseBranch }), ...(options.workflow === undefined ? {} : { workflowId: options.workflow === 'none' ? null : options.workflow }), ...(options.requestedActions === undefined ? {} : { requestedActions: ids(options.requestedActions) }),
     ...(options.scheduledAt === undefined ? {} : { scheduledAt: options.scheduledAt === 'none' ? null : options.scheduledAt }),
     ...(options.usageTrigger === undefined ? {} : { usageTrigger: options.usageTrigger === 'none' ? null : parseUsageTrigger(options.usageTrigger) }),
     ...(options.account === undefined ? {} : { account: options.account === 'none' ? null : options.account }),
@@ -41,24 +56,25 @@ export function registerTaskCommands(control: Command): void {
   tasks.command('create <projectId> <title>').option('--description <text>', 'task instructions', '').option('--provider <provider>', `${aiProviders.ids().join(', ')} or command`)
     .option('--agent <id>', 'agent definition ID; inherit its provider and model').option('--skills <ids>', 'additional comma-separated skill IDs')
     .option('--model <model>').option('--account <id>', "provider account to run as (Claude Code: claude-swap account number); 'none' uses the default login").option('--status <status>', 'initial status', 'backlog').option('--priority <number>', 'High=3, Medium=2, Low=1; higher values run first', '2').option('--depends-on <ids>', 'comma-separated prerequisite task IDs').option('--auto-start', 'automatically run when ready', false)
-    .option('--executable <file>', 'custom command executable').option('--args <json>', 'custom command arguments as JSON array', '[]')
+    .option('--executable <file>', 'custom command executable').option('--args <json>', 'custom command arguments as JSON array (default [])')
     .option('--workflow <id>').option('--requested-actions <names>', 'semantic follow-up actions, such as deploy').option('--tags <tags>').option('--milestone <id>', "project milestone ID; 'none' leaves the task without one (new tasks default to the current milestone)").option('--blocked-by <references>', 'comma-separated local task IDs or linked GitHub #issue numbers; empty clears').addOption(new Option('--terminal <mode>').choices(['stream', 'pty'])).option('--auto-merge <boolean>', 'true, false or inherit').option('--pull-request <number>').option('--head-sha <sha>').option('--base-branch <branch>', 'source branch for the task')
     .option('--scheduled-at <time>', 'a ready task starts at this date and time (ISO 8601, local time without an offset)')
     .option('--usage-trigger <spec>', 'start the ready task when a quota window is about to reset: provider:short|weekly:minutes, or none')
     .action(async (projectId, title, options, command) => {
-      const args: unknown = JSON.parse(options.args);
-      if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) throw new Error('--args must be a JSON string array');
-      print(await request(command, '/api/tasks', 'POST', { projectId: projectRef(projectId), title, description: options.description, ...extraTaskFields(options), ...(options.agent ? { agentId: options.agent, provider: null, model: null } : {}), ...(options.provider ? { provider: options.provider } : {}), ...(options.skills !== undefined ? { skillIds: ids(options.skills) } : {}), status: options.status, priority: Number(options.priority), autoStart: options.autoStart, dependsOn: options.dependsOn?.split(',').filter(Boolean) ?? [], ...(options.model ? { model: options.model } : {}), ...(options.executable ? { command: { executable: options.executable, args } } : {}) }));
+      print(await request(command, '/api/tasks', 'POST', { projectId: projectRef(projectId), title, description: options.description, ...extraTaskFields(options), ...(options.agent ? { agentId: options.agent, provider: null, model: null } : {}), ...(options.provider ? { provider: options.provider } : {}), ...(options.skills !== undefined ? { skillIds: ids(options.skills) } : {}), status: options.status, priority: Number(options.priority), autoStart: options.autoStart, dependsOn: options.dependsOn?.split(',').filter(Boolean) ?? [], ...(options.model ? { model: options.model } : {}) }));
     });
   tasks.command('update <id>').option('--title <text>').option('--description <text>').option('--status <status>').option('--provider <provider>').option('--model <model>').option('--account <id>', "provider account to run as (Claude Code: claude-swap account number); 'none' uses the default login").option('--priority <number>').option('--auto-start <boolean>', 'true or false').option('--depends-on <ids>')
     .option('--agent <id>', 'agent definition ID, or none to unassign').option('--skills <ids>', 'additional comma-separated skill IDs; empty clears selection')
     .option('--inherit-provider', 'clear task provider override').option('--inherit-model', 'clear task model override')
     .option('--workflow <id>', 'workflow ID or none').option('--requested-actions <names>').option('--tags <tags>').option('--milestone <id>', "project milestone ID; 'none' leaves the task without one (new tasks default to the current milestone)").option('--blocked-by <references>', 'comma-separated local task IDs or linked GitHub #issue numbers; empty clears').addOption(new Option('--terminal <mode>').choices(['stream', 'pty'])).option('--auto-merge <boolean>', 'true, false or inherit').option('--pull-request <number>').option('--head-sha <sha>').option('--base-branch <branch>', 'source branch for the task')
+    .option('--executable <file>', 'custom command executable, or none to remove the command').option('--args <json>', 'custom command arguments as JSON array (default []); needs --executable')
     .option('--scheduled-at <time>', 'start time for the ready task, or none to clear')
     .option('--usage-trigger <spec>', 'provider:short|weekly:minutes, or none to clear')
     .action(async (id, options, command) => {
       const autoStart = booleanOption(options.autoStart, '--auto-start');
-      print(await request(command, `/api/tasks/${segment(id)}`, 'PATCH', { ...options, ...extraTaskFields(options), ...(options.agent !== undefined ? { agentId: options.agent === 'none' ? null : options.agent, provider: null, model: null } : {}), ...(options.inheritProvider ? { provider: null } : options.provider ? { provider: options.provider } : {}), ...(options.inheritModel ? { model: null } : options.model ? { model: options.model } : {}), ...(options.skills !== undefined ? { skillIds: ids(options.skills) } : {}), ...(autoStart === undefined ? {} : { autoStart }), ...(options.priority === undefined ? {} : { priority: Number(options.priority) }), ...(options.dependsOn !== undefined ? { dependsOn: options.dependsOn.split(',').filter(Boolean) } : {}) }));
+      // The command's options become `command`; they are not task fields themselves.
+      const { executable: _executable, args: _args, ...fields } = options;
+      print(await request(command, `/api/tasks/${segment(id)}`, 'PATCH', { ...fields, ...extraTaskFields(options), ...(options.agent !== undefined ? { agentId: options.agent === 'none' ? null : options.agent, provider: null, model: null } : {}), ...(options.inheritProvider ? { provider: null } : options.provider ? { provider: options.provider } : {}), ...(options.inheritModel ? { model: null } : options.model ? { model: options.model } : {}), ...(options.skills !== undefined ? { skillIds: ids(options.skills) } : {}), ...(autoStart === undefined ? {} : { autoStart }), ...(options.priority === undefined ? {} : { priority: Number(options.priority) }), ...(options.dependsOn !== undefined ? { dependsOn: options.dependsOn.split(',').filter(Boolean) } : {}) }));
     });
   tasks.command('delete <id>').option('--delete-issue', 'also delete the linked GitHub issue (requires repository admin access)').action(async (id, options, command) => print(await request(command, `/api/tasks/${segment(id)}${options.deleteIssue ? '?deleteIssue=true' : ''}`, 'DELETE')));
   tasks.command('run <id>').action(async (id, _options, command) => print(await request(command, `/api/tasks/${segment(id)}/run`, 'POST', {})));
