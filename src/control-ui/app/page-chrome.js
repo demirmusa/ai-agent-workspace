@@ -28,6 +28,7 @@ function renderPageChrome(current){
   // The tab bar takes the room of the summary here.
   if(activeScreen==='overview'){setPageHeader(t('Tüm projeler'));create.hidden=!state.projects.length||overviewTab()!=='board';}
   if(activeScreen==='dashboard'){setPageHeader(t('Dashboard'),t('Tüm projelerden toplanan iş, agent ve kullanım verileri.'));create.hidden=true;count.textContent='';}
+  if(activeScreen==='workers'){setPageHeader(t('Workerlar'),t('Çalışan görevlerin Job’ları, pod’ları ve küme olayları.'));create.hidden=true;count.textContent=workersSummary();}
   if(activeScreen==='workflows')setPageHeader(t('İş akışları'),t('Agentları sırayla çalıştır; geliştirme, inceleme ve dağıtımı tek akışta birleştir.'));
   if(activeScreen==='workflows'){create.hidden=false;label=t('Yeni iş akışı');}
   if(activeScreen==='settings'){setPageHeader(t('Ayarlar'),connectionHosts().length?globalThis.AIWSI18n.format('Sağlayıcıları, çalıştırma altyapısını ve {host} eşitlemesini tüm projeler için tek yerden yönet.',{host:codeHostName(null)}):t('Sağlayıcıları ve çalıştırma altyapısını tüm projeler için tek yerden yönet.'));create.hidden=true;count.textContent=t('Ayarlar tüm projeler için geçerlidir.');}

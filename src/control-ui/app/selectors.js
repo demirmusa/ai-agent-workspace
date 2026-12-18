@@ -20,8 +20,16 @@ const workItemNoun = item => projectCodeHost(item)?.workItemNoun || globalThis.A
 const remoteWorkItemLabel = item => [projectCodeHost(item)?.name, workItemNoun(item)].filter(Boolean).join(' ');
 /** The hosts that open pull requests ("GitHub"): the ones that are on, else all, since pull request delivery does not depend on the plugin switch. */
 const pullRequestHostName = () => { const hosts = (state.codeHosts || []).filter(host => host.capabilities.includes('pullRequests')), on = hosts.filter(host => host.enabled); return (on.length ? on : hosts).map(host => host.name).join(' / ') || globalThis.AIWSI18n.text('kod barındırıcı'); };
-/** The bounds of a limit on concurrent agents (global, team or project) as input attributes: the execution backend's highest limit (state.executionBackends). */
-const concurrencyLimitAttrs = (mode = state.settings?.executionMode) => { const bound = (state.executionBackends || []).find(backend => backend.id === mode)?.capabilities.maxConcurrent; return `min="1" step="1"${bound ? ` max="${bound}"` : ''}`; };
+/** An execution backend as the state describes it (state.executionBackends): its id, name and capabilities; the active one by default. */
+const executionBackend = (mode = state.settings?.executionMode) => (state.executionBackends || []).find(backend => backend.id === mode);
+/** The bounds of a limit on concurrent agents (global, team or project) as input attributes: the execution backend's highest limit. */
+const concurrencyLimitAttrs = (mode = state.settings?.executionMode) => { const bound = executionBackend(mode)?.capabilities.maxConcurrent; return `min="1" step="1"${bound ? ` max="${bound}"` : ''}`; };
+/** Whether a backend runs each agent as a worker the service can list (Kubernetes: a Job and its pod). */
+const listsWorkers = mode => Boolean(executionBackend(mode)?.capabilities.workloads);
+/** The execution modes whose workers the service refused to report (409): the Workers screen stays hidden for them. */
+const workersRefused = new Set();
+/** The Workers screen is for system administrators while the active execution backend lists its workers. */
+const workersScreenAvailable = () => { const mode = state.settings?.executionMode; return canAdministerService() && listsWorkers(mode) && !workersRefused.has(mode); };
 /** The team that owns a project, with its agent limit (state.projectTeams); none without sign-in. */
 const projectTeam = item => state.projectTeams?.[item?.id];
 const isGeneralProject = id => Boolean(id) && state.generalWorkspace?.id === id;

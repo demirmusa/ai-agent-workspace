@@ -20,21 +20,23 @@ function renderSidebar(){
   const onBoard=activeScreen==='board',generalItem=general?generalWorkspaceNavHtml(general,onBoard&&Boolean(current?.general),counts.get(general.id)||0):'';
   const listed=[],archived=[];for(const item of state.projects)(isProjectArchived(item.id)?archived:listed).push(projectNavHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0));
   setHtml($('#project-list'),generalItem+listed.join('')+projectArchiveHtml(archived));
+  // The Workers entry shows only where its screen can; a screen that went away (access, execution mode, a 409) falls back to the dashboard.
+  const workers=workersScreenAvailable();$('#workers-nav').hidden=!workers;if(!workers&&activeScreen==='workers')activeScreen='dashboard';
   $('#agents-count').textContent=state.agents.length; $('#skills-count').textContent=state.skills.length; $('#workflows-count').textContent=(state.workflows||[]).length;
-  for(const [id,screen] of [['agents-nav','agents'],['skills-nav','skills'],['dashboard-nav','dashboard'],['overview-nav','overview'],['workflows-nav','workflows']])$('#'+id).classList.toggle('active',activeScreen===screen);
+  for(const [id,screen] of [['agents-nav','agents'],['skills-nav','skills'],['dashboard-nav','dashboard'],['workers-nav','workers'],['overview-nav','overview'],['workflows-nav','workflows']])$('#'+id).classList.toggle('active',activeScreen===screen);
   $('#settings-button').classList.toggle('active',activeScreen==='settings');if(activeScreen==='settings')$('#settings-button').setAttribute('aria-current','page');else $('#settings-button').removeAttribute('aria-current');
 }
 // The accent mark beside the active sidebar entry glides from the previous entry within one list and pops in elsewhere. The old
 // position is read only when navigation changes, before the render replaces the list.
 let sidebarNavKey='';
-const sidebarNavTarget=()=>({dashboard:'dashboard-nav',overview:'overview-nav',agents:'agents-nav',skills:'skills-nav',workflows:'workflows-nav'})[activeScreen]||(activeScreen==='board'&&project()?(project().general?'workspace-nav':`project:${projectId}`):window.AIWSPlugins?.isPage(activeScreen)?activeScreen:'');
+const sidebarNavTarget=()=>({dashboard:'dashboard-nav',workers:'workers-nav',overview:'overview-nav',agents:'agents-nav',skills:'skills-nav',workflows:'workflows-nav'})[activeScreen]||(activeScreen==='board'&&project()?(project().general?'workspace-nav':`project:${projectId}`):window.AIWSPlugins?.isPage(activeScreen)?activeScreen:'');
 function sidebarNavFrom(){const key=sidebarNavTarget();if(key===sidebarNavKey)return null;sidebarNavKey=key;const previous=$('.sidebar .nav-item.active');return previous?{top:previous.getBoundingClientRect().top,list:previous.parentElement}:{};}
 function moveSidebarNavMark(from){
   const active=from?.list&&$('.sidebar .nav-item.active');if(!active||window.AIWSUI.reducedMotion()||typeof active.animate!=='function')return;
   const offset=from.top-active.getBoundingClientRect().top,root=getComputedStyle(document.documentElement),keyframes=from.list===active.parentElement&&offset?[{transform:`translateY(${offset}px)`},{transform:'none'}]:[{opacity:0,transform:'scaleY(.3)'},{opacity:1,transform:'none'}];
   try{active.animate(keyframes,{duration:Number.parseFloat(root.getPropertyValue('--dur-slow'))||280,easing:root.getPropertyValue('--ease-out').trim()||'ease-out',pseudoElement:'::before'});}catch{/* Without pseudo-element animation the mark simply appears. */}
 }
-$('#dashboard-nav').onclick=()=>switchScreen('dashboard');$('#overview-nav').onclick=()=>switchScreen('overview');$('#workflows-nav').onclick=()=>switchScreen('workflows');$('#settings-button').onclick=()=>switchScreen('settings');
+$('#dashboard-nav').onclick=()=>switchScreen('dashboard');$('#workers-nav').onclick=()=>switchScreen('workers');$('#overview-nav').onclick=()=>switchScreen('overview');$('#workflows-nav').onclick=()=>switchScreen('workflows');$('#settings-button').onclick=()=>switchScreen('settings');
 $('#create-project').onclick=()=>projectModal();
 $('#sidebar-toggle').onclick=()=>{const shell=$('.app-shell');shell.classList.toggle('sidebar-collapsed');const collapsed=shell.classList.contains('sidebar-collapsed');try{localStorage.setItem('aiws.sidebar-collapsed',String(collapsed));}catch{/* Storage may be disabled. */}$('#sidebar-toggle').setAttribute('aria-expanded',String(!collapsed));applyDetailWidth();};
 if(localStorage.getItem('aiws.sidebar-collapsed')==='true'){$('.app-shell').classList.add('sidebar-collapsed');$('#sidebar-toggle').setAttribute('aria-expanded','false');}
