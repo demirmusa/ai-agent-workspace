@@ -80,7 +80,7 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 
    The pod downloads the task branch from the service, runs the agent, and uploads the result. The service pushes the branch and opens the pull request (it says `Closes #<issue>`), then deletes the Job and its token Secret, so `get jobs` is empty again.
 
-   The service lists the same workers itself, with the reason a pod waits and its recent events: `kubectl --context aiws -n aiws exec deploy/aiws-control -- aiws control workers` (system administrators; one run: `aiws control runs worker <run id>`). See [Workers](HTTP-API#workers).
+   The service lists the same workers itself, with the reason a pod waits and its recent events: on the **Workers** page of the UI (see [Workers screen](#workers-screen)), or with `kubectl --context aiws -n aiws exec deploy/aiws-control -- aiws control workers` (system administrators; one run: `aiws control runs worker <run id>`). See [Workers](HTTP-API#workers).
 
 8. Clean up:
 
@@ -91,6 +91,12 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    ```
 
    Uninstalling deletes the runs namespace with everything in it, including the provider key Secret.
+
+## Workers screen
+
+In `kubernetes` execution mode the UI shows a **Workers** page below **Dashboard** to system administrators. It reads `GET /api/system/workers` every 3 seconds while it is open and shows, for each Job in the runs namespace, the task and project, the run, the Job and pod, the worker state with the pod phase and reason, the node, the start time, container restarts, the `download` and `agent` containers and the recent events of a pod that is not running cleanly. Jobs that no run follows carry a **Leftover Job** badge and have no delete action; `worker.jobTtlSeconds` removes them. A warning above the list names what the service could not read, such as events without the `events` rule in the runs Role (see [Upgrade](#upgrade)). When the service answers that its execution mode has no workers, the entry goes away.
+
+Project members see the worker of an active run in the task's **Information** tab: a **Worker** line in the run summary with the pod, its state and phase and the last event (`GET /api/runs/:run/worker`). They get one generic sentence when part of it could not be read; the details stay on the Workers page and in the service log. See [Board and Tasks](Board-and-Tasks#workers).
 
 ## One controller for many teams
 
