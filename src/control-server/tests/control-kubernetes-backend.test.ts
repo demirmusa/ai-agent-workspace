@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { ControlService } from '../service.js';
 import { executionBackends, KubernetesBackend, kubernetesSettingsFromEnv, KUBERNETES_LABELS, type KubernetesClient } from '../execution-backends/index.js';
-import type { LogSink } from '../execution-backends/kubernetes-client.js';
+import { connectKubernetes, type LogSink } from '../execution-backends/kubernetes-client.js';
 import { ExecutionBackendsService, RUN_WORKER_WARNING } from '../execution-backends/service.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -427,6 +427,46 @@ describe('Kubernetes execution backend', () => {
     } finally { stderr.mockRestore(); }
     // A mode whose agents are no workers it can list.
     await expect(executionBackends.workloads('native')).rejects.toMatchObject({ statusCode: 409, message: 'The native execution mode has no workers to show.' });
+  });
+
+  it('reports a request the cluster refused by its status and reason, never with the response headers', async () => {
+    // A Kubernetes API that lists one worker Job and refuses its events the way a real cluster does.
+    const forbidden = 'events is forbidden: User "system:serviceaccount:aiws:aiws-control" cannot list resource "events" in API group "" in the namespace "aiws-runs"';
+    const audit = 'f3a1c2d4-audit-header-value';
+    const labels = { [KUBERNETES_LABELS.managedBy]: 'ai-agent-workspace', [KUBERNETES_LABELS.component]: 'worker', [KUBERNETES_LABELS.run]: 'run_denied', [KUBERNETES_LABELS.job]: 'aiws-run-denied-abc123' };
+    const server = createServer((request, response) => {
+      const path = new URL(request.url!, 'http://cluster').pathname;
+      const reply = (status: number, body: object, headers: Record<string, string> = {}) => { response.writeHead(status, { 'content-type': 'application/json', ...headers }); response.end(JSON.stringify(body)); };
+      if (path === '/apis/batch/v1/namespaces/aiws-runs/jobs') reply(200, { kind: 'JobList', apiVersion: 'batch/v1', metadata: {}, items: [{ metadata: { name: 'aiws-run-denied-abc123', labels, creationTimestamp: '2026-12-17T10:00:00Z' } }] });
+      else if (path === '/api/v1/namespaces/aiws-runs/pods') reply(200, { kind: 'PodList', apiVersion: 'v1', metadata: {}, items: [] });
+      else if (path === '/api/v1/namespaces/aiws-runs/events') reply(403, { kind: 'Status', apiVersion: 'v1', status: 'Failure', message: forbidden, reason: 'Forbidden', details: { kind: 'events' }, code: 403 }, { 'audit-id': audit, 'x-kubernetes-pf-flowschema-uid': audit });
+      else reply(404, { kind: 'Status', apiVersion: 'v1', status: 'Failure', message: `pods "${path.split('/')[6]}" not found`, reason: 'NotFound', code: 404 }, { 'audit-id': audit });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const root = mkdtempSync(join(tmpdir(), 'aiws-k8s-api-')); roots.push(root);
+    writeFileSync(join(root, 'kubeconfig'), JSON.stringify({ apiVersion: 'v1', kind: 'Config', 'current-context': 'fake',
+      clusters: [{ name: 'fake', cluster: { server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'insecure-skip-tls-verify': true } }],
+      users: [{ name: 'fake', user: {} }], contexts: [{ name: 'fake', context: { cluster: 'fake', user: 'fake', namespace: 'aiws-runs' } }] }));
+    vi.stubEnv('KUBECONFIG', join(root, 'kubeconfig'));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const backend = new KubernetesBackend({ pollMs: 60_000, env: {} });
+      const report = await backend.workloads();
+      expect(report.workers.map((worker) => worker.job)).toEqual(['aiws-run-denied-abc123']);
+      const refusal = `Kubernetes refused to list events (403 Forbidden): ${forbidden}`;
+      expect(report.warnings).toEqual([`The events of the workers could not be read: ${refusal}. The service's Role needs get, list and watch on events in the aiws-runs namespace.`]);
+      const logged = stderr.mock.calls.map(([text]) => String(text));
+      expect(logged).toEqual([`AIWS: The events of the Kubernetes workers could not be read: ${refusal}\n`]);
+      for (const text of [...report.warnings, ...logged]) for (const raw of [audit, 'audit-id', 'flowschema', 'Headers', 'HTTP-Code', 'Unknown API Status Code', '\\"']) expect(text).not.toContain(raw);
+      // A run's viewers still get the generic sentence.
+      expect(await new ExecutionBackendsService().register(backend).runWorker({ id: 'run_denied', executionMode: 'kubernetes' })).toMatchObject({ warnings: [RUN_WORKER_WARNING] });
+      // The log requests, which the client makes itself, word a refusal the same way and keep its status for the backend.
+      const client = await connectKubernetes({});
+      await expect(client.readLog('gone-pod', 'agent', 10)).rejects.toMatchObject({ code: 404, message: 'Kubernetes refused to read the log of pod gone-pod (404 NotFound): pods "gone-pod" not found' });
+    } finally {
+      stderr.mockRestore(); vi.unstubAllEnvs();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('refuses turns that cannot move their workspace through the transfer API', () => {
