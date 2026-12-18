@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { V1Container, V1EnvVar, V1Job, V1Pod, V1Secret } from '@kubernetes/client-node';
+import type { CoreV1Event, V1Container, V1ContainerStatus, V1EnvVar, V1Job, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { CONTROL_TOKEN_FILE_ENV } from '../../shared/core/control-endpoint.js';
 import { ControlError, type Run } from '../types.js';
 import { connectKubernetes, type KubernetesClient, type KubernetesConnection } from './kubernetes-client.js';
-import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle } from './types.js';
+import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle, WorkerContainer, WorkerEvent, WorkerState, WorkerWorkload, WorkloadsSnapshot } from './types.js';
 import { WORKER_PATHS, WORKER_USER, workerAgentPaths } from './worker.js';
 
 /** What the operator configures for Kubernetes workers (see wiki Configuration). */
@@ -36,6 +36,9 @@ export function kubernetesSettingsFromEnv(env: NodeJS.ProcessEnv = process.env):
 
 /** Labels on every Job, pod and Secret of a run; the service finds a run's Jobs by them after a restart. */
 export const KUBERNETES_LABELS = Object.freeze({ managedBy: 'app.kubernetes.io/managed-by', component: 'app.kubernetes.io/component', run: 'aiws/run', task: 'aiws/task', project: 'aiws/project', job: 'aiws/job' });
+const MANAGED_BY = 'ai-agent-workspace', WORKER_COMPONENT = 'worker';
+/** Every worker Job and pod of AI Agent Workspace in the namespace. */
+const WORKER_SELECTOR = `${KUBERNETES_LABELS.managedBy}=${MANAGED_BY},${KUBERNETES_LABELS.component}=${WORKER_COMPONENT}`;
 const CONTAINERS = { download: 'download', agent: 'agent' } as const;
 /** The run token's mount: one file the service rewrites when it issues a new token, which the CLI reads on every call (AIWS_CONTROL_TOKEN_FILE). */
 const TOKEN_FOLDER = '/run/aiws/token', TOKEN_KEY = 'token';
@@ -43,6 +46,14 @@ const TOKEN_FOLDER = '/run/aiws/token', TOKEN_KEY = 'token';
 export const PROVIDER_INPUT_FILE = 'provider-input.txt';
 /** Waiting reasons after which a pod never starts by itself. */
 const STUCK_REASONS = new Set(['ImagePullBackOff', 'ErrImageNeverPull', 'InvalidImageName', 'CreateContainerConfigError', 'CreateContainerError']);
+/**
+ * Events reported per worker, the most Jobs or pods whose events one workloads report reads, and the most events read
+ * for one of them. Kubernetes counts repeats on one event, so an object rarely has that many; as they come in name
+ * order, which follows their creation, the bound stays well above the events reported.
+ */
+const WORKER_EVENTS = 5, EVENT_LOOKUPS = 20, EVENTS_PER_LOOKUP = 50;
+/** States whose events are not read: nothing needs explaining. */
+const QUIET_STATES = new Set<WorkerState>(['running', 'succeeded', 'terminating']);
 /** How long polling may keep failing before the run is given up. */
 const API_OUTAGE_MS = 5 * 60_000;
 /** The highest limit on concurrent runs with this backend: the namespace's ResourceQuota and the nodes bound what really runs. */
@@ -90,10 +101,14 @@ export class KubernetesBackend implements ExecutionBackend {
   readonly id = 'kubernetes';
   readonly name = 'Kubernetes Job';
   readonly label = 'Kubernetes Job';
-  readonly capabilities: ExecutionCapabilities = { host: false, pause: false, pty: false, maxConcurrent: KUBERNETES_MAX_CONCURRENT };
+  readonly capabilities: ExecutionCapabilities = { host: false, pause: false, pty: false, maxConcurrent: KUBERNETES_MAX_CONCURRENT, workloads: true };
   /** Workers this service follows, by run: their own Job is removed once their pod ended, not by cleanup. */
   private readonly workers = new Map<string, KubernetesWorker>();
   private client: { key: string; value: Promise<KubernetesClient> } | undefined;
+  /** Workloads reports by run filter (`''`: all), reused for one poll interval: the workers screen polls, maybe from several browsers. */
+  private readonly reports = new Map<string, Promise<WorkloadsSnapshot>>();
+  /** Why the events of the workers could not be read in the last report, already written to the service log. */
+  private eventsRefusal: string | undefined;
   private readonly connect: (connection: KubernetesConnection) => Promise<KubernetesClient>;
   private readonly pollMs: number;
   private readonly env: NodeJS.ProcessEnv;
@@ -150,6 +165,40 @@ export class KubernetesBackend implements ExecutionBackend {
       await Promise.all([client.deleteJob(name), client.deleteSecret(tokenSecret(name))]);
     }
   }
+  /** The worker Jobs and their pods in the namespace, also leftovers no run follows, newest first; events for those that are not running or finished cleanly. */
+  workloads(filter: { runId?: string } = {}): Promise<WorkloadsSnapshot> {
+    const key = filter.runId ?? '', cached = this.reports.get(key);
+    if (cached) return cached;
+    const value = this.readWorkloads(filter.runId);
+    // Dropped after one poll interval, and at once when it failed.
+    const forget = (): void => { if (this.reports.get(key) === value) this.reports.delete(key); };
+    setTimeout(forget, this.pollMs).unref();
+    value.catch(forget);
+    this.reports.set(key, value);
+    return value;
+  }
+  private async readWorkloads(runId: string | undefined): Promise<WorkloadsSnapshot> {
+    const client = await this.client$(kubernetesSettingsFromEnv(this.env));
+    const selector = runId ? `${WORKER_SELECTOR},${runSelector({ id: runId })}` : WORKER_SELECTOR;
+    const [jobs, pods] = await Promise.all([client.listJobs(selector), client.listPods(selector)]);
+    const followed = new Set([...this.workers.values()].map((worker) => worker.job));
+    const podsByJob = new Map<string, V1Pod[]>();
+    for (const pod of pods) { const job = pod.metadata?.labels?.[KUBERNETES_LABELS.job]; if (job) podsByJob.set(job, [...podsByJob.get(job) ?? [], pod]); }
+    // A pod whose Job is already gone is still shown while it terminates.
+    const names = [...new Set([...jobs.map((job) => job.metadata?.name ?? ''), ...podsByJob.keys()].filter(Boolean))];
+    const workers = names.map((name) => workload(client.namespace, name, jobs.find((job) => job.metadata?.name === name), newest(podsByJob.get(name) ?? []), followed.has(name)))
+      .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? '') || 0);
+    const refused = await readEvents(client, workers);
+    this.logEventsRefusal(refused);
+    // For system administrators: project viewers of one run get a generic warning (ExecutionBackendsService.runWorker).
+    return { namespace: client.namespace, workers,
+      warnings: refused ? [`The events of the workers could not be read: ${refused}. The service's Role needs get, list and watch on events in the ${client.namespace} namespace.`] : [] };
+  }
+  /** Writes why events cannot be read to the service log (stderr) when it changes, not on every report the workers screen polls. */
+  private logEventsRefusal(refused: string | undefined): void {
+    if (refused && refused !== this.eventsRefusal) process.stderr.write(`AIWS: The events of the Kubernetes workers could not be read: ${refused}\n`);
+    this.eventsRefusal = refused;
+  }
   private client$(settings: KubernetesSettings): Promise<KubernetesClient> {
     const key = JSON.stringify(settings.connection);
     if (this.client?.key !== key) {
@@ -169,7 +218,7 @@ function workerEnv(): Record<string, string> {
   return { [CONTROL_TOKEN_FILE_ENV]: `${TOKEN_FOLDER}/${TOKEN_KEY}`, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: WORKER_PATHS.workspace };
 }
 function labels({ run, task, project }: Pick<LaunchSpec, 'run' | 'task' | 'project'>, job: string): Record<string, string> {
-  return { [KUBERNETES_LABELS.managedBy]: 'ai-agent-workspace', [KUBERNETES_LABELS.component]: 'worker', [KUBERNETES_LABELS.run]: labelValue(run.id),
+  return { [KUBERNETES_LABELS.managedBy]: MANAGED_BY, [KUBERNETES_LABELS.component]: WORKER_COMPONENT, [KUBERNETES_LABELS.run]: labelValue(run.id),
     [KUBERNETES_LABELS.task]: labelValue(task.id), [KUBERNETES_LABELS.project]: labelValue(project.id), [KUBERNETES_LABELS.job]: job };
 }
 
@@ -212,6 +261,87 @@ export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: str
       },
     },
   };
+}
+
+const iso = (value: Date | string | undefined): string | undefined => {
+  const time = value === undefined ? NaN : new Date(value).getTime();
+  return Number.isNaN(time) ? undefined : new Date(time).toISOString();
+};
+/** `value` without its undefined fields, so reports carry only what is known. */
+const known = <T extends object>(value: { [K in keyof T]: T[K] | undefined }): T => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
+
+/** The containers of one kind (init or not) of a pod: those its spec names, then those only its status names. */
+function containersOf(specs: Array<{ name: string }> | undefined, statuses: V1ContainerStatus[] | undefined, init: boolean): WorkerContainer[] {
+  const names = [...new Set([...(specs ?? []).map((item) => item.name), ...(statuses ?? []).map((item) => item.name)])];
+  return names.map((name) => {
+    const status = statuses?.find((item) => item.name === name), state = status?.state;
+    const { running, waiting, terminated } = state ?? {};
+    // No status yet: the pod waits for a node, or this container for the ones before it.
+    return known<WorkerContainer>({ name, init, state: terminated ? 'terminated' : running ? 'running' : waiting || !status ? 'waiting' : 'unknown',
+      reason: terminated?.reason ?? waiting?.reason, message: terminated?.message ?? waiting?.message, exitCode: terminated?.exitCode,
+      restarts: status?.restartCount ?? 0, ready: status?.ready ?? false, startedAt: iso(running?.startedAt ?? terminated?.startedAt), finishedAt: iso(terminated?.finishedAt) });
+  });
+}
+/** The worker's state, and what explains it. */
+function workerState(job: V1Job | undefined, pod: V1Pod | undefined, containers: WorkerContainer[]): { state: WorkerState; reason?: string | undefined; message?: string | undefined } {
+  if (job?.metadata?.deletionTimestamp || pod?.metadata?.deletionTimestamp) return { state: 'terminating' };
+  const condition = (type: string) => job?.status?.conditions?.find((item) => item.type === type && item.status === 'True');
+  const failed = condition('Failed');
+  if (!pod) {
+    if (failed) return { state: 'failed', reason: failed.reason, message: failed.message };
+    return { state: condition('Complete') ? 'succeeded' : 'creating' };
+  }
+  const status = pod.status ?? {};
+  // The states after which the backend gives the run up (check).
+  const stuck = containers.find((item) => item.state === 'waiting' && item.reason && STUCK_REASONS.has(item.reason));
+  if (stuck) return { state: 'stuck', reason: stuck.reason, message: stuck.message };
+  switch (status.phase) {
+    case 'Running': return { state: 'running' };
+    case 'Succeeded': return { state: 'succeeded' };
+    case 'Unknown': return { state: 'unknown', reason: status.reason, message: status.message };
+    case 'Failed': {
+      const ended = containers.find((item) => item.state === 'terminated' && item.exitCode !== 0);
+      return { state: 'failed', reason: status.reason ?? failed?.reason ?? ended?.reason, message: status.message ?? failed?.message ?? ended?.message };
+    }
+  }
+  const scheduled = status.conditions?.find((item) => item.type === 'PodScheduled');
+  if (scheduled?.status === 'False') return { state: 'pending', reason: scheduled.reason, message: scheduled.message };
+  // The init step runs or ended: the workspace is downloading, or the agent container is being created.
+  if (containers.some((item) => item.init && item.state !== 'waiting')) return { state: 'starting' };
+  const waiting = containers.find((item) => item.state === 'waiting' && item.reason && item.reason !== 'PodInitializing');
+  return { state: 'pending', reason: waiting?.reason, message: waiting?.message };
+}
+/** One worker from its Job (absent once deleted) and its newest pod (absent until created). */
+function workload(namespace: string, name: string, job: V1Job | undefined, pod: V1Pod | undefined, followed: boolean): WorkerWorkload {
+  const labels = { ...job?.metadata?.labels, ...pod?.metadata?.labels }, status = pod?.status;
+  const containers = pod ? [...containersOf(pod.spec?.initContainers, status?.initContainerStatuses, true), ...containersOf(pod.spec?.containers, status?.containerStatuses, false)] : [];
+  return known<WorkerWorkload>({ runId: labels[KUBERNETES_LABELS.run], taskId: labels[KUBERNETES_LABELS.task], projectId: labels[KUBERNETES_LABELS.project],
+    namespace, job: name, pod: pod?.metadata?.name, ...known(workerState(job, pod, containers)), phase: status?.phase, node: pod?.spec?.nodeName,
+    createdAt: iso(job?.metadata?.creationTimestamp ?? pod?.metadata?.creationTimestamp), startedAt: iso(status?.startTime),
+    restarts: containers.reduce((sum, item) => sum + item.restarts, 0), containers, events: [], followed });
+}
+function workerEvent(item: CoreV1Event): WorkerEvent {
+  return known<WorkerEvent>({ type: item.type ?? 'Normal', reason: item.reason ?? '', message: item.message ?? '', object: `${item.involvedObject.kind ?? ''}/${item.involvedObject.name ?? ''}`,
+    count: item.series?.count ?? item.count ?? 1, lastSeen: iso(item.series?.lastObservedTime ?? item.lastTimestamp ?? item.eventTime ?? item.firstTimestamp ?? item.metadata?.creationTimestamp) });
+}
+/**
+ * Fills in the latest events of the workers that are not running or finished cleanly: their pod's (FailedScheduling,
+ * Pulling, BackOff), or their Job's while it has no pod (FailedCreate, a full ResourceQuota) or once it failed
+ * (DeadlineExceeded). Returns the Kubernetes error instead of failing when events cannot be read, such as without the
+ * rights for them.
+ */
+async function readEvents(client: KubernetesClient, workers: WorkerWorkload[]): Promise<string | undefined> {
+  const job = (worker: WorkerWorkload) => ({ worker, kind: 'Job', name: worker.job });
+  const lookups = workers.filter((worker) => !QUIET_STATES.has(worker.state))
+    .flatMap((worker) => worker.pod ? [{ worker, kind: 'Pod', name: worker.pod }, ...worker.state === 'failed' ? [job(worker)] : []] : [job(worker)])
+    .slice(0, EVENT_LOOKUPS);
+  let refused: string | undefined;
+  await Promise.all(lookups.map(async ({ worker, kind, name }) => {
+    try { worker.events.push(...(await client.listEvents(`involvedObject.kind=${kind},involvedObject.name=${name}`, EVENTS_PER_LOOKUP)).map(workerEvent)); }
+    catch (error) { refused ??= (error as Error).message; }
+  }));
+  for (const worker of workers) worker.events = worker.events.sort((a, b) => Date.parse(b.lastSeen ?? '') - Date.parse(a.lastSeen ?? '') || 0).slice(0, WORKER_EVENTS);
+  return refused;
 }
 
 /** Nanoseconds since the epoch of an RFC 3339 time with up to nine fractional digits, for ordering log lines. */

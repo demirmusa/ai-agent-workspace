@@ -126,6 +126,7 @@ aiws control tasks update task_ID --status done
 | Command | Purpose |
 |---|---|
 | `runs list` / `show <id>` / `events <id>` | Inspect runs (`list --task <id> --status running`) |
+| `runs worker <id>` / `workers` | A run's newest worker, or every worker of the active execution mode with leftover Jobs (system administrators): Kubernetes Job, pod, state, containers and recent events. See [Workers](HTTP-API#workers) |
 | `runs pause <id>` / `resume <id>` / `stop <id>` | Process control |
 | `runs send <id> <message>` | Queue a follow-up instruction |
 | `runs attach <id>` | Attach to the real PTY; `Ctrl+]` detaches without stopping the agent |

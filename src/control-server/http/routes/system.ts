@@ -48,6 +48,8 @@ export const systemRoutes: readonly Route[] = [
   route('DELETE', 'task-draft', (c) => { c.service.taskDraft.clear(personOf(c.principal)); return c.ok(); }),
   /** Read-only rolling measurements of the service (event-loop delay, broadcasts, saves, terminal traffic, PTYs) for `npm run perf:snapshot`. */
   route('GET', 'system/metrics', (c) => c.send(200, c.service.metricsReport())),
+  /** The Jobs and pods of the active execution mode's workers, leftovers included (execution-backends/types.ts WorkersReport); 409 without such workers. */
+  route('GET', 'system/workers', async (c) => c.send(200, await c.service.workers())),
   /** Returns the database's free space to the file system now. */
   route('POST', 'system/vacuum', async (c) => { await c.body(); return c.send(200, await c.service.store.vacuum()); }),
   route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0'), c.access), revision: c.service.stateRevision() })),

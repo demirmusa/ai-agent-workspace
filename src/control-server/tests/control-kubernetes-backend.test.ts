@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
+import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { ControlService } from '../service.js';
 import { executionBackends, KubernetesBackend, kubernetesSettingsFromEnv, KUBERNETES_LABELS, type KubernetesClient } from '../execution-backends/index.js';
 import type { LogSink } from '../execution-backends/kubernetes-client.js';
+import { ExecutionBackendsService, RUN_WORKER_WARNING } from '../execution-backends/service.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CONTROL_TOKEN_FILE_ENV, replacedControlToken, resolveControlToken } from '../../shared/core/control-endpoint.js';
@@ -22,6 +23,8 @@ class FakeCluster implements KubernetesClient {
   readonly logs = new Map<string, Array<{ time: string; text: string }>>();
   readonly followers: Array<{ pod: string; sinceTime: string | undefined; sink: LogSink; stopped: boolean }> = [];
   readonly deleted: string[] = [];
+  readonly events: CoreV1Event[] = [];
+  readonly eventRequests: Array<{ selector: string; limit: number }> = [];
   /** Pod clock: log lines are stamped like the kubelet does, never before the service's own clock. */
   private clock = Date.now();
   private uid = 0;
@@ -48,6 +51,10 @@ class FakeCluster implements KubernetesClient {
     for (const [pod, value] of this.pods) if (value.metadata!.labels![KUBERNETES_LABELS.job] === name) { this.pods.delete(pod); this.endLogs(pod); }
   }
   async listPods(selector: string) { return [...this.pods.values()].filter((pod) => matches(pod.metadata!.labels!, selector)).map((pod) => structuredClone(pod)); }
+  async listEvents(selector: string, limit: number) {
+    this.eventRequests.push({ selector, limit });
+    return this.events.filter((event) => `involvedObject.kind=${event.involvedObject.kind},involvedObject.name=${event.involvedObject.name}` === selector).slice(0, limit).map((event) => structuredClone(event));
+  }
   async readLog(pod: string, container: string) { return container === 'download' ? 'fatal: the source could not be downloaded\n' : (this.logs.get(pod) ?? []).map((line) => line.text).join(''); }
   followLog(pod: string, container: string, sinceTime: string | undefined, sink: LogSink) {
     expect(container).toBe('agent');
@@ -86,6 +93,16 @@ class FakeCluster implements KubernetesClient {
   /** The connection of every follower breaks. */
   endLogs(pod = this.pod()): void { for (const follower of this.followers) if (follower.pod === pod && !follower.stopped) { follower.stopped = true; follower.sink.end(); } }
 }
+/** A worker Job (and its pod) that no run of the service follows. */
+function leftover(runId: string, created?: string): string {
+  const name = `aiws-${runId.replace('_', '-')}-abc123`;
+  const labels = { [KUBERNETES_LABELS.managedBy]: 'ai-agent-workspace', [KUBERNETES_LABELS.component]: 'worker', [KUBERNETES_LABELS.run]: runId, [KUBERNETES_LABELS.task]: 'task_gone', [KUBERNETES_LABELS.project]: 'project_gone', [KUBERNETES_LABELS.job]: name };
+  void cluster.createJob({ metadata: { name, labels }, spec: { template: { metadata: { labels }, spec: { containers: [] } } } });
+  if (created) cluster.jobs.get(name)!.metadata!.creationTimestamp = new Date(created);
+  return name;
+}
+const event = (kind: string, name: string, type: string, reason: string, message: string, at: string, count = 1): CoreV1Event =>
+  ({ metadata: { name: `${name}.${reason}` }, involvedObject: { kind, name }, type, reason, message, count, lastTimestamp: new Date(at) });
 const matches = (labels: Record<string, string>, selector: string): boolean => selector.split(',').every((term) => { const [key, value] = term.split('='); return labels[key!] === value; });
 
 const roots: string[] = [], services: ControlService[] = [];
@@ -116,7 +133,7 @@ describe('Kubernetes execution backend', () => {
   it('runs a turn as a Job whose pod downloads its workspace, gets a run token and no host access', async () => {
     const { service, project, task } = await fixture({ AIWS_CONTROL_K8S_TTL_SECONDS: '120', AIWS_CONTROL_K8S_PROVIDER_SECRET: 'team-keys' });
     service.updateSettings({ worker: { timeoutMinutes: 60 } });
-    expect(executionBackends.capabilities('kubernetes')).toEqual({ host: false, pause: false, pty: false, maxConcurrent: 500 });
+    expect(executionBackends.capabilities('kubernetes')).toEqual({ host: false, pause: false, pty: false, maxConcurrent: 500, workloads: true });
     const run = service.startTask(task.id);
     expect(run).toMatchObject({ executionMode: 'kubernetes', terminalMode: 'stream' });
     expect(run.executionInfo?.cwd).toBe('/workspace');
@@ -335,6 +352,81 @@ describe('Kubernetes execution backend', () => {
     const restarted = await open(dataDir);
     await vi.waitFor(() => expect(restarted.run(run.id).status).toBe('interrupted'));
     expect(restarted.task(task.id).status).toBe('failed');
+  });
+
+  it('lists the workers of its runs and leftover Jobs, with the events of those that do not run', async () => {
+    const { service, project, task } = await fixture();
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(cluster.pods.size).toBe(1));
+    const job = cluster.job().metadata!.name!, pod = cluster.pod();
+    cluster.pods.get(pod)!.status = { phase: 'Pending', conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable', message: '0/1 nodes are available: 1 Insufficient memory.' }] };
+    cluster.events.push(event('Pod', pod, 'Warning', 'FailedScheduling', '0/1 nodes are available: 1 Insufficient memory.', '2026-12-17T10:15:00Z', 3),
+      event('Job', job, 'Normal', 'SuccessfulCreate', `Created pod: ${pod}`, '2026-12-17T10:14:40Z'));
+    // A Job no run of this service follows: its run ended and removing it failed. Its pod cannot pull its image.
+    const left = leftover('run_gone'), leftPod = cluster.pod();
+    cluster.pods.get(leftPod)!.status = { phase: 'Pending', initContainerStatuses: [{ name: 'download', restartCount: 0, ready: false, state: { waiting: { reason: 'ImagePullBackOff', message: 'Back-off pulling image "registry.example/missing:1"' } } } as never] };
+    cluster.events.push(event('Pod', leftPod, 'Warning', 'Failed', 'Failed to pull image "registry.example/missing:1"', '2026-12-17T10:16:00Z'));
+
+    const report = await service.workers();
+    expect(report).toMatchObject({ backend: 'kubernetes', namespace: 'aiws-runs', warnings: [] });
+    expect(Date.parse(report.generatedAt)).not.toBeNaN();
+    const own = report.workers.find((worker) => worker.job === job)!;
+    expect(own).toEqual({ runId: run.id, taskId: task.id, projectId: project.id, namespace: 'aiws-runs', job, pod, state: 'pending', phase: 'Pending',
+      reason: 'Unschedulable', message: '0/1 nodes are available: 1 Insufficient memory.', createdAt: expect.any(String), restarts: 0, containers: [],
+      events: [{ type: 'Warning', reason: 'FailedScheduling', message: '0/1 nodes are available: 1 Insufficient memory.', object: `Pod/${pod}`, count: 3, lastSeen: '2026-12-17T10:15:00.000Z' }],
+      followed: true });
+    expect(report.workers.find((worker) => worker.job === left)).toMatchObject({ runId: 'run_gone', pod: leftPod, state: 'stuck', reason: 'ImagePullBackOff', followed: false,
+      containers: [{ name: 'download', init: true, state: 'waiting', reason: 'ImagePullBackOff', restarts: 0, ready: false }],
+      events: [{ reason: 'Failed', object: `Pod/${leftPod}` }] });
+
+    // One run's worker: running, so no events are read.
+    cluster.downloaded(pod);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const mine = await service.runWorker(run.id);
+    expect(mine).toMatchObject({ runId: run.id, backend: 'kubernetes', namespace: 'aiws-runs', warnings: [],
+      worker: { job, state: 'running', phase: 'Running', events: [], containers: [{ name: 'download', init: true, state: 'terminated', exitCode: 0 }, { name: 'agent', init: false, state: 'running' }] } });
+    expect(mine.worker!.reason).toBeUndefined();
+    cluster.exited(0, pod);
+    await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'));
+    await vi.waitFor(async () => expect((await service.runWorker(run.id)).worker).toBeNull());
+    expect((await service.workers()).workers.map((worker) => worker.job)).toEqual([left]);
+  });
+
+  it('explains a Job without a pod and a failed one, newest first, and reuses a report for one poll interval', async () => {
+    cluster = new FakeCluster();
+    const backend = new KubernetesBackend({ connect: async () => cluster, pollMs: 60_000, env: {} });
+    const quota = leftover('run_quota', '2026-12-17T10:00:00Z');
+    cluster.pods.delete(cluster.pod());
+    cluster.events.push(event('Job', quota, 'Warning', 'FailedCreate', 'exceeded quota: aiws-runs, requested: limits.memory=4Gi', '2026-12-17T10:00:05Z', 7));
+    const late = leftover('run_late', '2026-12-17T10:05:00Z'), latePod = cluster.pod();
+    cluster.jobs.get(late)!.status = { conditions: [{ type: 'Failed', status: 'True', reason: 'DeadlineExceeded', message: 'Job was active longer than specified deadline' }] };
+    cluster.pods.get(latePod)!.status = { phase: 'Failed', containerStatuses: [{ name: 'agent', restartCount: 0, ready: false, state: { terminated: { exitCode: 137, reason: 'Error' } } } as never] };
+    const listJobs = vi.spyOn(cluster, 'listJobs');
+    const report = await backend.workloads();
+    expect(report.workers.map((worker) => [worker.job, worker.state, worker.reason])).toEqual([[late, 'failed', 'DeadlineExceeded'], [quota, 'creating', undefined]]);
+    // Each lookup names the kind of its object and reads a bounded number of events.
+    expect(cluster.eventRequests).toEqual([{ selector: `involvedObject.kind=Pod,involvedObject.name=${latePod}`, limit: 50 },
+      { selector: `involvedObject.kind=Job,involvedObject.name=${late}`, limit: 50 }, { selector: `involvedObject.kind=Job,involvedObject.name=${quota}`, limit: 50 }]);
+    expect(report.workers[1]!.events).toEqual([{ type: 'Warning', reason: 'FailedCreate', message: 'exceeded quota: aiws-runs, requested: limits.memory=4Gi', object: `Job/${quota}`, count: 7, lastSeen: '2026-12-17T10:00:05.000Z' }]);
+    expect(report.workers[1]!.pod).toBeUndefined();
+    await backend.workloads();
+    expect(listJobs).toHaveBeenCalledTimes(1);
+    // Without the rights for events, the rest is still reported, with the cluster's error for system administrators.
+    cluster.listEvents = async () => { throw Object.assign(new Error('events is forbidden: User "system:serviceaccount:aiws:aiws-control" cannot list resource "events"'), { code: 403 }); };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const refused = await backend.workloads({ runId: 'run_late' });
+      expect(refused.workers.map((worker) => worker.job)).toEqual([late]);
+      expect(refused.workers[0]!.events).toEqual([]);
+      expect(refused.warnings).toEqual(['The events of the workers could not be read: events is forbidden: User "system:serviceaccount:aiws:aiws-control" cannot list resource "events". The service\'s Role needs get, list and watch on events in the aiws-runs namespace.']);
+      // A run's viewers get a generic sentence instead; the service log has the error once, not on every report.
+      const runWorker = await new ExecutionBackendsService().register(backend).runWorker({ id: 'run_quota', executionMode: 'kubernetes' });
+      expect(runWorker).toMatchObject({ worker: { job: quota }, warnings: [RUN_WORKER_WARNING] });
+      expect(JSON.stringify(runWorker)).not.toContain('serviceaccount');
+      expect(stderr.mock.calls.map(([text]) => String(text))).toEqual(['AIWS: The events of the Kubernetes workers could not be read: events is forbidden: User "system:serviceaccount:aiws:aiws-control" cannot list resource "events"\n']);
+    } finally { stderr.mockRestore(); }
+    // A mode whose agents are no workers it can list.
+    await expect(executionBackends.workloads('native')).rejects.toMatchObject({ statusCode: 409, message: 'The native execution mode has no workers to show.' });
   });
 
   it('refuses turns that cannot move their workspace through the transfer API', () => {

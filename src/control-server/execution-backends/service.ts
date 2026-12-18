@@ -2,8 +2,10 @@ import { ControlError, type ExecutionMode, type Run } from '../types.js';
 import { DockerBackend } from './docker.js';
 import { KubernetesBackend } from './kubernetes.js';
 import { NativeBackend } from './native.js';
-import { MACHINE_MAX_CONCURRENT, type ExecutionBackend, type ExecutionBackendInfo, type ExecutionCapabilities } from './types.js';
+import { MACHINE_MAX_CONCURRENT, type ExecutionBackend, type ExecutionBackendInfo, type ExecutionCapabilities, type RunWorkerReport, type WorkersReport } from './types.js';
 
+/** What the viewers of a run see when part of its worker could not be read. */
+export const RUN_WORKER_WARNING = 'Some details of the worker could not be read. A system administrator can see why in the workers report and the service log.';
 /** What an execution mode no backend registers can do: nothing that needs a backend. */
 const NO_CAPABILITIES: ExecutionCapabilities = Object.freeze({ host: false, pause: false, pty: false });
 
@@ -48,6 +50,21 @@ export class ExecutionBackendsService {
   names(conjunction = 'or'): string {
     const ids = this.ids();
     return ids.length > 1 ? `${ids.slice(0, -1).join(', ')} ${conjunction} ${ids.at(-1)}` : ids.join('');
+  }
+  /** The workers of the backend of `mode`, with `runId` only that run's (`GET system/workers`); 409 when the backend has none to show. */
+  async workloads(mode: ExecutionMode, filter: { runId?: string } = {}): Promise<WorkersReport> {
+    const backend = this.require(mode);
+    if (!backend.capabilities.workloads || !backend.workloads) throw new ControlError(`The ${mode} execution mode has no workers to show.`, 409);
+    const snapshot = await backend.workloads(filter);
+    return { backend: backend.id, generatedAt: new Date().toISOString(), ...snapshot };
+  }
+  /**
+   * The newest worker of `run`, from the backend that runs it (`GET runs/:run/worker`). Its viewers get a generic
+   * warning: the backend's carries the cluster's own error, for system administrators (`GET system/workers`) and the service log.
+   */
+  async runWorker(run: Pick<Run, 'id' | 'executionMode'>): Promise<RunWorkerReport> {
+    const { backend, namespace, generatedAt, workers, warnings } = await this.workloads(run.executionMode, { runId: run.id });
+    return { runId: run.id, backend, namespace, generatedAt, worker: workers[0] ?? null, warnings: warnings.length ? [RUN_WORKER_WARNING] : [] };
   }
   info(): ExecutionBackendInfo[] { return this.list().map(({ id, name, label, capabilities }) => ({ id, name, label, capabilities: { ...capabilities, maxConcurrent: this.maxConcurrent(id) } })); }
 }

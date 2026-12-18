@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
+import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { ControlError } from '../types.js';
 
 /**
@@ -20,6 +20,11 @@ export interface KubernetesClient {
   /** Deletes a Job and, in the background, its pods; one that is already gone is fine. */
   deleteJob(name: string): Promise<void>;
   listPods(labelSelector: string): Promise<V1Pod[]>;
+  /**
+   * At most `limit` events whose fields match `fieldSelector`, such as `involvedObject.kind=Pod,involvedObject.name=<pod>`;
+   * for the workers screen (needs list on events). Kubernetes returns them in name order, which follows their creation.
+   */
+  listEvents(fieldSelector: string, limit: number): Promise<CoreV1Event[]>;
   /** The last `tailLines` lines a container wrote. */
   readLog(pod: string, container: string, tailLines: number): Promise<string>;
   /**
@@ -82,6 +87,7 @@ export async function connectKubernetes(connection: KubernetesConnection): Promi
     async listJobs(labelSelector) { return (await batch.listNamespacedJob({ namespace, labelSelector })).items; },
     async deleteJob(name) { await batch.deleteNamespacedJob({ name, namespace, propagationPolicy: 'Background' }).catch(ignoreMissing); },
     async listPods(labelSelector) { return (await core.listNamespacedPod({ namespace, labelSelector })).items; },
+    async listEvents(fieldSelector, limit) { return (await core.listNamespacedEvent({ namespace, fieldSelector, limit })).items; },
     async readLog(pod, container, tailLines) {
       const response = await logRequest(pod, new URLSearchParams({ container, tailLines: String(tailLines) }));
       let text = ''; response.setEncoding('utf8');

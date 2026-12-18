@@ -284,9 +284,12 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
 ```
 
-Bind it to the service's account with a RoleBinding. The service cannot read or list Secrets: it only writes the token Secrets it creates. Put the provider keys in the provider Secret, for example `kubectl -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...`.
+Bind it to the service's account with a RoleBinding. The service cannot read or list Secrets: it only writes the token Secrets it creates. It reads events only to explain workers that do not run ([Workers](HTTP-API#workers): FailedScheduling, image pull errors, a full quota); without that rule the workers list still answers, with a warning instead of events. Put the provider keys in the provider Secret, for example `kubectl -n aiws-runs create secret generic aiws-provider-keys --from-literal=ANTHROPIC_API_KEY=...`.
 
 To run the service itself in the cluster, use the Helm chart: [Kubernetes Deployment](Kubernetes-Deployment). To try workers on minikube with a service on your machine:
 
