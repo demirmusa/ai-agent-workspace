@@ -2053,7 +2053,7 @@ describe('control center renderer with the real local API', () => {
       click('#workers-nav');
       expect(element('#workers-nav').classList.contains('active')).toBe(true);
       await wait(()=>expect(window.document.querySelectorAll('.worker-card')).toHaveLength(2));
-      expect(element('#breadcrumb-project').textContent).toBe('Workerlar');expect(element('#task-count').textContent).toBe('2 worker · artık Job: 1');
+      expect(element('#breadcrumb-project').textContent).toBe('Workerlar');expect(element('#task-count').textContent).toBe('Worker sayısı: 2 · artık Job: 1');
       // The report's warning, such as missing rights to read events, shows above the workers.
       expect(element('.worker-warning').textContent).toBe('Kubernetes refused to list events (403 Forbidden): events is forbidden');
       const live=element('[data-worker="aiws-run-live"]'),leftover=element('[data-worker="aiws-run-old"]');
@@ -2080,6 +2080,51 @@ describe('control center renderer with the real local API', () => {
       expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(window.document.querySelector('.workers-page')).toBeNull();
       expect(requests.filter(url=>url==='/api/system/workers').length).toBeGreaterThanOrEqual(3);
       mode('native');
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+  });
+
+  it('workers: backs off after a failed read of a run\'s worker and never asks again after a 409', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const item=server.service.createTask({ projectId:project.id, title:'Wait for the cluster', status:'ready' });
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
+    const at=new Date().toISOString(),run=`run_${randomUUID()}`;let status=500;const requests: string[]=[];
+    const worker={ runId:run, taskId:item.id, projectId:project.id, namespace:'aiws-runs', job:'aiws-run-wait', pod:'aiws-run-wait-p1', state:'running', phase:'Running', createdAt:at, restarts:0, containers:[], events:[], followed:true };
+    const base=window.fetch;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path);
+      if(url===`/api/runs/${run}/worker`){requests.push(url);return new window.Response(JSON.stringify(status===200?{ runId:run, backend:'kubernetes', namespace:'aiws-runs', generatedAt:at, worker, warnings:[] }:{ error:status===409?'No workers in this mode.':'The cluster is unreachable.' }),{ status });}
+      return base(path,init);
+    }) as unknown as Window['fetch'];
+    // Lets the back-off of the run's entry pass without waiting for it, as if its time had come.
+    const elapse=()=>window.eval(`(()=>{const entry=runWorkers.get(${JSON.stringify(run)});if(entry)Object.assign(entry,{at:0,retryAt:0});})()`);
+    const entry=()=>window.eval(`runWorkers.get(${JSON.stringify(run)})`);
+    const poll=()=>window.eval('pollWorkers();render();');
+    try {
+      const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
+      server.service.store.state.runs.push(record as never);await window.eval('refresh()');
+      window.eval(`applyState({settings:{...state.settings,executionMode:'kubernetes'}});render();`);
+      click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
+      // A failed read shows its error and is not repeated by renders or the timer until its back-off has passed.
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('The cluster is unreachable.'));
+      expect(requests).toHaveLength(1);expect(entry().failures).toBe(1);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(6000);
+      window.eval(`(()=>{runWorkers.get(${JSON.stringify(run)}).at=0;})()`);poll();poll();
+      expect(requests).toHaveLength(1);
+      // Each failure in a row doubles the wait.
+      elapse();poll();
+      await wait(()=>expect(entry().failures).toBe(2));
+      expect(requests).toHaveLength(2);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(12000);
+      // A successful read ends the back-off: the timer reads the worker on every tick again.
+      status=200;elapse();poll();
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('aiws-run-wait-p1'));
+      await wait(()=>expect(entry()?.loading).toBeFalsy());expect(entry().failures).toBeUndefined();
+      const read=requests.length;poll();
+      await wait(()=>expect(requests.length).toBe(read+1));
+      // A 409 means the run's execution mode has no workers: the line goes away and the worker is never asked for again.
+      await wait(()=>expect(entry()?.loading).toBeFalsy());status=409;poll();
+      await wait(()=>expect(window.document.querySelector(`[data-run-worker="${run}"]`)).toBeNull());
+      const asked=requests.length;elapse();poll();poll();
+      await new Promise(resolve=>setTimeout(resolve,50));
+      expect(requests).toHaveLength(asked);expect(entry().refused).toBe(true);
     } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
   });
 
