@@ -1,0 +1,48 @@
+/* Workers page (app/workers-page.js): one card per Job and pod of an execution backend that lists its workers, the warnings
+   of the report above them, and the Worker line of an active run's summary. */
+.board.workers-board{display:block;overflow:auto}
+.workers-page{display:flex;flex-direction:column;gap:12px;min-width:0}
+.workers-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;color:var(--muted);font-size:12px}
+.workers-bar code{color:var(--ink);font-family:var(--font-mono)}
+.workers-bar>.button{gap:6px}
+.workers-loading{display:flex;align-items:center;gap:8px;margin:24px auto;color:var(--muted);font-size:12.5px}
+.worker-warning{display:flex;align-items:flex-start;gap:8px;margin:0;padding:9px 12px;border:1px solid var(--tone-line);border-radius:var(--radius);background:var(--tone-bg);color:var(--ink);font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+.worker-warning>.ui-icon{margin-top:3px;color:var(--tone)}
+.workers-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:12px;align-items:start}
+/* A card: the task, the leftover badge and the state; then the Job, pod and node; the containers; what explains the state; the events. */
+.worker-card{display:flex;flex-direction:column;gap:10px;min-width:0;padding:12px 14px}
+.worker-card:is([data-tone=failed],[data-tone=needs]){border-color:var(--tone-line)}
+.worker-card-head{display:flex;align-items:center;gap:8px;min-width:0}
+.worker-task{display:flex;align-items:baseline;gap:8px;flex:1;min-width:0;padding:0;border:0;background:none;color:var(--ink-strong);font:600 13px/1.4 var(--font-ui);text-align:left}
+button.worker-task{cursor:pointer}
+button.worker-task:hover>span{color:var(--link);text-decoration:underline}
+.worker-task>small{flex:none;color:var(--muted);font:500 11.5px var(--font-mono)}
+.worker-task>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.worker-task.is-unknown{color:var(--muted);font-weight:500}
+.worker-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;margin:0;font-size:12px}
+.worker-meta>div{display:grid;grid-template-columns:88px minmax(0,1fr);align-items:baseline;gap:8px;min-width:0}
+.worker-meta dt{color:var(--muted)}
+.worker-meta dd{min-width:0;margin:0;color:var(--ink)}
+.worker-meta time{font-variant-numeric:tabular-nums}
+.worker-none{color:var(--faint)}
+.worker-restarts{color:var(--tone-needs);font-weight:600}
+.worker-containers{display:flex;flex-wrap:wrap;gap:4px}
+.worker-message{margin:0;padding:7px 10px;border-left:2px solid var(--tone);border-radius:0 var(--radius-sm) var(--radius-sm) 0;background:var(--tone-bg);color:var(--ink);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.worker-events{display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--line)}
+.worker-events>h3{margin:0;color:var(--muted);font-size:11.5px;font-weight:500}
+/* The events share one grid, so their reasons, messages, counts and times line up. */
+.worker-events>ul{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:4px 8px;margin:0;padding:0;list-style:none}
+.worker-event{display:grid;grid-column:1 / -1;grid-template-columns:subgrid;align-items:baseline;font-size:12px}
+.worker-event>strong{color:var(--tone);font-weight:600}
+.worker-event>span{min-width:0;color:var(--ink);overflow-wrap:anywhere}
+.worker-event>:is(small,time){color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* A run summary's Worker line: the state and pod, the phase, the last event and what could not be read. */
+.run-worker-head{display:flex;align-items:center;gap:8px;min-width:0}
+.run-worker-head>.copy-field{flex:1;min-width:0}
+.run-worker-event,.run-worker-note{display:block;margin-top:4px;font-size:11.5px;line-height:1.5}
+.run-worker-event{color:var(--ink)}
+.run-worker-event>strong{color:var(--tone);font-weight:600}
+.run-worker-note{color:var(--tone)}
+@media (max-width:760px){
+.worker-meta{grid-template-columns:minmax(0,1fr)}
+}

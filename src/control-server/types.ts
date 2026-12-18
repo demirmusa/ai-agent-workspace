@@ -442,6 +442,7 @@ export interface TaskOrganization {
 }
 export type ControlProject = Project;
 export type ControlTask = Task;
+/** An error the API answers with `statusCode`; `headers` go with the reply (such as `Retry-After` on a 429). */
 export class ControlError extends Error {
-  constructor(message: string, public statusCode = 400) { super(message); this.name = 'ControlError'; }
+  constructor(message: string, public statusCode = 400, public readonly headers: Readonly<Record<string, string>> = {}) { super(message); this.name = 'ControlError'; }
 }

@@ -11,7 +11,7 @@ import { ProviderDetector, type ProviderDetectionOptions } from './provider-dete
 import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
 import { PluginManager } from './plugins.js';
 import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '../shared/core/agent-skills.js';
-import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, loggedUrl, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
+import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, loggedUrl, requestGuard, requestPath, sendError, sendJson, trustedProxies } from './http/request.js';
 import { StaticAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { DirtyRecords } from './state-changes.js';
@@ -44,6 +44,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const port = options.port ?? Number(process.env.AIWS_CONTROL_PORT ?? DEFAULT_CONTROL_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ControlError('Invalid control server port.');
   const signIn = options.signIn === undefined ? signInOptionsFromEnv() : options.signIn ?? undefined;
+  const proxies = trustedProxies(process.env.AIWS_CONTROL_TRUSTED_PROXIES);
   // Agents call the service at the agent URL, so its host name passes the Host check (a Docker worker sends host.docker.internal).
   const agentUrl = configuredAgentUrl();
   const agentHost = agentUrl ? (() => { try { return new URL(agentUrl).hostname.replace(/^\[|\]$/g, ''); } catch { throw new ControlError('AIWS_CONTROL_AGENT_URL is not a valid URL.'); } })() : undefined;
@@ -60,7 +61,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication, directory: Directory | undefined, credentials: ProviderCredentials | undefined;
   try {
-    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), ...(options.fetch ? { fetch: options.fetch } : {}) });
+    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), trustedProxies: proxies, ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Before anything waits: the ready queue's first tick already counts the team limits.
     directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data),
       concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
@@ -100,6 +101,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
   const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path), bundleDir && resolve(bundleDir));
   const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost]);
+  // Before a request is authenticated nobody is known: a wrong token is recorded as coming from someone not signed in.
+  const authenticate = (request: IncomingMessage, method: string, credential: string | undefined) => auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: requestSource(request, { kind: 'anonymous' }) }, () => auth.authenticate(request, method, credential));
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
@@ -120,7 +123,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       const grant = service.runTokens.verify(bearer);
       if (!grant) throw new ControlError(INVALID_RUN_TOKEN, 401);
       context.principal = { kind: 'run', grant };
-    } else if (permission !== 'public') context.principal = auth.authenticate(request, method, bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
+    } else if (permission !== 'public') context.principal = authenticate(request, method, bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
     if (!found) throw new ControlError('API endpoint not found.', 404);
     context.args = found.args;
     // Every route passes the one permission check first (auth/permissions.ts); a route without a declared permission is refused.
@@ -135,7 +138,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const server = createServer((request, response) => { void handle(request, response).catch((error: unknown) => { if (!(error instanceof ControlError) || error.statusCode >= 500) errorLog.error(error, `${request.method} ${loggedUrl(request.url)}`); sendError(response, error); }); });
   const voiceRelay = new VoiceRelay({ async authorize(request, url) {
     guard.host(request, url); guard.origin(request);
-    const principal = auth.authenticate(request, 'GET', url.searchParams.get('token') ?? undefined);
+    const principal = authenticate(request, 'GET', url.searchParams.get('token') ?? undefined);
     await permissions.authorize(principal, ROUTE_PERMISSIONS[VOICE_ROUTE], { method: 'GET', parts: requestPath(url).split('/').filter(Boolean), args: {}, query: url.searchParams, body: async () => undefined });
   } });
   attachVoiceRelay(server, voiceRelay);

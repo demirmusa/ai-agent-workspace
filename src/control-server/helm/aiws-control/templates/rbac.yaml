@@ -12,7 +12,8 @@ metadata:
 # Only the service's pod mounts the token (automountServiceAccountToken in the Deployment).
 automountServiceAccountToken: false
 ---
-# The service's only rights: Jobs, their pods and logs, and the run token Secrets it creates, in the runs namespace.
+# The service's only rights: Jobs, their pods and logs, the run token Secrets it creates, and reading events (why a
+# worker does not start, for the workers list), in the runs namespace.
 # It cannot read or list Secrets, and it has no rights in its own namespace or the cluster. Keep these rules equal to
 # the Role in wiki/Configuration.md (Kubernetes workers); a test compares them.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -35,6 +36,9 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

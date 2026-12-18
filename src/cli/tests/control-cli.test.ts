@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,7 +93,7 @@ describe('Control CLI', () => {
     expect(readZipArchive(Buffer.from(requests[7]!.body.archive, 'base64')).has('plugin.json')).toBe(true);
     expect(requests[7]!.body.fileName).toBe('example.zip');
   });
-  it('reads individual management resources and scopes task/run lists across projects', async () => {
+  it('reads individual management resources, a run\'s worker and the workers, and scopes task/run lists across projects', async () => {
     const paths: string[] = [];
     const state = {
       tasks: [{ id: 'task_a', projectId: 'project_a', status: 'ready' }, { id: 'task_b', projectId: 'project_b', status: 'ready' }, { id: 'task_c', projectId: 'project_a', status: 'done' }],
@@ -110,7 +111,9 @@ describe('Control CLI', () => {
     await run('runs', 'list', '--project', 'project_a', '--status', 'running');
     await run('runs', 'list', '--task', 'task_c');
     await run('runs', 'list');
+    await run('runs', 'worker', 'run_a'); await run('workers');
     expect(paths.slice(0, 3)).toEqual(['/api/projects/project_a', '/api/tasks/task_a', '/api/runs/run_a']);
+    expect(paths.slice(-2)).toEqual(['/api/runs/run_a/worker', '/api/system/workers']);
     expect(output.slice(0, 3)).toEqual([{ id: 'project_a' }, { id: 'task_a' }, { id: 'run_a' }]);
     expect(output[3]).toEqual([state.tasks[0]]); expect(output[4]).toEqual([state.runs[0]]);
     expect(output[5]).toEqual([state.runs[2]]); expect(output[6]).toEqual(state.runs);
@@ -332,6 +335,38 @@ describe('Control CLI', () => {
     expect(calls[0]?.method).toBe('GET'); expect(calls[0]?.path).toContain('/api/projects/project_a/sessions?'); expect(new URL(calls[0]!.path, 'http://localhost').searchParams.get('provider')).toBe('codex');
     expect(calls[1]?.method).toBe('GET'); expect(calls[1]?.path).toContain('/sessions/opaque_session?');
     expect(calls[2]).toEqual({ method: 'POST', path: '/api/projects/project_a/sessions/opaque_session/resume', body: { terminalMode: 'stream', message: 'Continue with this instruction.' } });
+  });
+  it('sets, changes and removes a task\'s custom command with tasks create and tasks update, as the CLI reference documents', async () => {
+    const calls: Array<{ method: string; path: string; body: any }> = [];
+    const server = createServer((request, response) => {
+      let text = ''; request.on('data', (chunk) => { text += chunk; }); request.on('end', () => { calls.push({ method: request.method ?? 'GET', path: request.url ?? '', body: text ? JSON.parse(text) : undefined }); response.setHeader('content-type', 'application/json'); response.end('{}'); });
+    }); servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server'); vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
+    await run('tasks', 'create', 'project_a', 'Scripted', '--provider', 'command', '--executable', 'sh', '--args', '["-c","echo a"]');
+    await run('tasks', 'update', 'task_a', '--provider', 'command', '--executable', 'sh', '--args', '["-c","echo b"]');
+    await run('tasks', 'update', 'task_a', '--executable', 'node');
+    await run('tasks', 'update', 'task_a', '--executable', 'none', '--inherit-provider');
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/tasks', body: { provider: 'command', command: { executable: 'sh', args: ['-c', 'echo a'] } } });
+    // PATCH /api/tasks/:id takes the same `command` field as POST /api/tasks; the options themselves are not sent.
+    expect(calls[1]).toMatchObject({ method: 'PATCH', path: '/api/tasks/task_a', body: { provider: 'command', command: { executable: 'sh', args: ['-c', 'echo b'] } } });
+    expect(calls[2]!.body).toMatchObject({ command: { executable: 'node', args: [] } });
+    expect(calls[3]!.body).toMatchObject({ command: null, provider: null });
+    for (const call of calls) { expect(call.body).not.toHaveProperty('executable'); expect(call.body).not.toHaveProperty('args'); }
+    await expect(run('tasks', 'update', 'task_a', '--args', '["x"]')).rejects.toThrow('--args needs --executable');
+    await expect(run('tasks', 'update', 'task_a', '--executable', 'sh', '--args', '{"x":1}')).rejects.toThrow('--args must be a JSON string array');
+    await expect(run('tasks', 'update', 'task_a', '--executable', 'sh', '--args', '[x')).rejects.toThrow('--args must be a JSON string array');
+    expect(calls).toHaveLength(4);
+
+    // Every option the reference lists as common to both commands is an option of both.
+    const reference = readFileSync(fileURLToPath(new URL('../../../wiki/CLI-Reference.md', import.meta.url)), 'utf8');
+    const table = reference.slice(reference.indexOf('Common `tasks create` / `tasks update` options:')).split(/\r?\n\r?\n/)[1]!;
+    const documented = [...new Set(table.match(/--[a-z][a-z-]*/g))];
+    const tasks = createProgram().commands.find((command) => command.name() === 'control')!.commands.find((command) => command.name() === 'tasks')!;
+    const optionsOf = (name: string) => tasks.commands.find((command) => command.name() === name)!.options.map((option) => option.long);
+    expect(documented).toContain('--executable');
+    expect(documented.filter((option) => !optionsOf('create').includes(option))).toEqual([]);
+    expect(documented.filter((option) => !optionsOf('update').includes(option))).toEqual([]);
   });
   it('creates scheduled tasks and recurring schedules for projects and the general workspace', async () => {
     const calls: Array<{ method: string; path: string; body: any }> = [];

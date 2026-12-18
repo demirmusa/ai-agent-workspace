@@ -113,7 +113,7 @@ Common `tasks create` / `tasks update` options:
 | `--auto-merge <true\|false\|inherit>`, `--pull-request <n>`, `--head-sha <sha>` | Delivery |
 | `--scheduled-at <time>` | A Ready task starts at this time (ISO 8601, local time without offset) |
 | `--usage-trigger <spec>` | Start when a quota window is about to reset: `provider:short\|weekly:minutes` |
-| `--executable <file>`, `--args <json>` | Custom command provider |
+| `--executable <file>`, `--args <json>` | Custom command provider: the executable and its arguments as a JSON string array (default `[]`). On `tasks update`, `--executable none` removes the command; `--args` needs `--executable` |
 
 ```bash
 aiws control tasks create project_ID "Fix empty search results" --provider claude --status ready --description "Reproduce, fix, and add a regression test."
@@ -126,6 +126,7 @@ aiws control tasks update task_ID --status done
 | Command | Purpose |
 |---|---|
 | `runs list` / `show <id>` / `events <id>` | Inspect runs (`list --task <id> --status running`) |
+| `runs worker <id>` / `workers` | A run's newest worker, or every worker of the active execution mode with leftover Jobs (system administrators): Kubernetes Job, pod, state, containers and recent events. See [Workers](HTTP-API#workers) |
 | `runs pause <id>` / `resume <id>` / `stop <id>` | Process control |
 | `runs send <id> <message>` | Queue a follow-up instruction |
 | `runs attach <id>` | Attach to the real PTY; `Ctrl+]` detaches without stopping the agent |

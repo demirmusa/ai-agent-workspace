@@ -155,7 +155,8 @@ export interface CodeHostComments {
 }
 
 // ── pullRequests: delivering a task branch through the host.
-export interface PullRequestMerge { number: number; url: string; merged: boolean; message: string; headSha: string; headRef?: string; mergeSha?: string }
+/** `alreadyMerged`: the host reports a pull request merged before this call (by a person or the host's own auto-merge), so this call merged nothing. */
+export interface PullRequestMerge { number: number; url: string; merged: boolean; message: string; headSha: string; headRef?: string; mergeSha?: string; alreadyMerged?: boolean }
 export interface CodeHostPullRequests {
   /** Commits and pushes the task branch, then opens the task's pull request or adopts the one already open. Throws NoPullRequestChanges when the branch adds nothing. */
   create(project: Project, task: Task): Promise<NonNullable<Task['pullRequest']>>;

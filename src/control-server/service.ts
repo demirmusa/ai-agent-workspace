@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isPathInside } from '../shared/core/paths.js';
 import { AgentGraph } from './agent-graph.js';
 import { aiProviders } from './ai-providers/index.js';
-import { executionBackends, type AgentPaths, type RunCredentials } from './execution-backends/index.js';
+import { executionBackends, type AgentPaths, type RunCredentials, type RunWorkerReport, type WorkersReport } from './execution-backends/index.js';
 import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
 import { AuditLog } from './audit-log.js';
@@ -201,7 +201,7 @@ export class ControlService extends EventEmitter {
     this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
     this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
-    this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
+    this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, audit: this.auditLog, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
     this.reports = new RunReports(ctx, { usageSource: () => this.usageTriggers.source, clearPrompt: (runId) => this.output.clearPrompt(runId), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message),
       launch: (run) => this.launcher.launch(run), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), restartTask: (taskId) => this.restartTask(taskId) });
     this.questions = new Questions(ctx, { launch: (run) => this.launcher.launch(run), postComment: (project, task, body, runId) => this.codeHostSync.postComment(project, task, body, runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId) });
@@ -368,6 +368,10 @@ export class ControlService extends EventEmitter {
   project(projectId: string): Project { return this.ctx.project(projectId); }
   task(taskId: string): Task { return this.ctx.task(taskId); }
   run(runId: string): Run { return this.ctx.run(runId); }
+  /** The workers (Jobs and pods) of the active execution mode, leftovers included; 409 when it has none to show. */
+  workers(): Promise<WorkersReport> { return executionBackends.workloads(this.store.state.settings.executionMode); }
+  /** The newest worker of a run, from the execution mode that runs it; 409 when that mode has no workers to show. */
+  runWorker(runId: string): Promise<RunWorkerReport> { return executionBackends.runWorker(this.run(runId)); }
   /** A finished run may point at a task worktree that was cleaned up after merging; reads then fall back to the project folder. */
   runProject(run: Run): Project { return this.ctx.runProject(run); }
   /** The run's workspace and files as its agent sees them. */

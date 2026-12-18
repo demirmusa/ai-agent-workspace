@@ -21,6 +21,7 @@ The default address is `http://127.0.0.1:4317` for `aiws control serve`. The des
 | Session (multi-user mode) | With [sign-in](Security#sign-in-multi-user-mode) configured, a browser sends its HttpOnly session cookie instead of a token; every request but GET and HEAD then needs the session's CSRF token in `X-AIWS-CSRF` (403 otherwise). The control token and [API tokens](#api-tokens) work as bearers; any other bearer is 401. A request with a bearer is judged by the bearer alone (no cookie, no CSRF token). Requests without either are 401 |
 | API token | A bearer starting with `aiws_pat_` (personal) or `aiws_svc_` (service) acts as its owner or with its team role, narrowed by its scopes: 403 with "does not have the `<scope>` scope" otherwise, 401 once it is unknown, expired or revoked. See [API tokens](Security#api-tokens) |
 | Query token | `?token=` is accepted only on `/api/events` and `/api/voice`. Do not log or share those URLs |
+| Wrong tokens | A wrong control token or API token (as a bearer or `?token=`) counts against the client's address (an IPv6 client's /64 network): after ten in fifteen minutes the address gets 429 with `Retry-After` (seconds) before its token is compared, for one minute and then longer. Requests straight from the same computer are never refused. See [Guessing a token](Security#control-center) and `AIWS_CONTROL_TRUSTED_PROXIES` |
 | Run token | A bearer value starting with `aiws_run_` is a run token: 403 outside its own run's requests, 401 once its process or run has ended. Docker workers hold one instead of the control token; see [Run tokens](Security#run-tokens) |
 | Permissions | Every route declares who may call it; see [Permissions](Security#permissions). On a multi-user service a record of a project the person does not see is 404, an action their team role does not allow is 403. Without sign-in nothing changes |
 | Host check | On loopback, the `Host` header must be a loopback name, the listen address, the host of `AIWS_CONTROL_PUBLIC_URL` or `AIWS_CONTROL_AGENT_URL`, or listed in `AIWS_CONTROL_ALLOWED_HOSTS` (403 otherwise) |
@@ -50,7 +51,7 @@ curl -X POST http://127.0.0.1:4317/api/questions/question_ID/answer \
 |---|---|---|
 | `/api/auth/config` | GET | Public. `{ mode: 'local' \| 'token' \| 'sign-in', methods: [{ id, name, available }], bootstrap, breakGlass }` |
 | `/api/auth/session` | GET | Public. The same, plus `user` (`{ id, name, email, login, admin, method, teams, accounts }` or `null`; `accounts` are the person's [linked code host accounts](Security#linked-code-host-accounts), `[{ method, login, linkedBy? }]`, `linkedBy` for one an administrator linked, which does not sign in), `csrfToken` and `expiresAt` of the request's session. With an API token as bearer: `user` is the token's owner (`method: 'api-token'`; `null` for a service token) and `token` is `{ id, kind, name, scopes, teamId?, role?, expiresAt? }`, without a CSRF token |
-| `/api/auth/token` | POST | Public. `{ token, method? }`: the first-run bootstrap token answers `{ redirect }` (the provider's sign-in address for `method`) and sets the login cookie; the break-glass token sets a session cookie and answers `{ signedIn: true }`. 401 for a wrong token, 429 after ten wrong tokens in fifteen minutes |
+| `/api/auth/token` | POST | Public. `{ token, method? }`: the first-run bootstrap token answers `{ redirect }` (the provider's sign-in address for `method`) and sets the login cookie; the break-glass token sets a session cookie and answers `{ signedIn: true }`. 401 for a wrong token, 429 with `Retry-After` while the client's address is refused after too many wrong tokens ([Guessing a token](Security#control-center)) |
 | `/api/auth/logout` | POST | Ends the session and clears its cookie (needs `X-AIWS-CSRF`) |
 | `/auth/login/:method` | GET | Browser navigation, outside `/api`: starts a sign-in with `oidc` or a code host id and redirects to the provider |
 | `/auth/callback/:method` | GET | The provider's redirect back (`code`, `state`); redirects to `/`, or to `/?sign-in-error=<expired\|denied\|invalid\|not-allowed\|unavailable>` (`not-allowed` also for a code host account an administrator linked to someone, which never signs in). Ending a link started with `/api/auth/link/:method`: `/?account-linked=<method>`, or `/?account-link-error=<expired\|denied\|invalid\|in-use\|unavailable>` (`in-use`: the account is linked to someone else) |
@@ -124,6 +125,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/state` | GET | Full state; `?journal=0` leaves out the event log. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
+| `/api/system/workers` | GET | The [workers](#workers) of the active execution mode, leftover Jobs included (system administrators; `aiws control workers`). 409 when the mode has no workers to show (`capabilities.workloads` of `executionBackends` in the state) |
 | `/api/events` | GET | SSE stream |
 | `/api/settings` | GET, PATCH | Global settings; `reviewSlot` (`keep` or `release`) decides whether a task waiting in review holds an execution slot; `dockerImage`, `worker` (`{ cpuRequest, cpuLimit, memoryRequest, memoryLimit, pidsLimit, timeoutMinutes }`, a PATCH changes the fields it gives) and `workerImages` (the images team admins may choose) are the [worker defaults](Configuration#worker-image-and-resources); `auditRetentionDays` (0 to 3650, default 365, `0` keeps every record) how long the [audit log](#audit-log) keeps a record; `changeDetection` (`polling`, `webhook` or `both`) how automatic sync learns about changes on hosts with [webhooks](GitHub-Integration#webhooks); `controllerClaims` (boolean, absent means off) turns [repository claims](GitHub-Integration#several-control-centers) on, and turning it on checks the connected projects' claims in the background |
 | `/api/providers`, `/api/providers/detect` | GET | Registered providers and installed CLIs |
@@ -203,6 +205,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 |---|---|---|
 | `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events, the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
 | `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
+| `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |
 | `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input, size |
 | `/api/runs/:id/pause`, `/resume`, `/stop`, `/interrupt` | POST | Process control |
 | `/api/runs/:id/command` | POST | Follow-up instruction `{ "message": "..." }` |
@@ -226,6 +229,51 @@ The result is checked before anything changes: it holds no other ref and no othe
 Both bundles are limited to `AIWS_CONTROL_TRANSFER_MAX_MB` (413, default 2048) and must finish within `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` (408, default 900); see [Configuration](Configuration#environment-variables). Uploads go to a file under the run's data folder, never into memory, and the file is removed afterwards.
 
 The endpoints work while the run is active. After the run completed or failed, only the result upload still works, and only until the worker's process ends: this lets the worker's finish step upload what came after its completion.
+
+### Workers
+
+An execution mode whose `capabilities.workloads` is true (Kubernetes) can list its workers: the Job of each provider turn and its pod. `GET /api/system/workers` lists every worker in the runs namespace for system administrators; `GET /api/runs/:id/worker` shows one run's newest worker to whoever may view the run. The types are `WorkersReport`, `RunWorkerReport` and `WorkerWorkload` in `src/control-server/execution-backends/types.ts`. The answer is read from the cluster and reused for about two seconds, so polling it is cheap.
+
+```json
+{
+  "backend": "kubernetes",
+  "generatedAt": "2026-12-17T10:15:02.000Z",
+  "namespace": "aiws-runs",
+  "warnings": [],
+  "workers": [
+    {
+      "runId": "run_8c1f", "taskId": "task_42aa", "projectId": "project_7d0e",
+      "namespace": "aiws-runs", "job": "aiws-run-8c1f-3fa9b2", "pod": "aiws-run-8c1f-3fa9b2-x7k2p",
+      "state": "pending", "phase": "Pending", "reason": "Unschedulable",
+      "message": "0/1 nodes are available: 1 Insufficient memory.",
+      "createdAt": "2026-12-17T10:14:40.000Z", "restarts": 0,
+      "containers": [
+        { "name": "download", "init": true, "state": "waiting", "restarts": 0, "ready": false },
+        { "name": "agent", "init": false, "state": "waiting", "restarts": 0, "ready": false }
+      ],
+      "events": [
+        { "type": "Warning", "reason": "FailedScheduling", "message": "0/1 nodes are available: 1 Insufficient memory.",
+          "object": "Pod/aiws-run-8c1f-3fa9b2-x7k2p", "count": 3, "lastSeen": "2026-12-17T10:15:00.000Z" }
+      ],
+      "followed": true
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `runId`, `taskId`, `projectId` | From the worker's labels; absent when a label is missing |
+| `job`, `pod`, `namespace`, `node` | Where it runs; `pod` is absent while the Job has none, `node` until the pod is scheduled |
+| `state` | `creating` (no pod yet), `pending` (waits for a node or its image), `starting` (the `download` init step runs, or the agent container is created), `running`, `succeeded`, `failed`, `stuck` (a container cannot start: `ImagePullBackOff`, `ErrImageNeverPull`, `InvalidImageName`, `CreateContainerConfigError`, `CreateContainerError`; the run fails on it), `terminating` or `unknown` (the node stopped reporting) |
+| `phase`, `reason`, `message` | The pod phase, and what explains the state when something does (a stuck container's reason, `Unschedulable`, `DeadlineExceeded`, a failed Job's condition) |
+| `createdAt`, `startedAt`, `restarts` | When the Job was created and the pod started on its node; container restarts together |
+| `containers` | Init containers first: `{ name, init, state (waiting, running, terminated, unknown), reason?, message?, exitCode?, restarts, ready, startedAt?, finishedAt? }` |
+| `events` | The latest five events of the pod (and of the Job while it has no pod or once it failed), newest first: `{ type, reason, message, object, count, lastSeen? }`. Read only for workers that are not `running`, `succeeded` or `terminating`, at most 20 objects a report and 50 events an object |
+| `followed` | A run of this service follows the worker. `false` marks a leftover Job: its run ended and removing the Job failed, or another service started it. Leftovers are shown, not removed; Kubernetes deletes a finished Job after `AIWS_CONTROL_K8S_TTL_SECONDS` |
+| `warnings` | What could not be read while the rest was reported, such as events when the service's Role lacks the rights for them, with the Kubernetes error; the service log (stderr) has it too. A run's report (`/api/runs/:id/worker`) gives its project's viewers one generic sentence instead |
+
+Workers have no log endpoint of their own: the agent's output is the run's output (`/api/runs/:id/events`, the task's console), and a failed download step's log is added to it.
 
 ## Plugins
 

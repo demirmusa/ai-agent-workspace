@@ -52,9 +52,56 @@ aiws/team: {{ $.Values.team }}
 {{- printf "http://%s.%s.svc.%s:%v" (include "aiws.fullname" .) .Release.Namespace .Values.clusterDomain .Values.service.port -}}
 {{- end -}}
 
+{{/*
+AIWS_CONTROL_PUBLIC_URL, the address people open the UI at; sign-in builds its redirect addresses from it and the
+service accepts its host name. env.AIWS_CONTROL_PUBLIC_URL when set (TLS ending before the Ingress, another address);
+else the UI Ingress's host, https with ingress.tls.secretName (plain http only with ingress.allowInsecure); else nothing.
+*/}}
+{{- define "aiws.publicUrl" -}}
+{{- $ingress := .Values.ingress -}}
+{{- if hasKey .Values.env "AIWS_CONTROL_PUBLIC_URL" -}}
+{{- .Values.env.AIWS_CONTROL_PUBLIC_URL | toString -}}
+{{- else if and $ingress.enabled $ingress.host (not (hasPrefix "*" $ingress.host)) -}}
+{{- include "aiws.ingressUrl" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The UI Ingress's address as written in values: https with ingress.tls.secretName, else http (ingress.allowInsecure). A wildcard host stays a pattern. */}}
+{{- define "aiws.ingressUrl" -}}
+{{- printf "%s://%s" (ternary "https" "http" (not (empty .Values.ingress.tls.secretName))) .Values.ingress.host -}}
+{{- end -}}
+
+{{/*
+Whether a sign-in method is configured; without one the operator token is the only credential. The service turns
+sign-in on when AIWS_AUTH_OIDC_ISSUER or AIWS_AUTH_CODE_HOST is not empty (signInOptionsFromEnv in
+auth/authentication.ts), and it takes them from env, controlSecrets.values or a Secret of controlSecrets.existingSecrets.
+"yes" when one of these sets one; "unknown" when not, but an existing Secret cannot be read at render time (helm
+template, --dry-run=client, a Secret not created yet); empty when none sets one.
+*/}}
+{{- define "aiws.signIn" -}}
+{{- $methods := list "AIWS_AUTH_OIDC_ISSUER" "AIWS_AUTH_CODE_HOST" -}}
+{{- $state := "" -}}
+{{- range $method := $methods -}}
+{{- if or (index $.Values.env $method) (index $.Values.controlSecrets.values $method) -}}
+{{- $state = "yes" -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := $.Values.controlSecrets.existingSecrets -}}
+{{- $secret := lookup "v1" "Secret" $.Release.Namespace $name -}}
+{{- if not $secret -}}
+{{- if not $state -}}{{- $state = "unknown" -}}{{- end -}}
+{{- else -}}
+{{- range $method := $methods -}}
+{{- if index ($secret.data | default dict) $method -}}{{- $state = "yes" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $state -}}
+{{- end -}}
+
 {{/* Environment variables the chart sets itself; `env` may not set them. */}}
 {{- define "aiws.ownedEnv" -}}
-AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_TRUSTED_PROXIES AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
 {{- end -}}
 
 {{/* AIWS_CONTROLLER_CLAIMS: controllerClaims, else on in per-team mode (several controllers share organizations); empty leaves the service setting alone. */}}
@@ -85,6 +132,9 @@ AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_HOST AIWS_CONTROL_PORT AI
 {{- end -}}
 {{- if eq (include "aiws.runsNamespace" .) .Release.Namespace -}}
 {{- fail "runs.namespace must differ from the release namespace: worker pods are isolated per namespace" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.tls.secretName) (not .Values.ingress.allowInsecure) -}}
+{{- fail "ingress.enabled needs ingress.tls.secretName: without TLS the operator token and session cookies cross the network in plain text. Set ingress.allowInsecure=true only on a local test cluster (minikube), or when TLS ends before the Ingress (then set env.AIWS_CONTROL_PUBLIC_URL to the https address)" -}}
 {{- end -}}
 {{- if not (regexMatch "^[a-z][a-z0-9-]{1,40}$" .Values.webhook.codeHost) -}}
 {{- fail (printf "webhook.codeHost must be a code host id such as github, not %q" .Values.webhook.codeHost) -}}
