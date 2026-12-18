@@ -1,6 +1,6 @@
 import { SERVICE_ORIGIN, type AuditLog } from '../audit-log.js';
 import { git, gitAsync, gitQuery, gitResult, remoteGit } from '../git.js';
-import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type CodeHostProvider, type CodeHosts } from '../code-hosts.js';
+import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type CodeHostProvider, type CodeHosts, type PullRequestMerge } from '../code-hosts.js';
 import { deleteBranchAfterMerge } from '../repository-git.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE, type Project, type Task } from '../types.js';
 import { cleanupTaskWorktree, deleteMergedLocalBranch, deleteMergedRemoteBranches, assertMergedIntoTarget, detectExternalMerge, mergeTaskWorktree, prepareTaskWorktree, WorktreeMergeConflict } from '../worktrees.js';
@@ -199,10 +199,14 @@ export class TaskDelivery {
       const mergeRequested = requested || task.worktree?.mergeRequested || task.pullRequest?.mergeRequested;
       if (mergeRequested && task.pullRequest) task.pullRequest.mergeRequested = true;
       if (!mergeRequested && !deps.autoMerge(task)) return;
-      const result = await this.pullRequests(ctx.project(task.projectId)).pullRequests.merge(ctx.project(task.projectId), { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
+      const project = ctx.project(task.projectId), { host, pullRequests } = this.pullRequests(project);
+      const result = await pullRequests.merge(project, { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
       if (ctx.closing || !ctx.state.tasks.includes(task)) return;
       this.setPullRequest(task, { number: result.number, url: result.url, merged: result.merged, ...(mergeRequested && !result.merged ? { mergeRequested: true } : {}), mergeStatus: result.message, ...(result.headSha ? { headSha: result.headSha } : {}) });
-      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review'; ctx.event(task.currentRunId, task.id, `${events}.merge`, result.message); ctx.changed({ tasks: [task] });
+      task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review';
+      if (result.merged && !result.alreadyMerged) this.recordMerge(task, host, `${events}.merge`, result);
+      else ctx.event(task.currentRunId, task.id, `${events}.merge`, result.message);
+      ctx.changed({ tasks: [task] });
       this.mergeFailures.delete(task.id);
       if (result.merged) await this.finishMergedTask(task, result.headSha, result.headRef ?? task.taskBranch, result.mergeSha);
     } catch (error) {
@@ -251,6 +255,11 @@ export class TaskDelivery {
     const branch = task.worktree?.branch ?? task.taskBranch ?? '', data = { host: host.id, branch, number: pull.number, ...(pull.url ? { url: pull.url } : {}), ...(pull.headSha ? { headSha: pull.headSha } : {}) };
     this.recordDelivery(task, `${host.id}.branch.pushed`, `Pushed ${branch}${pull.headSha ? ` (${pull.headSha.slice(0, 7)})` : ''} to ${host.name}.`, { type: 'git.push', action: `pushed branch ${branch} of task ${task.title} to ${host.name}` }, data);
     if (pull.number !== previous) this.recordDelivery(task, `${host.id}.pull-request.opened`, `Opened pull request #${pull.number} for ${branch} on ${host.name}${pull.url ? `: ${pull.url}` : '.'}`, { type: 'pull-request.opened', action: `opened pull request #${pull.number} for task ${task.title} on ${host.name}` }, data);
+  }
+  /** The service merged the task's pull request on the code host; a merge the host only confirms (`alreadyMerged`) was not the service's write. */
+  private recordMerge(task: Task, host: CodeHostProvider, event: string, result: PullRequestMerge): void {
+    const data = { host: host.id, number: result.number, url: result.url, headSha: result.headSha, ...(result.mergeSha ? { mergeSha: result.mergeSha } : {}) };
+    this.recordDelivery(task, event, result.message, { type: 'pull-request.merged', action: `merged pull request #${result.number} of task ${task.title} on ${host.name}` }, data);
   }
   /** A merged branch deleted on a remote (`git push --delete`) or through the code host's API (`where` names the remote or the host). */
   private recordBranchDeleted(task: Task, branch: string, where: string): void {

@@ -353,6 +353,7 @@ describe('Control CLI', () => {
     for (const call of calls) { expect(call.body).not.toHaveProperty('executable'); expect(call.body).not.toHaveProperty('args'); }
     await expect(run('tasks', 'update', 'task_a', '--args', '["x"]')).rejects.toThrow('--args needs --executable');
     await expect(run('tasks', 'update', 'task_a', '--executable', 'sh', '--args', '{"x":1}')).rejects.toThrow('--args must be a JSON string array');
+    await expect(run('tasks', 'update', 'task_a', '--executable', 'sh', '--args', '[x')).rejects.toThrow('--args must be a JSON string array');
     expect(calls).toHaveLength(4);
 
     // Every option the reference lists as common to both commands is an option of both.

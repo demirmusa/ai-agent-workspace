@@ -23,7 +23,7 @@ function commandField(options: Record<string, any>): Record<string, unknown> {
     if (options.args !== undefined) throw new Error('--args cannot be combined with --executable none');
     return { command: null };
   }
-  const args: unknown = JSON.parse(options.args ?? '[]');
+  const args: unknown = (() => { try { return JSON.parse(options.args ?? '[]'); } catch { return undefined; } })();
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) throw new Error('--args must be a JSON string array');
   return { command: { executable: options.executable, args } };
 }

@@ -106,7 +106,7 @@ export async function mergePullRequest(api: GitHubApi, project: ControlProject, 
   }
   if (!related) throw new ControlError('Pull request is not linked to this task or its GitHub issue.', 409);
   const result = { number, url: String(pull.html_url), headSha, ...(typeof pull.head?.ref === 'string' ? { headRef: pull.head.ref } : {}) };
-  if (pull.merged) return { ...result, merged: true, ...(pull.merge_commit_sha ? { mergeSha: String(pull.merge_commit_sha) } : {}), message: 'GitHub confirms that this task pull request was merged.' };
+  if (pull.merged) return { ...result, merged: true, alreadyMerged: true, ...(pull.merge_commit_sha ? { mergeSha: String(pull.merge_commit_sha) } : {}), message: 'GitHub confirms that this task pull request was merged.' };
   if (pull.state !== 'open' || pull.draft) throw new ControlError('Automatic merge requires an open, non-draft pull request.', 409);
   if (pull.mergeable === false || pull.mergeable_state === 'dirty') throw new PullRequestConflict('Pull request has merge conflicts.', 409);
   const mergeMethod = task.worktree ? (metadata.allow_merge_commit ? 'merge' : undefined) : metadata.allow_squash_merge ? 'squash' : metadata.allow_merge_commit ? 'merge' : undefined;

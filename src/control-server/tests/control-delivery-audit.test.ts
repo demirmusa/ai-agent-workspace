@@ -18,8 +18,9 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 /**
  * A code host that is neither GitHub nor Azure DevOps: delivery reaches it only through the provider-neutral
  * `pullRequests` contract. Its pull request is opened on the real bare `origin`: `create` pushes the task branch there,
- * `merge` moves origin's main to the branch, as the host would after merging, and `deleteBranch` finds the branch gone
- * when delivery already deleted the pushed copy.
+ * `merge` moves origin's main to the branch, as the host would after merging (or only confirms a merge already on
+ * origin's main, as after a person merged on the host), and `deleteBranch` finds the branch gone when delivery already
+ * deleted the pushed copy.
  */
 function setup(options: { mergeMode?: 'pull-request' | 'branch' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'aiws-delivery-audit-')); roots.push(root);
@@ -43,8 +44,10 @@ function setup(options: { mergeMode?: 'pull-request' | 'branch' } = {}) {
       changes: async () => ({ root: null, branch: null, base: null, files: [], patches: {}, additions: 0, deletions: 0, truncated: false }),
       async merge(_project, task) {
         if (!task.pullRequest?.mergeRequested) return { number: 7, url: 'https://forge.test/acme/app/pull/7', merged: false, message: 'Forge waits for a review.', headSha: task.pullRequest!.headSha! };
-        git(origin, 'update-ref', 'refs/heads/main', task.pullRequest.headSha!);
-        return { number: 7, url: 'https://forge.test/acme/app/pull/7', merged: true, message: 'Forge merged the pull request.', headSha: task.pullRequest.headSha!, headRef: task.taskBranch };
+        const headSha = task.pullRequest.headSha!, pull = { number: 7, url: 'https://forge.test/acme/app/pull/7', merged: true, headSha, headRef: task.taskBranch, mergeSha: headSha };
+        if (git(origin, 'rev-parse', 'refs/heads/main') === headSha) return { ...pull, alreadyMerged: true, message: 'Forge confirms that the pull request was merged.' };
+        git(origin, 'update-ref', 'refs/heads/main', headSha);
+        return { ...pull, message: 'Forge merged the pull request.' };
       },
       deleteBranch: async () => false,
     },
@@ -80,12 +83,26 @@ describe('delivery records what it writes to the code host', () => {
     // Done requests the merge: the host merges, delivery deletes the pushed copy with `git push --delete` and records it.
     service.updateTask(item.id, { status: 'done' });
     await vi.waitFor(() => expect(service.task(item.id).status).toBe('done'), { timeout: 15_000 });
+    const headSha = service.task(item.id).pullRequest!.headSha!;
+    expect(events(item.id, 'forge.merge')).toEqual([expect.objectContaining({ runId, message: 'Forge merged the pull request.', data: { host: 'forge', number: 7, url: 'https://forge.test/acme/app/pull/7', headSha, mergeSha: headSha } })]);
+    expect(audit('pull-request.merged')).toEqual([expect.objectContaining({ ...serviceActor, category: 'merge', projectId: project.id, taskId: item.id, message: 'AIWS merged pull request #7 of task Add the result file on Forge.', data: { runId, host: 'forge', number: 7, url: 'https://forge.test/acme/app/pull/7', headSha, mergeSha: headSha } })]);
     expect(git(origin, 'branch', '--list', branch)).toBe('');
     expect(events(item.id, 'forge.branch.deleted')).toEqual([expect.objectContaining({ runId, message: `Deleted merged branch ${branch} on origin.` })]);
     expect(audit('git.delete')).toEqual([expect.objectContaining({ ...serviceActor, category: 'merge', projectId: project.id, taskId: item.id, message: `AIWS deleted merged branch ${branch} of task Add the result file on origin.`, data: { runId, branch, remote: 'origin' } })]);
     // Pushing again to the pull request already open is a push, not a second pull request.
     expect(audit('pull-request.opened')).toHaveLength(1);
     expect(events(item.id, 'forge.pull-request.opened')).toHaveLength(1);
+  }, 30_000);
+
+  it('does not audit a merge that a person already made on the code host as the service\'s', async () => {
+    const { origin, service, task, audit, events } = setup();
+    const item = task('Merged by a person'); service.startTask(item.id);
+    await vi.waitFor(() => expect(service.task(item.id)).toMatchObject({ status: 'review', pullRequest: { number: 7 } }), { timeout: 15_000 });
+    git(origin, 'update-ref', 'refs/heads/main', service.task(item.id).pullRequest!.headSha!);
+    service.updateTask(item.id, { status: 'done' });
+    await vi.waitFor(() => expect(service.task(item.id).status).toBe('done'), { timeout: 15_000 });
+    expect(events(item.id, 'forge.merge')).toEqual([expect.objectContaining({ message: 'Forge confirms that the pull request was merged.' })]);
+    expect(audit('pull-request.merged')).toEqual([]);
   }, 30_000);
 
   it('records the deletion of a pushed copy after a local merge as a worktree event', async () => {

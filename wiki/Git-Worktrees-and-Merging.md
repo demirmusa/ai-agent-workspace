@@ -114,12 +114,17 @@ Each delivery step is a journal event of the task (in the task's activity, `GET 
 |---|---|
 | `<host>.branch.pushed` | AIWS pushed the task branch to the code host (each time it delivers new commits) |
 | `<host>.pull-request.opened` | AIWS opened the task's pull request, or took over the one the agent opened for the branch |
-| `<host>.merge`, `.merge.waiting`, `.merge.retry`, `.merge.recovery`, `.merge.error` | The merge result the code host reports, waiting for the main workspace, a retry after an outage, a recovery handed to the agent, a failure |
+| `<host>.merge`, `.merge.waiting`, `.merge.retry`, `.merge.recovery`, `.merge.error` | The merge result the code host reports (when AIWS merged the pull request, the event carries the host, number, URL, head and merge commit), waiting for the main workspace, a retry after an outage, a recovery handed to the agent, a failure |
 | `worktree.merge`, `worktree.merge.recovery`, `worktree.merge.error` | A direct branch merge, its conflict recovery and its failure |
-| `<host>.branch.deleted`, `worktree.branch.deleted` | AIWS deleted a merged branch on a remote (`git push --delete`) or through the code host's API; the message names the remote or the host |
+| `<host>.branch.deleted`, `worktree.branch.deleted` | AIWS deleted a merged branch on a remote (`git push --delete`) or through the code host's API; the message names the remote or the host. The prefix follows how the task is delivered, not what the project usually does: `<host>.` for a task delivered through a pull request, `worktree.` for a task merged directly. A merge task's source branch, deleted after its merge, gets the same prefix as its task |
 | `worktree.cleanup`, `.cleanup.warning`, `.cleanup.error`, `.cleanup.recovery` | Main verified and the worktree and branches removed; a folder still in use; a failed cleanup and its recovery |
 
-The writes AIWS makes to the code host with its own credential are also in the [audit log](Security#audit-log), with the service as the actor (`source: service`, actor `AIWS`) and the project, the task and the run in the record: `git.push` for the push of the task branch, `pull-request.opened` for a new pull request and `git.delete` for a deleted merged branch. Who asked for the merge is the separate `task.merge-requested` record of their request.
+The writes AIWS makes to the code host with its own credential are also in the [audit log](Security#audit-log), with the service as the actor (`source: service`, actor `AIWS`) and the project, the task and the run in the record: `git.push` for the push of the task branch, `pull-request.opened` for a new pull request, `pull-request.merged` when AIWS merges the pull request and `git.delete` for a deleted merged branch. Who asked for the merge is the separate `task.merge-requested` record of their request.
+
+Limits of these records:
+
+- A merge the code host only confirms, because a person or the host's own auto-merge already merged the pull request, is not the service's write: it has the `<host>.merge` journal event but no `pull-request.merged` record.
+- The push and the pull request are recorded when the code host reports the pull request. If the host pushes the branch and then fails to open the pull request (an API error, or a branch with no new commits), that push has no `git.push` record; the journal shows what happened instead.
 
 ## Git panel
 
