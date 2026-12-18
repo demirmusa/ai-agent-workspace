@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import type { IncomingMessage, Server } from 'node:http';
+import { STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { aiProviders } from './ai-providers/index.js';
@@ -39,8 +39,9 @@ export class VoiceRelay {
       const language = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(url.searchParams.get('language') ?? '') ? url.searchParams.get('language')! : 'en';
       this.sockets.handleUpgrade(request, socket, head, (client) => { void this.serve(client, provider.id, language); });
     } catch (error) {
-      const code = error instanceof ControlError ? error.statusCode : 500;
-      socket.end(`HTTP/1.1 ${code} ${code === 401 ? 'Unauthorized' : 'Error'}\r\nConnection: close\r\n\r\n`);
+      // The refusal as an HTTP reply, with the error's headers (Retry-After of a 429).
+      const code = error instanceof ControlError ? error.statusCode : 500, headers = error instanceof ControlError ? error.headers : {};
+      socket.end(`HTTP/1.1 ${code} ${STATUS_CODES[code] ?? 'Error'}\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
     }
   }
 
