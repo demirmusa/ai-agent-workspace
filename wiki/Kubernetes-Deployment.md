@@ -218,7 +218,7 @@ With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 
-The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). Set `AIWS_CONTROL_PUBLIC_URL` in `env` to the address people use.
+The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`). Set `AIWS_CONTROL_PUBLIC_URL` in `env` to the address people use, and set `AIWS_CONTROL_TRUSTED_PROXIES` in `env` to the address range of the ingress controller's pods: without it every request comes from the controller, so wrong-token limits count all clients as one and one client's wrong guesses refuse everyone, the break-glass token included, for up to fifteen minutes. See [Exposing the service](Security#exposing-the-service).
 
 ## Upgrade
 

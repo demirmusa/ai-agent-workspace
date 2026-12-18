@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { ControlError } from '../types.js';
@@ -72,6 +73,51 @@ export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_C
 }
 export type RequestGuard = ReturnType<typeof requestGuard>;
 
+/** Who sent a request: its address, and whether it came straight from this computer (loopback, through no proxy). */
+export interface RequestClient { address: string; local: boolean }
+const FORWARDING_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip'] as const;
+/** An address as a socket or an `X-Forwarded-For` hop gives it, without brackets, port or the IPv4-mapped IPv6 prefix. */
+function plainAddress(value: string): string {
+  let address = value.trim();
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(address);
+  if (bracketed) address = bracketed[1]!;
+  else if (/^[\d.]+:\d+$/.test(address)) address = address.slice(0, address.lastIndexOf(':'));
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  return (mapped ? mapped[1]! : address).slice(0, 100);
+}
+const inList = (list: BlockList, address: string): boolean => { const family = isIP(address); return family !== 0 && list.check(address, family === 4 ? 'ipv4' : 'ipv6'); };
+const isLoopback = (address: string): boolean => /^127\.\d+\.\d+\.\d+$/.test(address) || address === '::1';
+
+/**
+ * The reverse proxies (`AIWS_CONTROL_TRUSTED_PROXIES`: IP addresses and CIDR ranges, comma-separated) whose
+ * `X-Forwarded-For` names the client; undefined when none is configured.
+ */
+export function trustedProxies(value: string | undefined): BlockList | undefined {
+  const entries = (value ?? '').split(/[,\s]+/).filter(Boolean);
+  if (!entries.length) return undefined;
+  const list = new BlockList();
+  for (const entry of entries) {
+    const [address = '', bits, extra] = entry.split('/'), family = isIP(address), prefix = bits === undefined ? undefined : Number(bits);
+    if (!family || extra !== undefined || (prefix !== undefined && !(/^\d+$/.test(bits!) && prefix <= (family === 4 ? 32 : 128)))) throw new ControlError(`AIWS_CONTROL_TRUSTED_PROXIES has an entry that is not an IP address or a CIDR range: ${entry}`);
+    if (prefix === undefined) list.addAddress(address, family === 4 ? 'ipv4' : 'ipv6'); else list.addSubnet(address, prefix, family === 4 ? 'ipv4' : 'ipv6');
+  }
+  return list;
+}
+
+/**
+ * The client of a request. Behind a trusted proxy it is the right-most `X-Forwarded-For` hop that is not a trusted proxy
+ * itself (a client cannot forge that hop: its proxy appends it); otherwise the socket's peer. Only a loopback peer whose
+ * request carries no forwarding header is local, so a proxy on the same computer does not make its clients local.
+ */
+export function requestClient(request: IncomingMessage, trusted?: BlockList): RequestClient {
+  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown';
+  if (trusted && inList(trusted, peer)) {
+    const hops = String(request.headers['x-forwarded-for'] ?? '').split(',').map(plainAddress).filter(Boolean);
+    for (let index = hops.length - 1; index >= 0; index--) if (index === 0 || !inList(trusted, hops[index]!)) return { address: hops[index]!, local: false };
+  }
+  return { address: peer, local: isLoopback(peer) && FORWARDING_HEADERS.every((name) => request.headers[name] === undefined) };
+}
+
 /** The request URL; a malformed percent-encoding is a client error, not a server failure. */
 export function requestPath(url: URL): string {
   try { return decodeURIComponent(url.pathname); } catch { throw new ControlError('Invalid request path.', 400); }
@@ -139,13 +185,13 @@ export async function sendFile(response: ServerResponse, path: string, size: num
   finally { clearTimeout(timer); }
 }
 
-export function sendJson(response: ServerResponse, code: number, value: unknown): void {
-  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value));
+export function sendJson(response: ServerResponse, code: number, value: unknown, headers: Readonly<Record<string, string>> = {}): void {
+  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); response.end(JSON.stringify(value));
 }
 
 /** Replies with the error as JSON; a stream that already started is just ended. */
 export function sendError(response: ServerResponse, error: unknown): void {
   if (response.headersSent) { response.end(); return; }
-  if (error instanceof ControlError) { sendJson(response, error.statusCode, { error: error.message }); return; }
+  if (error instanceof ControlError) { sendJson(response, error.statusCode, { error: error.message }, error.headers); return; }
   sendJson(response, 500, { error: (error as Error)?.message || 'Internal service error.' });
 }

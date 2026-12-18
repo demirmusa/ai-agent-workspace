@@ -55,7 +55,7 @@ export const authRoutes: readonly Route[] = [
     const person = (user: AuthUser, method: string) => ({ id: user.id, name: user.name, ...(user.email ? { email: user.email } : {}), ...(user.login ? { login: user.login } : {}), admin: user.admin, method, teams: c.app.directory ? c.app.directory.teamRoles(user) : [],
       accounts: user.identities.filter((identity) => identity.method !== OIDC_METHOD).map((identity) => ({ method: identity.method, ...(identity.login ? { login: identity.login } : {}), ...(identity.linkedBy ? { linkedBy: identity.linkedBy } : {}) })) });
     // The CLI and the desktop app connect with an API token as a bearer: who it acts for, without a cookie or CSRF token.
-    const bearer = bearerToken(c.request), verified = bearer === undefined ? undefined : auth.tokens?.verify(bearer);
+    const verified = auth.apiToken(c.request, bearerToken(c.request));
     if (verified) {
       const { token, user } = verified;
       return c.send(200, { ...auth.config(), user: user ? person(user, 'api-token') : null, token: { id: token.id, kind: token.kind, name: token.name, scopes: token.scopes, ...(token.teamId ? { teamId: token.teamId, role: token.role } : {}), ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}) } });
@@ -66,7 +66,7 @@ export const authRoutes: readonly Route[] = [
   }),
   route('POST', 'auth/token', async (c) => {
     const auth = c.app.auth, body = await c.body() as { token?: unknown; method?: unknown } | null;
-    const result = await auth.tokenSignIn(body?.token, body?.method, c.request.socket.remoteAddress ?? 'unknown');
+    const result = await auth.tokenSignIn(body?.token, body?.method, c.request);
     if ('start' in result) { setCookie(c.response, auth.loginCookie, result.start.state, { secure: auth.secure, maxAgeSeconds: LOGIN_COOKIE_SECONDS }); return c.send(200, { redirect: result.start.location }); }
     sessionCookie(auth, c.response, result.session);
     return c.send(200, { signedIn: true });
