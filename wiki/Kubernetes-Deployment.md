@@ -16,13 +16,13 @@ The Helm chart in `src/control-server/helm/aiws-control` runs the control servic
 
 The service runs as user 1000 with a read-only root file system, all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile; `/tmp` and its home folder are `emptyDir` volumes. Only its pod mounts the service account token. Worker pods get no token at all.
 
-The images default to the [published images](Docker-Deployment#published-images) with the chart's `appVersion` as their tag: `ghcr.io/demirmusa/aiws-control` and `ghcr.io/demirmusa/aiws-control-worker`. `image.repository`, `image.tag` and `worker.image` change them. `worker.image` becomes the global worker image (`AIWS_CONTROL_DOCKER_IMAGE`) at every start; projects can still name their own ([Worker image and resources](Configuration#worker-image-and-resources)). A private worker image needs an `imagePullSecret` on the runs namespace's `default` ServiceAccount, which worker pods use.
+The images default to the [published images](Docker-Deployment#published-images) with the chart's `appVersion` as their tag: `ghcr.io/demirmusa/aiws-control` and `ghcr.io/demirmusa/aiws-control-worker`. These are not published automatically for now, so the defaults may not pull; build the images and load them into the cluster as in the [quick start](#quick-start-on-minikube), or push them to your own registry. `image.repository`, `image.tag` and `worker.image` change them. `worker.image` becomes the global worker image (`AIWS_CONTROL_DOCKER_IMAGE`) at every start; projects can still name their own ([Worker image and resources](Configuration#worker-image-and-resources)). A private worker image needs an `imagePullSecret` on the runs namespace's `default` ServiceAccount, which worker pods use.
 
 ## Quick start on minikube
 
 You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token that can read and write the repository (`gh auth token`). minikube's default network plugin may not enforce NetworkPolicies; start it with one that does if you want to see them work.
 
-1. Start a cluster and build the images from the repository root (or skip the build and the image settings below to pull the published images, once they are public):
+1. Start a cluster and build the images from the repository root (or skip the build and the image settings below to pull the published images, once they have been published and made public):
 
    ```bash
    minikube start -p aiws --cni=calico
@@ -380,7 +380,7 @@ To restore, do the same with the service stopped and unpack instead: `kubectl -n
 
 ## Production notes
 
-- Use the published images with a fixed tag, or your own registry; do not use `latest`.
+- Use images with a fixed tag from your own registry, or the published images once they are published; do not use `latest`.
 - Put the service behind TLS (Ingress with `ingress.tls.secretName`; the chart refuses an Ingress without it unless `ingress.allowInsecure`) and turn on [sign-in](Configuration#sign-in) with OpenID Connect or GitHub through `env` and `controlSecrets`. The operator token alone is for local test clusters.
 - Keep `persistence.keepOnUninstall` on and back up the volume regularly. A `ReadWriteOnce` volume is enough; the service never runs twice.
 - Turn on the runs quota and size it to the number of concurrent runs you allow. Kubernetes has no per-pod process limit, so set `podPidsLimit` on the kubelet.

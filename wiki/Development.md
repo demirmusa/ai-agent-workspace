@@ -331,15 +331,18 @@ docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/co
 
 `.github/workflows/container-images.yml` builds the `server` and `worker` targets for `linux/amd64` and `linux/arm64` and pushes them to `ghcr.io/<owner>/aiws-control` and `ghcr.io/<owner>/aiws-control-worker` with an SBOM, a `mode=max` provenance attestation and, in a public repository, a keyless cosign signature. It needs no secret beyond the workflow's own `GITHUB_TOKEN`.
 
-- A push to `main` publishes `edge` and `sha-<commit>`.
-- A release is a tag `vX.Y.Z` equal to the `version` in `src/package.json`; the workflow fails on any other tag. Bump the version, merge to `main`, then:
+Automatic publishing is turned off for now: the workflow has only the `workflow_dispatch` trigger, so nothing is published when `main` changes or a tag is pushed. Start it by hand under **Actions → Container images → Run workflow** (or `gh workflow run container-images.yml --ref <branch or tag>`) and choose the ref:
+
+- A run on `main` publishes `edge` and `sha-<commit>`.
+- A release is a tag `vX.Y.Z` equal to the `version` in `src/package.json`; the workflow fails on any other tag. Bump the version, merge to `main`, then push the tag and run the workflow on it:
 
   ```bash
   git tag v0.2.0 && git push origin v0.2.0
   ```
 
   This publishes `0.2.0`, `0.2`, `latest` and, from 1.0 on, the major tag. Set the Helm chart's `appVersion` (`src/control-server/helm/aiws-control/Chart.yaml`) to the same version, and raise its `version` when the chart changes; a test fails when `appVersion` and the package version differ.
-- `workflow_dispatch` runs the same build for the selected ref.
+
+To turn automatic publishing back on, restore the `push` trigger for `main` and `v*.*.*` tags next to `workflow_dispatch` (the comment at the top of the workflow shows it) and update the trigger check in `control-server/tests/control-container-images.test.ts`.
 
 New packages are private; the owner makes them public once in the package settings. `control-server/tests/control-container-images.test.ts` keeps the workflow, the Dockerfile targets and the Compose image names in step. Users pull the images as described in [Docker Deployment](Docker-Deployment#published-images).
 
