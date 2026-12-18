@@ -39,8 +39,9 @@ describe('container images', () => {
     expect(imageChoice(compose.services['worker-image'].image).variable).toBe('AIWS_CONTROL_DOCKER_IMAGE');
   });
 
-  it('builds the release and main images for amd64 and arm64 with attestations', () => {
-    expect(workflow.on.push).toEqual({ branches: ['main'], tags: ['v*.*.*'] });
+  it('builds the release and main images for amd64 and arm64 with attestations, only when started by hand', () => {
+    // Automatic publishing is off for now (wiki: Development → Releasing the images).
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
     const build = step('docker/build-push-action').with;
     expect(build.file).toBe(dockerfilePath);
     expect(existsSync(root + build.file)).toBe(true);

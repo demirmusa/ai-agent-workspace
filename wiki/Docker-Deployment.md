@@ -2,7 +2,7 @@ You can run the control center as a container on a server and let each task run 
 
 ## What gets built
 
-`src/control-server/docker/Dockerfile.control` produces two images. Both are built from a source checkout, not from the npm package. You can pull them ready-made (see [Published images](#published-images)) or build them yourself.
+`src/control-server/docker/Dockerfile.control` produces two images. Both are built from a source checkout, not from the npm package. Build them yourself as shown in [Start the service](#start-the-service); images are not published automatically for now (see [Published images](#published-images)).
 
 | Target | Local build | Published image | Contains | Role |
 |---|---|---|---|---|
@@ -13,12 +13,14 @@ You can run the control center as a container on a server and let each task run 
 
 The [Container images workflow](https://github.com/demirmusa/ai-agent-workspace/blob/main/.github/workflows/container-images.yml) publishes both images to the GitHub Container Registry for `linux/amd64` and `linux/arm64`.
 
+Automatic publishing is turned off for now: the workflow runs only when it is started by hand (see [Releasing the images](Development#releasing-the-images)), so the tags below exist only after such a run. Until then, build the images locally as shown in [Start the service](#start-the-service).
+
 | Tag | Published when | Use |
 |---|---|---|
-| `X.Y.Z` (for example `0.2.0`) | A release tag `vX.Y.Z` is pushed | Production: pin an exact release |
+| `X.Y.Z` (for example `0.2.0`) | The workflow runs on the release tag `vX.Y.Z` | Production: pin an exact release |
 | `X.Y`, `X` | The newest release of that line (`X` from 1.0 on) | Follow patch or minor releases |
 | `latest` | The newest release | Quick tries |
-| `edge` | Every push to `main` | The newest unreleased code |
+| `edge` | The workflow runs on `main` | The newest unreleased code |
 | `sha-<commit>` | Every published build | An exact, immutable build |
 
 Pull a release:
@@ -60,7 +62,7 @@ docker compose -f src/control-server/docker/compose.control.yaml up -d control
 
 Compose refuses to start without a token and a workspace root. Put the variables in the shell or in a `.env` file at the repository root.
 
-To use the published images instead of building, name them before the same commands and pull instead of build:
+To use published images instead of building (once they have been published, see [Published images](#published-images)), name them before the same commands and pull instead of build:
 
 ```bash
 export AIWS_CONTROL_IMAGE=ghcr.io/demirmusa/aiws-control:0.2.0
