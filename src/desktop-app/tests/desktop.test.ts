@@ -352,6 +352,40 @@ describe('Electron control center boundary', () => {
     expect(mocks.partitions[0].fetch.mock.calls[0]).toEqual(['https://evil.example.test/api/health', expect.objectContaining({ headers: {} })]);
     await expect(test(event, { url: 'ftp://a.example.test' })).resolves.toEqual({ error: 'invalid-url' });
   });
+  it('lets a remote service\'s page test only saved addresses without a native confirmation', async () => {
+    await import('../main.js'); await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+    const window = mocks.windows[0], event = () => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
+    const test = (input: unknown) => mocks.ipc.get('aiws:connections-test')!(event(), input);
+    // From this computer's own page a test needs no dialog.
+    await expect(test({ url: 'https://other.example.test' })).resolves.toMatchObject({ ok: false, reason: 'unreachable' });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    const { saved } = await mocks.ipc.get('aiws:connections-save')!(event(), { name: 'Remote', url: 'https://remote.example.test' }) as any;
+    await mocks.ipc.get('aiws:connections-use')!(event(), { id: saved.id });
+    await vi.waitFor(() => expect(window.loadURL).toHaveBeenLastCalledWith('https://remote.example.test/'));
+    window.webContents.mainFrame.url = 'https://remote.example.test/'; mocks.confirm.mockClear(); mocks.partitions.length = 0;
+    // The remote page: a saved address is tested at once, any other one only after the user agrees.
+    await expect(test({ url: 'https://remote.example.test' })).resolves.toMatchObject({ ok: false, reason: 'unreachable' });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce({ response: 1 });
+    await expect(test({ url: 'http://192.168.1.1', allowInsecureHttp: true, language: 'en' })).resolves.toEqual({ canceled: true });
+    expect(mocks.confirm.mock.calls[0]![1]).toMatchObject({ message: 'Test this address?', buttons: ['Test', 'Cancel'] });
+    expect(mocks.partitions).toHaveLength(1);
+    await expect(test({ url: 'http://192.168.1.1', allowInsecureHttp: true })).resolves.toMatchObject({ ok: false, reason: 'unreachable' });
+    expect(mocks.confirm).toHaveBeenCalledTimes(2); expect(mocks.partitions).toHaveLength(2);
+  });
+  it('labels the tray in the language the trusted page reports', async () => {
+    await import('../main.js'); await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+    const window = mocks.windows[0], tray = mocks.trays[0], language = mocks.ipc.get('aiws:language')!;
+    const labels = () => tray.menu.filter((item: any) => item.label).map((item: any) => item.label);
+    expect(labels()).toEqual(['AI Agent Workspace\'i göster', 'Yeni pencere', 'Bağlantı', 'Bilgisayar açılınca başlat', 'Çıkış (agentları durdurur)']);
+    await expect(language({ sender: {}, senderFrame: window.webContents.mainFrame }, 'en')).rejects.toThrow('Untrusted');
+    await expect(language({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'de')).rejects.toThrow('Unsupported');
+    await language({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'en');
+    expect(labels()).toEqual(['Show AI Agent Workspace', 'New window', 'Connection', 'Start with the computer', 'Quit (stops the agents)']);
+    expect(tray.menu.find((item: any) => item.label === 'Connection').submenu.map((item: any) => item.label)).toEqual(['This computer']);
+    expect(tray.tooltip).toBe('AI Agent Workspace · runs in the background');
+    await language({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, 'tr');
+  });
   it('shows an AIWS_CONTROL_URL override and refuses to switch away from it', async () => {
     vi.stubEnv('AIWS_CONTROL_URL', 'https://control.example.test'); vi.stubEnv('AIWS_CONTROL_TOKEN', 'aiws_pat_env');
     await import('../main.js'); await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
@@ -405,7 +439,7 @@ describe('Electron control center boundary', () => {
     const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
     const load = (platform: string) => { runInNewContext(output, { exports: {}, process: { platform }, require: (name: string) => { expect(name).toBe('electron'); return { contextBridge: { exposeInMainWorld: expose }, ipcRenderer: { invoke } }; } }); return expose.mock.calls.at(-1)!; };
     const [name, bridge] = load('win32'); expect(expose).toHaveBeenCalledOnce();
-    expect(name).toBe('aiwsDesktop'); expect(Object.keys(bridge)).toEqual(['chooseDirectory','openProjectWindow','notifyQuestion','window','zoom','connections','onOpenQuestion']); expect(Object.isFrozen(bridge)).toBe(true);
+    expect(name).toBe('aiwsDesktop'); expect(Object.keys(bridge)).toEqual(['chooseDirectory','openProjectWindow','notifyQuestion','window','zoom','connections','setLanguage','onOpenQuestion']); expect(Object.isFrozen(bridge)).toBe(true);
     await expect(bridge.chooseDirectory({ defaultPath: 'C:\\Projects' })).resolves.toEqual({ canceled: true });
     expect(invoke).toHaveBeenCalledWith('aiws:choose-project-directory', { defaultPath: 'C:\\Projects' });
   });

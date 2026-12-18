@@ -3,6 +3,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { testConnection } from './connection-session.js';
 import { ConnectionError, LOCAL_CONNECTION, type ConnectionInput, type DesktopConnections } from './connections.js';
+import { desktopLanguage, setDesktopLanguage } from './desktop-language.js';
 import { refreshTray } from './tray.js';
 import { trustedSender, windows } from './window-registry.js';
 import { changeZoom, loadZoom, zoomState } from './window-zoom.js';
@@ -10,8 +11,8 @@ import { changeZoom, loadZoom, zoomState } from './window-zoom.js';
 /** The connection owner and the switch that reloads the windows (main.ts). */
 export interface ConnectionControls { connections: DesktopConnections; switchConnection: (id: string) => Promise<void> }
 
-/** The language of a native dialog: the page passes its own, Turkish by default. */
-const english = (options: Record<string, unknown>): boolean => options.language === 'en';
+/** The language of a native dialog: the one the page passes, else the one it reported (desktop-language.ts). */
+const english = (options: Record<string, unknown>): boolean => (options.language ?? desktopLanguage()) === 'en';
 const objectInput = (input: unknown, label: string): Record<string, unknown> => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`Invalid ${label}.`);
   return input as Record<string, unknown>;
@@ -104,6 +105,13 @@ export function registerIpcHandlers(openProjectWindow: (projectId: string) => vo
     return changeZoom(input);
   });
 
+  // The interface language, for the text the main process draws itself (the tray menu).
+  ipcMain.handle('aiws:language', async (event: IpcMainInvokeEvent, input: unknown) => {
+    trustedSender(event, 'language');
+    if (input !== 'tr' && input !== 'en') throw new Error('Unsupported language.');
+    if (setDesktopLanguage(input)) refreshTray();
+  });
+
   /**
    * Saved connections (connections.ts). The page never receives a token. A page can be a remote service's, so every
    * change is confirmed in a native dialog it cannot draw or click itself.
@@ -119,9 +127,19 @@ export function registerIpcHandlers(openProjectWindow: (projectId: string) => vo
   };
   ipcMain.handle('aiws:connections-list', async (event: IpcMainInvokeEvent) => { trustedSender(event, 'connections'); return connections.list(); });
   ipcMain.handle('aiws:connections-test', async (event: IpcMainInvokeEvent, input: unknown) => {
-    trustedSender(event, 'connections');
-    const fields = objectInput(input, 'connection');
-    return connectionResult(async () => testConnection(connections.probe({ ...fields, ...(fields.id === undefined ? {} : { id: connectionId(fields.id) }) } as ConnectionInput)));
+    const owner = trustedSender(event, 'connections'), fields = objectInput(input, 'connection');
+    return connectionResult(async () => {
+      const probe = connections.probe({ ...fields, ...(fields.id === undefined ? {} : { id: connectionId(fields.id) }) } as ConnectionInput);
+      // A remote service's page can call the bridge too. Without asking it may test only the addresses saved here, so
+      // it cannot make this computer probe others (its local network, for example).
+      if (connections.target().kind !== 'local' && !connections.known(probe.url)) {
+        const ok = await confirm(owner, fields,
+          ['Bu adres test edilsin mi?', `${probe.url.href}\n\nBu sayfa başka bir AIWS servisinden geliyor. Adresi kendin girdiysen test et.`, 'Test et'],
+          ['Test this address?', `${probe.url.href}\n\nThis page comes from another AIWS service. Test only if you entered the address yourself.`, 'Test']);
+        if (!ok) return { canceled: true };
+      }
+      return testConnection(probe);
+    });
   });
   ipcMain.handle('aiws:connections-save', async (event: IpcMainInvokeEvent, input: unknown) => {
     const owner = trustedSender(event, 'connections'), fields = objectInput(input, 'connection');

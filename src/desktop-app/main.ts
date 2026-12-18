@@ -6,6 +6,7 @@ import { defaultControlDataDir } from '../shared/core/paths.js';
 import { appIcon } from './app-icon.js';
 import { applyConnection } from './connection-session.js';
 import { DesktopConnections, LOCAL_CONNECTION, type ConnectionTarget } from './connections.js';
+import { localized } from './desktop-language.js';
 import { registerIpcHandlers } from './ipc-handlers.js';
 import { DESKTOP_SERVICE_PORT, startOwnedService, type OwnedService } from './service-host.js';
 import { APP_USER_MODEL_ID, installShortcuts, removeStaleElectronShortcut, writeIcon } from './shortcuts.js';
@@ -201,9 +202,9 @@ async function createWindow(projectId?: string): Promise<void> {
 /** The tray's Connection submenu: this computer and the saved connections, the active one checked. */
 function connectionMenu(): Array<{ label: string; checked: boolean; click: () => void }> {
   const view = connections.list();
-  return [{ id: LOCAL_CONNECTION, name: 'Bu bilgisayar' }, ...view.connections].map(item => ({
+  return [{ id: LOCAL_CONNECTION, name: localized('Bu bilgisayar', 'This computer') }, ...view.connections].map(item => ({
     label: item.name, checked: view.active === item.id,
-    click: () => { if (view.active !== item.id) void switchConnection(item.id).catch(showError('Bağlantı değiştirilemedi')); },
+    click: () => { if (view.active !== item.id) void switchConnection(item.id).catch(showError(localized('Bağlantı değiştirilemedi', 'Could not switch the connection'))); },
   }));
 }
 

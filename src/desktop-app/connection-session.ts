@@ -4,7 +4,8 @@ import type { ConnectionProbe, ConnectionTarget } from './connections.js';
 /**
  * Applies the active connection (connections.ts) to the windows' browser session. A remote service's token goes, as a
  * bearer, only to that service's origin, so the page never holds it. A certificate the user trusted for a connection
- * (its fingerprint) is accepted for that host only; every other certificate is checked by Chromium as usual.
+ * (its fingerprint) is accepted for that host only (any port, see pinnedCertificate); every other certificate is checked
+ * by Chromium as usual.
  */
 const authorized = new WeakSet<Session>(), pinned = new WeakSet<Session>();
 
@@ -26,7 +27,12 @@ export function applyConnection(session: Session, target: ConnectionTarget): voi
 }
 
 type VerifyRequest = { hostname: string; certificate: Certificate; verificationResult: string };
-/** Accepts the pinned certificate of `hostname` that Chromium rejected; -3 keeps Chromium's own result. */
+/**
+ * Accepts the pinned certificate of `hostname` that Chromium rejected; -3 keeps Chromium's own result. The pin is per
+ * host, not per port: Electron's verify callback, the one hook that sees every request of the session, is given no
+ * port. Another port of the same host is accepted only if it presents this exact certificate; the bearer still goes to
+ * the connection's own origin only.
+ */
 function pinnedCertificate(hostname: string, fingerprint: string | undefined, rejected?: (certificate: Certificate) => void) {
   return (request: VerifyRequest, callback: (result: number) => void): void => {
     if (request.verificationResult === 'net::OK' || request.hostname !== hostname) { callback(-3); return; }

@@ -36,7 +36,7 @@ function desktopConnectionsMarkup(){
 }
 function desktopConnectionRow(item,{active,locked}){
   const t=globalThis.AIWSI18n.text;
-  const chips=[active&&t('Kullanımda'),item.hasToken&&t('Anahtar kayıtlı'),item.allowInsecureHttp&&t('Şifresiz HTTP'),item.certificateFingerprint&&t('Güvenilen sertifika')].filter(Boolean).map(teamAdminChip).join('');
+  const chips=[active&&[t('Kullanımda')],item.hasToken&&[t('Anahtar kayıtlı')],item.allowInsecureHttp&&[t('Şifresiz HTTP'),'needs'],item.certificateFingerprint&&[t('Güvenilen sertifika')]].filter(Boolean).map(([text,tone])=>teamAdminChip(text,tone)).join('');
   const button=(action,label,extra='')=>`<button type="button" class="button small ${extra}" data-connection-action="${action}" data-connection-id="${esc(item.id)}">${esc(label)}</button>`;
   const actions=(active||locked?'':button('use',t('Kullan')))+(item.saved?button('edit',t('Düzenle'),'ghost')+button('remove',t('Sil'),'ghost danger'):'');
   return `<li class="team-admin-row" data-connection-row="${esc(item.id)}"${active?' aria-current="true"':''}><div class="team-admin-main"><span class="team-admin-name">${esc(item.name)}</span><small>${esc(item.url)}</small></div><div class="team-admin-chips">${chips}</div>${actions}</li>`;
@@ -73,7 +73,10 @@ function desktopConnectionTestMarkup(result){
 async function testDesktopConnection(form,id){
   const output=document.getElementById('desktop-connection-test-result'),button=form.querySelector('[data-connection-test]');
   output.dataset.state='busy';output.textContent=globalThis.AIWSI18n.text('Test ediliyor…');button.disabled=true;
-  try{const result=await desktopConnectionsCall('test',desktopConnectionInput(form,id));if(!output.isConnected)return;output.dataset.state=result.ok?'ok':'failed';output.innerHTML=desktopConnectionTestMarkup(result);}
+  try{const result=await desktopConnectionsCall('test',desktopConnectionInput(form,id));if(!output.isConnected)return;
+    // Shown from a remote service's page, a test of an address not saved here is confirmed first (ipc-handlers.ts).
+    if(result.canceled){delete output.dataset.state;output.textContent=globalThis.AIWSI18n.text('Test edilmedi.');return;}
+    output.dataset.state=result.ok?'ok':'failed';output.innerHTML=desktopConnectionTestMarkup(result);}
   catch(cause){if(output.isConnected){output.dataset.state='failed';output.textContent=cause.message;}}
   finally{button.disabled=false;}
 }
@@ -83,7 +86,7 @@ function showDesktopConnectionForm(item){
   const t=globalThis.AIWSI18n.text,id=item?.id,encryption=desktopConnections?.encryption!==false;
   const token=`<div class="form-field"><label for="field-connection-token">${esc(t('Bağlantı anahtarı'))}</label><input id="field-connection-token" name="token" type="password" autocomplete="off" spellcheck="false" maxlength="4096" ${encryption?'':'disabled'} placeholder="${esc(item?.hasToken?t('Kayıtlı anahtar korunur'):t('İsteğe bağlı'))}"><small>${esc(encryption?t('Çok kullanıcılı serviste kişisel API anahtarın, tek kullanıcılı serviste kontrol anahtarı. Bu bilgisayarın güvenli deposunda şifreli saklanır, yalnız bu adrese gönderilir ve sayfaya hiç verilmez. Adres başka bir sunucuya değişirse anahtar silinir.'):t('Bu bilgisayarda güvenli depo yok; anahtar kaydedilemez.'))}</small></div>${item?.hasToken?`<label class="checkbox-field"><input type="checkbox" name="clearToken"> ${esc(t('Kayıtlı anahtarı sil'))}</label>`:''}`;
   const insecure=`<label class="checkbox-field"><input type="checkbox" name="allowInsecureHttp" data-connection-insecure ${item?.allowInsecureHttp?'checked':''}> ${esc(t('Başka bir bilgisayara şifresiz HTTP ile bağlanmaya izin ver'))}</label><p class="desktop-connections-note" data-connection-insecure-note ${item?.allowInsecureHttp?'':'hidden'}>${esc(t('Anahtar, oturum ve sayfalar ağda açık metin olarak gider. Yalnız güvendiğin bir ağda kullan; mümkünse https veya kubectl port-forward kullan.'))}</p>`;
-  const certificate=`${field(esc(t('Güvenilen sertifika')),'certificateFingerprint',item?.certificateFingerprint||'','text','spellcheck="false" autocomplete="off" placeholder="sha256/…"','field-connection-fingerprint')}<p class="form-hint">${esc(t('Kendinden imzalı sertifikalı bir servis (örneğin minikube) için: test et ve sertifikaya güven. Yalnız bu adresteki bu sertifika kabul edilir; diğer bağlantılar normal sertifika denetiminden geçer.'))}</p>`;
+  const certificate=`${field(esc(t('Güvenilen sertifika')),'certificateFingerprint',item?.certificateFingerprint||'','text','spellcheck="false" autocomplete="off" placeholder="sha256/…"','field-connection-fingerprint')}<p class="form-hint">${esc(t('Kendinden imzalı sertifikalı bir servis (örneğin minikube) için: test et ve sertifikaya güven. Bu sertifika yalnız bu sunucu adında kabul edilir (Electron portu bildirmediği için aynı sunucunun başka portlarında da); diğer bağlantılar normal sertifika denetiminden geçer.'))}</p>`;
   const test=`<div class="desktop-connection-test"><button type="button" class="button small" data-connection-test>${esc(t('Bağlantıyı test et'))}</button><output id="desktop-connection-test-result" aria-live="polite"></output></div>`;
   showModal(id?t('Bağlantıyı düzenle'):t('Yeni bağlantı'),`<form class="desktop-connection-form" novalidate>${field(esc(t('Ad')),'name',item?.name||'','text','required maxlength="80" autocomplete="off" autofocus','field-connection-name')}${field(esc(t('Adres')),'url',item?.url||'','url','required maxlength="2048" spellcheck="false" autocomplete="off" placeholder="https://aiws.example.com"','field-connection-url')}<p class="form-hint">${esc(t('Uzak adresler https kullanır. kubectl port-forward için bu bilgisayarın adresini yaz, örneğin http://127.0.0.1:14317.'))}</p>${token}${insecure}${certificate}${test}${formFooter(esc(t('Kaydet')))}</form>`,async(_data,form)=>{
     const result=await desktopConnectionsCall('save',desktopConnectionInput(form,id));

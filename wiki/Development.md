@@ -118,7 +118,7 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 |---|---|---|
 | Control server | `src/control-server` | `startControlServer()` in `server.ts`; `http/` only wires requests to the `ControlService` facade (`service.ts`), which delegates to `service/*` |
 | UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js`; production serves them as one bundle (see [UI bundle](#ui-bundle)) |
-| Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it, or on the connection `connections.ts` holds (the saved remote services and `AIWS_CONTROL_URL`); `connection-session.ts` applies a connection's token and trusted certificate to the window session and tests connections |
+| Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it, or on the connection `connections.ts` holds (the saved remote services and `AIWS_CONTROL_URL`); `connection-session.ts` applies a connection's token and trusted certificate to the window session and tests connections; `desktop-language.ts` holds the interface language the pages report, for the tray menu |
 | CLI | `src/cli` | `index.ts` and `program.ts`; `commands/control` is the HTTP client behind `aiws control` |
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
 | Runner runtime | `src/runtime`, `src/templates`, `src/assets` | `aiws init` and `aiws up` |

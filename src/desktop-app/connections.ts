@@ -17,6 +17,8 @@ export interface SecretStorage {
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Buffer;
   decryptString(encrypted: Buffer): string;
+  /** Linux only: the key store in use; `basic_text` (no keyring) encrypts with a fixed key, which is no protection. */
+  getSelectedStorageBackend?(): string;
 }
 
 /** Why a connection was refused; the interface translates the code. */
@@ -204,10 +206,26 @@ export class DesktopConnections {
     return { url, ...(token ? { token } : {}), ...(fingerprint ? { certificateFingerprint: fingerprint } : {}) };
   }
 
+  /**
+   * Whether a test may reach this address without asking: the address of a saved connection or of AIWS_CONTROL_URL
+   * (the same origin), which the user entered here.
+   */
+  known(url: URL): boolean {
+    return [...this.file.connections.map(item => item.url), ...this.env.AIWS_CONTROL_URL?.trim() ? [this.env.AIWS_CONTROL_URL.trim()] : []].some(saved => sameOrigin(saved, url));
+  }
+
   /** The name to show for an id in native dialogs and the tray. */
   name(id: string): string | undefined { return id === LOCAL_CONNECTION ? undefined : this.file.connections.find(item => item.id === id)?.name; }
 
-  private encryptionAvailable(): boolean { try { return this.storage.isEncryptionAvailable(); } catch { return false; } }
+  /**
+   * Whether tokens can be stored encrypted. On Linux without a keyring Electron falls back to `basic_text`, whose key is
+   * built into Chromium: anyone who can read the file can decrypt it, so that counts as no secure storage.
+   */
+  private encryptionAvailable(): boolean {
+    try { if (!this.storage.isEncryptionAvailable()) return false; } catch { return false; }
+    // The backend is reported on Linux only; elsewhere the call is absent or fails, and the platform key store is used.
+    try { return this.storage.getSelectedStorageBackend?.() !== 'basic_text'; } catch { return true; }
+  }
 
   /** A stored token, decrypted, for its own origin only; one this computer cannot decrypt (a copied file) is absent. */
   private token(saved: StoredConnection, url: URL): string | undefined {

@@ -81,6 +81,29 @@ describe('desktop connections store', () => {
     expect((await store.save({ name: 'A', url: 'https://a.example.test' })).hasToken).toBe(false);
   });
 
+  it('treats Linux basic_text storage, whose key is built in, as no secure storage', async () => {
+    const backend = (name: string | (() => string)) => Object.assign(storage(), { getSelectedStorageBackend: vi.fn(typeof name === 'function' ? name : () => name) });
+    const plain = new DesktopConnections(backend('basic_text'), file, {});
+    await plain.load();
+    expect(plain.list().encryption).toBe(false);
+    expect(await code(plain.save({ name: 'A', url: 'https://a.example.test', token: 'aiws_pat_x' }))).toBe('encryption-unavailable');
+    expect((await plain.save({ name: 'A', url: 'https://a.example.test' })).hasToken).toBe(false);
+    // A keyring, and a platform that reports no backend (the call fails or is absent), keep the key store.
+    expect(new DesktopConnections(backend('gnome_libsecret'), file, {}).list().encryption).toBe(true);
+    expect(new DesktopConnections(backend(() => { throw new Error('Linux only'); }), file, {}).list().encryption).toBe(true);
+    expect(new DesktopConnections(storage(), file, {}).list().encryption).toBe(true);
+  });
+
+  it('knows the addresses saved here, by origin, for tests that need no confirmation', async () => {
+    const store = new DesktopConnections(storage(), file, { AIWS_CONTROL_URL: 'https://env.example.test' });
+    await store.load();
+    await store.save({ name: 'A', url: 'https://a.example.test/aiws' });
+    expect(store.known(new URL('https://a.example.test/'))).toBe(true);
+    expect(store.known(new URL('https://env.example.test/x'))).toBe(true);
+    expect(store.known(new URL('https://a.example.test:8443/'))).toBe(false);
+    expect(store.known(new URL('http://192.168.1.1/'))).toBe(false);
+  });
+
   it('binds a token to its origin: a changed address drops it, a token is cleared on request, a test never sends it elsewhere', async () => {
     const store = new DesktopConnections(storage(), file, {});
     await store.load();

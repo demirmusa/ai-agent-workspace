@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('aiwsDesktop', Object.freeze({
     remove: (request: { id: string; language?: 'tr' | 'en' }): Promise<unknown> => ipcRenderer.invoke('aiws:connections-remove', request),
     use: (request: { id: string; language?: 'tr' | 'en' }): Promise<unknown> => ipcRenderer.invoke('aiws:connections-use', request),
   }),
+  // The interface language, for the tray menu the main process draws itself.
+  setLanguage: (language: 'tr' | 'en'): Promise<void> => ipcRenderer.invoke('aiws:language', language),
   onOpenQuestion: (callback: (request: { taskId: string; questionId: string }) => void): (() => void) => {
     const listener = (_event: unknown, request: { taskId: string; questionId: string }): void => callback(request);
     ipcRenderer.on('aiws:open-question', listener);

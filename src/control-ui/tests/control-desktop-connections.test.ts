@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../app/desktop-connections.js', import.meta.url), 'utf8');
 const formFields = readFileSync(new URL('../app/form-fields.js', import.meta.url), 'utf8');
+const teamAdmin = readFileSync(new URL('../app/team-admin.js', import.meta.url), 'utf8');
 const esc = (value: unknown) => String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
 function mount(connections?: Record<string, any>) {
@@ -12,16 +13,15 @@ function mount(connections?: Record<string, any>) {
   window.AIWSI18n = { text: (value: string) => value, format: (value: string, values: Record<string, unknown>) => value.replace(/\{(\w+)\}/g, (_match, name) => String(values[name])), template: (parts: string[], ...values: unknown[]) => parts.reduce((all, part, index) => all + part + (index < values.length ? String(values[index]) : ''), ''), language: 'en' };
   window.esc = esc;
   window.$ = (selector: string, root?: any) => (root ?? window.document).querySelector(selector);
-  window.teamAdminChip = (text: string) => `<span class="team-admin-chip">${esc(text)}</span>`;
-  window.teamAdminToolbar = (summary: string, action = '') => `<div class="team-admin-toolbar"><span>${esc(summary)}</span>${action}</div>`;
   window.error = vi.fn();
   // The one modal shell: the body goes into the page, and the submit handler is kept for the test to call.
   window.showModal = vi.fn((title: string, body: string, submit: (data: unknown, form: unknown) => Promise<void>) => {
     const modal = window.document.getElementById('modal'); modal.innerHTML = body; modal.dataset.title = title;
     window.submitModal = () => submit(new window.FormData(modal.querySelector('form')), modal.querySelector('form'));
   });
-  window.document.body.innerHTML = '<div id="settings"></div><div id="modal"></div>';
-  window.eval(`${formFields};${source};window.desktopConnectionsMarkup=desktopConnectionsMarkup;`);
+  // team-admin.js gives the real list chips and toolbar; it wires its account menu entry when it loads.
+  window.document.body.innerHTML = '<div id="settings"></div><div id="modal"></div><button id="open-team-admin" hidden></button>';
+  window.eval(`${formFields};${teamAdmin};${source};window.desktopConnectionsMarkup=desktopConnectionsMarkup;`);
   window.document.getElementById('settings').innerHTML = window.desktopConnectionsMarkup();
   return window;
 }
@@ -56,6 +56,13 @@ describe('desktop connections card', () => {
     expect(window.document.querySelectorAll('[data-connection-action=use]')).toHaveLength(0);
   });
 
+  it('marks unencrypted HTTP with the warning tone and the other chips with none', async () => {
+    const window = mount(bridge(view({ connections: [{ id: 'c1', name: 'LAN', url: 'http://aiws.lan:4317', hasToken: true, allowInsecureHttp: true }] }))), find = (selector: string) => window.document.querySelector(selector);
+    await vi.waitFor(() => expect(find('[data-connection-row=c1]')).not.toBeNull());
+    const chips = [...window.document.querySelectorAll('[data-connection-row=c1] .team-admin-chip')].map((chip: any) => [chip.textContent, chip.dataset.tone ?? null]);
+    expect(chips).toEqual([['Kullanımda', null], ['Anahtar kayıtlı', null], ['Şifresiz HTTP', 'needs']]);
+  });
+
   it('adds a connection in the shared modal: tests it, trusts a self-signed certificate and saves; a refused one shows its text', async () => {
     const connections = bridge(view({ connections: [] })), window = mount(connections), find = (selector: string) => window.document.querySelector(selector);
     await vi.waitFor(() => expect(find('[data-connection-action=add]')).not.toBeNull());
@@ -83,6 +90,11 @@ describe('desktop connections card', () => {
     expect(connections.save).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Minikube', allowInsecureHttp: true, certificateFingerprint: fingerprint }));
     connections.save.mockResolvedValueOnce({ canceled: true });
     await expect(window.submitModal()).rejects.toThrow('Kaydetmeden');
+    // A test the main process asked about and the user declined (from a remote service's page) is not a failure.
+    connections.test.mockResolvedValueOnce({ canceled: true });
+    find('[data-connection-test]').click();
+    await vi.waitFor(() => expect(find('#desktop-connection-test-result').textContent).toBe('Test edilmedi.'));
+    expect(find('#desktop-connection-test-result').dataset.state).toBeUndefined();
   });
 
   it('edits a saved connection without ever showing its token, and removes Electron’s IPC prefix from errors', async () => {
