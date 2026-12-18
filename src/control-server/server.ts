@@ -1,43 +1,75 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { packageResource } from '../shared/core/assets.js';
-import { DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
+import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
-import { ControlError } from './types.js';
+import { transferLimitsFromEnv } from './service/run-transfer.js';
+import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
+import { executionBackends } from './execution-backends/index.js';
 import { TokenUsageMonitor, type TokenUsageOptions } from './token-usage.js';
 import { ProviderDetector, type ProviderDetectionOptions } from './provider-detection.js';
-import { attachVoiceRelay, VoiceRelay } from './voice.js';
+import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
 import { PluginManager } from './plugins.js';
 import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '../shared/core/agent-skills.js';
-import { LOOPBACK_HOSTS, SECURITY_HEADERS, requestGuard, requestPath, sendError, sendJson, tokenMatches } from './http/request.js';
+import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, loggedUrl, requestGuard, requestPath, sendError, sendJson, trustedProxies } from './http/request.js';
 import { StaticAssets } from './http/static-assets.js';
-import { EventStreams } from './http/event-stream.js';
-import { StatePatches } from './http/state-patches.js';
-import { RouteContext, type RouteHandler, type RouteServices } from './http/routes/context.js';
+import { StateStream } from './http/state-stream.js';
+import type { DirtyRecords } from './state-changes.js';
+import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
+import { Router } from './http/routes/index.js';
+import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
+import { auditSubject, recordRequest, ROUTE_AUDIT } from './http/routes/audit-rules.js';
+import { auditActor, auditOrigin, requestSource } from './audit-log.js';
+import { INVALID_RUN_TOKEN, RunTokens } from './run-tokens.js';
+import { Authentication, signInOptionsFromEnv, type SignInOptions } from './auth/authentication.js';
+import { ApiTokens } from './auth/api-tokens.js';
+import { Directory } from './auth/directory.js';
+import { ProviderCredentials } from './auth/provider-credentials.js';
+import { Permissions } from './auth/permissions.js';
+import { randomSecret } from '../shared/core/hash.js';
 import { ErrorLog } from './error-log.js';
-import { systemRoutes } from './http/routes/system.js';
-import { catalogRoutes } from './http/routes/catalog.js';
-import { pluginRoutes } from './http/routes/plugins.js';
-import { projectRoutes } from './http/routes/projects.js';
-import { taskRunRoutes } from './http/routes/tasks.js';
+import { authNavigation } from './http/routes/auth.js';
 
-/** The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes. */
-export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; staticDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions }
-export interface RunningControlServer { server: Server; service: ControlService; plugins: PluginManager; url: string; close(): Promise<void> }
-
-/** /api/<resource> → its routes; every resource has exactly one owner module. */
-const ROUTES: Record<string, RouteHandler> = { ...systemRoutes, ...catalogRoutes, ...pluginRoutes, ...projectRoutes, ...taskRunRoutes };
+/**
+ * The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes.
+ * `uiBundleDir` is the UI's production bundle; by default `dist/ui-bundle` of the package, unless `staticDir` names other UI files.
+ * `signIn` turns on multi-user sign-in (by default from the AIWS_AUTH_* environment; `null` keeps single-user mode); `fetch` is
+ * how sign-in reaches the identity provider.
+ */
+export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; staticDir?: string; uiBundleDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions; signIn?: SignInOptions | null; fetch?: typeof fetch }
+export interface RunningControlServer { server: Server; service: ControlService; plugins: PluginManager; auth: Authentication; url: string; close(): Promise<void> }
 
 export async function startControlServer(options: ControlServerOptions = {}): Promise<RunningControlServer> {
   const host = options.host ?? process.env.AIWS_CONTROL_HOST ?? '127.0.0.1';
   const port = options.port ?? Number(process.env.AIWS_CONTROL_PORT ?? DEFAULT_CONTROL_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ControlError('Invalid control server port.');
-  const token = options.token ?? process.env.AIWS_CONTROL_TOKEN;
-  if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN is required when listening beyond loopback.');
-  const service = await ControlService.open({ ...options, ...(token ? { token } : {}),
+  const signIn = options.signIn === undefined ? signInOptionsFromEnv() : options.signIn ?? undefined;
+  const proxies = trustedProxies(process.env.AIWS_CONTROL_TRUSTED_PROXIES);
+  // Agents call the service at the agent URL, so its host name passes the Host check (a Docker worker sends host.docker.internal).
+  const agentUrl = configuredAgentUrl();
+  const agentHost = agentUrl ? (() => { try { return new URL(agentUrl).hostname.replace(/^\[|\]$/g, ''); } catch { throw new ControlError('AIWS_CONTROL_AGENT_URL is not a valid URL.'); } })() : undefined;
+  // With sign-in, the service's own agents and terminals still need a credential: without a configured control token they get one for this process only.
+  const token = options.token ?? process.env.AIWS_CONTROL_TOKEN ?? (signIn ? randomSecret() : undefined);
+  if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
+  // A client connects to a multi-user service with its API token in AIWS_CONTROL_TOKEN; that value is not this service's own token.
+  if (ApiTokens.looksLike(token)) throw new ControlError('AIWS_CONTROL_TOKEN holds an API token, with which the CLI and the desktop app connect to a service; a service needs a control token of its own. Unset it or give it another value to start a service.');
+  const service = await ControlService.open({ ...options, ...(token ? { token } : {}), teams: Boolean(signIn),
     ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
-    ...(options.githubToken ? {} : process.env.AIWS_GITHUB_TOKEN ? { githubToken: process.env.AIWS_GITHUB_TOKEN } : {}) });
+    ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
+    ...(options.worktreesRoot ? {} : process.env.AIWS_CONTROL_WORKTREES_ROOT ? { worktreesRoot: process.env.AIWS_CONTROL_WORKTREES_ROOT } : {}),
+    transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
   const errorLog = new ErrorLog(service.store.directory);
+  let auth: Authentication, directory: Directory | undefined, credentials: ProviderCredentials | undefined;
+  try {
+    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), trustedProxies: proxies, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    // Before anything waits: the ready queue's first tick already counts the team limits.
+    directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data),
+      concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
+    // Teams' own provider credentials; without sign-in there are no teams and every run gets the installation's.
+    credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state });
+    if (directory) { const teams = directory; service.teamOf = (project) => teams.teamOf(project); service.projectTeam = (project) => teams.projectTeam(project); }
+    service.teamCredentials = credentials;
+  } catch (error) { await service.close(); throw error; }
   try {
     await syncProjectManagerSkill(options.skills?.home);
     service.skillDiscovery.invalidate();
@@ -47,11 +79,17 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.usageSource = async () => (await tokenUsage.scan(true)).providers;
   const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.store.state.tasks, runs: () => service.store.state.runs, task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
+    registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
     onChange: (listener) => { service.on('change', listener); return () => { service.off('change', listener); }; } });
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
-  const app: RouteServices = { service, errorLog, plugins, tokenUsage, providerDetector: new ProviderDetector(options.providerDetection),
+  service.pluginsStarted();
+  const permissions = new Permissions({ state: () => service.store.state, directory });
+  // Code host triggers act as the person their account is linked to, with that person's roles.
+  service.codeHostTrigger = (project, host, account, action) => permissions.codeHostTrigger(project, host, account, action);
+  const stream = new StateStream({ service, permissions, auth, metrics: service.metrics.recorder });
+  const app: RouteServices = { service, errorLog, plugins, tokenUsage, auth, directory, credentials, permissions, stream, providerDetector: new ProviderDetector(options.providerDetection),
     // The plugin development skill is installed for Codex and Claude Code at user scope, like `aiws agent-skills install --skill aiws-plugin-development`.
     async pluginSkill(install, force = false) {
       const targets = agentSkillTargets('aiws-plugin-development', 'all', 'user', process.cwd(), options.skills?.home);
@@ -59,9 +97,12 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       if (install) service.skillDiscovery.invalidate();
       return { skill: 'aiws-plugin-development', targets: result, installed: result.every((target) => target.files.every((file) => file.state === 'current')), modified: result.some((target) => target.files.some((file) => file.state === 'modified')) };
     } };
-  const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path));
-  const streams = new EventStreams(), patches = new StatePatches(service.metrics.recorder), guard = requestGuard(host);
-  const authorize = (credential: string | undefined): void => { if (token && !tokenMatches(credential, token)) throw new ControlError('Control token is required.', 401); };
+  // AIWS_UI_BUNDLE=off serves the individual UI files even when a current bundle exists.
+  const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
+  const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path), bundleDir && resolve(bundleDir));
+  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost]);
+  // Before a request is authenticated nobody is known: a wrong token is recorded as coming from someone not signed in.
+  const authenticate = (request: IncomingMessage, method: string, credential: string | undefined) => auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: requestSource(request, { kind: 'anonymous' }) }, () => auth.authenticate(request, method, credential));
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
@@ -69,37 +110,56 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     guard.host(request, url);
     const path = requestPath(url), method = request.method ?? 'GET';
     if (path === '/api/health') { sendJson(response, 200, { ok: true, service: 'aiws-control', schemaVersion: 1 }); return; }
+    // Sign-in pages are opened in the browser: their records come from the app.
+    if (path.startsWith('/auth/') && await auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: 'ui' }, () => authNavigation(auth, request, response, url, path))) return;
     if (!path.startsWith('/api/')) { await assets.serve(request, response, path, url.searchParams.has('v')); return; }
     guard.origin(request);
     // EventSource cannot send headers, so only the event stream accepts the token as a query parameter.
-    const bearer = request.headers.authorization?.startsWith('Bearer ') ? request.headers.authorization.slice(7) : undefined;
-    authorize(bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
-    if (path === '/api/events' && method === 'GET') { patches.reset(); streams.open(request, response, { type: 'state', state: service.publicState(), revision: service.stateRevision() }); return; }
+    const bearer = bearerToken(request);
     const context = new RouteContext(request, response, url, path, method, app);
-    const routes = context.resource && Object.hasOwn(ROUTES, context.resource) ? ROUTES[context.resource] : undefined;
-    if (!routes || !await routes(context)) throw new ControlError('API endpoint not found.', 404);
+    const found = router.find(method, context.parts.slice(1)), permission = found && ROUTE_PERMISSIONS[routeKey(found.route)];
+    // A run token is checked against its grant (run-tokens.ts), also on a service without a control token; an ended or unknown one is refused.
+    if (RunTokens.looksLike(bearer)) {
+      const grant = service.runTokens.verify(bearer);
+      if (!grant) throw new ControlError(INVALID_RUN_TOKEN, 401);
+      context.principal = { kind: 'run', grant };
+    } else if (permission !== 'public') context.principal = authenticate(request, method, bearer ?? (path === '/api/events' ? url.searchParams.get('token') ?? undefined : undefined));
+    if (!found) throw new ControlError('API endpoint not found.', 404);
+    context.args = found.args;
+    // Every route passes the one permission check first (auth/permissions.ts); a route without a declared permission is refused.
+    await permissions.authorize(context.principal, permission, context);
+    // Everything the request causes is recorded with its principal and client (audit-log.ts); the route's audit rule records the request itself once it succeeded.
+    const rule = ROUTE_AUDIT[routeKey(found.route)], subject = rule && auditSubject(service.store.state, context.args);
+    await auditOrigin({ actor: auditActor(context.principal), source: requestSource(request, context.principal) }, async () => {
+      await found.route.handle(context);
+      if (rule && subject && response.statusCode < 400) await recordRequest(service.auditLog, context, rule, subject);
+    });
   }
-  const server = createServer((request, response) => { void handle(request, response).catch((error: unknown) => { if (!(error instanceof ControlError) || error.statusCode >= 500) errorLog.error(error, `${request.method} ${request.url}`); sendError(response, error); }); });
-  const voiceRelay = new VoiceRelay({ authorize(request, url) { guard.host(request, url); guard.origin(request); authorize(url.searchParams.get('token') ?? undefined); } });
+  const server = createServer((request, response) => { void handle(request, response).catch((error: unknown) => { if (!(error instanceof ControlError) || error.statusCode >= 500) errorLog.error(error, `${request.method} ${loggedUrl(request.url)}`); sendError(response, error); }); });
+  const voiceRelay = new VoiceRelay({ async authorize(request, url) {
+    guard.host(request, url); guard.origin(request);
+    const principal = authenticate(request, 'GET', url.searchParams.get('token') ?? undefined);
+    await permissions.authorize(principal, ROUTE_PERMISSIONS[VOICE_ROUTE], { method: 'GET', parts: requestPath(url).split('/').filter(Boolean), args: {}, query: url.searchParams, body: async () => undefined });
+  } });
   attachVoiceRelay(server, voiceRelay);
 
   // Broadcasts are patches against the previous one; a client applies them to the full state it received on connect.
-  service.on('change', (state: Record<string, unknown>, delta?: unknown) => { if (streams.size) streams.send('state', { ...patches.next(state), revision: service.stateRevision(), ...(delta ? { delta } : {}) }); else patches.reset(); });
-  for (const type of ['terminal', 'shells', 'files', 'update', 'draft', 'organize'] as const) service.on(type, (value: object) => streams.send(type, value));
-  plugins.on('plugins', (value: { id: string }) => { streams.send('plugins', value); service.pluginsChanged(); });
+  service.on('change', (state: ControlState, delta?: { events: ControlEvent[]; messages: TaskMessage[] }, dirty?: DirtyRecords) => stream.change(state, delta, dirty));
+  for (const type of ['terminal', 'shells', 'files', 'update', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
+  plugins.on('plugins', (value: { id: string }) => { stream.send('plugins', value); service.pluginsChanged(); });
   try {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(); }); });
-  } catch (error) { await plugins.close(); await service.close(); throw error; }
+  } catch (error) { await plugins.close(); await service.close(); await auth.close(); throw error; }
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('No HTTP listening address.');
   const url = `http://${host === '0.0.0.0' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${address.port}`;
   service.setConnection(options.controlUrl ?? url, token);
   service.store.advertise(url);
   let closing: Promise<void> | undefined;
-  return { server, service, plugins, url, close: () => {
+  return { server, service, plugins, auth, url, close: () => {
     closing ??= (async () => {
-      streams.close(); voiceRelay.close();
+      stream.close(); voiceRelay.close();
       const stopped = new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-      server.closeIdleConnections(); await plugins.close(); await service.close(); await stopped;
+      server.closeIdleConnections(); await plugins.close(); await service.close(); await auth.close(); await stopped;
     })(); return closing;
   } };
 }

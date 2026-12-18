@@ -5,6 +5,7 @@
 .form-field{display:flex;flex-direction:column;gap:6px;margin-top:16px;font-size:13px}
 .form-field label,.field-label,.task-editor-scroll>.form-field>label{font-weight:600;font-size:13px;color:var(--ink-strong)}
 .form-field small,.form-hint{color:var(--muted);font-size:12.5px;line-height:1.55}
+.form-optional{font-weight:400;color:var(--muted)}
 .form-field select{padding:5px 8px;min-height:32px;font-size:13px;color:var(--ink)}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}
 .form-grid .form-field{min-width:0}

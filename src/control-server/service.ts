@@ -1,13 +1,16 @@
 import { EventEmitter } from 'node:events';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isPathInside } from '../shared/core/paths.js';
 import { AgentGraph } from './agent-graph.js';
 import { aiProviders } from './ai-providers/index.js';
+import { executionBackends, type AgentPaths, type RunCredentials, type RunWorkerReport, type WorkersReport } from './execution-backends/index.js';
 import type { ProviderUsage } from './ai-providers/usage.js';
 import { Attachments } from './attachments.js';
+import { AuditLog } from './audit-log.js';
 import { ControlCatalog, SKILL_LIMITS } from './catalog.js';
 import { ContextWindows } from './context-window.js';
-import { ControlGitHub, type GitHubAuthStatus } from './github.js';
+import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type CodeHostProvider, type CodeHostRepository, type CodeHostWebhookRequest } from './code-hosts.js';
+import { ErrorLog } from './error-log.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
 import { LiveSessions, type LiveSessionOptions } from './live-sessions.js';
@@ -16,30 +19,38 @@ import { openAbsolutePath, openProjectPath } from './project-files.js';
 import { ProjectFileWatches } from './project-file-watch.js';
 import { ProjectTerminals, type ProjectTerminal } from './project-terminals.js';
 import { ProviderModels, type ProviderModelOptions } from './provider-models.js';
+import { ptyHosts } from './pty-hosts.js';
 import type { GitChanges, GitMergeResult, GitOverview } from './repository-git.js';
 import { RunScriptMemory } from './run-script-memory.js';
+import { RunTokens } from './run-tokens.js';
 import { TaskDraftMemory } from './task-draft.js';
 import { ScheduleCatalog } from './schedules.js';
 import { readTextHead } from './source-files.js';
 import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } from './skill-discovery.js';
 import { ControlStore } from './store.js';
-import { DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
-import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
+import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
+import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
 import { WorkflowCatalog } from './workflows.js';
 import { AssistantRequests } from './service/assistant-requests.js';
 import { StateBroadcaster } from './service/broadcaster.js';
-import { ExecutionCapacityError, GENERAL_WORKSPACE_ID, now, runEnded } from './service/common.js';
+import { accumulateTime, ExecutionCapacityError, GENERAL_WORKSPACE_ID, now, runEnded } from './service/common.js';
 import { ConnectionWatch } from './service/connection-watch.js';
 import { ControlContext } from './service/context.js';
 import { Conversations } from './service/conversations.js';
 import { TaskDelivery } from './service/delivery.js';
 import { ExecutionResolver } from './service/execution.js';
-import { GITHUB_PLUGIN_ID, GitHubBridge } from './service/github-bridge.js';
+import { CodeHostSync } from './service/code-host-sync.js';
+import type { CodeHostPollingStatus } from './service/code-host-changes.js';
+import type { CodeHostWebhookStatus, WebhookReceipt } from './service/code-host-webhooks.js';
+import type { ProjectClaimStatus } from './service/code-host-claims.js';
 import { Journal } from './service/journal.js';
+import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
+import { Permissions } from './auth/permissions.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
+import { RepositoryOnboarding } from './service/onboarding.js';
 import { ProviderSessions } from './service/provider-sessions.js';
 import { Questions } from './service/questions.js';
 import { ReadyQueueDispatcher } from './service/ready-queue.js';
@@ -54,12 +65,21 @@ import { SettingsManager } from './service/settings.js';
 import { stateView } from './service/state-view.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
+import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './service/run-transfer.js';
 import { serviceTiming } from './service/timing.js';
 import { UsageTriggers } from './service/usage-triggers.js';
+import { BUILT_IN_PLUGINS } from '../plugins/index.js';
+import { worktreeFolders } from './worktrees.js';
 
 export { GENERAL_WORKSPACE_ID, readyQueue } from './service/common.js';
 
-export interface ControlServiceOptions { dataDir?: string; githubToken?: string; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions }
+/**
+ * `projectsRoot` is the managed folder repositories cloned by URL go to; by default `projects` in the data directory.
+ * `worktreesRoot` holds new task worktrees; by default `wt` in the data directory (see WorktreeFolders).
+ * `transfer` limits the workspace transfers of remote workers (service/run-transfer.ts).
+ */
+/** `teams`: the server will set `teamCredentials` (sign-in is on); until it does, provider turns are refused instead of getting the installation's credentials. */
+export interface ControlServiceOptions { dataDir?: string; projectsRoot?: string; worktreesRoot?: string; transfer?: Partial<TransferLimits>; maxConcurrent?: number; token?: string; controlUrl?: string; history?: HistoryOptions; liveSessions?: LiveSessionOptions; skills?: SkillDiscoveryOptions; providerModels?: ProviderModelOptions; teams?: boolean }
 
 /**
  * The control service: the public API of AI Agent Workspace over its state. Each domain
@@ -83,17 +103,44 @@ export class ControlService extends EventEmitter {
   readonly liveSessions: LiveSessions;
   readonly historyImporter: HistoryTaskImporter;
   readonly skillDiscovery: SkillDiscovery;
+  /** Bulk repository onboarding and opt-in discovery (service/onboarding.ts). */
+  readonly onboarding: RepositoryOnboarding;
   readonly providerModels: ProviderModels;
   /** Rolling measurements of this service (`GET /api/system/metrics`). */
   readonly metrics = new ServiceMetrics();
+  /** Tokens of workers outside the service's account; each reaches only its own run. */
+  readonly runTokens = new RunTokens();
+  /** Who did what, when and from where (audit-log.ts); kept apart from the state and the journal. */
+  readonly auditLog: AuditLog;
+  /** The team that owns a project, for the audit log's team filter; the server sets the directory's rule when sign-in is on. */
+  teamOf: (project: Project) => string | undefined = (project) => project.teamId;
+  /**
+   * The team that owns a project and its limit on concurrent runs, for the run launcher and the state; the server sets
+   * the directory's rule when sign-in is on. Without sign-in there are no teams and no team limit.
+   */
+  projectTeam: (project: Project) => ProjectTeam | undefined = () => undefined;
+  /** Moves run workspaces to workers that share no disk with the service, and their results back. */
+  readonly runTransfer: RunTransfer;
   /** Server plugins add task context to agent prompts through this hook (PluginManager.promptContributions). */
   pluginPrompt: PluginPrompt | undefined;
   /** Whether a plugin is turned on (PluginManager.isEnabled). Until the server sets it every plugin counts as off, so nothing a plugin gates runs before its state is known. */
   pluginEnabled: ((id: string) => boolean) | undefined;
+  /**
+   * Provider credentials of the team that owns a project, and every team's values for redaction
+   * (auth/provider-credentials.ts); set by the server with sign-in. Without it every run gets the installation's.
+   */
+  teamCredentials: { forProject(project: Project): RunCredentials; secrets(): string[] } | undefined;
+  /**
+   * Who a code host trigger acts as and whether it may (auth/permissions.ts `codeHostTrigger`). The server sets the
+   * service's Permissions; until then no account is linked, so a project that lets only linked users trigger refuses all.
+   */
+  codeHostTrigger: Permissions['codeHostTrigger'];
+  private readonly teams: boolean;
+  /** Code hosts plugins registered (code-hosts.ts); built-in plugins register theirs when the service starts. */
+  readonly codeHosts = new CodeHosts((id) => this.pluginEnabled?.(id) ?? false);
 
   private readonly ctx: ControlContext;
   private readonly broadcaster: StateBroadcaster;
-  private readonly github: ControlGitHub;
   private readonly settings: SettingsManager;
   private readonly projects: ProjectManager;
   private readonly milestones: MilestoneManager;
@@ -111,12 +158,14 @@ export class ControlService extends EventEmitter {
   private readonly sessions: ProviderSessions;
   private readonly delivery: TaskDelivery;
   private readonly repository: RepositoryOperations;
-  private readonly githubBridge: GitHubBridge;
+  private readonly codeHostSync: CodeHostSync;
   private readonly assistant: AssistantRequests;
   private readonly usageTriggers: UsageTriggers;
   private readonly connectionWatch: ConnectionWatch;
   private readonly readyQueue: ReadyQueueDispatcher;
   private readonly timer: NodeJS.Timeout;
+  /** Problems of the shared PTY host (it stopped unexpectedly, or runs without its job object) go to the error log. */
+  private readonly ptyProblem = (message: string): void => new ErrorLog(this.store.directory).write({ source: 'server', message });
   private url: string;
   private token: string | undefined;
 
@@ -125,16 +174,21 @@ export class ControlService extends EventEmitter {
   private connected = false;
   constructor(options: ControlServiceOptions = {}) {
     super();
-    this.store = new ControlStore(options.dataDir, this.metrics.recorder); this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
+    this.store = new ControlStore(options.dataDir, this.metrics.recorder);
+    this.teams = options.teams === true;
+    for (const plugin of BUILT_IN_PLUGINS) { plugin.migrate?.(this.store.state); const host = plugin.codeHost?.(); if (host) this.codeHosts.register(plugin.id, host); }
+    this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
     const store = this.store;
+    // Agents reach the service at AIWS_CONTROL_AGENT_URL when it is set (a Docker worker cannot use the service's loopback address).
+    const connection = (): { url: string; token: string | undefined } => ({ url: configuredAgentUrl() ?? this.url, token: this.token });
     this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
-      { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: () => store.scheduleSave() }, () => this.connected ? { url: process.env.AIWS_CONTROL_AGENT_URL ?? this.url, ...(this.token ? { token: this.token } : {}) } : undefined);
+      { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? connection() : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
-    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token), (change) => this.broadcaster.changed(change));
+    const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     const changed = (): void => ctx.changed();
-    const connection = (): { url: string; token: string | undefined } => ({ url: this.url, token: this.token });
+    this.auditLog = new AuditLog(this.store, { redact: (value) => ctx.journal.redact(value), retentionDays: () => this.store.state.settings.auditRetentionDays, teamOf: (projectId) => { try { return this.teamOf(ctx.project(projectId)); } catch { return undefined; } } });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
-    this.attachments = new Attachments(this.store.directory, options.githubToken ?? process.env.AIWS_GITHUB_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
+    this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
     this.agentGraph = new AgentGraph(this.history);
     this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.store.state, this.metrics.recorder);
@@ -143,42 +197,46 @@ export class ControlService extends EventEmitter {
     this.skillDiscovery = new SkillDiscovery({ ...(options.history?.claudeHome ? { claudeHome: options.history.claudeHome } : {}), ...(options.history?.codexHome ? { codexHome: options.history.codexHome } : {}), ...options.skills });
     this.workflows = new WorkflowCatalog(this.store, changed);
     this.providerModels = new ProviderModels(options.providerModels);
-    this.github = new ControlGitHub(options.githubToken);
 
-    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), connection });
+    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
     this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
-    this.delivery = new TaskDelivery(ctx, { github: this.github, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
+    this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, audit: this.auditLog, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
     this.reports = new RunReports(ctx, { usageSource: () => this.usageTriggers.source, clearPrompt: (runId) => this.output.clearPrompt(runId), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message),
       launch: (run) => this.launcher.launch(run), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), restartTask: (taskId) => this.restartTask(taskId) });
-    this.questions = new Questions(ctx, { launch: (run) => this.launcher.launch(run), postIssueComment: (project, task, body, runId) => this.githubBridge.postIssueComment(project, task, body, runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId) });
+    this.questions = new Questions(ctx, { launch: (run) => this.launcher.launch(run), postComment: (project, task, body, runId) => this.codeHostSync.postComment(project, task, body, runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId) });
     this.output = new RunOutput(ctx, { broadcaster: this.broadcaster, ask: (runId, input, prompt) => this.ask(runId, input, prompt), detectUsageLimit: (run, text) => this.reports.detectUsageLimit(run, text),
       recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source), dialogClosed: (question) => this.questions.dialogClosed(question), resumeIfAnswered: (run) => this.questions.resumeIfAnswered(run) });
-    this.completion = new RunCompletion(ctx, { history: this.history, signals: this.signals, autoMerge: (task) => this.execution.autoMerge(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task),
-      cancelQuestions: (runId) => this.questions.cancel(runId), takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.githubBridge.postRunReply(task, run, status, summary) });
-    this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt);
+    this.completion = new RunCompletion(ctx, { history: this.history, signals: this.signals, autoMerge: (task) => this.execution.autoMerge(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task),
+      cancelQuestions: (runId) => this.questions.cancel(runId), runTokens: this.runTokens, takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.codeHostSync.postRunReply(task, run, status, summary) });
+    this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
-      planningAgents: this.assistant.planningAgents, connection, draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task), githubEnabled: () => this.githubBridge.enabled(),
+      planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.workHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
-      pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source) });
+      interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
+      pendingQuestion: (runId) => this.questions.pending(runId), usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), cancelQuestions: (runId, source) => this.questions.cancel(runId, source),
+      team: (project) => this.projectTeam(project), claimRefusal: (project) => this.codeHostSync.claims.refusal(project) });
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
       clearUsageWait: (runId) => this.reports.clearWait(runId) });
     this.conversations = new Conversations(ctx, { typeIntoSessionTerminal: (projectId, sessionIds, message) => this.projectTerminals.typeIntoSession(projectId, sessionIds, message), history: this.history, liveSessions: this.liveSessions, catalog: this.catalog, signals: this.signals, startTask: (taskId) => this.startTask(taskId), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), postMessage: (taskId, input) => this.postMessage(taskId, input),
       startRun: (taskId, restarting, mergeRecovery) => this.launcher.start(taskId, restarting, mergeRecovery), createTask: (input) => this.createTask(input), answer: (questionId, input) => this.answer(questionId, input), command: (runId, input) => this.command(runId, input),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), isSettling: (runId) => this.completion.isSettling(runId), release: (run) => this.completion.release(run), assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task),
-      capacityError: (task) => this.launcher.capacityError(task) });
+      capacityError: (task) => this.launcher.capacityError(task), gitAuth: this.codeHosts.cachedGitAuth });
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
-    this.githubBridge = new GitHubBridge(ctx, this.github, { enabled: () => this.pluginEnabled?.(GITHUB_PLUGIN_ID) ?? false, attachments: this.attachments, learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result) => this.milestones.applySync(project, before, result), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
+    const unlinked = new Permissions({ state: () => this.store.state, directory: undefined });
+    this.codeHostTrigger = (project, host, account, action) => unlinked.codeHostTrigger(project, host, account, action);
+    this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, trigger: (project, host, account, action) => this.codeHostTrigger(project, host, account, action), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
-      updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importGitHubLabels(projectId, input), exportLabels: (projectId) => this.exportGitHubLabels(projectId) });
-    this.repository = new RepositoryOperations(ctx, this.github, this.delivery);
+      updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importLabels(projectId, input), exportLabels: (projectId) => this.exportLabels(projectId) });
+    this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);
+    this.runTransfer = new RunTransfer(ctx, { ...DEFAULT_TRANSFER_LIMITS, ...options.transfer });
     const fields = new TaskFieldValidator(ctx, this.catalog, this.workflows);
-    this.tasks = new TaskManager(ctx, { fields, github: this.github, githubEnabled: () => this.githubBridge.enabled(), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.githubBridge.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
-      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckGitHubRemote: (task) => this.delivery.recheckGitHubRemote(task),
+    this.tasks = new TaskManager(ctx, { fields, codeHosts: this.codeHosts, activeHost: (project) => this.codeHostSync.activeHost(project), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.codeHostSync.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
+      assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckRemote: (task) => this.delivery.recheckRemote(task),
       requestMerge: (task) => this.ctx.background(this.delivery.autoMerge(task, true)), mergeLocalTask: (task) => this.delivery.mergeLocalTask(task),
       createTask: (input, extra) => this.createTask(input, extra), updateTask: (taskId, input) => this.updateTask(taskId, input), forget: (taskIds) => { this.delivery.forget(taskIds); this.launcher.forget(taskIds); } });
     this.schedules = new ScheduleCatalog(this.store, {
@@ -187,11 +245,17 @@ export class ControlService extends EventEmitter {
       projectExists: (projectId) => this.store.state.projects.some((project) => project.id === projectId) || projectId === GENERAL_WORKSPACE_ID,
       systemEnabled: () => this.store.state.settings.systemEnabled,
       event: (taskId, type, message, data) => ctx.event(null, taskId, type, message, data),
+      occurred: (schedule, task) => this.auditLog.record({ category: 'task', type: 'task.scheduled', source: 'schedule', actor: { kind: 'service', name: `Schedule ${schedule.name}` }, message: `Schedule ${schedule.name} queued task ${task.title}.`, projectId: task.projectId, taskId: task.id, data: { scheduleId: schedule.id } }),
       changed,
     });
-    this.projects = new ProjectManager(ctx, { github: this.github, githubEnabled: () => this.githubBridge.enabled(), openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.githubBridge.syncing(projectId),
+    const projectsRoot = resolve(options.projectsRoot ?? join(this.store.directory, 'projects'));
+    this.projects = new ProjectManager(ctx, { codeHosts: this.codeHosts, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.codeHostSync.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
-      forget: (projectId) => { this.schedules.deleteProject(projectId); this.githubBridge.forget(projectId); this.assistant.forget(projectId); } });
+      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, connectionChanged: (before, after) => this.codeHostSync.claims.changed(before, after), projectsRoot: () => projectsRoot });
+    this.onboarding = new RepositoryOnboarding(ctx, this.codeHosts, { audit: this.auditLog, clone: (input, fieldsOf) => this.projects.clone(input, fieldsOf), checkFields: (fields) => this.projects.checkFields(fields),
+      repositories: (hostId) => this.codeHostSync.repositories(hostId), connect: (projectId, input) => this.codeHostSync.connectProject(projectId, input),
+      // The team a project with this teamId belongs to (the default team without one): only the teamId is read.
+      teamLimit: (teamId) => this.projectTeam({ teamId } as Project)?.maxConcurrent });
     this.usageTriggers = new UsageTriggers(ctx);
     this.connectionWatch = new ConnectionWatch(ctx, { screen: (runId) => this.output.screen(runId), isSettling: (runId) => this.completion.isSettling(runId), pendingQuestion: (runId) => this.questions.pending(runId),
       usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), finish: (run, status, code, message) => this.completion.finish(run, status, code, message), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message) });
@@ -201,19 +265,13 @@ export class ControlService extends EventEmitter {
     const state = this.store.state;
     if (options.maxConcurrent !== undefined) state.settings.maxConcurrent = options.maxConcurrent;
     const mode = process.env.AIWS_CONTROL_EXECUTION_MODE;
-    if (mode === 'native' || mode === 'docker') state.settings.executionMode = mode;
+    if (executionBackends.has(mode)) state.settings.executionMode = mode;
     if (process.env.AIWS_CONTROL_DOCKER_IMAGE) state.settings.dockerImage = process.env.AIWS_CONTROL_DOCKER_IMAGE;
+    // An execution backend that keeps its agents working elsewhere attaches them again below; every other run lost its process with the service.
+    const unfinished = state.runs.filter((item) => !runEnded(item)), reattaching = unfinished.filter((run) => executionBackends.get(run.executionMode)?.reattach);
+    for (const run of reattaching) delete run.pid;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
-    const interruptedTasks: string[] = [];
-    for (const run of state.runs.filter((item) => !runEnded(item))) {
-      run.status = 'interrupted'; run.finishedAt = now();
-      const task = state.tasks.find((item) => item.id === run.taskId);
-      const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
-      const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && state.settings.executionMode === 'native' && !waitingLimit);
-      if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); if (resumable) interruptedTasks.push(task.id); }
-      this.questions.cancel(run.id);
-      ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `Service restarted. Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? 'Service restarted. Previous execution is interrupted; the agent resumes its session and continues.' : 'Service restarted. Previous execution is interrupted; inspect the workspace before retrying.');
-    }
+    const interruptedTasks = unfinished.filter((run) => !reattaching.includes(run)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
     for (const task of state.tasks) {
       if (task.status === 'done' && !this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
@@ -221,14 +279,32 @@ export class ControlService extends EventEmitter {
     this.store.save();
     const resuming = new Set(state.tasks.filter((task) => task.historyResume && task.status === 'ready').map((task) => task.projectId));
     for (const project of state.projects) if (resuming.has(project.id)) void this.history.list(project).catch(() => {});
-    ctx.background(this.delivery.warmGitHubRemotes());
-    // Tasks the shutdown interrupted carry on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history.
-    for (const taskId of interruptedTasks) ctx.background(this.conversations.sendTaskMessage(taskId, { text: RESTART_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
-      .catch((error: unknown) => ctx.event(null, taskId, 'interrupted', `The interrupted session could not be resumed: ${error instanceof Error ? error.message : String(error)}`)));
+    ctx.background(this.delivery.warmRemotes());
+    // The base branch fetch when a task starts is synchronous: it uses the code host credentials resolved here.
+    ctx.background(this.codeHosts.warmGitAuth(state.projects.map((project) => project.repositoryPath)));
+    for (const taskId of interruptedTasks) this.continueInterrupted(taskId);
+    for (const run of reattaching) this.reattach(run);
     // Terminals of the previous service run come back where the user left them.
     void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));
+    ptyHosts.on('problem', this.ptyProblem);
     warmPowerShellHost(); this.broadcaster.markPublished();
     this.timer = setInterval(() => { this.tick(); }, 1_000); this.timer.unref();
+    // Compacts finished replays, applies their retention and returns free space while the service is idle.
+    this.store.startMaintenance();
+  }
+
+  /** Attaches a run that was working when the service stopped to its agent again, or interrupts it like any other run when the agent is gone. */
+  private reattach(run: Run): void {
+    this.ctx.background(this.launcher.reattach(run).then((attached) => {
+      if (attached || runEnded(run) || this.ctx.closing) return;
+      if (this.completion.interrupt(run, 'Service restarted.')) this.continueInterrupted(run.taskId);
+      this.ctx.changed();
+    }));
+  }
+  /** A task whose run was interrupted (by a restart or by the PTY host) carries on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history. */
+  private continueInterrupted(taskId: string): void {
+    this.ctx.background(this.conversations.sendTaskMessage(taskId, { text: RESTART_CONTINUE_MESSAGE, continueSession: true, allowHistoryFallback: true }, 'system')
+      .catch((error: unknown) => this.ctx.event(null, taskId, 'interrupted', `The interrupted session could not be resumed: ${error instanceof Error ? error.message : String(error)}`)));
   }
 
   static get terminalSubmitDelayMs(): number { return serviceTiming.terminalSubmitDelayMs; }
@@ -256,12 +332,31 @@ export class ControlService extends EventEmitter {
   get usageSource(): (() => Promise<ProviderUsage[]>) | undefined { return this.usageTriggers.source; }
   set usageSource(source: (() => Promise<ProviderUsage[]>) | undefined) { if (source) this.usageTriggers.source = source; else delete this.usageTriggers.source; }
   setConnection(url: string, token?: string): void { this.url = url; this.token = token; this.connected = true; }
+  /** The provider credentials of a provider turn in the project: its team's, or undefined (the installation's) without teams. */
+  private credentials(project: Project): RunCredentials | undefined {
+    if (this.teamCredentials) return this.teamCredentials.forProject(project);
+    // With teams, a turn never falls back to the installation's credentials only because they are not loaded yet.
+    if (this.teams) throw new ControlError('The teams\' provider credentials are not loaded yet. Try again in a moment.', 503);
+    return undefined;
+  }
+  /** Writes a record of the audit log (such as `auth.sign-in`); its category follows from the type (audit-log.ts). */
+  audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void {
+    const projectId = typeof data?.projectId === 'string' ? data.projectId : undefined, teamId = typeof data?.teamId === 'string' ? data.teamId : undefined;
+    this.auditLog.record({ type, message, ...(person ? { actor: { kind: 'user', ...person } } : {}), ...(projectId ? { projectId } : {}), ...(teamId ? { teamId } : {}), ...(data ? { data } : {}) });
+  }
 
   // State
   snapshot(): ControlState { return structuredClone(this.view()); }
   /** The state served to a newly connected client; read-only and shared with the live state. */
-  /** A plugin was turned on or off: clients receive the new state (the GitHub switch is part of it). */
-  pluginsChanged(): void { this.broadcaster.changed(); }
+  /** A plugin was turned on or off: clients receive the new state (the code host switches are part of it). */
+  /**
+   * The plugins started: the code hosts are known to be on or off only now, so with repository claims on, projects of a
+   * host that is on and that this controller has not seen itself own check their claim, also those connected before
+   * repository claims existed (an upgrade). No client is connected yet, so nothing is broadcast.
+   */
+  pluginsStarted(): void { this.codeHostSync.claims.checkUnclaimed(); }
+  /** A plugin changed (a code host registered, left, or was turned on or off): claims are checked as at start, and clients receive the new state. */
+  pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed(); }
   publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
@@ -273,20 +368,38 @@ export class ControlService extends EventEmitter {
   project(projectId: string): Project { return this.ctx.project(projectId); }
   task(taskId: string): Task { return this.ctx.task(taskId); }
   run(runId: string): Run { return this.ctx.run(runId); }
+  /** The workers (Jobs and pods) of the active execution mode, leftovers included; 409 when it has none to show. */
+  workers(): Promise<WorkersReport> { return executionBackends.workloads(this.store.state.settings.executionMode); }
+  /** The newest worker of a run, from the execution mode that runs it; 409 when that mode has no workers to show. */
+  runWorker(runId: string): Promise<RunWorkerReport> { return executionBackends.runWorker(this.run(runId)); }
   /** A finished run may point at a task worktree that was cleaned up after merging; reads then fall back to the project folder. */
   runProject(run: Run): Project { return this.ctx.runProject(run); }
-  updateSettings(input: unknown): ControlSettings { return this.settings.update(input); }
+  /** The run's workspace and files as its agent sees them. */
+  agentPaths(run: Run): AgentPaths { return this.ctx.agentPaths(run); }
+  /** Changes the service settings; turning repository claims on checks the connected projects' claims in the background. */
+  updateSettings(input: unknown): ControlSettings {
+    const claimsBefore = this.codeHostSync.claims.on, settings = this.settings.update(input);
+    if (!claimsBefore && this.codeHostSync.claims.on) this.codeHostSync.claims.checkUnclaimed();
+    return settings;
+  }
 
   // Projects
   createProject(input: unknown): Project { return this.projects.create(input); }
+  /** Clones `clone.url` into the projects root and creates the project on it (ProjectManager.clone). */
+  cloneProject(input: unknown): Promise<Project> { return this.projects.clone(input); }
   updateProject(projectId: string, input: unknown): Project { return this.projects.update(projectId, input); }
+  setProjectTeam(projectId: string, teamId: string | undefined): Project { return this.projects.setTeam(projectId, teamId); }
+  /** A team's name or limit changed (auth/directory.ts): clients receive the projects' teams again; the ready queue counts the new limit at its next tick. */
+  teamsChanged(): void { this.ctx.changed({}); }
   deleteProject(projectId: string): void { this.projects.delete(projectId); }
   /** Stores the projects in the given order; projects missing from the list keep their relative order after it. */
   reorderProjects(input: unknown): Project[] { return this.projects.reorder(input); }
   repositoryBranches(input: unknown): ReturnType<ProjectManager['repositoryBranches']> { return this.projects.repositoryBranches(input); }
   setProjectLabels(projectId: string, input: unknown): Project { return this.projects.setLabels(projectId, input); }
-  importGitHubLabels(projectId: string, input: unknown = {}): Promise<{ project: Project; added: string[]; updated: string[] }> { return this.projects.importGitHubLabels(projectId, input); }
-  exportGitHubLabels(projectId: string): Promise<{ created: string[]; updated: string[] }> { return this.projects.exportGitHubLabels(projectId); }
+  /** Adds the code host repository's labels to the project. */
+  importLabels(projectId: string, input: unknown = {}): Promise<{ project: Project; added: string[]; updated: string[] }> { return this.projects.importLabels(projectId, input); }
+  /** Creates and updates the project's labels in the code host repository. */
+  exportLabels(projectId: string): Promise<{ created: string[]; updated: string[] }> { return this.projects.exportLabels(projectId); }
   createMilestone(projectId: string, input: unknown): Project { return this.milestones.create(projectId, input); }
   updateMilestone(projectId: string, milestoneId: string, input: unknown): Project { return this.milestones.update(projectId, milestoneId, input); }
   deleteMilestone(projectId: string, milestoneId: string): Project { return this.milestones.delete(projectId, milestoneId); }
@@ -303,7 +416,7 @@ export class ControlService extends EventEmitter {
     if (!aiProviders.has(provider)) throw new ControlError('Unknown provider.', 404);
     const catalog = await this.providerModels.list(provider as DefaultProvider);
     this.store.state.providerModels = { ...this.store.state.providerModels, [provider]: catalog };
-    this.ctx.changed(); return structuredClone(catalog);
+    this.ctx.changed({}); return structuredClone(catalog);
   }
   /** Copies a discovered provider skill into the AIWS catalog with the regular import limits. */
   async importDiscoveredSkill(input: unknown): Promise<SkillDefinition> {
@@ -317,7 +430,7 @@ export class ControlService extends EventEmitter {
   updateTask(taskId: string, input: unknown): Task { return this.tasks.update(taskId, input); }
   saveTask(input: unknown, taskId?: string): Promise<Task> { return this.tasks.save(input, taskId); }
   deleteTask(taskId: string): void { this.tasks.delete(taskId); }
-  /** Deletes the task together with its GitHub issue. */
+  /** Deletes the task together with its work item on the code host. */
   deleteTaskWithIssue(taskId: string): Promise<void> { return this.tasks.deleteWithIssue(taskId); }
   searchTasks(input: { projectId: string; q: string; excludeTaskId?: string; limit?: number; cursor?: string }): Promise<TaskSearchResult> { return this.tasks.search(input); }
   setTasksArchived(input: unknown): Task[] { return this.tasks.setArchived(input); }
@@ -332,7 +445,7 @@ export class ControlService extends EventEmitter {
     catch (error) {
       if (!(error instanceof ExecutionCapacityError)) throw error;
       this.updateTask(taskId, { status: 'ready' });
-      const task = this.task(taskId); task.queueReason = error.message; this.ctx.changed();
+      const task = this.task(taskId); task.queueReason = error.message; this.ctx.changed({ tasks: [task] });
       return { queued: true, task: structuredClone(task) };
     }
   }
@@ -399,7 +512,7 @@ export class ControlService extends EventEmitter {
   importSessions(projectId: string): ReturnType<HistoryTaskImporter['import']> { return this.historyImporter.import(this.project(projectId)); }
   importSession(projectId: string, sourceId: string): ReturnType<HistoryTaskImporter['importSession']> { return this.historyImporter.importSession(this.project(projectId), sourceId); }
   taskHistoryContext(taskId: string): { project: Project; sourceId: string } { return this.sessions.taskHistoryContext(taskId); }
-  liveSessionsPage(): ReturnType<ProviderSessions['liveSessionsPage']> { return this.sessions.liveSessionsPage(); }
+  liveSessionsPage(external = true): ReturnType<ProviderSessions['liveSessionsPage']> { return this.sessions.liveSessionsPage(external); }
   resumeSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> { return this.sessions.resumeSession(projectId, sourceId, input); }
   compactSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> { return this.sessions.compactSession(projectId, sourceId, input); }
   /** Continues an agent terminal's conversation as a running task: the terminal closes and AIWS resumes the same provider session. */
@@ -414,15 +527,25 @@ export class ControlService extends EventEmitter {
   organize(projectId: string, input: unknown = {}): TaskOrganization { return this.assistant.organize(projectId, input); }
   cancelOrganize(projectId: string, input: unknown = {}): { cancelled: boolean } { return this.assistant.cancelOrganize(projectId, input); }
 
-  // GitHub
-  detectRepository(input: unknown): Promise<unknown> { return this.githubBridge.detectRepository(input); }
-  connectProject(projectId: string, input: unknown): Promise<Project> { return this.githubBridge.connectProject(projectId, input); }
-  githubAuth(): Promise<GitHubAuthStatus> { return this.githubBridge.authStatus(); }
-  /** Open the GitHub CLI device login on this computer, requesting repository and Projects access. */
-  authorizeGitHub(): Promise<{ launched: boolean; command: string; message: string }> { return this.githubBridge.authorize(); }
-  sync(projectId: string): Promise<Project> { return this.githubBridge.sync(projectId); }
-  /** Imports the repository issues the project has no task for; works without a GitHub Project connection. */
-  downloadIssues(projectId: string): Promise<{ imported: number; repository: string }> { return this.githubBridge.downloadIssues(projectId); }
+  // Code hosts
+  detectRepository(input: unknown): Promise<unknown> { return this.codeHostSync.detectRepository(input); }
+  connectProject(projectId: string, input: unknown): Promise<Project> { return this.codeHostSync.connectProject(projectId, input); }
+  codeHostAuth(hostId: string): Promise<CodeHostAuthStatus> { return this.codeHostSync.authStatus(hostId); }
+  /** Repositories a code host lists, for "clone from URL". */
+  codeHostRepositories(hostId: string): Promise<CodeHostRepository[]> { return this.codeHostSync.repositories(hostId); }
+  /** Starts the code host's sign-in on this computer. */
+  authorizeCodeHost(hostId: string): Promise<CodeHostAuthorization> { return this.codeHostSync.authorize(hostId); }
+  sync(projectId: string): Promise<Project> { return this.codeHostSync.sync(projectId); }
+  /** How automatic sync watches the code hosts: the scopes polled, their last poll, waits and remaining request budget, the webhook endpoints, and this controller's id. */
+  codeHostPolling(): CodeHostPollingStatus & { webhooks: CodeHostWebhookStatus[]; controller: string } { return { ...this.codeHostSync.changes.status(), webhooks: this.codeHostSync.webhooks.status(), controller: this.codeHostSync.claims.controller }; }
+  /** Reads the claim of the project's repository again and claims it when no controller does; `takeOver` replaces another controller's claim. */
+  claimRepository(projectId: string, input: unknown): Promise<ProjectClaimStatus> { return this.codeHostSync.claims.check(projectId, input); }
+  /** The code host taking webhook deliveries at this id, or 404; checked before the delivery's body is read. */
+  codeHostWebhookHost(hostId: string): CodeHostProvider { return this.codeHostSync.webhooks.host(hostId); }
+  /** One webhook delivery: verified over its raw body, deduplicated, then handed to change detection. */
+  receiveCodeHostWebhook(host: CodeHostProvider, request: CodeHostWebhookRequest): Promise<WebhookReceipt> { return this.codeHostSync.webhooks.receive(host, request); }
+  /** Imports the repository's work items the project has no task for; works without a connection. */
+  downloadWorkItems(projectId: string): Promise<{ imported: number; repository: string }> { return this.codeHostSync.downloadWorkItems(projectId); }
 
   // Git
   branches(projectId: string): ReturnType<RepositoryOperations['branches']> { return this.repository.branches(projectId); }
@@ -447,15 +570,21 @@ export class ControlService extends EventEmitter {
     ctx.closing = true; clearInterval(this.timer); this.broadcaster.close();
     this.fileWatches.close();
     await this.projectTerminals.close();
-    this.assistant.close(); this.completion.close();
-    for (const run of this.store.state.runs.filter((item) => !runEnded(item))) this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
+    ptyHosts.off('problem', this.ptyProblem);
+    this.assistant.close(); this.completion.close(); this.liveSessions.close();
+    for (const run of this.store.state.runs.filter((item) => !runEnded(item))) {
+      // An agent that works on without the service is attached again when it starts.
+      const handle = ctx.handles.get(run.id);
+      if (handle?.detach && executionBackends.get(run.executionMode)?.reattach) { handle.detach(); ctx.handles.delete(run.id); continue; }
+      this.completion.finish(run, 'interrupted', 130, 'Control service stopped. Start a new run to continue.');
+    }
     await Promise.allSettled([...ctx.handles.values()].map((handle) => handle.stop()));
     // Let background Git work finish so no child process keeps the repositories busy.
     await ctx.settle(15_000);
     this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
   private view(includeJournal = true): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), githubEnabled: () => this.githubBridge.enabled() }, includeJournal);
+    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view() }, includeJournal);
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;
@@ -471,6 +600,7 @@ export class ControlService extends EventEmitter {
     this.readyQueue.tick(current);
     this.connectionWatch.tick(current);
     this.delivery.tick();
-    this.githubBridge.tick(current);
+    this.codeHostSync.tick(current);
+    this.onboarding.tick(current);
   }
 }

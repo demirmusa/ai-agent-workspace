@@ -37,11 +37,13 @@ try {
   assert.equal(current?.status, 'completed', `Native ${provider} TUI did not explicitly complete (${current?.status}).`);
   assert.equal(sawInteractive, true); assert.equal(current.terminalMode, 'pty');
   assert.equal((await readFile(join(workspace, 'proof.txt'), 'utf8')).trim(), marker);
-  assert.ok((current.terminalOutput ?? '').length > 100, 'Missing real terminal output');
-  console.log(JSON.stringify({ provider, genuineNativeTui: true, ptyOutputBytes: current.terminalOutput.length, proofArtifactVerified: true, explicitCompletionVerified: true, elapsedSeconds: Math.round((Date.now() - started) / 1000) }, null, 2));
+  // A finished run's output is no longer kept on the run; the terminal reads it back from the store.
+  const output = service.terminal(run.id).output;
+  assert.ok(output.length > 100, 'Missing real terminal output');
+  console.log(JSON.stringify({ provider, genuineNativeTui: true, ptyOutputBytes: output.length, proofArtifactVerified: true, explicitCompletionVerified: true, elapsedSeconds: Math.round((Date.now() - started) / 1000) }, null, 2));
 } catch (error) {
   const secrets = Object.entries(process.env).filter(([name, value]) => /TOKEN|KEY|PASSWORD|SECRET/i.test(name) && value && value.length >= 4).map(([, value]) => value);
   const redact = (text) => secrets.reduce((value, secret) => value.split(secret).join('[redacted]'), text).replace(/\b(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{25,})\b/g, '[redacted]');
-  if (server && run) { const state = server.service.run(run.id); console.error(JSON.stringify({ provider, status: state.status, terminalTail: redact(strip(state.terminalOutput ?? '')).slice(-2500), eventErrors: server.service.snapshot().events.filter((event) => event.runId === run.id && ['failed', 'stderr'].includes(event.type)).slice(-3).map((event) => redact(event.message)) }, null, 2)); }
+  if (server && run) { const state = server.service.run(run.id); console.error(JSON.stringify({ provider, status: state.status, terminalTail: redact(strip(server.service.terminal(run.id).output ?? '')).slice(-2500), eventErrors: server.service.snapshot().events.filter((event) => event.runId === run.id && ['failed', 'stderr'].includes(event.type)).slice(-3).map((event) => redact(event.message)) }, null, 2)); }
   throw error;
 } finally { if (server) await server.close(); await rm(directory, { recursive: true, force: true }); }

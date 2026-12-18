@@ -1,11 +1,11 @@
 'use strict';
-// Project milestones as on GitHub: their order, progress and due dates, and the markup the board, task detail and editors share.
+// Project milestones as code hosts keep them: their order, progress and due dates, and the markup the board, task detail and editors share.
 const projectMilestones=projectId=>state.projects.find(project=>project.id===projectId)?.milestones||[];
 const findMilestone=(projectId,id)=>id?projectMilestones(projectId).find(milestone=>milestone.id===id):undefined;
 const currentMilestoneId=projectId=>{const project=state.projects.find(value=>value.id===projectId),current=findMilestone(projectId,project?.currentMilestoneId);return current?.state==='open'?current.id:'';};
 /** The milestone a new task of the project joins: the board's milestone filter when it picks an open milestone (or "no milestone") of the selected project, else the current one. */
 const newTaskMilestoneId=targetId=>{if(targetId===projectId&&activeScreen==='board'&&milestoneFilter){if(milestoneFilter==='none')return '';if(findMilestone(targetId,milestoneFilter)?.state==='open')return milestoneFilter;}return currentMilestoneId(targetId);};
-/** GitHub's order: open milestones first, each group by closest due date (undated last), then by title. */
+/** Open milestones first, each group by closest due date (undated last), then by title, the order code hosts list them in. */
 function sortedMilestones(list){return [...list].sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(a.dueOn===b.dueOn?0:!a.dueOn?1:!b.dueOn?-1:a.dueOn.localeCompare(b.dueOn))||a.title.localeCompare(b.title));}
 /** Open and closed tasks of every milestone of a project, counted in one pass; done and cancelled tasks are closed, as their issues are. */
 function milestoneCounts(projectId){
@@ -15,7 +15,7 @@ function milestoneCounts(projectId){
 }
 const milestoneDay=date=>new Date(`${date}T00:00:00`);
 const milestoneOverdue=milestone=>milestone.state==='open'&&Boolean(milestone.dueOn)&&milestoneDay(milestone.dueOn)<new Date(new Date().toDateString());
-/** "Due by …", "Past due by …" or "Closed …", as GitHub writes under a milestone. */
+/** "Due by …", "Past due by …" or "Closed …", as code hosts write under a milestone. */
 function milestoneDueText(milestone){
   const t=globalThis.AIWSI18n.template,day=value=>dateTime(value,{year:'numeric',month:'short',day:'numeric'});
   if(milestone.state==='closed')return milestone.closedAt?t`Kapandı · ${day(milestone.closedAt)}`:globalThis.AIWSI18n.text('Kapandı');

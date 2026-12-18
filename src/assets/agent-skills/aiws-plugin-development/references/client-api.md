@@ -181,10 +181,53 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 
 ### State and navigation
 `aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, agents, skills,
-workflows, schedules, settings, generalWorkspace`. Treat it as read-only and change data through the API.
+workflows, schedules, settings, generalWorkspace, codeHosts`. Treat it as read-only and change data through the API.
+A project's code host link is `project.connection` (`{ host, repository, ... }`), a task's is `task.workItem`
+(`{ number, url }`), a milestone's is `milestone.remote`.
 `aiws.project()`, `aiws.task()`, `aiws.screen()` return the current selection.
 `aiws.navigate.page(id)`, `.screen(name)`, `.project(id)`, `.task(id)` (opens its project and panel),
 `.projectTab(id)` (your tab id, or a built-in: `board terminal schedules sessions settings`).
+
+### `aiws.codeHosts`
+Code hosts that plugins' server code registered (see server-api.md, "Code hosts"), and the interface of your own host.
+
+| Method | Result |
+|---|---|
+| `register(def)` | The interface of a code host your server code registers: its connection form, status rows and texts (below). Returns a disposer. |
+| `list()` | `[{ id, name, pluginId, enabled, capabilities, workItemNoun? }]` |
+| `get(id)` | One of them or `null`. |
+| `auth(id)` | Promise of `{ authenticated, source, login?, scopes, missing, message? }` (`GET /api/code-hosts/:id/auth`). |
+| `authorize(id)` | Promise of `{ launched, command, message }`: starts the host's sign-in on the server computer. |
+
+#### `aiws.codeHosts.register(def)`
+AIWS shows one subtab per enabled code host that connects projects, named after the host, in the new project dialog
+(Git step) and in Project settings → Git, with a connection status card (repository, sync state, Sync and Download all
+buttons) above the host's form; Settings → Git gets the sync interval and AI trigger, named after the host. Texts in
+the app name the host and its work item noun. `def` adds what only the host knows:
+
+| Field | Meaning |
+|---|---|
+| `id` | Required: the id of the code host your server code registered (`context.codeHosts.register`). |
+| `texts` | Optional `{ connection, wizard, settings, trigger }`, each a string or `{ tr, en }`: the descriptions of the project subtab, the new project step, the Settings → Git subtab, and the help under the AI trigger field. |
+| `statusRows(project, ctx)` | Optional: `[{ label, value }]` rows of the connection status card after Repository (escaped by AIWS). |
+| `connectionForm.render(container, ctx)` | Optional: renders the form into `container` and returns a handle (below). |
+
+`ctx` of `render`: `host` (the `list()` entry), `project` (a copy, or `null` in the new project dialog), `mode`
+(`create`/`edit`), `prefix` (put it in front of every element id: the dialog and the settings page both mount the
+form), `alive()` (false once the form left the page; check it after awaits), `repositoryPath()`,
+`onRepositoryPathChange(fn)`, `projectName()`, `taskStatuses` (the task status ids) and `plugin`/`state`.
+
+The handle's methods are all optional:
+
+| Method | Called |
+|---|---|
+| `validate()` | Before saving; a returned message stops the save and is shown in the form. |
+| `collect()` | Before saving: `undefined` keeps the saved connection, `null` disconnects (only a connection of this host), an object is saved as `project.connection` with `host` set to your id; your server's `connections.validate` checks it. |
+| `saved(project)` | After the project was created or saved, for steps that need it (for example `POST /api/projects/:id/connect`). Show your own errors with `aiws.ui.error`. |
+| `summary()` | `[{ label, value }]` rows in the last step of the new project dialog. |
+
+The form's inputs sit inside the app's form, so editing them marks project settings unsaved. Build markup with
+`aiws.ui.html`. The built-in GitHub plugin (`src/assets/plugins/aiws-github/client.js`) is the complete example.
 
 ## UI helpers (`aiws.ui`)
 

@@ -38,6 +38,7 @@ function render() {
     syncBoardSelection();
     refreshRunTimers();
     window.AIWSPlugins?.renderShell();
+    applyAccessGate();
   }finally{renderingShell=false;}
   commitPageHeader();placeProjectTabIndicator();moveSidebarNavMark(navFrom);
 }
@@ -48,7 +49,8 @@ const scheduledRenderGap=100;
 let renderFrame=null,renderTimer=null,lastRenderAt=-Infinity;
 function queueRenderFrame(){renderFrame=typeof requestAnimationFrame==='function'?requestAnimationFrame(()=>{renderFrame=null;render();}):setTimeout(()=>{renderFrame=null;render();},16);}
 function scheduleRender(){if(renderFrame!==null||renderTimer!==null)return;const wait=lastRenderAt+scheduledRenderGap-performance.now();if(wait>16){renderTimer=setTimeout(()=>{renderTimer=null;queueRenderFrame();},wait-16);return;}queueRenderFrame();}
-function cancelScheduledRender(){clearTimeout(renderTimer);renderTimer=null;if(renderFrame===null)return;if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(renderFrame);clearTimeout(renderFrame);renderFrame=null;}
+// A frame ID is not a timer ID: clearing it as a timer would stop whichever timer has the same number (the first one is the live-session poll).
+function cancelScheduledRender(){clearTimeout(renderTimer);renderTimer=null;if(renderFrame===null)return;if(typeof requestAnimationFrame==='function')cancelAnimationFrame(renderFrame);else clearTimeout(renderFrame);renderFrame=null;}
 window.addEventListener('pagehide',cancelScheduledRender);
 // Clocks and relative times went stale while the page was hidden.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleRender();});

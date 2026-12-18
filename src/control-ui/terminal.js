@@ -1,4 +1,5 @@
 (function () {
+  'use strict';
   // Each visible console owns a view of the same backend PTY. Never move a live
   // xterm textarea between consoles: removing it from the DOM drops its focus.
   //
@@ -13,15 +14,135 @@
   const INPUT_BATCH = 32768;
   // Output held for a hidden terminal; beyond this the terminal reloads its replay when it is shown again.
   const HELD_LIMIT = 4_000_000;
+  // xterm parses everything it has been given in slices of up to 12 ms, and no other terminal's key or echo is handled
+  // meanwhile. A flood (a large `cat`) is therefore handed over in pieces of this size, one per task, which parse in
+  // a few milliseconds each; smaller output goes straight in. See "Terminal input latency" in wiki/Development.md.
+  const WRITE_PIECE = 32768;
+  // The next task, without the 4 ms that nested timers wait.
+  const nextTask = (() => {
+    const Channel = window.MessageChannel || globalThis.MessageChannel;
+    if (!Channel) return task => setTimeout(task, 0);
+    const channel = new Channel(), tasks = [];
+    channel.port1.onmessage = () => tasks.shift()?.();
+    return task => { tasks.push(task); channel.port2.postMessage(null); };
+  })();
   function receive(runId, offset, data) {
     for (const view of views) if (view.runId === runId) view.receive(offset, data);
   }
+  // Input latency, a debug measurement that is off by default. While it records, every key that types into a terminal
+  // is timed from its keydown to the moment xterm has written the first live output that follows it (the echo, in a
+  // shell) and to the start of the next frame. `AIWSTerminal.latency.start()` begins, `stop()` ends and returns the
+  // samples with p50, p95 and max per run. See "Terminal input latency" in wiki/Development.md.
+  const latency = (() => {
+    let runs = null;
+    const percentile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+    const stats = values => {
+      const sorted = [...values].sort((a, b) => a - b), round = value => Math.round(value * 10) / 10;
+      return sorted.length ? { n: sorted.length, p50: round(percentile(sorted, 0.5)), p95: round(percentile(sorted, 0.95)), max: round(sorted.at(-1)) } : { n: 0 };
+    };
+    const add = (runId, field, value) => {
+      if (!runs) return;
+      if (!runs.has(runId)) runs.set(runId, { written: [], frame: [] });
+      runs.get(runId)[field].push(value);
+    };
+    return {
+      get recording() { return runs !== null; },
+      start() { runs = new Map(); },
+      stop() {
+        const result = {};
+        for (const [runId, samples] of runs || []) result[runId] = { written: stats(samples.written), frame: stats(samples.frame), samples };
+        runs = null;
+        return result;
+      },
+      /** The write callback that answers the keys typed since the last live output; `keys` are keydown time stamps. */
+      answer(runId, keys) {
+        return () => {
+          const written = performance.now();
+          for (const key of keys) add(runId, 'written', written - key);
+          requestAnimationFrame(frame => { for (const key of keys) add(runId, 'frame', frame - key); });
+        };
+      },
+    };
+  })();
+  // GPU rendering. xterm's WebGL renderer draws a busy TUI (spinners, status lines, diffs) far cheaper than its DOM
+  // renderer, but a page gets only about 16 live WebGL contexts. This is their one owner: only shown terminals hold a
+  // context, at most GPU_LIMIT at a time, a hidden or destroyed terminal gives its context back at once, and every other
+  // terminal draws with the DOM renderer. A terminal whose WebGL renderer could not start or lost its context stays on
+  // the DOM renderer for good, so a failing GPU is never retried in a loop. The two renderers measure the cells a little
+  // differently, so a terminal is fitted again whenever its renderer changes (else its last column could end under the scrollbar).
+  const GPU_LIMIT = 12;
+  const gpu = (() => {
+    const members = new Map(), holding = new Set();
+    let enabled = true;
+    const wanted = member => enabled && !member.failed && member.shown();
+    const release = member => {
+      const { addon, canvases } = member;
+      if (!addon) return;
+      member.addon = null; member.canvases = []; holding.delete(member);
+      try { addon.dispose(); } catch { /* The terminal goes on with the DOM renderer. */ }
+      member.view.resize();
+      // A disposed renderer leaves its context to the garbage collector, and until then the context still counts
+      // against the page's limit; losing it now frees the slot. The addon's 2D layer canvases answer null here.
+      for (const canvas of canvases) canvas.getContext?.('webgl2')?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    };
+    const attach = member => {
+      const Addon = window.WebglAddon?.WebglAddon;
+      if (!Addon) return;
+      const before = new Set(member.element.querySelectorAll('canvas'));
+      let addon = null;
+      try { addon = new Addon(); member.terminal.loadAddon(addon); }
+      catch {
+        // No WebGL2 (or the renderer failed to start): the DOM renderer keeps drawing, silently.
+        member.failed = true;
+        try { addon?.dispose(); } catch { /* Nothing was attached. */ }
+        return;
+      }
+      member.addon = addon; holding.add(member);
+      member.canvases = [...member.element.querySelectorAll('canvas')].filter(canvas => !before.has(canvas));
+      member.view.resize();
+      addon.onContextLoss?.(() => { member.failed = true; release(member); fill(); });
+    };
+    // Shown terminals waiting for a context get the free ones, oldest terminal first.
+    const fill = () => {
+      for (const member of members.values()) {
+        if (holding.size >= GPU_LIMIT) return;
+        if (!member.addon && wanted(member)) attach(member);
+      }
+    };
+    const sync = member => {
+      if (!wanted(member)) { if (member.addon) { release(member); fill(); } return; }
+      if (!member.addon && holding.size < GPU_LIMIT) attach(member);
+    };
+    const refresh = member => { try { member?.addon?.clearTextureAtlas?.(); } catch { /* The next frame redraws anyway. */ } };
+    return {
+      /** Registers a terminal view; `shown()` tells whether it is on screen now. */
+      add(view, terminal, element, shown) { const member = { view, terminal, element, shown, addon: null, canvases: [], failed: false }; members.set(view, member); sync(member); },
+      remove(view) { const member = members.get(view); if (!member) return; members.delete(view); if (member.addon) { release(member); fill(); } },
+      /** Re-evaluates a view after it was shown or hidden. */
+      sync(view) { const member = members.get(view); if (member) sync(member); },
+      /** Redraws the glyph atlas of one view (theme change) or of every view (zoom, fonts). */
+      refresh(view) { if (view) refresh(members.get(view)); else for (const member of holding) refresh(member); },
+      /** The terminal GPU setting: off releases every context, on gives them to shown terminals again. */
+      setEnabled(value) {
+        enabled = value !== false;
+        if (!enabled) for (const member of [...holding]) release(member);
+        else fill();
+      },
+      /** How many terminals draw with WebGL now. */
+      active: () => holding.size,
+    };
+  })();
+  // A zoom changes the device pixel ratio and a font that finishes loading changes the glyphs: redraw the GPU atlases.
+  const watchPixelRatio = () => window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)?.addEventListener?.('change', () => { gpu.refresh(); watchPixelRatio(); }, { once: true });
+  watchPixelRatio();
+  window.document?.fonts?.addEventListener?.('loadingdone', () => gpu.refresh());
   const ANSI_COLORS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
   // The xterm options that follow the terminal tokens of the application theme (styles.css).
   function themeOptions(host) {
     const style = window.getComputedStyle?.(host);
     const color = name => style?.getPropertyValue(`--terminal${name}`)?.trim() || undefined;
-    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection') };
+    const theme = { background: color(''), foreground: color('-ink'), cursor: color('-cursor'), selectionBackground: color('-selection'),
+      scrollbarSliderBackground: color('-scrollbar'), scrollbarSliderHoverBackground: color('-scrollbar-hover'), scrollbarSliderActiveBackground: color('-scrollbar-active') };
     for (const name of ANSI_COLORS) {
       theme[name] = color(`-ansi-${name}`);
       theme[`bright${name[0].toUpperCase()}${name.slice(1)}`] = color(`-ansi-bright-${name}`);
@@ -35,8 +156,11 @@
     let current = run, replay = '', revision = 0, destroyed = false, frame = null, fitTimer = null, resizeTimer = null;
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
     let inputQueue = Promise.resolve(), typed = '', typedQueued = false, lastSent = '';
+    // Input latency (see `latency`): the last keydown, and the keys sent since the last live output.
+    let keyDown = null, keys = [];
     // A terminal is shown while no ancestor is [hidden] (no layout read) and the resize observer last saw it with a size.
-    let sized = true, held = [], heldSize = 0, heldReload = false;
+    // The GPU also waits for the first size report (measured): a console created in a hidden place must not take a context.
+    let sized = true, measured = !window.ResizeObserver, held = [], heldSize = 0, heldReload = false;
     const shown = () => sized && !host.closest('[hidden]');
     const listeners = new Set(), subscriptions = [];
     const terminal = window.Terminal ? new window.Terminal({
@@ -44,8 +168,9 @@
       fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
       ...themeOptions(host),
     }) : null;
-    // Theme switches and plugin themes repaint the terminal without touching its contents.
-    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(() => Object.assign(terminal.options, themeOptions(host))) : null;
+    // Theme switches and plugin themes repaint the terminal without touching its contents; the GPU renderer also redraws
+    // the glyphs it cached in the old colors.
+    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(() => { Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); }) : null;
     themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
     const fit = terminal && window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
     const interactive = () => current.terminalMode === 'pty' && ['running', 'waiting'].includes(current.status);
@@ -54,7 +179,10 @@
       const buffer = terminal?.buffer?.active;
       return { atBottom: !buffer || buffer.viewportY >= buffer.baseY, revision };
     };
-    const publish = () => { for (const listener of listeners) listener(viewport()); };
+    // xterm draws its own scrollbar and shows it only while the pointer is over the terminal or it scrolls; terminals.css
+    // keeps it shown while the active buffer has scrollback (with none, its slider would fill the whole track).
+    const markScrollback = () => element.classList.toggle('terminal-scrollback', (terminal?.buffer?.active?.baseY || 0) > 0);
+    const publish = () => { markScrollback(); for (const listener of listeners) listener(viewport()); };
     // Tell the PTY the final size only after the layout settles: every resize makes
     // a TUI repaint the whole screen, and racing repaints garble the output.
     const sendSize = () => {
@@ -111,6 +239,20 @@
         }
       }).catch(error => onError(error)).finally(() => { typed = ''; typedQueued = false; });
     };
+    // xterm answers the queries in the output it parses (device attributes `ESC[c`, cursor position `ESC[6n`, colors...)
+    // through onData, in the same call that parses the output and then runs the write's callback; typed input comes from a
+    // DOM event, with no write callback after it. So what onData gives waits for the end of the call: a write's callback
+    // settles what its output answered, and only answers to live output reach the PTY. A replayed query was asked long
+    // ago (by a program that may be gone), and the shell would read its answer as typed text. Whatever no callback
+    // settled is the user's input; it goes out when the call ends, or before the next output is written.
+    let unsettled = '';
+    const settle = replayed => { const data = unsettled; unsettled = ''; if (data && !replayed) send(data); };
+    const fromXterm = data => {
+      if (keyDown !== null) { if (latency.recording) keys.push(keyDown); keyDown = null; }
+      if (!unsettled) queueMicrotask(() => settle(false));
+      unsettled += data;
+    };
+    const parse = (data, replayed, done) => { settle(false); terminal.write(data, () => { settle(replayed); done?.(); }); };
     const focus = event => { if (event.button === 0 && interactive()) { claimSize(); terminal?.focus(); } };
     host.addEventListener('pointerdown', focus);
     // A pasted image is not typed into the PTY: it is uploaded and its local path is typed instead,
@@ -157,13 +299,15 @@
       // With no selection Ctrl+C still reaches the PTY as an interrupt; Ctrl+V
       // would otherwise be sent as a literal ^V and the paste event never fires.
       terminal.attachCustomKeyEventHandler?.(event => {
+        if (event.type === 'keydown' && latency.recording) keyDown = event.timeStamp;
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return true;
         const key = event.key.toLowerCase();
         if (key === 'v') return false;
         return !(key === 'c' && terminal.hasSelection?.());
       });
-      subscriptions.push(terminal.onData(send));
+      subscriptions.push(terminal.onData(fromXterm));
       subscriptions.push(terminal.onResize(size => {
+        markScrollback();
         lastSize = `${size.cols}x${size.rows}`;
         if (interactive()) scheduleSize();
       }));
@@ -189,7 +333,8 @@
     };
     const observer = window.ResizeObserver ? new window.ResizeObserver(entries => {
       const box = entries.at(-1)?.contentRect;
-      sized = Boolean(box && box.width > 0 && box.height > 0);
+      sized = Boolean(box && box.width > 0 && box.height > 0); measured = true;
+      gpu.sync(api);
       if (shown()) flushHeld();
       scheduleResize();
     }) : null;
@@ -203,10 +348,21 @@
       if (!pre) { pre = host.ownerDocument.createElement('pre'); pre.className = 'terminal-fallback'; element.append(pre); }
       pre.textContent = replay || globalThis.AIWSI18n.text(loading ? 'Terminal yükleniyor…' : 'Henüz terminal çıktısı yok.');
     };
-    const write = data => {
+    // Output not yet handed to xterm (see WRITE_PIECE), oldest first, and whether a piece of it is being parsed.
+    let pieces = [], feeding = false;
+    const feed = () => {
+      const item = pieces[0];
+      if (!item || destroyed) { feeding = false; return; }
+      const piece = item.data.slice(0, WRITE_PIECE); item.data = item.data.slice(WRITE_PIECE);
+      if (!item.data) pieces.shift();
+      feeding = true;
+      parse(piece, item.replayed, () => { if (!item.data) item.written?.(); nextTask(feed); });
+    };
+    // `replayed` output was stored earlier (a replay); xterm's answers to the queries in it never reach the PTY (see parse).
+    const write = (data, written, replayed = false) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(() => terminal.write(data), data.length);
+      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, replayed, written); else { pieces.push({ data, written, replayed }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -217,9 +373,9 @@
       const done = () => { if (replayId === token || destroyed) replaying = false; if (!destroyed) resize(); };
       const run = (index, from) => {
         if (destroyed || replayId !== token) return done();
-        if (index >= steps.length) { terminal.write(output.slice(from), done); return; }
+        if (index >= steps.length) { parse(output.slice(from), true, done); return; }
         const step = steps[index], at = step.offset - start;
-        terminal.write(output.slice(from, at), () => {
+        parse(output.slice(from, at), true, () => {
           if (destroyed || replayId !== token) return done();
           try { terminal.resize(step.cols, step.rows); } catch { /* Keep the current size. */ }
           run(index + 1, at);
@@ -231,21 +387,23 @@
       }, output.length);
     };
     const reset = (output, endOffset, resizes) => {
-      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false;
-      if (revision && terminal) xterm(() => terminal.reset?.());
+      replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
+      if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
-      write(output); if (!terminal) renderFallback();
+      write(output, undefined, true); if (!terminal) renderFallback();
     };
+    // Live output; the first after typed keys answers them for the latency measurement.
+    const writeLive = data => write(data, keys.length ? latency.answer(current.id, keys.splice(0)) : undefined);
     const receive = (offset, data) => {
       if (destroyed || !data) return;
-      if (!Number.isFinite(offset)) { position += data.length; write(data); return; }
+      if (!Number.isFinite(offset)) { position += data.length; writeLive(data); return; }
       if (loading) { queued.push([offset, data]); return; }
       const finish = offset + data.length;
       if (finish <= position) return; // Already part of the replay.
       if (offset > position) { reload(); return; } // A chunk was missed: start over from the replay.
       const fresh = data.slice(position - offset);
-      position = finish; write(fresh);
+      position = finish; writeLive(fresh);
     };
     const reload = () => {
       if (!load || destroyed) return;
@@ -275,15 +433,15 @@
       // resize() is batched to the next frame and throttled while a layout is animating.
       element, terminal, fit, runId: run.id, update, write, resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
-      typeText(text) { send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
-      lastInput: () => lastSent,
+      typeText(text) { settle(false); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
+      lastInput: () => unsettled || lastSent,
       scrollToBottom() { terminal?.scrollToBottom(); },
       /** Clears the console and the PTY's screen together, so the program goes on drawing from the top. */
       clear() { terminal?.clear(); if (interactive()) Promise.resolve(onClear?.()).catch(() => {}); terminal?.focus(); },
       onViewportChange(listener) { listeners.add(listener); listener(viewport()); return () => listeners.delete(listener); },
       destroy() {
         if (destroyed) return;
-        destroyed = true; views.delete(api); removePreview?.();
+        destroyed = true; views.delete(api); gpu.remove(api); removePreview?.();
         if (sizeOwners.get(current.id) === api) sizeOwners.delete(current.id);
         if (frame !== null) cancelAnimationFrame(frame);
         clearTimeout(fitTimer); clearTimeout(resizeTimer);
@@ -295,6 +453,7 @@
       },
     };
     views.add(api);
+    if (terminal) gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
     if (load) { loading = null; reload(); } else reset(output, end);
     update(run);
     // The newest console takes over the PTY size unless the user is typing elsewhere.
@@ -303,5 +462,5 @@
   }
   /** The live terminal view that a focused element belongs to and accepts input, if any. */
   const inputOf = element => [...views].find(view => view.element.contains(element) && view.interactive()) || null;
-  window.AIWSTerminal = { create, receive, inputOf };
+  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
 })();

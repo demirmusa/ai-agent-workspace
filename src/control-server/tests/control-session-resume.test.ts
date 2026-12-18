@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { ControlService } from '../service.js';
 import { launchRuntime, prepareRuntime } from '../runner.js';
 import type { Provider } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 vi.mock('../runner.js', async importOriginal => ({ ...await importOriginal<typeof import('../runner.js')>(), launchRuntime: vi.fn(() => ({ pid: undefined, stop: async () => {}, pause: async () => 'checkpoint', resume: async () => {}, input: vi.fn() })) }));
 const roots: string[] = [], services: ControlService[] = [];
@@ -40,7 +41,7 @@ describe('task provider sessions', () => {
     const prompt = launched(resumed.id)[3];
     expect(prompt.startsWith('Rename the button')).toBe(true); expect(prompt).toContain(`aiws control complete --run ${resumed.id}`); expect(prompt).not.toContain('Original request');
     expect(existsSync(join(resumed.inputDirectory!, 'prompt.md'))).toBe(false);
-    const invocation = prepareRuntime(project, service.task(task.id), resumed, prompt, { image: 'unused', controlUrl: 'http://control' });
+    const invocation = prepareRuntime(project, service.task(task.id), resumed, prompt, { worker: defaultWorker('unused'), controlUrl: 'http://control' });
     expect(invocation.executable).toBe('agy');
     expect(invocation.args).toEqual(['--conversation', 'conv-latest', '--mode', 'auto', '--dangerously-skip-permissions', '--settings', JSON.stringify({ trustedWorkspaces: [project.repositoryPath] }), '--prompt-interactive', prompt]);
   });
@@ -50,7 +51,7 @@ describe('task provider sessions', () => {
     const first = service.startTask(task.id); service.reportSession(first.id, { sessionId: 'ses_abc123' }); end(service, first.id);
     await service.sendTaskMessage(task.id, { text: 'Next step', continueSession: true });
     const resumed = service.run(service.task(task.id).currentRunId!);
-    const invocation = prepareRuntime(project, service.task(task.id), resumed, launched(resumed.id)[3], { image: 'unused', controlUrl: 'http://control' });
+    const invocation = prepareRuntime(project, service.task(task.id), resumed, launched(resumed.id)[3], { worker: defaultWorker('unused'), controlUrl: 'http://control' });
     expect(invocation.args.slice(0, 2)).toEqual(['--session', 'ses_abc123']);
   });
 
@@ -59,7 +60,7 @@ describe('task provider sessions', () => {
     const first = service.startTask(task.id);
     expect(first.sessionId).toMatch(/^[0-9a-f-]{36}$/);
     expect(service.task(task.id).sessions).toMatchObject([{ sessionId: first.sessionId, source: 'assigned' }]);
-    const invocation = prepareRuntime(project, service.task(task.id), service.run(first.id), launched(first.id)[3], { image: 'unused', controlUrl: 'http://control' });
+    const invocation = prepareRuntime(project, service.task(task.id), service.run(first.id), launched(first.id)[3], { worker: defaultWorker('unused'), controlUrl: 'http://control' });
     expect(invocation.args.slice(invocation.args.indexOf('--session-id'), invocation.args.indexOf('--session-id') + 2)).toEqual(['--session-id', first.sessionId]);
     expect(invocation.args.indexOf('--session-id')).toBeLessThan(invocation.args.indexOf('--'));
     // The agent confirms the same ID; the entry is upgraded instead of duplicated.
@@ -69,7 +70,7 @@ describe('task provider sessions', () => {
     await service.sendTaskMessage(task.id, { text: 'Follow up', continueSession: true });
     const resumed = service.run(service.task(task.id).currentRunId!);
     expect(resumed.historyResume).toMatchObject({ provider: 'claude', sessionId: first.sessionId, recorded: true });
-    const resumeArgs = prepareRuntime(project, service.task(task.id), resumed, launched(resumed.id)[3], { image: 'unused', controlUrl: 'http://control' }).args;
+    const resumeArgs = prepareRuntime(project, service.task(task.id), resumed, launched(resumed.id)[3], { worker: defaultWorker('unused'), controlUrl: 'http://control' }).args;
     expect(resumeArgs.slice(0, 2)).toEqual(['--resume', first.sessionId]); expect(resumeArgs).not.toContain('--session-id');
   });
 

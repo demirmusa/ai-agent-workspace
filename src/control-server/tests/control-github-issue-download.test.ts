@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
@@ -34,9 +34,9 @@ describe('downloading GitHub issues', () => {
   it('imports only the issues the project has no task for, without a GitHub Project and without writing to GitHub', async () => {
     const { service, project } = await setup();
     const linked = service.createTask({ projectId: project.id, title: 'Linked' });
-    service.store.state.tasks.find((task) => task.id === linked.id)!.github = { issueNumber: 1 };
+    service.store.state.tasks.find((task) => task.id === linked.id)!.workItem = { number: 1 };
     const deleted = service.createTask({ projectId: project.id, title: 'Deleted' });
-    service.store.state.tasks.find((task) => task.id === deleted.id)!.github = { issueNumber: 4 };
+    service.store.state.tasks.find((task) => task.id === deleted.id)!.workItem = { number: 4 };
     service.deleteTask(deleted.id);
     const slug = vi.spyOn(ControlGitHub.prototype, 'repositorySlug').mockResolvedValue('owner/repo');
     vi.spyOn(ControlGitHub.prototype, 'issues').mockResolvedValue([
@@ -49,23 +49,23 @@ describe('downloading GitHub issues', () => {
       issue(8, { author_association: 'CONTRIBUTOR' }),
     ]);
     const api = vi.spyOn(ControlGitHub.prototype, 'api');
-    expect(await service.downloadIssues(project.id)).toEqual({ imported: 3, repository: 'owner/repo' });
+    expect(await service.downloadWorkItems(project.id)).toEqual({ imported: 3, repository: 'owner/repo' });
     expect(slug).toHaveBeenCalledWith(project.repositoryPath);
     expect(api).not.toHaveBeenCalled();
     const tasks = service.store.state.tasks.filter((task) => task.projectId === project.id && task.id !== linked.id);
-    expect(tasks.map((task) => [task.github?.issueNumber, task.status, task.description])).toEqual([[3, 'backlog', 'Text'], [4, 'cancelled', 'Body 4'], [5, 'done', 'Body 5']]);
-    expect(tasks[0]).toMatchObject({ title: 'Issue 3', tags: ['bug'], github: { issueUrl: 'https://github.com/owner/repo/issues/3', issueId: 'I_3', baseline: { title: 'Issue 3', description: 'Text', status: 'backlog', labels: ['bug'], milestone: null } } });
+    expect(tasks.map((task) => [task.workItem?.number, task.status, task.description])).toEqual([[3, 'backlog', 'Text'], [4, 'cancelled', 'Body 4'], [5, 'done', 'Body 5']]);
+    expect(tasks[0]).toMatchObject({ title: 'Issue 3', tags: ['bug'], workItem: { url: 'https://github.com/owner/repo/issues/3', remoteId: 'I_3', baseline: { title: 'Issue 3', description: 'Text', status: 'backlog', labels: ['bug'], milestone: null } } });
     expect(service.project(project.id).labels).toEqual([{ name: 'bug', color: 'd73a4a', description: 'Broken' }]);
-    expect(service.store.state.ignoredGitHubIssues?.[project.id]).toEqual([]);
-    expect(await service.downloadIssues(project.id)).toMatchObject({ imported: 0 });
+    expect(service.store.state.ignoredWorkItems?.[project.id]).toEqual([]);
+    expect(await service.downloadWorkItems(project.id)).toMatchObject({ imported: 0 });
   });
 
   it('uses the connected repository', async () => {
     const { service, project } = await setup();
-    service.updateProject(project.id, { github: { repository: 'owner/linked', owner: 'owner', number: 1 } });
+    service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/linked', owner: 'owner', number: 1 } });
     const slug = vi.spyOn(ControlGitHub.prototype, 'repositorySlug');
     const issues = vi.spyOn(ControlGitHub.prototype, 'issues').mockResolvedValue([issue(7)]);
-    expect(await service.downloadIssues(project.id)).toEqual({ imported: 1, repository: 'owner/linked' });
+    expect(await service.downloadWorkItems(project.id)).toEqual({ imported: 1, repository: 'owner/linked' });
     expect(issues).toHaveBeenCalledWith('owner/linked');
     expect(slug).not.toHaveBeenCalled();
   });

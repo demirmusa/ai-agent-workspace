@@ -1,0 +1,17 @@
+{
+  "id": "aiws.azure-devops",
+  "name": {
+    "tr": "Azure DevOps",
+    "en": "Azure DevOps"
+  },
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": {
+    "tr": "Azure DevOps entegrasyonu: projeleri Azure Repos deposuna ve Azure Boards iş öğelerine bağlama, durum eşitleme, iş öğesi indirme, iş öğesi yorumlarındaki isteklere ve sorulara cevap verme, pull request açma ve tamamlama. Kapatılırsa eşitleme işleri durur.",
+    "en": "Azure DevOps integration: connecting projects to an Azure Repos repository and Azure Boards work items, state sync, work item download, answering requests and questions in work item comments, opening and completing pull requests. Turning it off stops the sync work."
+  },
+  "main": "client.js",
+  "author": "AIWS",
+  "homepage": "https://github.com/demirmusa/ai-agent-workspace",
+  "enabledByDefault": false
+}

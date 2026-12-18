@@ -8,14 +8,24 @@ All examples use IDs returned by the server. Substitute actual IDs; angle bracke
 aiws control projects list
 aiws control projects show <project-id>
 aiws control projects create "Project name" --path /absolute/backend/repository
+aiws control projects create "Project name" --clone https://host/owner/repository.git [--folder name]
+aiws control code-hosts repositories [host]
+aiws control projects onboard owner/api owner/web [--host github] [--match 'owner/*'] [--max-concurrent 2] [--connect] [--team <team>] --wait
+aiws control projects onboarding [job] [--cancel]
+aiws control projects discover --wait
 aiws control projects update <project-id> --description "Updated description"
+aiws control projects update <project-id> --auto-start-work-items true --auto-start-label ai-ready
+aiws control projects update <project-id> --linked-users-only true   # only linked AIWS users with a role start work from the code host
+aiws control projects update <project-id> --review-slot release
+aiws control projects update <project-id> --max-concurrent 2   # most agents this project runs at once; none removes the limit
+aiws control projects update <project-id> --worker-image ghcr.io/acme/python-worker:3.13 --worker-memory-limit 8Gi   # Docker/Kubernetes worker; inherit clears one
 aiws control projects branches <project-id>
 aiws control projects draft <project-id> "Prepare a task to fix the login error"
 aiws control projects plan <project-id> "Plan the requested change" --draft
 aiws control projects organize <project-id>
 ```
 
-`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional GitHub connections. `projects delete` removes project data; inspect its effects before use.
+`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `--auto-start-work-items true` makes new work items that people with write access open on the code host Ready without the trigger word; `--auto-start-label <label>` limits it to that label (`none` for every new one). `projects create --clone` makes the server clone an HTTPS repository URL into its projects root with the code host's credentials (never put a token in the URL); `code-hosts repositories` lists the repositories a code host can reach with their clone URLs. `projects onboard` adds many repositories of a code host as projects in one job (system administrators): each is cloned the same way, gets the given defaults, which its own `.aiws.yml` may only narrow (lower limits, auto-start off; merge settings in it are ignored), and a repository that already is a project is skipped, so repeating it is safe; `projects onboarding <job>` shows each repository's outcome. `projects discover` runs opt-in discovery now (`settings set --discovery <host>` turns it on). `projects delete` removes project data; inspect its effects before use.
 
 ## Tasks and execution
 
@@ -32,13 +42,14 @@ aiws control runs list --project <project-id>
 aiws control runs list --task <task-id> --status running
 aiws control runs show <run-id>
 aiws control runs events <run-id>
+aiws control runs worker <run-id>
 ```
 
 `tasks create` defaults to backlog with auto-start disabled; leave those defaults for a request to record work. Its description is passed with `--description` (there is no task `--description-file` option); use a PowerShell here-string variable for multiline instructions. Task and project commands accept IDs, not repository names or paths. Read the created task back with `tasks show`.
 
 `ready` with auto-start enabled can start execution. Priorities: 3 high, 2 medium, 1 low. Use `tasks search <query> --project <id>` to resolve dependencies. `--blocked-by` accepts local task IDs or linked GitHub issue numbers. `--workflow <id>`, `--skills <ids>` and `--requested-actions <names>` use comma-separated selections where applicable. Use `tasks update --help` for clearing and inheritance options.
 
-`runs pause`, `resume`, `stop`, `send`, `terminal` and `attach` operate on real provider runs. `attach` connects an interactive PTY; Ctrl+] detaches. Prefer `events` for noninteractive observation. Only the authorized coordinator should use `runs complete <id>` or `control complete --run <id>` after verification; add `--failed` for unsuccessful work.
+`runs pause`, `resume`, `stop`, `send`, `terminal` and `attach` operate on real provider runs. `attach` connects an interactive PTY; Ctrl+] detaches. Prefer `events` for noninteractive observation. With Kubernetes workers, `runs worker <id>` shows the run's Job and pod and why it does not start (pending, image pull errors, recent events); `aiws control workers` lists every worker, leftover Jobs included, for system administrators. Only the authorized coordinator should use `runs complete <id>` or `control complete --run <id>` after verification; add `--failed` for unsuccessful work.
 
 ## Milestones
 
@@ -104,8 +115,9 @@ aiws control ask "Does this screen look right?" --run <own-run-id> --image shot1
 aiws control reply "Final answer for the requester" --run <own-run-id>
 aiws control session --run <own-run-id> [provider-session-id] [--model <own-model-id>]
 aiws control complete --run <own-run-id> --summary "Changes and tests" --reply "Final answer"
-aiws control github status
-aiws control github authorize
+aiws control code-hosts list
+aiws control code-hosts status [host]      # default: the first code host, e.g. github
+aiws control code-hosts authorize [host]
 aiws control projects sessions <project-id> --provider codex
 aiws control projects session <project-id> <session-id>
 aiws control settings show
@@ -115,4 +127,4 @@ aiws control settings show
 
 `session` records the provider session the run works in on its task (Claude Code and Codex IDs are detected from the environment; pass Antigravity, OpenCode and GitHub Copilot IDs explicitly). The task keeps these sessions as a list; follow-up messages and merge-conflict recovery resume the latest one instead of starting a new agent.
 
-`reply` stores the run's final answer. When the task is linked to a GitHub issue, the reply (or else the agent's last message) is posted as an issue comment when the run ends, and `ask` questions are mirrored to the issue; a trusted issue comment answers them. Issue comments containing the configured trigger (`settings set --github-trigger`, default `/ai`) become new requests for the task.
+`reply` stores the run's final answer. When the task is linked to a GitHub issue, the reply (or else the agent's last message) is posted as an issue comment when the run ends, and `ask` questions are mirrored to the issue; a trusted issue comment answers them. Issue comments containing the configured trigger (`settings set --agent-trigger`, default `/ai`) become new requests for the task.

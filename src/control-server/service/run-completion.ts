@@ -1,7 +1,9 @@
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import type { SessionHistory } from '../history.js';
-import { readTranscriptUsage } from '../run-usage.js';
-import { ControlError, type Run, type RunUsage, type Task, type TokenCounts } from '../types.js';
+import { addTokens, readTranscriptUsage } from '../run-usage.js';
+import type { RunTokens } from '../run-tokens.js';
+import { ControlError, type Run, type RunUsage, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { accumulateTime, delay, now, runEnded, text } from './common.js';
@@ -11,7 +13,6 @@ import type { RunSignals } from './run-controls.js';
 import { providerAnswer } from './stream-lines.js';
 import { serviceTiming } from './timing.js';
 
-const TOKEN_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const;
 
 export interface RunCompletionDependencies {
   history: SessionHistory;
@@ -21,8 +22,10 @@ export interface RunCompletionDependencies {
   hasMergeTarget(task: Task): boolean;
   /** Starts merging the task in the background when it is due. */
   mergeIfDue(task: Task): void;
-  recheckGitHubRemote(task: Task): void;
+  recheckRemote(task: Task): void;
   cancelQuestions(runId: string): void;
+  /** The run's worker token is revoked when the run ends, or when its process exits after that. */
+  runTokens: RunTokens;
   /** Tokens the run's stream output reported, removed from the live tally. */
   takeUsage(runId: string): RunUsage | undefined;
   reply(runId: string, input: unknown): Run;
@@ -36,9 +39,35 @@ export class RunCompletion {
   constructor(private readonly ctx: ControlContext, private readonly deps: RunCompletionDependencies) {}
 
   isSettling(runId: string): boolean { return this.settling.has(runId); }
+  /**
+   * Ends a run whose process stopped with the service or the PTY host instead of by itself (`cause` says which). The run
+   * is interrupted; its task waits for a usage limit it was handed off for, or fails. Returns whether the run's provider
+   * session can be resumed: the caller then continues the task in it.
+   */
+  interrupt(run: Run, cause: string): boolean {
+    const state = this.ctx.state;
+    run.status = 'interrupted'; run.finishedAt = now(); delete run.pid;
+    const task = state.tasks.find((item) => item.id === run.taskId);
+    const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
+    // The session resumes in a new run of the current execution mode, which has to reach this machine's provider history.
+    const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && executionBackends.capabilities(state.settings.executionMode).host && !waitingLimit);
+    if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); }
+    this.deps.cancelQuestions(run.id);
+    this.cleanup(run);
+    this.ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `${cause} Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? `${cause} Previous execution is interrupted; the agent resumes its session and continues.` : `${cause} Previous execution is interrupted; inspect the workspace before retrying.`);
+    return resumable;
+  }
+  /** Lets the run's execution backend remove what it kept for the run, which has ended for good. */
+  private cleanup(run: Run): void {
+    const backend = executionBackends.get(run.executionMode);
+    if (backend?.cleanup) this.ctx.background(backend.cleanup(run));
+  }
   finish(run: Run, status: Run['status'], code: number, message?: string): void {
     accumulateTime(run);
     run.status = status; run.exitCode = code; run.finishedAt = now(); delete run.pid;
+    // A process that is still finishing keeps its token for the result upload; the token goes when the process exits.
+    if (!this.ctx.handles.has(run.id)) this.deps.runTokens.revoke(run.id);
+    this.cleanup(run);
     this.recordUsage(run);
     const task = this.ctx.task(run.taskId);
     const autoMerge = this.deps.autoMerge(task);
@@ -62,10 +91,10 @@ export class RunCompletion {
     }
     this.ctx.event(run.id, task.id, status, message ?? (status === 'completed' ? (task.status === 'ready' ? 'Provider finished. Continuing the workflow.' : autoMerge ? 'Provider finished. Finalizing merge and cleanup with automatic merge enabled.' : 'Provider finished. Review the workspace and results.') : `Execution ${status} (exit ${code}).`));
     if (status === 'completed' && autoMerge && task.status === 'done' && !this.deps.hasMergeTarget(task)) {
-      this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked GitHub issue is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
+      this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked work item is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
     }
-    this.ctx.changed();
-    this.deps.recheckGitHubRemote(task);
+    this.ctx.changed({ tasks: [task] });
+    this.deps.recheckRemote(task);
     this.deps.mergeIfDue(task);
     if ((status === 'completed' || status === 'failed') && !this.ctx.closing && (run.reply || task.status !== 'ready')) this.deps.postRunReply(task, run, status, message);
   }
@@ -91,7 +120,7 @@ export class RunCompletion {
       this.deps.signals.ending(run.id);
       this.finish(run, 'cancelled', 130, target === 'done' ? 'Task marked done by user. The agent terminal was closed.' : 'Task cancelled by user. The agent terminal was closed.');
       // The work is accepted as finished, so a worktree is merged as it would be from review.
-      if (target === 'done') { task.status = 'review'; task.updatedAt = now(); this.ctx.changed(); }
+      if (target === 'done') { task.status = 'review'; task.updatedAt = now(); this.ctx.changed({ tasks: [task] }); }
     }
     await this.release(run);
     if (this.ctx.handles.has(run.id)) throw new ControlError('The agent process is still stopping. Retry shortly.', 409);
@@ -125,7 +154,7 @@ export class RunCompletion {
   }
   /** A native TUI answer lives only in the provider session; copy the last one into the conversation. */
   async captureNativeAnswer(run: Run): Promise<void> {
-    if (run.terminalMode !== 'pty' || run.executionMode !== 'native' || !aiProviders.isHistoryProvider(run.provider) || this.ctx.closing) return;
+    if (run.terminalMode !== 'pty' || !executionBackends.capabilities(run.executionMode).host || !aiProviders.isHistoryProvider(run.provider) || this.ctx.closing) return;
     try {
       const task = this.ctx.task(run.taskId);
       const pointer = await runSessionPointer(this.deps.history, this.ctx.runProject(run), run, run.provider);
@@ -134,7 +163,7 @@ export class RunCompletion {
       await readSessionPages(this.deps.history, pointer, (page) => { for (const event of page.events) if (Date.parse(event.createdAt) >= started) answer = providerAnswer(event.message) || answer; });
       answer = answer.trim();
       if (!answer || !this.ctx.state.tasks.includes(task) || this.ctx.state.messages.some((message) => message.runId === run.id && message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
-      this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed();
+      this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed({});
     } catch { /* The provider history is optional evidence; the terminal replay remains. */ }
   }
   /** Keeps the run's tokens and only the cost its client reported; a run without stream output is read from the provider's session transcript and the session cost the client recorded. */
@@ -142,7 +171,7 @@ export class RunCompletion {
     const streamed = this.deps.takeUsage(run.id);
     if (streamed) {
       const before = run.usage;
-      run.usage = !before ? streamed : { ...Object.fromEntries(TOKEN_KEYS.map((key) => [key, before[key] + streamed[key]])) as unknown as TokenCounts,
+      run.usage = !before ? streamed : { ...addTokens(before, streamed),
         costUsd: before.costUsd === null && streamed.costUsd === null ? null : (before.costUsd ?? 0) + (streamed.costUsd ?? 0), recordedAt: streamed.recordedAt };
       return;
     }
@@ -155,7 +184,7 @@ export class RunCompletion {
       const usage = found?.pointer ? await readTranscriptUsage(found.pointer.path, (message) => provider.readTranscriptUsage(message)) : undefined;
       if (!usage || run.usage) return;
       const costUsd = await provider.readSessionCost(sessionId).catch(() => undefined);
-      run.usage = costUsd === undefined ? usage : { ...usage, costUsd }; this.ctx.changed();
+      run.usage = costUsd === undefined ? usage : { ...usage, costUsd }; this.ctx.changed({ runs: [run] });
     })());
   }
 }

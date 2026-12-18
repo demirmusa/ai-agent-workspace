@@ -137,6 +137,10 @@ Tips:
 | `--terminal-bar` | `#1d1c20` | `#f2f2f4` |
 | `--terminal-chip` | `#2d3134` | `#e4e4e8` |
 | `--terminal-accent` | `#9fe3a9` | `#18794e` |
+| `--terminal-scrollbar-track` | `#ffffff0d` | `#18181b0a` |
+| `--terminal-scrollbar` | `#ffffff3d` | `#18181b3d` |
+| `--terminal-scrollbar-hover` | `#ffffff66` | `#18181b66` |
+| `--terminal-scrollbar-active` | `#ffffff80` | `#18181b80` |
 | `--terminal-min-contrast` | `1` | `4.5` |
 | `--terminal-ansi-black` | `#2e3436` | `#24292f` |
 | `--terminal-ansi-red` | `#cc0000` | `#c4252e` |

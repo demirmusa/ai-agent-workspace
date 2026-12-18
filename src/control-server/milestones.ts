@@ -50,8 +50,8 @@ export function settleCurrentMilestone(project: Project): void {
   if (next) project.currentMilestoneId = next.id; else delete project.currentMilestoneId;
 }
 
-/** A project disconnected from GitHub keeps its milestones as local ones. */
+/** A project disconnected from its code host keeps its milestones as local ones. */
 export function unlinkMilestones(project: Project): void {
-  for (const milestone of project.milestones ?? []) delete milestone.github;
+  for (const milestone of project.milestones ?? []) delete milestone.remote;
   delete project.milestoneDeletions;
 }

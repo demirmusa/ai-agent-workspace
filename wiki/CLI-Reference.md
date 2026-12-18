@@ -29,7 +29,7 @@ Set `AIWS_DEBUG=1` to see full error stacks. Failed commands exit with a non-zer
 3. The service running on this computer, including the desktop app (discovered automatically)
 4. `http://127.0.0.1:4317`
 
-If the service is protected by a token, set `AIWS_CONTROL_TOKEN`. Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists.
+If the service is protected by a token, set `AIWS_CONTROL_TOKEN`: the service's control token, or on a multi-user service your [personal API token](#api-tokens) (`aiws_pat_...`). `AIWS_CONTROL_TOKEN_FILE` may name a file that holds the token instead; the file is read on every call. Tokens are never accepted as command-line arguments, so they do not end up in shell history or process lists. `aiws control whoami` shows who the token connects as.
 
 `aiws control --json <command>` prints machine-readable JSON. IDs such as `project_...`, `task_...` and `run_...` come from that output.
 
@@ -38,9 +38,13 @@ If the service is protected by a token, set `AIWS_CONTROL_TOKEN`. Tokens are nev
 ```bash
 aiws control serve                       # API + web UI on http://127.0.0.1:4317
 aiws control serve --host 127.0.0.1 --port 4317 --data-dir D:\AIWS\control-data
+aiws control serve --projects-root /srv/projects   # where projects create --clone puts repositories
+aiws control serve --worktrees-root /srv/projects/.aiws-worktrees   # where new task worktrees go
 aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
+
+With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer (the control token, or a personal or service API token); browser sessions are for the UI. `serve` refuses to start when `AIWS_CONTROL_TOKEN` holds an API token: unset it in the shell that runs the service.
 
 ## Projects
 
@@ -48,11 +52,16 @@ aiws control workspace                   # the general workspace (folder outside
 |---|---|
 | `projects list` / `show <id>` | List or read projects |
 | `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
-| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent` |
+| `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
+| `projects onboard [repositories...]` | Bulk onboarding: add many repositories of a code host as projects at once (`owner/name` or HTTPS URLs; `--all`, `--match 'acme/*'`). Defaults: `--defaults-file <json>`, `--max-concurrent`, `--auto-start-work-items`, `--auto-start-label`, `--worker-*`; `--connect`, `--team <team>`, `--concurrency <1-8>`, `--host`, `--wait`. Repositories that already are projects are skipped. See [Add many repositories at once](Core-Concepts#add-many-repositories-at-once) |
+| `projects onboarding [job]` | Onboarding jobs and discovery, or one job with each repository's outcome; `--cancel` stops a job |
+| `projects discover` | Scan the discovery code host now for repositories with a `.aiws.yml` or the topic (`--wait`) |
+| `projects update <id>` | `--name`, `--path`, `--default-branch`, `--auto-merge`, `--use-worktree`, `--main-branch`, `--max-concurrent <n\|none>` (this project's [agent limit](Configuration#concurrency-limits)), `--review-slot keep\|release\|inherit` (whether a task waiting in review keeps its execution slot; `inherit` follows the global setting), `--auto-start-work-items true\|false` (new work items from the code host start without the trigger word), `--auto-start-label <label\|none>` (only those with this label), `--linked-users-only true\|false` (only [linked](Security#linked-code-host-accounts) people with a role in the project start work, send requests and answer from the code host), `--worker-image`, `--worker-cpu-request`, `--worker-cpu-limit`, `--worker-memory-request`, `--worker-memory-limit`, `--worker-pids-limit`, `--worker-timeout-minutes` (this project's [worker image and resources](Configuration#worker-image-and-resources); `inherit` clears one), `--worker-defaults` (clear them all) |
 | `projects delete <id>` | Remove the project record |
 | `projects branches <id>` | List local Git branches |
 | `projects detect <path>` | Discover the GitHub repository and Projects boards from the Git remote |
-| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync |
+| `projects connect <id>` / `disconnect <id>` / `sync <id>` | GitHub Projects connection and manual sync; `connect --take-over` takes the repository from another control center (system administrators) |
+| `projects claim <id> [--take-over]` | Which control center owns the connected repository; claims it when free, or takes it over ([Several control centers](GitHub-Integration#several-control-centers)). Needs repository claims on (`settings set --controller-claims on`) |
 | `projects draft <id> <message>` | Prepare an editable task draft with a read-only AI; creates nothing |
 | `projects plan <id> <message>` | Planning conversation that creates validated tasks |
 | `projects organize <id> [--cancel]` | Let an AI order the backlog, record dependencies and move actionable tasks to Ready |
@@ -61,6 +70,11 @@ aiws control workspace                   # the general workspace (folder outside
 
 ```bash
 aiws control projects create "My web app" --path D:\GitHub\my-app
+aiws control projects create "App" --clone https://github.com/acme/app.git
+aiws control code-hosts repositories github      # repositories the service can clone, with their URLs
+aiws control projects onboard --host github --match 'acme/*' --max-concurrent 2 --connect --wait   # many repositories at once
+aiws control projects onboard acme/api acme/web --defaults-file defaults.json --team Platform
+aiws control projects onboarding                  # jobs, and the last discovery scan
 aiws control projects update project_ID --use-worktree true --main-branch main
 aiws control projects connect project_ID --number 12
 aiws control projects connect project_ID --create-repository --repository-name my-app
@@ -99,7 +113,7 @@ Common `tasks create` / `tasks update` options:
 | `--auto-merge <true\|false\|inherit>`, `--pull-request <n>`, `--head-sha <sha>` | Delivery |
 | `--scheduled-at <time>` | A Ready task starts at this time (ISO 8601, local time without offset) |
 | `--usage-trigger <spec>` | Start when a quota window is about to reset: `provider:short\|weekly:minutes` |
-| `--executable <file>`, `--args <json>` | Custom command provider |
+| `--executable <file>`, `--args <json>` | Custom command provider: the executable and its arguments as a JSON string array (default `[]`). On `tasks update`, `--executable none` removes the command; `--args` needs `--executable` |
 
 ```bash
 aiws control tasks create project_ID "Fix empty search results" --provider claude --status ready --description "Reproduce, fix, and add a regression test."
@@ -112,6 +126,7 @@ aiws control tasks update task_ID --status done
 | Command | Purpose |
 |---|---|
 | `runs list` / `show <id>` / `events <id>` | Inspect runs (`list --task <id> --status running`) |
+| `runs worker <id>` / `workers` | A run's newest worker, or every worker of the active execution mode with leftover Jobs (system administrators): Kubernetes Job, pod, state, containers and recent events. See [Workers](HTTP-API#workers) |
 | `runs pause <id>` / `resume <id>` / `stop <id>` | Process control |
 | `runs send <id> <message>` | Queue a follow-up instruction |
 | `runs attach <id>` | Attach to the real PTY; `Ctrl+]` detaches without stopping the agent |
@@ -120,7 +135,7 @@ aiws control tasks update task_ID --status done
 
 ## Commands agents call
 
-Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run.
+Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens) (in Kubernetes mode the file `AIWS_CONTROL_TOKEN_FILE` holds it): `ask`, `reply`, `complete`, `session` and `transfer` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
 
 ```bash
 aiws control ask "Should the API response stay backward compatible?"
@@ -131,12 +146,16 @@ aiws control ask "Does the new layout look right?" --image before.png --image af
 aiws control reply "Apple Pay is now available at checkout."
 aiws control complete --summary "Change and test summary"
 aiws control complete --failed --summary "Could not finish"
+aiws control transfer download --workspace /workspace --input /run/aiws/input --skills /run/aiws/skills
+aiws control transfer upload --workspace /workspace
 aiws control session                       # record the provider session on the task
 aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
 ```
 
 `ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment.
+
+`transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths and symbolic links are refused. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
 
 ## Agents, skills and workflows
 
@@ -173,17 +192,94 @@ Details: [Schedules and General Workspace](Schedules-and-General-Workspace).
 aiws control settings show
 aiws control settings set --max-concurrent 3 --default-provider claude
 aiws control settings set --task-merge-mode pull-request   # or branch
+aiws control settings set --review-slot release   # tasks waiting in review free their slot; default keep
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
-aiws control settings set --auto-sync-seconds 60 --github-trigger /ai
+aiws control settings set --worker-cpu-limit 4 --worker-memory-limit 8Gi --worker-timeout-minutes 240   # worker defaults of every project
+aiws control settings set --worker-images 'ghcr.io/acme/python-worker:3.13,registry.example.com/team-a/*'   # images team admins may choose; none empties the list
+aiws control projects update project_ID --worker-image ghcr.io/acme/python-worker:3.13 --worker-memory-limit 16Gi
+aiws control projects update project_ID --worker-memory-limit inherit   # back to the global value
+aiws control settings set --auto-sync-seconds 60 --agent-trigger /ai
+aiws control settings set --change-detection webhook   # polling (default), webhook or both; see GitHub Integration → Webhooks
+aiws control settings set --controller-claims on   # several control centers share repositories: claim each one; off (default) claims nothing
+aiws control settings set --replay-retention-days 14   # old task runs keep the last 200,000 characters of output; 0 keeps all
+aiws control settings set --audit-retention-days 365   # days the audit log keeps a record; 0 keeps every record
+aiws control settings set --discovery github --discovery-interval 60 --discovery-topic aiws   # opt-in discovery; --discovery off turns it off
+aiws control settings set --discovery-connect true   # connect discovered projects to the code host
 
-aiws control github status       # account and missing repo/project scopes
-aiws control github authorize    # open gh login with repo and project scopes
+aiws control maintenance vacuum  # return the database's free space to the file system now
+
+aiws control code-hosts list         # code hosts plugins provide, their capabilities, on or off
+aiws control code-hosts status       # account and missing access of the first code host (or: status github)
+aiws control code-hosts authorize    # start its sign-in (GitHub: gh login with repo and project scopes)
+aiws control code-hosts repositories # repositories it can reach and their clone URLs (for projects create --clone and projects onboard)
+aiws control code-hosts polling      # what automatic sync watches: each organization polled, waits, remaining request budget, webhook deliveries
 
 aiws control plugins install examples/plugins/aiws-example-plugin   # folder or .zip; --link for development
 aiws control plugins list        # also: show, enable, disable, settings, logs, remove, pack, skill
 ```
 
 See [Configuration](Configuration) and [Plugins and Themes](Plugins-and-Themes).
+
+`maintenance vacuum` prints the database size and free space before and after. The service already returns free space by itself while it is idle; the command does it at once. On a database an older version created, the first run is a full `VACUUM` that turns on incremental vacuum. It pauses the service while it runs (seconds for a large database) and refuses to start when the disk lacks the free space it needs. See [Database size](Configuration#database-size).
+
+## Users and teams
+
+On a multi-user service (with [sign-in](Configuration#sign-in)), with `AIWS_CONTROL_TOKEN`, which acts as a system administrator. People are named by id, email or login; teams by id or name. Roles: `viewer`, `member`, `admin`. See [Users, teams and roles](Security#users-teams-and-roles).
+
+```bash
+aiws control users list                       # people who signed in, their sign-in groups and team roles
+aiws control users admin ada@example.com true # make a system administrator (false takes it away)
+aiws control users remove bob                 # also ends their sessions
+aiws control users link bob github bob-gh     # link a code host account by login, for triggers only (system administrators)
+aiws control users unlink bob github
+
+aiws control teams list                       # also: show <team>
+aiws control teams create Platform --description "Runs the platform" --everyone viewer
+aiws control teams update Platform --name "Platform team" --everyone none
+aiws control teams update Platform --max-concurrent 4         # system administrators; none removes the team's agent limit
+aiws control teams add-member Platform ada --role admin      # or change the role; remove-member to undo
+aiws control teams map-group Platform oidc platform-engineers --role member
+aiws control teams map-group Platform github acme/platform --role admin
+aiws control teams unmap-group Platform github acme/platform
+aiws control teams assign-project Platform <projectId>       # "default" moves it back
+aiws control teams delete Platform            # only a team without projects
+aiws control teams credentials Platform       # which provider variables are set (never the values)
+aiws control teams set-credential Platform ANTHROPIC_API_KEY --from-env MY_KEY   # or type it at the hidden prompt, or pipe it on stdin
+aiws control teams remove-credential Platform ANTHROPIC_API_KEY
+aiws control teams installation-credentials Platform deny   # allow or deny the installation's keys (system administrators)
+aiws control teams usage Platform --days 30   # runs, tokens and cost by provider and credential source
+```
+
+## API tokens
+
+On a multi-user service people connect the CLI with a **personal API token** and automation with a **service token**; both go in `AIWS_CONTROL_TOKEN`. Create a personal token in the app (account menu → **API tokens**): it is shown once. Scopes: `read` (always), `write`, `terminal`, `admin`; a token never does more than its owner may at that moment. See [API tokens](Security#api-tokens).
+
+```bash
+# PowerShell: $env:AIWS_CONTROL_TOKEN = "aiws_pat_..."; bash:
+export AIWS_CONTROL_URL=https://aiws.example.com AIWS_CONTROL_TOKEN=aiws_pat_...
+aiws control whoami                           # the person, the token's id and scopes
+aiws control tasks list                       # every command now acts as you
+aiws control tokens list                      # your tokens (administrators: also the ones they manage); never a token itself
+aiws control tokens revoke <tokenId>          # stops working at once; a token may revoke itself (write scope)
+
+# Service tokens: with the control token, or from the app as a team admin
+aiws control tokens create ci --service --team Platform --role member --scopes read,write --expires-in 90
+```
+
+`tokens create` prints `{ token, view }` once and reminds you on stderr to store it. A token cannot create tokens, and the control token has no personal tokens, so `tokens create` without `--service` works only from a browser session. The desktop app connects to a remote service with a saved connection (**Settings → General → Connections**) and the personal token, or with `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN` set before it starts, which then win over the saved connections; see [Connect the desktop app to another service](Installation#connect-the-desktop-app-to-another-service).
+
+## Audit log
+
+System administrators read the [audit log](Security#audit-log): sign-ins, tokens, roles, projects, settings, task runs, answers, merges and plugins, with who, when and from where. Requests the CLI sends are recorded with the source `cli`.
+
+```bash
+aiws control audit list                                     # newest 100 records; --limit up to 500, --cursor <nextCursor> for the next page
+aiws control audit list --category task,merge --project <projectId> --since 2026-12-01 --search "login page"
+aiws control audit list --source code-host --type task      # work started from issues and comments
+aiws control audit export --format csv --output audit.csv   # every matching record (at most 100,000); json by default
+```
+
+Filters: `--category`, `--source` (comma-separated), `--type` (a type or its prefix), `--actor` (user, token or run id), `--project`, `--team`, `--since`, `--until` (ISO dates or times; a date alone for `--until` includes that day) and `--search`.
 
 ## Agent skills for Codex and Claude Code
 

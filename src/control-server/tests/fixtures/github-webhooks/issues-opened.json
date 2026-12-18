@@ -1,0 +1,39 @@
+{
+  "action": "opened",
+  "issue": {
+    "url": "https://api.github.com/repos/Acme/App/issues/1",
+    "repository_url": "https://api.github.com/repos/Acme/App",
+    "html_url": "https://github.com/Acme/App/issues/1",
+    "id": 2876543210,
+    "node_id": "I_kwDOLx0aBc6rS1aB",
+    "number": 1,
+    "title": "Opened on GitHub",
+    "user": { "login": "musa", "id": 1001, "node_id": "U_kgDOAAAD6Q", "type": "User", "site_admin": false },
+    "labels": [],
+    "state": "open",
+    "locked": false,
+    "assignees": [],
+    "milestone": null,
+    "comments": 0,
+    "created_at": "2026-12-16T09:00:00Z",
+    "updated_at": "2026-12-16T09:00:00Z",
+    "closed_at": null,
+    "author_association": "OWNER",
+    "body": "Details of the work",
+    "reactions": { "total_count": 0 },
+    "state_reason": null
+  },
+  "repository": {
+    "id": 812345678,
+    "node_id": "R_kgDOLx0aBc",
+    "name": "App",
+    "full_name": "Acme/App",
+    "private": true,
+    "owner": { "login": "Acme", "id": 2002, "node_id": "O_kgDOAAAH0g", "type": "Organization", "site_admin": false },
+    "html_url": "https://github.com/Acme/App",
+    "default_branch": "main"
+  },
+  "organization": { "login": "Acme", "id": 2002, "node_id": "O_kgDOAAAH0g" },
+  "sender": { "login": "musa", "id": 1001, "node_id": "U_kgDOAAAD6Q", "type": "User", "site_admin": false },
+  "installation": { "id": 55501234, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTU1MDEyMzQ=" }
+}

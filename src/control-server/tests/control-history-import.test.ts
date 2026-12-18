@@ -14,7 +14,7 @@ const at = '2026-10-16T10:00:00.000Z';
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-history-import-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const project: Project = { id: 'project-one', name: 'One', description: '', repositoryPath: workspace, github: null, createdAt: at, updatedAt: at };
+  const project: Project = { id: 'project-one', name: 'One', description: '', repositoryPath: workspace, connection: null, createdAt: at, updatedAt: at };
   const store = new ControlStore(join(root, 'data')); stores.push(store); store.state.projects.push(project); store.save();
   const changed = vi.fn(() => store.save());
   return { root, workspace, project, store, changed };

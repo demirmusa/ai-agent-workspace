@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Script, type Context } from 'node:vm';
+import { BUNDLE_MANIFEST, BUNDLE_PREFIX, assetHash, pageAssets, type AssetKind, type BundleManifest } from '../../control-server/http/ui-bundle.js';
 
 // The interface's own scripts and stylesheets, in the order index.html loads them. Tests read them from here
 // so splitting a file only changes index.html.
@@ -9,8 +11,9 @@ async function indexHtml(): Promise<string> {
   return readFile(new URL('index.html', root), 'utf8');
 }
 
-function localPaths(html: string, pattern: RegExp): string[] {
-  return [...html.matchAll(pattern)].map(match => match[1]!).filter(path => !path.startsWith('/vendor/')).map(path => path.slice(1));
+/** The files the production bundle holds: the server's own reading of the page (control-server/http/ui-bundle.ts). */
+function localPaths(html: string, kind: AssetKind): string[] {
+  return pageAssets(html).filter(asset => asset.kind === kind && asset.local).map(asset => asset.url!.slice(1));
 }
 
 async function joined(paths: string[], separator: string): Promise<string> {
@@ -19,12 +22,12 @@ async function joined(paths: string[], separator: string): Promise<string> {
 
 /** Relative paths of the local scripts index.html loads, in order. */
 export async function uiScriptPaths(): Promise<string[]> {
-  return localPaths(await indexHtml(), /<script[^>]*\ssrc="([^"]+)"/g);
+  return localPaths(await indexHtml(), 'script');
 }
 
 /** Relative paths of the local stylesheets index.html loads, in order. */
 export async function uiStylePaths(): Promise<string[]> {
-  return localPaths(await indexHtml(), /<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g);
+  return localPaths(await indexHtml(), 'style');
 }
 
 /** The application shell's scripts: the files under app/. */
@@ -46,9 +49,23 @@ export async function uiStyleSource(): Promise<string> {
 /**
  * Runs the local scripts in a happy-dom window one by one, as the browser does: each is its own classic script in the
  * window's global scope, so top-level declarations are shared but a script cannot use what a later one declares.
+ * With `AIWS_UI_TEST_BUNDLE` set to a built bundle folder (`dist/ui-bundle`), a run of every script runs the production
+ * bundle instead, so the same tests check it.
  */
-export async function runUiScripts(window: object, filter: (path: string) => boolean = () => true): Promise<void> {
-  for (const path of (await uiScriptPaths()).filter(filter)) {
+export async function runUiScripts(window: object, filter?: (path: string) => boolean): Promise<void> {
+  const bundle = process.env.AIWS_UI_TEST_BUNDLE;
+  if (bundle && !filter) {
+    const manifest = JSON.parse(await readFile(join(bundle, BUNDLE_MANIFEST), 'utf8')) as BundleManifest;
+    for (const [url, hash] of Object.entries(manifest.hashes)) {
+      if (assetHash(await readFile(new URL(url.slice(1), root))) !== hash) throw new Error(`${bundle} is older than ${url}; run npm run build.`);
+    }
+    for (const { url } of manifest.bundles.filter(item => item.kind === 'script')) {
+      const name = url.slice(BUNDLE_PREFIX.length);
+      new Script(await readFile(join(bundle, name), 'utf8'), { filename: name }).runInContext(window as Context);
+    }
+    return;
+  }
+  for (const path of (await uiScriptPaths()).filter(filter ?? (() => true))) {
     new Script(await readFile(new URL(path, root), 'utf8'), { filename: path }).runInContext(window as Context);
   }
 }

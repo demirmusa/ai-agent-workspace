@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { startControlServer, type RunningControlServer } from '../server.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(servers.splice(0).map((server) => server.close()));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -73,6 +74,15 @@ describe('control HTTP server', () => {
     expect((await fetch(`${server.url}/%E0%A4%A`)).status).toBe(400);
   });
 
+  it('serves every vendor script and stylesheet the interface page loads from its package', async () => {
+    const { server } = await boot();
+    const page = readFileSync(new URL('../../control-ui/index.html', import.meta.url), 'utf8');
+    const assets = [...page.matchAll(/(?:src|href)="(\/vendor\/[^"]+)"/g)].map((match) => match[1]!);
+    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js']));
+    for (const asset of assets) { const response = await fetch(server.url + asset); expect(response.status, asset).toBe(200); await response.arrayBuffer(); }
+    expect(await (await fetch(`${server.url}/vendor/addon-webgl.js`)).text()).toContain('WebglAddon');
+  });
+
   it('serves the Monaco editor from its package, with a policy that lets its workers and icon font load', async () => {
     const { server } = await boot();
     const loader = await fetch(`${server.url}/vendor/monaco/vs/loader.js`);
@@ -82,6 +92,16 @@ describe('control HTTP server', () => {
     expect((await fetch(`${server.url}/vendor/monaco/..%2fpackage.json`)).status).toBe(403);
     const policy = loader.headers.get('content-security-policy');
     expect(policy).toContain("script-src 'self';"); expect(policy).toContain("worker-src 'self' blob:"); expect(policy).toContain("font-src 'self' data:");
+  });
+
+  it('accepts the host of the agent URL Docker workers call on a loopback service, and no other', async () => {
+    vi.stubEnv('AIWS_CONTROL_AGENT_URL', 'http://host.docker.internal:4317');
+    const { server } = await boot();
+    expect((await raw(`${server.url}/api/health`, { Host: 'host.docker.internal:4317' })).status).toBe(200);
+    expect((await raw(`${server.url}/api/state`, { Host: 'host.docker.internal:4317' })).status).toBe(200);
+    expect((await raw(`${server.url}/api/state`, { Host: 'attacker.example' })).status).toBe(403);
+    vi.stubEnv('AIWS_CONTROL_AGENT_URL', 'not a url');
+    await expect(startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(roots[0]!, 'other') })).rejects.toThrow(/AIWS_CONTROL_AGENT_URL is not a valid URL/);
   });
 
   it('refuses foreign hosts, cross-origin and cross-site API calls, and missing tokens', async () => {

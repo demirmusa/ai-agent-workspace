@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ControlStore } from '../store.js';
 import { WorkflowCatalog, selectWorkflow, snapshotWorkflow, nextWorkflowStep } from '../workflows.js';
 import type { AgentDefinition, Project, Task } from '../types.js';
-const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', github: null, createdAt: '', updatedAt: '' };
+const project: Project = { id: 'project_a', name: 'Project', description: '', repositoryPath: '.', connection: null, createdAt: '', updatedAt: '' };
 const agent: AgentDefinition = { id: 'frontend', name: 'Frontend', provider: 'command', command: { executable: 'node', args: [] }, description: '', instructions: '', context: '', skillIds: [], enabled: true, revision: 1, createdAt: '', updatedAt: '' };
 const task: Task = { id: 'task_a', projectId: project.id, title: 'Task', description: '', status: 'backlog', provider: 'command', priority: 0, autoStart: false, dependsOn: [], currentRunId: null, createdAt: '', updatedAt: '' };
 describe('Ordered workflow definitions', () => {

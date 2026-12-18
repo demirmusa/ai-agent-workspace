@@ -4,7 +4,10 @@ import { resolve } from 'node:path';
 import { startControlServer } from '../../control-server/index.js';
 import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
 import { registerAgentCommands } from './control/agents.js';
+import { registerAuditCommands } from './control/audit.js';
 import { print, request } from './control/client.js';
+import { registerDirectoryCommands } from './control/directory.js';
+import { registerMaintenanceCommands } from './control/maintenance.js';
 import { registerMilestoneCommands } from './control/milestones.js';
 import { registerPluginCommands } from './control/plugins.js';
 import { registerProjectCommands } from './control/projects.js';
@@ -14,6 +17,8 @@ import { registerScheduleCommands } from './control/schedules.js';
 import { registerSettingsCommands } from './control/settings.js';
 import { registerSkillCommands } from './control/skills.js';
 import { registerTaskCommands } from './control/tasks.js';
+import { registerTokenCommands } from './control/tokens.js';
+import { registerTransferCommands } from './control/transfer.js';
 import { registerWorkflowCommands } from './control/workflows.js';
 
 export { controlRequest } from './control/client.js';
@@ -27,9 +32,14 @@ export function registerControlCommands(program: Command): void {
     .option('--host <host>', 'listen address', process.env.AIWS_CONTROL_HOST ?? '127.0.0.1')
     .option('--port <port>', 'listen port', process.env.AIWS_CONTROL_PORT ?? String(DEFAULT_CONTROL_PORT))
     .option('--data-dir <path>', 'persistent control data directory', process.env.AIWS_CONTROL_DATA_DIR ?? process.env.AIWS_CONTROL_DATA ?? resolve(homedir(), '.aiws', 'control'))
+    .option('--projects-root <path>', 'folder repositories cloned by URL go to (default: AIWS_CONTROL_PROJECTS_ROOT, else projects in the data directory)')
+    .option('--worktrees-root <path>', 'folder new task worktrees go to (default: AIWS_CONTROL_WORKTREES_ROOT, else wt in the data directory)')
     .action(async (options) => {
-      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
+      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);
+      // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
+      if (running.auth.signIn) process.stdout.write(`Sign-in: ${running.auth.methods().map((method) => method.name).join(', ')} at ${running.auth.publicUrl}\n`);
+      if (running.auth.bootstrapPending && running.auth.bootstrapFile) process.stdout.write(`First administrator: sign in with the bootstrap token in ${running.auth.bootstrapFile}\n`);
       const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
       process.once('SIGINT', close); process.once('SIGTERM', close);
     });
@@ -38,11 +48,16 @@ export function registerControlCommands(program: Command): void {
   registerWorkflowCommands(control);
   registerSkillCommands(control);
   registerSettingsCommands(control);
+  registerMaintenanceCommands(control);
   registerProjectCommands(control);
   registerPluginCommands(control);
+  registerDirectoryCommands(control);
+  registerTokenCommands(control);
+  registerAuditCommands(control);
   registerTaskCommands(control);
   registerMilestoneCommands(control);
   registerScheduleCommands(control);
   registerRunCommands(control);
   registerQuestionCommands(control);
+  registerTransferCommands(control);
 }

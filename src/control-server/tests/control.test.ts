@@ -7,8 +7,8 @@ import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlStore } from '../store.js';
 import type { ControlState, Run } from '../types.js';
-import { superviseProcess } from '../runner.js';
-import { ControlGitHub } from '../github.js';
+import { ProcessSupervisor } from '../process-supervisor.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { RESTART_CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { RunLauncher } from '../service/run-launcher.js';
 
@@ -162,7 +162,7 @@ describe('local control center', () => {
     const restored = await ControlService.open({ dataDir }); services.push(restored);
     expect(restored.snapshot().tasks).toHaveLength(2);
     expect(restored.task(first.id).status).toBe('done');
-    expect(restored.project(project.id).github).toBeNull();
+    expect(restored.project(project.id).connection).toBeNull();
   });
 
   it('resumes a task interrupted by a restart in its provider session and tells the agent what happened', async () => {
@@ -273,30 +273,48 @@ describe('local control center', () => {
     expect(service.snapshot().events.some((event) => event.type === 'paused' && event.message.includes(process.platform === 'win32' ? 'checkpoint' : 'suspended'))).toBe(true);
   }, 30_000);
 
-  it('cleans up a provider process when its service IPC connection disappears', async () => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
-    const watcher = superviseProcess(child.pid!);
+  it('cleans up the provider processes still registered with the single watchdog when its service IPC connection disappears', async () => {
+    const start = () => spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
+    const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const [first, second, released] = [start(), start(), start()];
+    const supervisor = new ProcessSupervisor();
+    supervisor.supervise(first.pid!); const watchdog = supervisor.process!;
+    supervisor.supervise(second.pid!); supervisor.supervise(released.pid!).release();
+    // One watchdog watches every registered process.
+    expect(supervisor.process).toBe(watchdog);
     try {
       // IPC disconnect is the signal Node delivers when the owning service crashes.
-      watcher.disconnect();
-      await waitFor(() => { try { process.kill(child.pid!, 0); return false; } catch { return true; } }, Boolean, 10_000);
-    } finally { child.kill('SIGKILL'); watcher.kill(); }
+      await new Promise((resolve) => setTimeout(resolve, 300)); watchdog.disconnect();
+      await waitFor(() => alive(first.pid!) || alive(second.pid!), (value) => !value, 10_000);
+      expect(alive(released.pid!)).toBe(true);
+    } finally { for (const child of [first, second, released]) child.kill('SIGKILL'); watchdog.kill(); }
+  }, 15_000);
+
+  it('lets the watchdog leave when the last registration is released, and starts a new one for the next', async () => {
+    const supervisor = new ProcessSupervisor(), child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore' });
+    try {
+      const supervision = supervisor.supervise(child.pid!), watchdog = supervisor.process!;
+      const left = new Promise((resolve) => watchdog.once('exit', resolve));
+      supervision.release(); expect(supervisor.process).toBeUndefined();
+      await left; expect(child.exitCode).toBeNull(); expect(() => process.kill(child.pid!, 0)).not.toThrow();
+      supervisor.supervise(child.pid!).release();
+    } finally { child.kill('SIGKILL'); }
   }, 15_000);
 
   it('deletes the linked GitHub issue with the task only when asked, and keeps the task when GitHub refuses', async () => {
     const root = temp();
     const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
     service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
-    const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), github: { repository: 'owner/repo', owner: 'owner', number: 1 } });
+    const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = service.createTask({ projectId: project.id, title: 'Local only' });
     await expect(service.deleteTaskWithIssue(local.id)).rejects.toThrow('not linked');
     const task = service.createTask({ projectId: project.id, title: 'Remote issue' });
-    service.task(task.id).github = { issueNumber: 42, issueId: 'I_42' };
+    service.task(task.id).workItem = { number: 42, remoteId: 'I_42' };
     const remove = vi.spyOn(ControlGitHub.prototype, 'deleteIssue').mockRejectedValueOnce(new Error('GitHub: must have admin rights')).mockResolvedValueOnce();
     await expect(service.deleteTaskWithIssue(task.id)).rejects.toThrow('admin rights');
     expect(service.task(task.id).title).toBe('Remote issue');
     await service.deleteTaskWithIssue(task.id);
-    expect(remove.mock.calls[1]?.[1]).toMatchObject({ issueNumber: 42, issueId: 'I_42' });
+    expect(remove.mock.calls[1]?.[1]).toMatchObject({ number: 42, remoteId: 'I_42' });
     expect(service.snapshot().tasks.map((item) => item.id)).toEqual([local.id]);
     remove.mockRestore();
   });
@@ -305,9 +323,9 @@ describe('local control center', () => {
     const root = temp(); const dataDir = join(root, 'data');
     const service = await ControlService.open({ dataDir }); services.push(service);
     service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
-    const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), github: { repository: 'owner/repo', owner: 'owner', number: 1 } });
+    const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const task = service.createTask({ projectId: project.id, title: 'Remote issue' });
-    service.task(task.id).github = { issueNumber: 42, issueUrl: 'https://github.com/owner/repo/issues/42' };
+    service.task(task.id).workItem = { number: 42, url: 'https://github.com/owner/repo/issues/42' };
     const remote = structuredClone(service.task(task.id));
     service.deleteTask(task.id);
     const sync = vi.spyOn(ControlGitHub.prototype, 'sync').mockResolvedValue({ project, tasks: [remote] });
@@ -316,7 +334,7 @@ describe('local control center', () => {
     await service.close(); services.splice(services.indexOf(service), 1);
     const restored = await ControlService.open({ dataDir }); services.push(restored);
     restored.pluginEnabled = () => true; await restored.sync(project.id); expect(restored.snapshot().tasks).toHaveLength(0);
-    restored.updateProject(project.id, { github: null });
-    expect(restored.snapshot().ignoredGitHubIssues?.[project.id]).toBeUndefined();
+    restored.updateProject(project.id, { connection: null });
+    expect(restored.snapshot().ignoredWorkItems?.[project.id]).toBeUndefined();
   });
 });

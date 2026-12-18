@@ -23,7 +23,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 |---|---|
 | UI cannot reach the API | `AIWS_CONTROL_URL`, service port, token, and reverse proxy settings for Server-Sent Events |
 | 401 from the API | `AIWS_CONTROL_TOKEN` is set on the service; send `Authorization: Bearer <token>` or set the same variable for the CLI |
-| 403 "Unexpected Host header" | You reach a loopback service through another name; add it to `AIWS_CONTROL_ALLOWED_HOSTS` |
+| 403 "Unexpected Host header" | You reach a loopback service through another name; add it to `AIWS_CONTROL_ALLOWED_HOSTS`. For Docker workers of a native service, set `AIWS_CONTROL_AGENT_URL` (for example `http://host.docker.internal:4317`): its host is accepted |
 | `aiws` is not recognized | Run `npm link` in `src` (or run `.\run.ps1` again) and open a new terminal |
 | `aiws control` talks to the wrong service | Pass `--url`, or check `AIWS_CONTROL_URL` |
 | Project path is rejected | The path must be absolute, exist and be readable by the backend account. With a remote backend it is a path on that machine |
@@ -37,7 +37,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 | Agent waits for permission | Answer in the real terminal (**Agent Console**), or review the provider's permission settings and **Auto mode** in Settings |
 | `aiws control ask` not found inside a run | `npm link` for a source install; the correct `aiws-control-worker:local` image for Docker |
 | Question is visible in the UI but the agent does not continue | The agent process must still be waiting on `aiws control ask`; check `AIWS_CONTROL_URL` and the token inside the run |
-| A Ready task does not start | The card shows the queue reason. Usual causes: all execution slots occupied (**Concurrent agents**), an unfinished dependency, the same working folder in use, or the **System running** switch is off |
+| A Ready task does not start | The card shows the queue reason. Usual causes: all execution slots occupied (**Concurrent agents**, or the project's or team's own [limit](Configuration#concurrency-limits)), an unfinished dependency, the same working folder in use, or the **System running** switch is off |
 | Two tasks never run in parallel in one repository | Enable **Run tasks in separate Git worktrees** in the project settings so each task gets its own branch and folder |
 | Task shows usage limit reached | The provider quota is exhausted. Use the handoff prompt to continue with another agent or provider |
 | Run fails after "Connection lost" | The service retries while the provider API is unreachable; after 5 failed attempts in 10 minutes the run is marked failed. Restart it when the connection is back |
@@ -48,7 +48,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 | Symptom | Check |
 |---|---|
 | Pull fails | Pull is fast-forward only; resolve a diverged branch in your own terminal |
-| Push or fetch hangs or fails | Git commands never prompt. Authenticate Git beforehand (credential manager, SSH key or `gh auth login`) |
+| Push or fetch hangs or fails | Git commands never prompt. Authenticate Git beforehand (credential manager, SSH key or `gh auth login`), or on a server set `AIWS_GITHUB_TOKEN` for HTTPS remotes ([Git credentials](GitHub-Integration#git-credentials)) |
 | Merge reports a conflict | The task's agent is started to resolve it on the task branch; if that fails, the Git panel lists the conflicting files |
 | Worktree is not removed | Worktrees with uncommitted changes and remote branches containing commits not in main are kept and reported |
 
@@ -56,8 +56,8 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 
 | Symptom | Check |
 |---|---|
-| 403 or access error | Token permissions for the repository and Projects, organization SSO or policy, correct owner type. Run `aiws control github status` |
-| Missing scopes | `aiws control github authorize`, or **Grant GitHub access** in the project settings |
+| 403 or access error | Token permissions for the repository and Projects, organization SSO or policy, correct owner type. Run `aiws control code-hosts status github` |
+| Missing scopes | `aiws control code-hosts authorize github`, or **Grant GitHub access** in the project settings |
 | Status error on sync | The Projects board needs a single-select Status field with matching options, or a custom `--statuses` mapping |
 | A deleted task comes back from GitHub | It should not: a permanent ignore record prevents it. Changing the connection configuration resets that list |
 | Issue comment does not trigger the agent | The comment must contain the trigger (default `/ai`) and come from an owner, member or collaborator. The desktop app must be running |

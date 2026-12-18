@@ -22,12 +22,14 @@ This page is an overview. The full API reference is in the plugin development sk
 | React to events | Task created, status changed, run finished | `aiws.events.on`, `events.on` on the server |
 | Server routes and calls to outside services | `/api/plugins/<id>/routes/...` | `server.js` → `routes.get/post...` |
 | Add context to the agent prompt | When a task run starts | `server.js` → `prompt.contribute` |
+| Connect projects to a code host (repositories, work items, comments, pull requests) | Project connection, sync, task links, delivery | `server.js` → `codeHosts.register`, `aiws.codeHosts` |
+| The code host's own interface: its connection form, connection status rows and texts | New project dialog, Project settings → Git, Settings → Git | `aiws.codeHosts.register` |
 
-Everything a plugin registers belongs to it. Disable, reload or remove the plugin and its menus, pages, tabs, badges, styles, listeners and routes are removed. A failing plugin does not break the app; the error is listed on its card.
+Everything a plugin registers belongs to it. Disable, reload or remove the plugin and its menus, pages, tabs, badges, styles, listeners, routes and code hosts are removed. A failing plugin does not break the app; the error is listed on its card.
 
 ## Built-in plugins
 
-These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub plugin is off until you turn it on, so AIWS works only locally by default.
+These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub and Azure DevOps plugins are off until you turn them on, so AIWS works only locally by default.
 
 | Plugin | In the chat |
 |---|---|
@@ -35,7 +37,8 @@ These plugins ship with AIWS. The technology plugins are on without installation
 | `aiws.react-native` | Expo, EAS, Metro, Gradle, CocoaPods, Xcode, adb, Detox, Maestro |
 | `aiws.electron` | electron-builder, Forge, rebuild: packaging steps and outputs, warnings about weakened security settings |
 | `aiws.angular` | `ng` and `nx`: bundle sizes, budget warnings, build errors, Karma and Jest results |
-| `aiws.github` | Off by default. GitHub sync: project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
+| `aiws.github` | Off by default. The GitHub [code host](#code-hosts) (server code in `src/plugins/github`, its connection form in `client.js`): project connection, board and issue sync, issue download, answers and requests from issue comments, run outcomes posted to issues. While it is off these controls are hidden; git work, pushes and pull requests keep working |
+| `aiws.azure-devops` | Off by default. The Azure DevOps [code host](#code-hosts) (server code and its API mapping, `DESIGN.md`, in `src/plugins/azure-devops`; its connection form in `client.js`): Azure Repos repositories and pull requests, Azure Boards work items and states, work item comments, change polling and service hooks. See [Azure DevOps Integration](Azure-DevOps-Integration) |
 
 They can be turned on or off under **Settings → Plugins** but not removed. Installing a plugin with the same `id` replaces the built-in one until you remove it.
 
@@ -158,7 +161,134 @@ export async function activate(context) {
 }
 ```
 
-Routes are served under `/api/plugins/<id>/routes/`. Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
+Routes are served under `/api/plugins/<id>/routes/` with the same authentication as the rest of the API; an agent in a Docker worker holds a [run token](Security#run-tokens), which does not reach them. Route handlers do not learn who calls them, so on a multi-user service only system administrators reach plugin routes and change plugin storage (with an [API token](Security#api-tokens), only one with the `admin` scope); everyone signed in may read the plugin list and storage (see [Permissions](Security#permissions)). Text returned by `prompt.contribute` is added to the agent prompt under `Plugin context:` when a run starts.
+
+### Code hosts
+
+A code host is where a project's repository lives and where its work is tracked: GitHub today, other hosts such as Azure DevOps through plugins. The core (sync, task links, delivery, comments and triggers, settings, CLI and UI) talks only to the code host interface in `src/control-server/code-hosts.ts`; nothing in the core knows GitHub. A plugin's server code registers a provider:
+
+```js
+export function activate(context) {
+  context.codeHosts.register({
+    id: 'fakehost', name: 'Fake Host',
+    repositories: { fromRemote: url => /^https:\/\/fake\.test\/([^/]+\/[^/.]+)/.exec(url)?.[1] ?? null, detect: async path => ({ repository: 'acme/app' }) },
+    connections: { validate: input => ({ host: 'fakehost', repository: String(input.repository) }), connect: async project => ({ host: 'fakehost', repository: 'acme/app' }) },
+    workItems: { noun: 'ticket', sync: async (project, tasks, options) => ({ tasks, labels: [] }), download: async () => ({ repository: 'acme/app', tasks: [], labels: [], untrusted: 0 }), lookup: async (project, number) => ({ number, title: '', body: '', url: '', state: 'open' }) },
+    comments: { list: async (project, since) => [], post: async (project, workItem, body) => ({ id: 1, url: '' }) },
+    pullRequests: { create: async (project, task) => ({ number: 1 }), changes: async () => ({ root: null, branch: null, base: null, files: [] }), merge: async () => ({ number: 1, url: '', merged: false, message: 'Waiting', headSha: '' }), deleteBranch: async () => true },
+  });
+}
+```
+
+Every capability is optional; the core uses the ones a provider has, and `GET /api/code-hosts` lists them.
+
+| Capability | What it does | Used by |
+|---|---|---|
+| `identity` | Account status, sign-in, environment variables that hold credentials and secrets held in memory such as short-lived tokens (`secrets()`; both kept out of logs), Git credentials | Settings, `aiws control code-hosts status/authorize`; `gitCredentials` authenticates the service's Git over HTTPS (fetch, pull, push, clone) to the host's remotes |
+| `repositories` | Recognize a remote URL, detect a folder's repository, clone URL, list repositories | Project form, connect, delivery; `list()` → `[{ repository, url, private?, topics?, pushedAt?, archived? }]` (HTTPS clone URLs) fills the repository picker of **Clone from URL**, bulk onboarding and discovery, and `GET /api/code-hosts/:host/repositories`; `GET /api/code-hosts` flags such a host `listsRepositories`. `file(repository, path)` → the file's text on the default branch or `null` (at most 64 KiB) lets [opt-in discovery](Core-Concepts#opt-in-discovery) look for `.aiws.yml` before cloning, and flags the host `readsFiles`. `cloneUrl` is not called yet |
+| `connections` | Validate and create `Project.connection` | Project connect and edit |
+| `workItems` | Two-way sync (intake, status, labels, milestones), download, lookup, delete. The sync reports the work items it imported that were opened since the connection (`opened`) and who opened each (`openedBy`: `{ [number]: { id, login } }`); the core decides which of them start | Sync, automatic start of new work items, Blocked by references, task deletion |
+| `labels` | Import and export the repository's labels | Project labels |
+| `comments` | List comments (with the author's stable account id, `authorId`), post questions/answers/results, react (`react(project, commentId, reaction, workItem)`: the comment's work item is passed for hosts whose reaction API needs it) | Questions, run replies, trigger requests |
+| `pullRequests` | Create, read changes, merge, delete the branch. `merge` returns `alreadyMerged: true` when the host reports the pull request merged before the call (by a person or the host's auto-merge), so the service does not audit that merge as its own | Task delivery |
+| `changes` | Change detection for automatic sync: `scope(project)` names the account (such as the organization) one poll covers and `poll({ scope, projects, cursor })` returns `{ changes: [{ kind, repository, workItem? }], cursor, budget? }`; or, without scopes, `mark(project)`, a string that changes when the project changes on the host | Automatic sync: one poll per scope every interval; only projects connected to a changed repository synchronize. See [Change detection](#change-detection) |
+| `images` | Which image URLs tasks may download, with which headers | Task images |
+| `signIn` | People sign in to a multi-user service with their account on the host: `authorizationUrl({ redirectUri, state, codeChallenge })` and `complete({ redirectUri, code, codeVerifier })` returning `{ subject, login, name?, email?, emailVerified?, groups? }`. The service owns state, PKCE, sessions and who may sign in; include it only while the host's OAuth app is configured | The sign-in dialog when `AIWS_AUTH_CODE_HOST` names the host, see [Security](Security#sign-in-multi-user-mode) |
+| `webhooks` | `verify(request)` checks the signature of a delivery over its raw body (`{ headers, body: Buffer }`); `parse(request, projects)` returns `{ id, changes }`, the same changes `changes.poll` reports; `error` names a configuration problem. Include it only while the host has a webhook secret (from its own environment or secret file) | `POST /api/code-hosts/<id>/webhook`, see [Webhooks](#webhooks) |
+| `claims` | Record on the host which control center owns a repository: `read(project)` → controller id or null, `claim(project, controller)` → the owner after the attempt (atomic: when two claim at once exactly one wins), `takeOver(project, controller)`, `release(project, controller)` (deletes only its own claim) | Connect, sync, polling, webhooks and run start; see [Repository claims](#repository-claims) |
+| `users` | `lookup(login)` → `{ id, login, name?, email?, url? }` or null: an account by its login (or id); `id` is the host's stable account id, which stays when the account is renamed | A system administrator links someone's account to their AIWS user, see [Security](Security#linked-code-host-accounts) |
+
+#### Change detection
+
+The core decides when connected projects synchronize (`src/control-server/service/code-host-changes.ts`), the same way
+for every host. A host with `changes.scope` and `changes.poll` is polled once per scope every `autoSyncSeconds`:
+
+- `poll` gets the scope, the connected projects of this service in it and the `cursor` the previous poll of the scope
+  returned (`null` the first time; every project of a new scope then synchronizes once). It returns the changes since
+  then, each naming the `repository` as the project's connection names it, and the next `cursor`. AIWS stores the
+  cursor (keep secrets out of it), so a restarted service continues there; changes it found but has not synchronized
+  yet are stored too.
+- Only projects of this service whose connection names a changed repository run the full sync (`workItems.sync`);
+  other repositories are ignored. Every project also runs a full sync once in 15 minutes, at its own moment of the
+  period, for what a poll cannot see. At most 4 automatic syncs run at once.
+- Throw an error with a numeric `retryAt` (ms; `CodeHostRateLimited` in built-in code) from any call when the host asks to wait: the scope's polls
+  and automatic syncs pause until then. Return `budget: [{ resource, limit, remaining, resetAt }]` with the poll: Settings
+  and `GET /api/code-hosts/polling` show it, and below 10 % left the scope polls four times less often and skips the
+  periodic full syncs until `resetAt`.
+- A host without `poll` is asked per project: `mark(project)` every interval, and a full sync when the mark or local
+  tasks changed, or after 5 minutes; without `mark`, a full sync every interval.
+
+#### Webhooks
+
+A host that can call AIWS when something changes offers `webhooks`; the core owns the endpoint
+(`src/control-server/service/code-host-webhooks.ts`), the plugin owns the secret and the format:
+
+- `POST /api/code-hosts/<id>/webhook` needs no session, token or CSRF header (it is the only `public` route that changes
+  something). It answers 404 unless the host's plugin is on, the host offers `webhooks` without `error`, automatic sync
+  is on and the change detection mode (`changeDetection` setting) is `webhook` or `both`.
+- AIWS reads at most 1 MiB of raw body and calls `verify(request)` first; a false answer or an exception gets `401
+  Unauthorized.`, the same for every reason. Only then `parse(request, projects)` reads the delivery: `id` is the
+  host's delivery id and `changes` (`CodeHostWebhookEvent` is `CodeHostChange`) name repositories as the given
+  connected projects do.
+- A delivery id seen before (the last 10,000 are kept) is acknowledged with `duplicate: true` and changes nothing.
+  Otherwise the changes go to the same entry as polling (`CodeHostChangeFeed.received`): projects of other
+  repositories are ignored, and the flagged ones synchronize on the next tick.
+- In mode `webhook` a scope of such a host is polled every 5 minutes (or every interval, when longer) instead of every
+  interval, to catch lost deliveries; `both` keeps polling at full speed. The 15-minute full sync runs in every mode.
+- `GET /api/code-hosts/polling` lists each host's endpoint (`path`, `url` with `AIWS_CONTROL_PUBLIC_URL`), whether it
+  is `active`, its `error` and the deliveries `accepted`, `duplicates` and `refused` since the service started.
+
+#### Repository claims
+
+Several control centers can watch the same organization; `claims` makes sure exactly one works on each repository
+(`src/control-server/service/code-host-claims.ts` owns the rest). Claims are opt-in per control center (the
+`controllerClaims` setting, `AIWS_CONTROLLER_CLAIMS`): while they are off the core calls none of these methods. The
+core decides when to claim; the plugin only stores the claim on the host:
+
+- `claim` must be atomic on the host (GitHub: creating a repository variable, which fails when it exists) and return
+  whoever owns the repository afterwards, so two control centers claiming at once agree on one owner.
+- `read` is called before every sync and work item download, so make it cheap (GitHub: a conditional GET with the
+  ETag, free when unchanged).
+- `release` deletes the claim only while it still names the given controller.
+- Throw a `ControlError` that names the missing permission when the host refuses; it shows on the project.
+
+A project whose repository another control center owns is left out of `changes.poll`, `CodeHostChangeFeed.received`,
+syncs, comments and run start. Until the core has seen this control center hold the claim (a connection just saved, a
+project connected before the host offered `claims`, a failed check), the project starts no run and posts no comment;
+the core checks such projects in the background when a connection is saved, when claims are turned on, when the
+plugins start and when a code host registers or its plugin is turned on. A host without `claims` is not protected.
+
+`identity.gitCredentials(repository)` returns `{ username, password, expiresAt? }` for the host's HTTPS remotes. The core asks it before each network Git command and gives the answer to that command only, through an askpass helper (`src/control-server/git.ts`): never to Git's config, a remote URL, a command line or a log, and only for the remote's own URL. Where the user configured a Git credential helper for the URL (system or global configuration; a repository's own is ignored), Git keeps using it. See [Git credentials](GitHub-Integration#git-credentials). A host that mints short-lived tokens (the GitHub host as a [GitHub App](GitHub-Integration#github-app)) returns `expiresAt` and lists the tokens it holds in `identity.secrets()` (replaced ones until they expire), so the journal, task messages and posted comments redact them.
+
+Projects store the provider-neutral `connection` (`{ host, repository, ...host fields }`), tasks `workItem` (`{ number, url, remoteId, boardItemId, baseline }`), milestones `remote`. Journal events of a host carry its id as their prefix, such as `github.sync`. Whether a new work item starts is decided once, in the core, for every host: a work item the sync lists in `opened` becomes Ready when its title or body contains the trigger word, or when the project's **Start new work items automatically** option (`autoStartWorkItems`, with the optional `autoStartLabel` filter) is on; a host only imports work items opened by people with write access and reports nothing from before the connection, so nobody else can start an agent. Who asked is mapped to an AIWS user in the core as well: a comment's `authorId` and a work item's `openedBy` entry name the host's stable account id, never the renamable login, and the core finds the person that account is linked to (`auth/permissions.ts` `codeHostTrigger`; a project with **Only linked users** refuses accounts nobody linked and people without the role). A host only reports ids; it never decides who an account is in AIWS. A host's sync work runs only while its plugin is on; turning the plugin off removes a host an installed plugin registered. The built-in GitHub host lives in `src/plugins/github` and migrates the older `github` fields when the service starts. In the browser, `aiws.codeHosts.list()`, `get(id)`, `auth(id)` and `authorize(id)` read the registered hosts. The full contract is in `references/server-api.md` of the plugin development skill.
+
+#### The code host's interface
+
+The app draws the host-neutral frame from `state.codeHosts`: one subtab per enabled host that connects projects (named after the host) in the new project dialog and in **Project settings → Git**, the connection status card (repository, sync state, **Sync** and **Download all** buttons), the **Start new work items automatically** option under the form of the connected host when it syncs work items, and the sync interval and AI trigger under **Settings → Git**. Texts name the host (`{host} sync complete`, `Also delete the {host} {noun}`). What only the host knows comes from its plugin's browser module:
+
+```js
+export function activate(aiws) {
+  aiws.codeHosts.register({
+    id: 'fakehost', // the server code host id
+    texts: { connection: { en: 'Repository and board.', tr: 'Depo ve pano.' }, wizard: '…', settings: '…', trigger: '…' },
+    statusRows: project => [{ label: 'Board', value: project.connection?.board || '—' }],
+    connectionForm: {
+      render(container, ctx) {
+        container.innerHTML = aiws.ui.html`<input id="${ctx.prefix}fake-repository" value="${ctx.project?.connection?.repository || ''}">`;
+        const repository = () => container.querySelector(`#${ctx.prefix}fake-repository`).value.trim();
+        return {
+          validate: () => repository() && !repository().includes('/') ? 'Enter owner/repository.' : null,
+          collect: () => repository() ? { repository: repository() } : null, // the app adds host and saves it as project.connection
+          saved: async project => { /* connect flows that need the saved project, e.g. POST /api/projects/:id/connect */ },
+          summary: () => [{ label: 'Fake Host', value: repository() || 'Local project' }],
+        };
+      },
+    },
+  });
+}
+```
+
+`render(container, ctx)` gets `ctx.host` (the server's host info), `ctx.project` (null in the new project dialog), `ctx.mode` (`create` or `edit`), `ctx.prefix` (put it in front of element ids), `ctx.alive()`, `ctx.repositoryPath()`, `ctx.onRepositoryPathChange(fn)`, `ctx.projectName()` and `ctx.taskStatuses`. Before saving the app calls `validate()` (a message stops the save) and `collect()`: `undefined` keeps the saved connection, `null` disconnects (only a connection of this host), an object connects. `saved(project)` runs after the project is created or saved, and `summary()` fills the last step of the new project dialog. The built-in GitHub plugin's browser module (`src/assets/plugins/aiws-github/client.js`) is the full example.
 
 ### Development loop
 

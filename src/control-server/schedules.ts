@@ -192,6 +192,8 @@ export interface ScheduleHost {
   projectExists(projectId: string): boolean;
   systemEnabled(): boolean;
   event(taskId: string | null, type: string, message: string, data?: unknown): void;
+  /** A due occurrence created its task on its own (not `runNow`, which a person asked for). */
+  occurred(schedule: TaskSchedule, task: Task): void;
   changed(): void;
 }
 
@@ -304,6 +306,7 @@ export class ScheduleCatalog {
           const task = this.host.createTask(schedule, occurrence);
           schedule.runCount++; schedule.lastRunAt = new Date(now).toISOString(); schedule.lastTaskId = task.id;
           this.outcome(schedule, { status: 'created', message: missed ? `Catching up the missed run of ${occurrence}.` : 'Created the scheduled task.', taskId: task.id, occurrence });
+          this.host.occurred(schedule, task);
         } catch (error) {
           this.outcome(schedule, { status: 'failed', message: (error as Error).message, occurrence });
         }

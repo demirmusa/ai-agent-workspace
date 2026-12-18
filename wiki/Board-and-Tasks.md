@@ -145,6 +145,19 @@ The **Dashboard** gathers data from all projects:
 
 Run time is computed from active working time and does not grow while a run is paused.
 
+## Workers
+
+When agents run as Kubernetes Jobs (execution mode `kubernetes`, see [Kubernetes Deployment](Kubernetes-Deployment)), system administrators get a **Workers** entry below **Dashboard**. Other execution modes and other users do not see it. The page lists the Job and pod of every running task turn, refreshed every 3 seconds while it is open. When a read fails, the next one waits longer each time (up to a minute) until a read succeeds; **Refresh** reads at once. Each card shows:
+
+- the task (click it to open the task) and its project, the run ID, the Job and pod names (click one to copy it);
+- the worker's state (creating, waiting for a node or image, starting, running, cannot start, failed, ...), the pod phase and its reason, the node, when it started and how often its containers restarted;
+- the `download` and `agent` containers with their state or reason, and the reason the pod waits or failed;
+- the recent cluster events for a worker that is not running cleanly, such as `FailedScheduling` or `ErrImageNeverPull`.
+
+A **Leftover Job** badge marks a Job that no run of this service follows: its run ended and the Job could not be deleted, or another service started it. Leftover Jobs are only shown; Kubernetes deletes a finished Job when `worker.jobTtlSeconds` ends. Warnings above the list say what could not be read, for example events when the runs Role has no `events` rule.
+
+In a task's **Information** tab, the summary of an active Kubernetes run has a **Worker** line for everyone who can view the project: the pod (or the Job while it has no pod), its state and phase, and the last event. When part of the worker could not be read, the line says so; the reason is on the Workers page and in the service log. After a failed read the line is read again less and less often, and a run whose execution mode has no workers is not asked again.
+
 ## Related pages
 
 - [Core Concepts](Core-Concepts)

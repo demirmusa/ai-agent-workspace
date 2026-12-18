@@ -1,7 +1,7 @@
 import { detectInputRequest } from '../input-request.js';
 import { UsageTally } from '../run-usage.js';
 import { TerminalScreen } from '../terminal-screen.js';
-import type { Question, Run, RunUsage, Task, TaskSession, TerminalPrompt } from '../types.js';
+import { terminalSize, type Question, type Run, type RunUsage, type Task, type TaskSession, type TerminalPrompt } from '../types.js';
 import type { StateBroadcaster } from './broadcaster.js';
 import { now } from './common.js';
 import type { ControlContext } from './context.js';
@@ -83,7 +83,7 @@ export class RunOutput {
     return {
       write: (stream, value) => {
         run.lastActivityAt = now();
-        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave(1000); }
+        if (stream !== 'terminal') { this.ctx.event(run.id, task.id, stream, value); this.ctx.store.scheduleSave({ tasks: [task] }, 1000); }
         if (stream === 'stderr' && run.provider !== 'command') this.deps.detectUsageLimit(run, value);
         if (stream === 'terminal') this.terminal(run, task, value);
         if (stream === 'stdout') {
@@ -101,8 +101,9 @@ export class RunOutput {
     this.deps.broadcaster.terminal(run.id, this.ctx.store.appendTerminal(run, value), value);
     const [screen, recent] = [this.screens, this.recentScreens].map((screens) => {
       let screen = screens.get(run.id);
-      if (!screen) { screen = new TerminalScreen(run.rows ?? 30); screens.set(run.id, screen); }
-      screen.resize(run.cols ?? 100, run.rows ?? 30);
+      const { cols, rows } = terminalSize(run);
+      if (!screen) { screen = new TerminalScreen(rows); screens.set(run.id, screen); }
+      screen.resize(cols, rows);
       screen.write(value);
       return screen;
     }) as [TerminalScreen, TerminalScreen];
@@ -116,7 +117,7 @@ export class RunOutput {
     const resizedAt = run.terminalResizes?.at(-1)?.offset ?? 0;
     const repainting = nativePrompt && resizedAt >= (this.promptOffsets.get(run.id) ?? Infinity) && (run.terminalLength ?? 0) - resizedAt < REPAINT_SPAN;
     if ((pending.length && !nativePrompt) || repainting) return;
-    const shown = detectInputRequest(lines, { cols: run.cols ?? 100, rows: run.rows ?? 30 });
+    const shown = detectInputRequest(lines, terminalSize(run));
     if (shown) this.shownRequests.set(run.id, shown.text); else this.shownRequests.delete(run.id);
     if (shown?.text !== this.dismissedRequests.get(run.id)) this.dismissedRequests.delete(run.id);
     const request = shown && !this.dismissedRequests.has(run.id) ? shown : null;
@@ -124,13 +125,13 @@ export class RunOutput {
     // A dialog may arrive across several chunks; keep the pending request in step with the screen.
     else if (request && nativePrompt && request.kind === nativePrompt.kind && (request.text !== nativePrompt.text || JSON.stringify(request.prompt) !== JSON.stringify(nativePrompt.prompt))) {
       nativePrompt.text = request.text; if (request.prompt) nativePrompt.prompt = request.prompt; else delete nativePrompt.prompt;
-      this.ctx.changed();
+      this.ctx.changed({ questions: [nativePrompt] });
     }
     // The dialog left the screen (answered in the TUI, or never was one): drop the stale request.
     else if (!request && nativePrompt) {
       this.deps.dialogClosed(nativePrompt);
       this.deps.resumeIfAnswered(run);
-      this.ctx.changed();
+      this.ctx.changed({ tasks: [task] });
     }
   }
 }

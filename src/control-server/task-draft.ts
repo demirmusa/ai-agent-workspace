@@ -7,25 +7,31 @@ const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 export interface TaskDraft { projectId: string | null; title: string; description: string; updatedAt: string }
 
-/** The unsaved new-task form, kept in the control database so a crash, reload or restart never loses what was typed. */
+/** Where a person's draft is kept: signed-in people each have their own; single-user mode has one. */
+const metaKey = (owner: string | undefined): string => owner ? `${META_KEY}:${owner}` : META_KEY;
+
+/**
+ * The unsaved new-task form, kept in the control database so a crash, reload or restart never loses what was typed.
+ * `owner` is the signed-in person on a multi-user service.
+ */
 export class TaskDraftMemory {
   constructor(private readonly store: ControlStore) {}
 
-  get(): TaskDraft | null {
-    const stored = this.store.getMeta(META_KEY);
+  get(owner?: string): TaskDraft | null {
+    const stored = this.store.getMeta(metaKey(owner));
     if (!stored) return null;
     try { const value = JSON.parse(stored) as { updatedAt?: unknown }; const draft = this.clean(value); return draft && typeof value.updatedAt === 'string' ? { ...draft, updatedAt: value.updatedAt } : draft; } catch { return null; }
   }
 
   /** Saves the draft; an empty title and description removes it. */
-  save(value: unknown): TaskDraft | null {
+  save(value: unknown, owner?: string): TaskDraft | null {
     const draft = this.clean(value);
-    if (draft) this.store.setMeta(META_KEY, JSON.stringify(draft));
-    else this.clear();
+    if (draft) this.store.setMeta(metaKey(owner), JSON.stringify(draft));
+    else this.clear(owner);
     return draft;
   }
 
-  clear(): void { this.store.deleteMeta(META_KEY); }
+  clear(owner?: string): void { this.store.deleteMeta(metaKey(owner)); }
 
   private clean(value: unknown): TaskDraft | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ControlError('Task draft must be an object.');

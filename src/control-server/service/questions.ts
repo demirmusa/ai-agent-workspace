@@ -5,12 +5,13 @@ import type { ControlContext } from './context.js';
 
 export interface QuestionDependencies {
   launch(run: Run): void;
-  postIssueComment(project: Project, task: Task, body: string, runId?: string | null): void;
+  /** Posts on the task's work item at its code host (CodeHostSync.postComment). */
+  postComment(project: Project, task: Task, body: string, runId?: string | null): void;
   /** The run is waiting for its provider's usage limit to reset. */
   usageLimitWaiting(runId: string): boolean;
 }
 
-/** A question as an issue comment. A native CLI dialog lists its options, since a reply picks one by number. */
+/** A question as a work item comment. A native CLI dialog lists its options, since a reply picks one by number. */
 function issueComment(question: Question): string {
   const heading = `❓ **AIWS ${question.kind === 'approval' ? 'needs approval' : 'question'}**`, prompt = question.prompt;
   if (question.source !== 'terminal') return `${heading}\n\n${question.text}\n\n_Reply with a comment on this issue to answer._`;
@@ -38,9 +39,9 @@ export class Questions {
     this.ctx.state.questions.push(question);
     const task = this.ctx.task(run.taskId);
     if (run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }
-    this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed();
+    this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed({ tasks: [task] });
     const project = this.ctx.project(task.projectId);
-    if (project.github && task.github?.issueNumber && !task.externalDependency) this.deps.postIssueComment(project, task, issueComment(question), runId);
+    if (project.connection && task.workItem?.number && !task.externalDependency) this.deps.postComment(project, task, issueComment(question), runId);
     return structuredClone(question);
   }
   answer(questionId: string, input: unknown): Question {
@@ -56,7 +57,7 @@ export class Questions {
       run.status = 'running'; this.ctx.task(run.taskId).status = 'running';
       if (!this.ctx.handles.has(run.id)) { run.pendingCommands.push(`Answer to "${question.text}": ${answer}`); run.continuation++; this.deps.launch(run); }
     }
-    this.ctx.changed(); return structuredClone(question);
+    this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(question);
   }
   /** A number typed into a native dialog selects that option; the dialog may close on it without an Enter. */
   chooseInTerminal(runId: string, digit: number): void {

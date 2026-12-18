@@ -5,7 +5,14 @@ import { defaultControlDataDir } from './paths.js';
 /** The port of `aiws control serve`. The desktop app keeps its own (DESKTOP_SERVICE_PORT) and is found through the service lock. */
 export const DEFAULT_CONTROL_PORT = 4317;
 export const DEFAULT_CONTROL_URL = `http://127.0.0.1:${DEFAULT_CONTROL_PORT}`;
+/**
+ * The address agents (for example Docker workers) use to reach the service, when it differs from the service's own:
+ * AIWS_CONTROL_AGENT_URL. The service also accepts its host name in the Host header (http/request.ts).
+ */
+export const configuredAgentUrl = (): string | undefined => process.env.AIWS_CONTROL_AGENT_URL || undefined;
 /** Held by the one service using a data directory; once it listens, the lock also names its address. */
+/** The header the app and the CLI name themselves with (`ui`, `cli`) in API requests; the audit log records it as the source. */
+export const CLIENT_HEADER = 'x-aiws-client';
 export const SERVICE_LOCK_FILE = 'service.lock';
 /** The owner touches its lock regularly; a reused PID never does, so a lock left by a crash goes stale. */
 export const SERVICE_LOCK_STALE_MS = 60_000;
@@ -32,4 +39,35 @@ export function localServiceUrl(directory?: string): string | undefined { return
 /** Which service `aiws control` talks to: the given URL, AIWS_CONTROL_URL, the running local service, then the default. */
 export function resolveControlUrl(explicit?: string): string {
   return explicit || process.env.AIWS_CONTROL_URL || localServiceUrl() || DEFAULT_CONTROL_URL;
+}
+
+/**
+ * Names a file holding the control credential, read instead of AIWS_CONTROL_TOKEN: a Kubernetes worker's run token is a
+ * mounted Secret that the service replaces in place when it issues a new one (after a restart).
+ */
+export const CONTROL_TOKEN_FILE_ENV = 'AIWS_CONTROL_TOKEN_FILE';
+
+/** The credential `aiws control` sends: AIWS_CONTROL_TOKEN, else the content of the file AIWS_CONTROL_TOKEN_FILE names, read again on every call. */
+export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.AIWS_CONTROL_TOKEN) return env.AIWS_CONTROL_TOKEN;
+  const file = env[CONTROL_TOKEN_FILE_ENV];
+  if (!file) return undefined;
+  try { return readFileSync(file, 'utf8').trim() || undefined; }
+  catch (error) { throw new Error(`Cannot read the control token from ${file} (${CONTROL_TOKEN_FILE_ENV}): ${(error as Error).message}`); }
+}
+
+/**
+ * After a token read from AIWS_CONTROL_TOKEN_FILE was refused: waits up to `waitMs` for the file to hold another token
+ * (the service issued a new one after a restart, and the kubelet refreshes a mounted Secret only within about a minute)
+ * and returns it. Undefined at once when `previous` did not come from that file, or when the file did not change in time.
+ */
+export async function replacedControlToken(previous: string, waitMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = 1_000): Promise<string | undefined> {
+  const read = (): string | undefined => { try { return resolveControlToken(env); } catch { return undefined; } };
+  if (env.AIWS_CONTROL_TOKEN || !env[CONTROL_TOKEN_FILE_ENV] || read() !== previous) return undefined;
+  for (const deadline = Date.now() + waitMs; Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    const current = read();
+    if (current && current !== previous) return current;
+  }
+  return undefined;
 }

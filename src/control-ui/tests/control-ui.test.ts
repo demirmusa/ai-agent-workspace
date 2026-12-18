@@ -6,11 +6,12 @@ import { closeWindow, runUiScripts, uiScriptSource, uiStyleSource, isAppScript }
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
+import { buildUiBundle } from '../../scripts/ui-bundle.js';
 import { seedCodexAgentFamily } from '../../control-server/tests/helpers/agent-history-fixture.js';
-import { ControlGitHub } from '../../control-server/github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
 import { aiProviders, type ProviderAccountsStatus } from '../../control-server/ai-providers/index.js';
 import type { ProcessEvidence } from '../../control-server/live-sessions.js';
@@ -941,7 +942,7 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#plugins-settings [data-plugin-skill-install]').textContent).toContain('Skill’i yükle'));
     expect(element('#plugin-install-path')).toBeTruthy();
     // Only the plugins that ship with AIWS remain: they say so and offer no way to remove them.
-    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(5));
+    await wait(() => expect(window.document.querySelectorAll('#plugins-settings .plugin-card')).toHaveLength(6));
     expect(element('#plugins-settings').textContent).toContain('Yerleşik');
     expect(window.document.querySelector('#plugins-settings [data-plugin-uninstall]')).toBeNull();
   });
@@ -1072,6 +1073,24 @@ describe('control center renderer with the real local API', () => {
     submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
     expect(server.service.snapshot().tasks[0]).toMatchObject({title:'Unfinished task',description:'Keep this description',priority:3});expect(window.document.querySelector('#restore-task-draft')).toBeNull();
     click('#create-task');expect(element<HTMLInputElement>('#field-title').value).toBe('');click('[data-action="close-modal"]');expect(window.document.querySelector('#restore-task-draft')).toBeNull();
+  });
+  it('starts from the production bundle with the board, plugins and plugin themes working', async () => {
+    const bundle=join(directory,'ui-bundle');await buildUiBundle(fileURLToPath(new URL('../',import.meta.url)),bundle);
+    vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer();
+    // The page runs the minified bundle, not the separate files.
+    expect(window.eval('String(applyState)')).not.toContain('\n');
+    await createProject();
+    await wait(() => expect(window.eval('typeof AIWSPlugins.list')).toBe('function'));
+    window.eval(`AIWSPlugins.activate({id:'acme.bundle'},{activate(aiws){window.__bundleAiws=aiws;
+      aiws.sidebar.addItem({id:'stats',label:'İstatistik',icon:'check',page:'stats'});
+      aiws.pages.register({id:'stats',title:'Paket',render(container){container.innerHTML='<p id="bundle-plugin-page">ok</p>';}});
+      aiws.themes.register({id:'night',name:'Gece',dark:{surface:'#101010'},light:{accent:'#aa0055'}});
+    }})`);
+    click('[data-plugin-nav="acme.bundle/stats"]');
+    await wait(() => expect(element('#bundle-plugin-page').textContent).toBe('ok'));
+    window.eval(`window.__bundleAiws.themes.apply('night')`);
+    expect(window.document.documentElement.dataset.pluginTheme).toBe('acme.bundle/night');
+    expect(element('#plugin-theme-style').textContent).toContain('--surface:#101010');
   });
   it('saves the typed new task on the server so a reload or restart resumes it', async () => {
     await createProject();click('#create-task');edit('#field-title','Crash safe');edit('#field-description','Typed before the freeze');
@@ -1242,6 +1261,75 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(element('#modal').hasAttribute('open')).toBe(false));
   });
 
+  it('clones a repository URL from the new project dialog, picked from a code host that lists repositories', async () => {
+    server.service.codeHosts.register('test.lister',{id:'lister',name:'Lister',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[{repository:'acme/app',url:'https://lister.test/acme/app.git',private:true},{repository:'acme/docs',url:'https://lister.test/acme/docs.git'}]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('lister'));
+    const clone=vi.spyOn(server.service,'cloneProject').mockImplementation(async (body)=>server.service.createProject({name:(body as {name:string}).name,repositoryPath:directory}));
+    const change=(selector: string, type='change')=>element(selector).dispatchEvent(new window.Event(type,{bubbles:true}) as unknown as Event);
+    click('#create-project');
+    // The folder is the default source; the clone fields are neither shown nor validated until chosen.
+    expect(element('.repository-folder-field').hidden).toBe(false);expect(element<HTMLInputElement>('#field-cloneUrl').disabled).toBe(true);
+    element<HTMLInputElement>('input[name="projectSource"][value="clone"]').checked=true;change('input[name="projectSource"][value="clone"]');
+    expect(element('.repository-folder-field').hidden).toBe(true);expect(element<HTMLInputElement>('#field-repositoryPath').disabled).toBe(true);expect(element<HTMLInputElement>('#field-cloneUrl').disabled).toBe(false);
+    click('[data-clone-host="lister"]');await wait(()=>expect(element('#clone-repository-browser').textContent).toContain('acme/docs'));
+    expect(element('#clone-repository-browser').textContent).toContain('Gizli');
+    input('[data-clone-filter]','app');change('[data-clone-filter]','input');expect(element('#clone-repository-browser').textContent).not.toContain('acme/docs');
+    click('[data-clone-repository="https://lister.test/acme/app.git"]');
+    expect(element<HTMLInputElement>('#field-cloneUrl').value).toBe('https://lister.test/acme/app.git');expect(element<HTMLInputElement>('#field-name').value).toBe('app');expect(element('#clone-repository-browser').hidden).toBe(true);
+    // Branches come from the clone: worktrees stay on and the main branch is the one the repository's HEAD names.
+    click('#new-project-tab-git');expect(element('#field-mainBranch').textContent).toBe('Klonlanan deponun varsayılan branch’i');expect(element<HTMLInputElement>('input[name="useWorktree"]').checked).toBe(true);
+    input('#field-cloneFolder','my-app');click('#new-project-tab-review');
+    expect(element('#new-project-summary').textContent).toContain('Klonlanacak depo');expect(element('#new-project-summary').textContent).toContain('https://lister.test/acme/app.git');expect(element('#new-project-summary').textContent).toContain('my-app');
+    submit('#modal form');await wait(()=>expect(clone).toHaveBeenCalledTimes(1));
+    const body=clone.mock.calls[0]![0] as Record<string, unknown>;
+    expect(body).toMatchObject({name:'app',clone:{url:'https://lister.test/acme/app.git',folder:'my-app'}});
+    for(const key of ['repositoryPath','defaultBranch','mainBranch','useWorktree'])expect(body,key).not.toHaveProperty(key);
+    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
+  });
+
+  it('onboards many repositories of a code host at once from the new project dialog and follows the job', async () => {
+    server.service.codeHosts.register('test.bulk',{id:'bulk',name:'Bulk',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[{repository:'acme/api',url:'https://bulk.test/acme/api.git'},{repository:'acme/web',url:'https://bulk.test/acme/web.git',private:true},{repository:'other/docs',url:'https://bulk.test/other/docs.git',archived:true}]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('bulk'));
+    const item=(repository: string, status: string, extra={})=>({repository,url:`https://bulk.test/${repository}.git`,status,...extra});
+    const job={id:'onboarding_ui',name:'2 repositories from Bulk',host:'bulk',source:'request',status:'running',createdAt:'2026-12-16T00:00:00Z',concurrency:3,connect:true,counts:{queued:1,running:1,created:0,skipped:0,failed:0,cancelled:0},items:[item('acme/api','running'),item('acme/web','queued')]};
+    const done={...job,status:'done',counts:{queued:0,running:0,created:1,skipped:0,failed:1,cancelled:0},items:[item('acme/api','created',{projectName:'api',connected:true,warnings:['Bulk connection: <b>later</b>']}),item('acme/web','failed',{message:'Could not clone https://bulk.test/acme/web.git.'})]};
+    const start=vi.spyOn(server.service.onboarding,'start').mockResolvedValue(job as never);
+    vi.spyOn(server.service.onboarding,'job').mockReturnValue(done as never);
+    const change=(selector: string, type='change')=>element(selector).dispatchEvent(new window.Event(type,{bubbles:true}) as unknown as Event);
+    click('#create-project');
+    element<HTMLInputElement>('input[name="projectSource"][value="clone"]').checked=true;change('input[name="projectSource"][value="clone"]');
+    click('[data-action="onboard-repositories"][data-host="bulk"]');
+    await wait(()=>expect(element('#onboarding-list').textContent).toContain('acme/web'));
+    expect(element('#modal-title').textContent).toBe('Depoları toplu ekle');
+    expect(element('#onboarding-list').textContent).toContain('Gizli');expect(element('#onboarding-list').textContent).toContain('Arşivli');
+    input('#onboarding-filter','acme');change('#onboarding-filter','input');expect(element('#onboarding-list').textContent).not.toContain('other/docs');
+    element<HTMLInputElement>('#onboarding-select-all').checked=true;change('#onboarding-select-all');
+    expect(element('#onboarding-status').textContent).toContain('2 seçili');
+    input('#onboarding-maxConcurrent','2');element<HTMLInputElement>('#onboarding-connect').checked=true;
+    submit('#modal form');await wait(()=>expect(start).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0]![0]).toEqual({host:'bulk',repositories:['acme/api','acme/web'],defaults:{maxConcurrent:2},connect:true});
+    await wait(()=>expect(element('#onboarding-job-summary').textContent).toContain('1 eklendi'));
+    expect(element('#onboarding-job-items').textContent).toContain('acme/api → api');expect(element('#onboarding-job-items').textContent).toContain('Could not clone');
+    // Messages from the server are text, never markup.
+    expect(element('#onboarding-job-items').querySelector('b')).toBeNull();expect(element('#onboarding-job-items').textContent).toContain('<b>later</b>');
+    expect(element<HTMLButtonElement>('#onboarding-job-cancel').hidden).toBe(true);
+    click('#close-modal');
+  });
+
+  it('turns opt-in repository discovery on from the bulk onboarding dialog', async () => {
+    server.service.codeHosts.register('test.scan',{id:'scan',name:'Scan',repositories:{fromRemote:()=>null,detect:async()=>({repository:null}),list:async()=>[]}});
+    server.service.pluginsChanged();await wait(()=>expect(window.eval('repositoryListHosts().map(host=>host.id)')).toContain('scan'));
+    window.eval("openRepositoryOnboarding('scan')");
+    click('[data-action="repository-discovery"]');
+    expect(element('#modal-title').textContent).toBe('Otomatik depo keşfi');expect(element<HTMLButtonElement>('#discovery-scan').disabled).toBe(true);
+    // The dialog preselects the host it was opened for. happy-dom selects the wrong option of a parsed select with three
+    // or more options (the built-in GitHub and Azure DevOps hosts list repositories too), so the test reads the markup.
+    expect(element('#discovery-host option[selected]').getAttribute('value')).toBe('scan');element<HTMLSelectElement>('#discovery-host').value='scan';
+    element<HTMLInputElement>('#discovery-enabled').checked=true;input('#discovery-interval','15');input('#discovery-topic','aiws');
+    submit('#modal form');
+    await wait(()=>expect(server.service.snapshot().settings.repositoryDiscovery).toEqual({host:'scan',intervalMinutes:15,topic:'aiws'}));
+  });
+
   it('keeps an in-flight AI workspace request alive across views and dialogs without creating tasks', async () => {
     await createProject();let resolveDraft!: (value: unknown) => void;
     const draft=vi.spyOn(server.service,'draft').mockImplementation(()=>new Promise(resolve=>{resolveDraft=resolve;}) as never);
@@ -1292,7 +1380,17 @@ describe('control center renderer with the real local API', () => {
     // The interface defaults to English; these tests read the Turkish source texts unless they ask for English.
     for(const [name,value] of Object.entries({'aiws.language':'tr',...preferences}))window.localStorage.setItem(name,value);
     await runUiScripts(window);
+    // Plugin modules load with import(), which this page cannot do; it imports the plugin's own file instead, as the browser would.
+    (window as unknown as { AIWSPluginKit: { importModule(url: string): Promise<unknown> } }).AIWSPluginKit.importModule = importPluginModule;
     await wait(() => expect(element('#connection-label').textContent).toBe(preferences['aiws.language']==='en'?'Control center connected':'Kontrol merkezi bağlı'));
+    // The GitHub plugin's interface (its connection form) is ready once its browser module has registered the code host.
+    if ((await server.plugins.info('aiws.github')).enabled) await wait(() => expect(window.eval('AIWSPlugins.codeHostUiIds()')).toContain('github'));
+  }
+  /** A plugin's browser module (/plugins/<id>/<stamp>/<file>) imported from the plugin's folder. */
+  async function importPluginModule(url: string): Promise<unknown> {
+    const match = /^\/plugins\/([^/]+)\/[^/]+\/([^?#]+)/.exec(url);
+    if (!match) throw new Error(`Not a plugin module: ${url}`);
+    return import(pathToFileURL(join((await server.plugins.info(match[1]!)).directory, match[2]!)).href);
   }
   async function remountRenderer(preferences: Record<string,string> = {}): Promise<void> {
     await closeWindow(window, pageIdle);await mountRenderer(preferences);
@@ -1345,6 +1443,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#breadcrumb-project').textContent).toBe('Settings');
     expect(element('#settings-page').textContent).toContain('Default provider');
     expect(element('#settings-tab-providers').textContent).toContain('Providers');
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>option.textContent)).toEqual(['This system (native)','Docker container','Kubernetes Job']);
     click('#token-countdown');
     await wait(()=>expect(element('#token-usage-detail').textContent).toContain('No usage data'));
     expect(element('#modal h2').textContent).toBe('Token and quota usage');
@@ -1556,7 +1655,7 @@ describe('control center renderer with the real local API', () => {
     click('#create-project');assertModalShell();expect(element('#modal input[name="projectAutoMerge"]').closest('.modal-body')).not.toBeNull();click('#close-modal');await createProject();
     click('#project-tab-settings');click('#settings-tab-danger');click('[data-action="delete-project"]');assertModalShell();expect(window.document.activeElement?.textContent).toBe('Vazgeç');click('#close-modal');click('#project-tab-board');
     click('#create-task');assertModalShell();expect(element('#modal').getAttribute('data-size')).toBe('wide');click('#close-modal');await createTask('Modal task');click('.panel-actions [data-action="delete-task"]');assertModalShell();click('#close-modal');click('#close-panel');
-    window.eval('showTokenDialog()');assertModalShell();expect(window.document.activeElement?.id).toBe('field-token');click('#close-modal');
+    window.eval('showAccessTokenDialog()');assertModalShell();expect(window.document.activeElement?.id).toBe('field-token');click('#close-modal');
     const agent=server.service.catalog.createAgent({name:'Modal agent',provider:'codex'}),skill=server.service.catalog.createSkill({name:'Modal skill',content:'# Skill instructions',files:[]});const workflow=server.service.workflows.create({name:'Modal workflow',steps:[{id:'first',name:'Implement',agentId:agent.id,instructions:'Do the task',condition:'always'}]});
     click('#agents-nav');click('#create-task');assertModalShell();click('#close-modal');await wait(()=>expect(window.document.querySelector('[data-edit-agent="'+agent.id+'"]')).not.toBeNull());click('[data-edit-agent="'+agent.id+'"]');assertModalShell();click('[data-delete-agent]');assertModalShell();click('#close-modal');
     click('[data-agent-library="templates"]');await wait(()=>expect(window.document.querySelector('[data-preview-template]')).not.toBeNull());element('[data-preview-template]').focus();click('[data-preview-template]');assertModalShell();expect(element('.modal-footer').textContent).toContain('Kapat');click('#clone-agent-template');assertModalShell();expect(window.document.activeElement?.id).toBe('field-name');click('#close-modal');
@@ -1564,6 +1663,471 @@ describe('control center renderer with the real local API', () => {
     click('#workflows-nav');click('#create-task');assertModalShell();click('#close-modal');click('[data-edit-workflow="'+workflow.id+'"]');assertModalShell();click('[data-delete-workflow]');assertModalShell();click('#close-modal');
     const css=await uiStyleSource();expect(css).toContain('.app-modal .modal-body{flex:1;min-height:0;overflow-y:auto');expect(css).toContain('.app-modal .modal-footer{display:flex;flex:none');expect(css).toContain('.app-modal[data-size=wide]');
   });
+  it('shows a multi-user service\'s sign-in choices and the account menu, and signs out with the session\'s CSRF token', async () => {
+    // A single-user service keeps the access token dialog.
+    expect(await window.eval('authSession()')).toMatchObject({ mode: 'local', user: null }); expect(element('#account').hidden).toBe(true);
+    window.history.replaceState(null, '', '/?sign-in-error=not-allowed');
+    window.eval(`showSignInChoices(${JSON.stringify({ mode: 'sign-in', methods: [{ id: 'oidc', name: 'Okta', available: true }, { id: 'github', name: 'GitHub', available: false }], bootstrap: false, breakGlass: true })})`);
+    assertModalShell(); expect(element('#modal-title').textContent).toBe('Oturum aç');
+    expect(element('#modal .sign-in-error').textContent).toBe('Bu hesabın bu sunucuda oturum açmasına izin verilmiyor.'); expect(window.location.search).toBe('');
+    const link = element('[data-sign-in-method="oidc"]'); expect(link.getAttribute('href')).toBe('/auth/login/oidc'); expect(link.textContent).toBe('Okta ile oturum aç');
+    expect(element('#sign-in-methods button[disabled]').textContent).toBe('GitHub ile oturum aç'); expect(element('.sign-in-token').hasAttribute('open')).toBe(false);
+    const base = window.fetch, sent: { path: string; init?: RequestInit }[] = [];
+    window.fetch = (async (path: string, init?: RequestInit) => {
+      sent.push({ path: String(path), ...(init ? { init } : {}) });
+      if (String(path) === '/api/auth/token') return new window.Response(JSON.stringify({ error: 'The token is not valid.' }), { status: 401 });
+      if (String(path) === '/api/auth/logout') return new window.Response('{"ok":true}', { status: 200 });
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      input('#field-token', 'wrong-token'); submit('#modal form');
+      await wait(() => expect(element('#modal .form-error').textContent).toBe('The token is not valid.'));
+      expect(JSON.parse(String(sent.find((request) => request.path === '/api/auth/token')!.init!.body))).toEqual({ token: 'wrong-token' });
+      click('#close-modal');
+      window.eval(`renderAccount(${JSON.stringify({ user: { name: 'Ada Lovelace', email: 'ada@example.com', admin: true } })})`);
+      expect(element('#account').hidden).toBe(false); expect(element('#account-initials').textContent).toBe('AL'); expect(element('#account-button').getAttribute('aria-label')).toBe('Hesap: Ada Lovelace');
+      click('#account-button'); expect(element('#account-menu').hidden).toBe(false); expect(window.document.activeElement?.id).toBe('open-team-admin');
+      expect(element('#account-name').textContent).toBe('Ada Lovelace'); expect(element('#account-detail').textContent).toBe('ada@example.com · Yönetici');
+      window.eval(`authSessionLoad=Promise.resolve({mode:'sign-in',methods:[],user:{name:'Ada Lovelace'},csrfToken:'csrf-of-the-session'})`);
+      const reload = vi.fn(); Object.defineProperty(window.location, 'reload', { value: reload, configurable: true });
+      click('#sign-out');
+      await wait(() => expect(reload).toHaveBeenCalled());
+      const logout = sent.find((request) => request.path === '/api/auth/logout')!;
+      expect(logout.init?.method).toBe('POST'); expect((logout.init?.headers as Record<string, string>)['X-AIWS-CSRF']).toBe('csrf-of-the-session');
+      expect(element('#account-menu').hidden).toBe(true);
+    } finally { window.fetch = base; }
+  });
+  it('administers users, teams, group mappings and project ownership from the account menu of a multi-user service', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const member={ id:'u-bob', name:'Bob Builder', email:'bob@example.com', admin:false, identities:[{ method:'oidc', groups:['engineering'] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { teamId:'team_eng', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] };
+    const admin={ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, identities:[{ method:'oidc', groups:[] }], teams:[{ teamId:'default', role:'member', sources:[{ kind:'everyone', role:'member' }] }] };
+    const teams=[{ id:'default', name:'Default', everyone:'member', groups:[], isDefault:true, projectIds:[project.id], members:[{ userId:'u-ada', role:'member', sources:[{ kind:'everyone', role:'member' }] }, { userId:'u-bob', role:'member', sources:[{ kind:'everyone', role:'member' }] }] },
+      { id:'team_eng', name:'Engineering', description:'Builds the product', groups:[{ method:'oidc', group:'engineering', role:'member' }], maxConcurrent:3, isDefault:false, projectIds:[], members:[{ userId:'u-bob', role:'member', sources:[{ kind:'group', role:'member', method:'oidc', group:'engineering' }] }] }];
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }, { id:'github', name:'GitHub', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, teams:[{ id:'default', name:'Default', role:'member' }] }, csrfToken:'csrf-of-the-session' };
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams'&&method==='GET')return json(teams);
+        if(String(path)==='/api/users')return json([admin,member]);
+        return json({ ok:true });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      // A member sees no administration; a system administrator or team admin does.
+      window.eval(`renderAccount(${JSON.stringify({ user:{ name:'Bob Builder', admin:false, teams:[{ id:'team_eng', name:'Engineering', role:'member' }] } })})`);
+      expect(element('#open-team-admin').hidden).toBe(true);
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-team-admin').hidden).toBe(false);
+      click('#account-button');expect(window.document.activeElement?.id).toBe('open-team-admin');
+      click('#open-team-admin');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
+      expect([...window.document.querySelectorAll('#modal [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Ekipler','Kullanıcılar','Projeler']);
+      expect(element('#modal [data-team-edit="team_eng"]').closest('li')!.textContent).toContain('Üye: 1 · Proje: 0 · Agent sınırı: 3');
+      // People: their teams and roles, and the system administrator switch.
+      click('#modal [data-settings-subtab="users"]');
+      const bobRow=element('#modal [data-user-admin="u-bob"]').closest('li')!;
+      expect(bobRow.textContent).toContain('bob@example.com · Okta');expect(bobRow.textContent).toContain('Engineering · Üye');
+      expect(element<HTMLButtonElement>('#modal [data-user-remove="u-ada"]').disabled).toBe(true);
+      commit('#modal [data-user-admin="u-bob"]',undefined);
+      await wait(()=>expect(sent.find(request=>request.path==='/api/users/u-bob')).toEqual({ path:'/api/users/u-bob', method:'PATCH', body:{ admin:false } }));
+      // Project ownership.
+      await wait(()=>expect(window.document.querySelector(`#modal [data-project-team="${project.id}"]`)).not.toBeNull());
+      commit(`#modal [data-project-team="${project.id}"]`,'team_eng');
+      await wait(()=>expect(sent.some(request=>request.path===`/api/teams/team_eng/projects/${project.id}`&&request.method==='PUT')).toBe(true));
+      // The team editor: group mappings and members added by hand, saved together.
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-edit="team_eng"]')).not.toBeNull());
+      click('#modal [data-team-edit="team_eng"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Ekip: Engineering'));
+      assertModalShell();
+      expect(element<HTMLInputElement>('#field-name').value).toBe('Engineering');expect(element<HTMLSelectElement>('#field-everyone').value).toBe('');
+      // The team's agent limit: a system administrator sets it, up to the bound of the execution mode.
+      const limit=element<HTMLInputElement>('#field-teamMaxConcurrent');expect(limit.value).toBe('3');expect(limit.disabled).toBe(false);expect(limit.getAttribute('max')).toBe('50');input('#field-teamMaxConcurrent','5');
+      expect(element('#modal [data-member-row="u-bob"]').textContent).toContain('Okta grubu engineering: Üye');expect(window.document.querySelector('#modal [data-member-row="u-bob"] [data-member-role]')).toBeNull();
+      click('#modal [data-team-group-add]');
+      const rows=window.document.querySelectorAll('#modal [data-group-row]');expect(rows).toHaveLength(2);
+      input('#modal [data-group-row]:last-child [data-group-name]','acme/devs');input('#modal [data-group-row]:last-child [data-group-method]','github');input('#modal [data-group-row]:last-child [data-group-role]','admin');
+      input('#modal [data-team-member-pick]','u-ada');input('#modal [data-team-member-pick-role]','admin');click('#modal [data-team-member-add]');
+      // The added row carries the chosen role. happy-dom ignores `selected` on a select's last option, so the test sets the value a browser shows.
+      expect(element('#modal [data-member-row="u-ada"] option[value="admin"]').hasAttribute('selected')).toBe(true);input('#modal [data-member-row="u-ada"] [data-member-role]','admin');
+      expect(element('#modal [data-team-member-pick]').textContent).not.toContain('Ada Lovelace');
+      input('#field-everyone','viewer');input('#field-name','Engineering team');
+      submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng'&&request.method==='PATCH')?.body).toEqual({ name:'Engineering team', description:'Builds the product', everyone:'viewer', groups:[{ method:'oidc', group:'engineering', role:'member' }, { method:'github', group:'acme/devs', role:'admin' }], members:[{ userId:'u-ada', role:'admin' }], maxConcurrent:5 }));
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+      // A new team.
+      click('#modal [data-team-new]');await wait(()=>expect(element('#modal-title').textContent).toBe('Yeni ekip'));
+      expect(window.document.querySelector('#modal [data-team-delete]')).toBeNull();
+      input('#field-name','Platform');submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams'&&request.method==='POST')?.body).toEqual({ name:'Platform', description:'', everyone:null, groups:[], members:[], maxConcurrent:null }));
+      // A team admin sees the limit but cannot change it, and the save leaves it out.
+      session.user.admin=false;session.user.teams=[{ id:'team_eng', name:'Engineering', role:'admin' }];
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-new]')).not.toBeNull());window.eval('showTeamAdmin()');
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-new]')).toBeNull());
+      click('#modal [data-team-edit="team_eng"]');await wait(()=>expect(element('#modal-title').textContent).toBe('Ekip: Engineering'));
+      expect(element<HTMLInputElement>('#field-teamMaxConcurrent').disabled).toBe(true);expect(element('#field-teamMaxConcurrent').closest('.form-field')!.textContent).toContain('Ekip sınırını yalnız sistem yöneticisi değiştirebilir.');
+      sent.length=0;submit('#modal form');
+      await wait(()=>expect(sent.find(request=>request.path==='/api/teams/team_eng')?.body).not.toHaveProperty('maxConcurrent'));
+    } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
+  });
+  it('manages a team\'s provider credentials write-only, with its key policy and usage, from the team list', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', admin:false, teams:[{ id:'team_eng', name:'Engineering', role:'admin' }] }, csrfToken:'csrf-of-the-session' };
+    const teams=[{ id:'team_eng', name:'Engineering', groups:[], isDefault:false, projectIds:[], members:[] }];
+    const view={ teamId:'team_eng', teamName:'Engineering', installationCredentials:true, providers:[
+      { id:'claude', name:'Claude Code', source:'team', variables:[{ name:'ANTHROPIC_API_KEY', set:true, hint:'…a1B2', updatedAt:'2026-12-01T10:00:00.000Z', updatedBy:'u-ada' }] },
+      { id:'codex', name:'Codex', source:'installation', variables:[{ name:'OPENAI_API_KEY', set:false }] }] };
+    const usage={ teamId:'team_eng', teamName:'Engineering', days:30, since:'2026-11-16T00:00:00.000Z', providers:[{ provider:'claude', source:'team', runs:3, inputTokens:1000, outputTokens:200, cacheReadTokens:0, cacheWriteTokens:0, totalTokens:1200, costUsd:1.5 }], total:{ runs:3, inputTokens:1000, outputTokens:200, cacheReadTokens:0, cacheWriteTokens:0, totalTokens:1200, costUsd:1.5 } };
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(String(path).startsWith('/api/teams')||String(path).startsWith('/api/users')||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams')return json(teams);
+        if(String(path)==='/api/users')return json([]);
+        if(String(path).startsWith('/api/teams/team_eng/usage'))return json(usage);
+        return json(view);
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      click('#open-team-admin');
+      await wait(()=>expect(window.document.querySelector('#modal [data-team-credentials-open="team_eng"]')).not.toBeNull());
+      click('#modal [data-team-credentials-open="team_eng"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Sağlayıcı anahtarları: Engineering'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');
+      // A set variable shows its last characters, never a value; the fields are empty password fields.
+      const row=element('#modal [data-credential-row="ANTHROPIC_API_KEY"]');
+      expect(row.textContent).toContain('…a1B2');expect(row.textContent).toContain('Ayarlı');
+      expect(element<HTMLInputElement>('#modal [data-credential-value="ANTHROPIC_API_KEY"]').type).toBe('password');
+      expect(element<HTMLInputElement>('#modal [data-credential-value="ANTHROPIC_API_KEY"]').value).toBe('');
+      expect(window.document.querySelector('#modal [data-credential-remove="OPENAI_API_KEY"]')).toBeNull();
+      expect(element('#modal').textContent).toContain('Kurulumun anahtarı');
+      // Only a system administrator may change the use of the installation's keys.
+      expect(element<HTMLInputElement>('#modal [data-credential-installation]').disabled).toBe(true);
+      // Usage by provider and source.
+      const usageRow=element('#modal .team-usage-table tbody tr');
+      expect(usageRow.textContent).toContain('Claude Code');expect(usageRow.textContent).toContain('Ekibin anahtarı');expect(usageRow.textContent).toContain('$1.50');
+      // Saving a value sends it once and clears the field.
+      input('#modal [data-credential-value="OPENAI_API_KEY"]','  sk-openai-new-value  ');
+      click('#modal [data-credential-save="OPENAI_API_KEY"]');
+      await wait(()=>expect(sent.find(request=>request.method==='PUT')).toEqual({ path:'/api/teams/team_eng/credentials/OPENAI_API_KEY', method:'PUT', body:{ value:'sk-openai-new-value' } }));
+      await wait(()=>expect(element<HTMLInputElement>('#modal [data-credential-value="OPENAI_API_KEY"]').value).toBe(''));
+      expect(element('#modal').innerHTML).not.toContain('sk-openai-new-value');
+      // Removing asks first.
+      click('#modal [data-credential-remove="ANTHROPIC_API_KEY"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Anahtar kaldırılsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.method==='DELETE'&&request.path==='/api/teams/team_eng/credentials/ANTHROPIC_API_KEY')).toBe(true));
+      // Back to the team list.
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Sağlayıcı anahtarları: Engineering'));
+      click('#modal [data-team-back]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Kullanıcılar ve ekipler'));
+    } finally { window.fetch=base; window.eval('authSessionLoad=null'); }
+  });
+  it('lists, creates once and revokes API tokens from the account menu of a multi-user service', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:false, method:'oidc', teams:[{ id:'team_eng', name:'Engineering', role:'admin' }] }, csrfToken:'csrf-of-the-session' };
+    const listed=[{ id:'token_1', kind:'personal', name:'Laptop <CLI>', hint:'aiws_pat_…x1Yz', scopes:['read','write'], userId:'u-ada', userName:'Ada Lovelace', createdBy:'u-ada', createdAt:'2026-12-01T10:00:00.000Z', lastUsedAt:new Date().toISOString(), expired:false },
+      { id:'token_2', kind:'service', name:'CI', hint:'aiws_svc_…a2Bc', scopes:['read'], teamId:'team_eng', teamName:'Engineering', role:'viewer', createdBy:'u-ada', createdAt:'2026-12-01T10:00:00.000Z', expiresAt:'2026-12-31T10:00:00.000Z', expired:true }];
+    const secret='aiws_pat_'+'S'.repeat(43);
+    const base=window.fetch,sent:{ path:string; method:string; body:unknown; csrf:string|null }[]=[];
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown, status=200)=>new window.Response(JSON.stringify(value),{ status });
+      if(String(path).startsWith('/api/tokens')||String(path)==='/api/teams'||String(path)==='/api/auth/session'){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined, csrf:new window.Headers(init?.headers as Record<string, string>).get('X-AIWS-CSRF') });
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/teams')return json([{ id:'team_eng', name:'Engineering' }]);
+        if(String(path)==='/api/tokens'&&method==='POST')return json({ token:secret, view:{ ...listed[0], id:'token_3', name:'Desktop', hint:'aiws_pat_…SSSS' } },201);
+        if(String(path)==='/api/tokens')return json(listed);
+        return json({ ok:true });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-api-tokens').hidden).toBe(false);expect(element('#sign-out').hidden).toBe(false);
+      click('#open-api-tokens');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarları'));
+      assertModalShell();expect(element('#account-menu').hidden).toBe(true);
+      // The list never holds a token: names (escaped), kinds, scopes, owner or team, expiry and last use.
+      const rows=[...window.document.querySelectorAll('#modal .team-admin-row')];
+      expect(rows).toHaveLength(2);expect(element('#modal').innerHTML).toContain('Laptop &lt;CLI&gt;');
+      expect(rows[0]!.textContent).toContain('aiws_pat_…x1Yz');expect(rows[0]!.textContent).toContain('Değiştirme');expect(rows[0]!.textContent).toContain('Son kullanım');
+      expect(rows[1]!.textContent).toContain('Servis');expect(rows[1]!.textContent).toContain('Süresi doldu');expect(rows[1]!.textContent).toContain('Engineering ekibinde İzleyici');
+      // A new token: name, expiry, scopes; read is always on. A team admin may also make a service token.
+      click('#modal [data-token-new]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Yeni API anahtarı'));
+      assertModalShell();
+      expect(element<HTMLInputElement>('#modal [name="scopes"][value="read"]').checked).toBe(true);expect(element<HTMLInputElement>('#modal [name="scopes"][value="read"]').disabled).toBe(true);
+      // happy-dom does not always follow `selected`; the test sets the value a browser shows.
+      expect(element('#field-token-expiry option[value="90"]').hasAttribute('selected')).toBe(true);input('#field-token-expiry','90');
+      expect(element('#modal [data-token-service]').hidden).toBe(true);
+      commit('#field-token-kind','service');
+      expect(element('#modal [data-token-service]').hidden).toBe(false);expect(element<HTMLInputElement>('#modal [data-token-admin-scope]').disabled).toBe(true);
+      commit('#field-token-kind','personal');
+      input('#field-name','Desktop');element<HTMLInputElement>('#modal [name="scopes"][value="write"]').checked=true;
+      submit('#modal form');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarın hazır'));
+      expect(sent.find(request=>request.method==='POST')).toEqual({ path:'/api/tokens', method:'POST', body:{ name:'Desktop', kind:'personal', scopes:['read','write'], expiresInDays:90 }, csrf:'csrf-of-the-session' });
+      // Shown once, read-only, with a copy button.
+      expect(element<HTMLInputElement>('#modal [name="token"]').value).toBe(secret);expect(element<HTMLInputElement>('#modal [name="token"]').readOnly).toBe(true);
+      expect(window.document.querySelector('#modal [data-token-copy]')).not.toBeNull();
+      click('#modal [data-token-list]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('API anahtarları'));
+      expect(element('#modal').innerHTML).not.toContain(secret);
+      // Revoking asks first.
+      click('#modal [data-token-revoke="token_1"]');
+      await wait(()=>expect(element('#modal').textContent).toContain('Anahtar geçersiz kılınsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.path==='/api/tokens/token_1'&&request.method==='DELETE')).toBe(true));
+      // A connection that itself uses an API token (the desktop app) has no session to sign out of and creates no tokens.
+      session.user.method='api-token';
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#sign-out').hidden).toBe(true);
+      click('#open-api-tokens');
+      await wait(()=>expect(element('#modal').textContent).toContain('Bu bağlantı bir API anahtarı kullanıyor'));
+      expect(window.document.querySelector('#modal [data-token-new]')).toBeNull();
+    } finally { window.fetch=base; }
+  });
+
+  it('links code host accounts: a person through the host\'s sign-in, a system administrator for someone by login', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }, { id:'forge', name:'Forge', available:true }], user:{ id:'u-ada', name:'Ada Lovelace', email:'ada@example.com', admin:true, method:'oidc', teams:[], accounts:[] as { method:string; login?:string }[] }, csrfToken:'csrf-of-the-session' };
+    const bob={ id:'u-bob', name:'Bob Builder', email:'bob@example.com', admin:false, identities:[{ method:'oidc', groups:[] }, { method:'forge', login:'bobb', groups:[], linkedBy:'u-ada' }], teams:[] };
+    const base=window.fetch,codeHosts=window.eval('state.codeHosts'),sent:{ path:string; method:string; body:unknown }[]=[];
+    window.eval(`state.codeHosts=[{id:'forge',name:'Forge',pluginId:'acme.forge',enabled:true,capabilities:['users','signIn']}]`);
+    const assign=vi.fn();Object.defineProperty(window.location,'assign',{ value:assign, configurable:true });
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const method=init?.method||'GET',json=(value: unknown, status=200)=>new window.Response(JSON.stringify(value),{ status });
+      if(String(path).startsWith('/api/users')||String(path).startsWith('/api/auth/')){
+        if(method!=='GET')sent.push({ path:String(path), method, body:init?.body?JSON.parse(String(init.body)):undefined });
+        if(method==='DELETE')bob.identities=[{ method:'oidc', groups:[] }];
+        if(String(path)==='/api/auth/session')return json(session);
+        if(String(path)==='/api/auth/link/forge')return json({ redirect:'https://forge.example/login?state=s' });
+        if(String(path)==='/api/users')return json([{ ...bob }]);
+        return json(bob);
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      // The account menu lists the code hosts the person can link; linking signs in with the host.
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-linked-accounts').hidden).toBe(false);
+      click('#open-linked-accounts');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Bağlı hesaplar'));
+      assertModalShell();
+      expect(element('#modal .team-admin-row').textContent).toContain('Bağlı hesap yok');
+      click('#modal [data-account-sign-in-link="forge"]');
+      await wait(()=>expect(assign).toHaveBeenCalledWith('https://forge.example/login?state=s'));
+      expect(sent).toEqual([{ path:'/api/auth/link/forge', method:'POST', body:undefined }]);
+      // A linked account is listed with its login and can be unlinked.
+      session.user.accounts=[{ method:'forge', login:'ada-l' }];
+      click('#open-linked-accounts');
+      await wait(()=>expect(element('#modal .team-admin-row').textContent).toContain('Bağlı hesap: Forge @ada-l'));
+      expect(window.document.querySelector('#modal [data-account-unlink="forge"]')).not.toBeNull();
+      // Coming back from the host, the app says what happened.
+      window.history.replaceState(null,'','/?account-link-error=in-use');
+      window.eval(`{const reason=takeAddressParameter('account-link-error');if(reason)error(AIWSI18n.text(accountLinkErrors[reason]))}`);
+      expect(window.location.search).toBe('');
+      // A system administrator links someone's account by login from the users list, and sees who linked it.
+      window.eval(`showLinkedAccounts('u-bob')`);
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Bob Builder · bağlı hesaplar'));
+      expect(element('#modal .team-admin-row').textContent).toContain('Forge @bobb · yönetici bağladı');
+      click('#modal [data-account-unlink="forge"]');
+      await wait(()=>expect(element('#modal').textContent).toContain('Hesap bağlantısı kaldırılsın mı?'));
+      submit('#modal form');
+      await wait(()=>expect(sent.some(request=>request.path==='/api/users/u-bob/accounts/forge'&&request.method==='DELETE')).toBe(true));
+      await wait(()=>expect(window.document.querySelector('#modal [data-account-link-form="forge"]')).not.toBeNull());
+      click('#modal [data-account-link-form="forge"]');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Forge hesabı bağla'));
+      input('#field-account','bobb');submit('#modal form');
+      await wait(()=>expect(sent.at(-1)).toEqual({ path:'/api/users/u-bob/accounts/forge', method:'PUT', body:{ account:'bobb' } }));
+      await wait(()=>expect(element('#modal [data-account-back]').textContent).toBe('Kullanıcılara dön'));
+    } finally { window.fetch=base; window.eval(`state.codeHosts=${JSON.stringify(codeHosts)}`); }
+  });
+
+  it('shows system administrators the audit log with filters, more pages and exports from the account menu', async () => {
+    const session={ mode:'sign-in', methods:[{ id:'oidc', name:'Okta', available:true }], user:{ id:'u-root', name:'Root Admin', admin:true, method:'oidc', teams:[] }, csrfToken:'csrf-of-the-session' };
+    const record=(seq: number, category: string, source: string, message: string)=>({ id:`audit_${seq}`, seq, at:'2026-12-01T10:00:00.000Z', category, type:`${category}.x`, source, actor:{ kind:'user', name:'Ada Lovelace', userId:'u-ada' }, message });
+    const base=window.fetch,requests:{ path:string; client:string|null }[]=[];
+    const created=window.URL.createObjectURL,revoked=window.URL.revokeObjectURL;
+    window.URL.createObjectURL=(()=>'blob:audit') as typeof URL.createObjectURL;window.URL.revokeObjectURL=(()=>undefined) as typeof URL.revokeObjectURL;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path),json=(value: unknown)=>new window.Response(JSON.stringify(value),{ status:200 });
+      if(url==='/api/auth/session')return json(session);
+      if(url.startsWith('/api/audit')){
+        requests.push({ path:url, client:new window.Headers(init?.headers as Record<string, string>).get('X-AIWS-Client') });
+        if(url.startsWith('/api/audit/export'))return new window.Response('at,category\r\n',{ status:200, headers:{ 'content-type':'text/csv', 'content-disposition':'attachment; filename="aiws-audit-2026-12-16.csv"' } });
+        return json(url.includes('cursor=3')?{ items:[record(2,'auth','ui','Ada signed in.')] }:{ items:[record(3,'task','cli','Ada started task <b>Fix</b>.')], nextCursor:'3' });
+      }
+      return base(path, init);
+    }) as unknown as Window['fetch'];
+    try {
+      window.eval(`renderAccount(${JSON.stringify(session)})`);
+      expect(element('#open-audit-log').hidden).toBe(false);
+      click('#account-button');click('#open-audit-log');
+      await wait(()=>expect(element('#modal-title').textContent).toBe('Denetim kaydı'));
+      assertModalShell();expect(element('#modal').dataset.size).toBe('wide');expect(element('#account-menu').hidden).toBe(true);
+      await wait(()=>expect(window.document.querySelectorAll('#modal .team-admin-row')).toHaveLength(1));
+      // Messages are escaped; category and source are shown as chips, with who did it.
+      const row=element('#modal .team-admin-row');
+      expect(row.innerHTML).toContain('&lt;b&gt;Fix&lt;/b&gt;');expect(row.textContent).toContain('Görevler');expect(row.textContent).toContain('CLI');expect(row.textContent).toContain('Ada Lovelace');
+      click('#modal [data-audit-more]');
+      await wait(()=>expect(window.document.querySelectorAll('#modal .team-admin-row')).toHaveLength(2));
+      expect(window.document.querySelector('#modal [data-audit-more]')).toBeNull();
+      commit('#audit-category','auth');
+      await wait(()=>expect(requests.at(-1)?.path).toBe('/api/audit?category=auth&limit=100'));
+      click('#modal [data-audit-export="csv"]');
+      await wait(()=>expect(requests.at(-1)?.path).toBe('/api/audit/export?category=auth&format=csv'));
+      // The app names itself, so the audit log records it as the source of its requests.
+      expect(requests.every(request=>request.client==='ui')).toBe(true);
+      // Everyone else does not see the entry.
+      window.eval(`renderAccount(${JSON.stringify({ ...session, user:{ ...session.user, admin:false } })})`);
+      expect(element('#open-audit-log').hidden).toBe(true);
+    } finally { window.fetch=base; window.URL.createObjectURL=created; window.URL.revokeObjectURL=revoked; window.eval('authSessionLoad=null'); }
+  });
+  it('hides and disables what a signed-in person may not do in a project, and gives it back when their access allows it', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const actions={ view:'viewer', run:'member', answer:'member', merge:'member', terminal:'member', manage:'admin' };
+    const access=(role: string)=>window.eval(`applyState(${JSON.stringify({ access:{ roles:{ [project.id]:role }, actions } })});render();`);
+    const createTitle=element('#create-task').getAttribute('title');
+    access('viewer');
+    expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(true);expect(element('#create-task').title).toBe('Bu projedeki rolünüz buna izin vermiyor');
+    window.eval('render();');expect(element<HTMLButtonElement>('#create-task').disabled).toBe(true);
+    expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(true);expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(true);
+    // A disabled control does nothing even when clicked.
+    element('#create-task').click();expect(element('#modal').hasAttribute('open')).toBe(false);
+    // A member works in the project but does not change its settings.
+    access('member');
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(false);expect(element('#create-task').getAttribute('title')).toBe(createTitle);expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(false);
+    expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(true);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    // An administrator's API token without the terminal and admin scopes: every project, no terminals, no service administration.
+    const { terminal: _terminal, ...scoped }=actions;
+    window.eval(`applyState(${JSON.stringify({ access:{ all:true, actions:scoped } })});render();`);
+    expect(element<HTMLButtonElement>('#create-task').disabled).toBe(false);expect(element('#project-tab-settings').hasAttribute('data-access-hidden')).toBe(false);
+    expect(element('#project-tab-terminal').hasAttribute('data-access-hidden')).toBe(true);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(true);
+    window.eval(`applyState(${JSON.stringify({ access:{ all:true, system:true, actions:scoped } })});render();`);
+    expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);
+    // A full state without an access summary belongs to someone who may do everything.
+    window.eval('applyState({schemaVersion:1});render();');
+    expect(window.document.querySelectorAll('[data-access-denied]')).toHaveLength(0);expect(element('#create-project').hasAttribute('data-access-hidden')).toBe(false);
+  });
+
+  it('workers page: shows Kubernetes workers to system administrators only, with leftover Jobs, warnings and the run summary Worker line', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const item=server.service.createTask({ projectId:project.id, title:'Build in the cluster', status:'ready' });
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
+    // The native mode lists no workers, so the entry stays hidden; the Kubernetes backend does.
+    expect(element('#workers-nav').hidden).toBe(true);
+    expect(window.eval("state.executionBackends.find(backend=>backend.id==='kubernetes').capabilities.workloads")).toBe(true);
+    const at=new Date(Date.now()-90_000).toISOString(),run=`run_${randomUUID()}`;
+    const containers=[{ name:'download', init:true, state:'terminated', reason:'Completed', exitCode:0, restarts:0, ready:false },{ name:'agent', init:false, state:'running', restarts:0, ready:true }];
+    const report={ backend:'kubernetes', generatedAt:at, namespace:'aiws-runs', warnings:['Kubernetes refused to list events (403 Forbidden): events is forbidden'], workers:[
+      { runId:run, taskId:item.id, projectId:project.id, namespace:'aiws-runs', job:'aiws-run-live', pod:'aiws-run-live-x7k2p', state:'running', phase:'Running', node:'minikube', createdAt:at, startedAt:at, restarts:0, containers, events:[], followed:true },
+      { runId:'run_gone', taskId:'task_gone', projectId:project.id, namespace:'aiws-runs', job:'aiws-run-old', pod:'aiws-run-old-q9', state:'failed', phase:'Failed', reason:'DeadlineExceeded', message:'Job was active longer than specified deadline', createdAt:at, restarts:2, containers,
+        events:[{ type:'Warning', reason:'DeadlineExceeded', message:'Job was active longer than specified deadline', object:'Job/aiws-run-old', count:1, lastSeen:at }], followed:false }] };
+    const liveWorker=report.workers[0]!;let workersStatus=200;const requests: string[]=[];
+    const base=window.fetch;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path);
+      if(url==='/api/system/workers'){requests.push(url);return new window.Response(JSON.stringify(workersStatus===200?report:{ error:'The kubernetes execution mode has no workers to show.' }),{ status:workersStatus });}
+      if(url===`/api/runs/${run}/worker`){requests.push(url);return new window.Response(JSON.stringify({ runId:run, backend:'kubernetes', namespace:'aiws-runs', generatedAt:at, worker:{ ...liveWorker, state:'pending', phase:'Pending', reason:'Unschedulable', events:[{ type:'Warning', reason:'FailedScheduling', message:'0/1 nodes are available: 1 Insufficient memory.', object:'Pod/aiws-run-live-x7k2p', count:3, lastSeen:at }] }, warnings:['Some details of the worker could not be read.'] }),{ status:200 });}
+      return base(path,init);
+    }) as unknown as Window['fetch'];
+    try {
+      const mode=(value: string)=>window.eval(`applyState({settings:{...state.settings,executionMode:${JSON.stringify(value)}}});render();`);
+      mode('kubernetes');
+      expect(element('#workers-nav').hidden).toBe(false);
+      // A project member who does not administer the service never sees it.
+      window.eval(`applyState(${JSON.stringify({ access:{ roles:{ [project.id]:'member' }, actions:{ view:'viewer', run:'member' } } })});render();`);
+      expect(element('#workers-nav').hidden).toBe(true);
+      window.eval(`applyState(${JSON.stringify({ access:{ all:true, system:true, actions:{ view:'viewer', run:'member' } } })});render();`);
+      expect(element('#workers-nav').hidden).toBe(false);
+      click('#workers-nav');
+      expect(element('#workers-nav').classList.contains('active')).toBe(true);
+      await wait(()=>expect(window.document.querySelectorAll('.worker-card')).toHaveLength(2));
+      expect(element('#breadcrumb-project').textContent).toBe('Workerlar');expect(element('#task-count').textContent).toBe('Worker sayısı: 2 · artık Job: 1');
+      // The report's warning, such as missing rights to read events, shows above the workers.
+      expect(element('.worker-warning').textContent).toBe('Kubernetes refused to list events (403 Forbidden): events is forbidden');
+      const live=element('[data-worker="aiws-run-live"]'),leftover=element('[data-worker="aiws-run-old"]');
+      expect(live.querySelector(`[data-open-task="${item.id}"]`)?.textContent).toContain('Build in the cluster');expect(live.querySelector('[data-worker-leftover]')).toBeNull();
+      expect(live.querySelector('.status-pill')?.textContent).toBe('Çalışıyor');expect(live.textContent).toContain('aiws-run-live-x7k2p');expect(live.textContent).toContain('minikube');expect(live.textContent).toContain('download · Completed');
+      // A leftover Job carries its badge, the unknown task's id, its events and no delete action.
+      expect(leftover.querySelector('[data-worker-leftover]')?.textContent).toBe('Artık Job');expect(leftover.querySelector('.status-pill')?.textContent).toBe('Başarısız');
+      expect(leftover.querySelector('.worker-task')?.textContent).toBe('Görev GONE');expect(leftover.querySelector('.worker-event')?.textContent).toContain('DeadlineExceeded');
+      expect(leftover.querySelector('.worker-restarts')?.textContent).toBe('2');expect(leftover.querySelectorAll('button:not(.copy-field)')).toHaveLength(0);
+      // No workers: the empty state.
+      report.workers=[];report.warnings=[];click('[data-workers-refresh]');
+      await wait(()=>expect(element('.workers-empty').textContent).toContain('Çalışan worker yok'));
+      // A project member's run summary shows the run's worker: its pod, state, phase, last event and the generic warning.
+      const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
+      server.service.store.state.runs.push(record as never);await window.eval('refresh()');mode('kubernetes');
+      click('#overview-nav');click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('FailedScheduling'));
+      const line=element(`[data-run-worker="${run}"]`);
+      expect(line.querySelector('.status-pill')?.textContent).toBe('Node veya imaj bekliyor');expect(line.textContent).toContain('aiws-run-live-x7k2p');expect(line.textContent).toContain('Pending · Unschedulable');
+      expect(line.textContent).toContain('0/1 nodes are available: 1 Insufficient memory.');expect(line.textContent).toContain('Some details of the worker could not be read.');
+      // The server answers 409 when its execution mode has no workers: the entry goes away and the page falls back to the dashboard.
+      click('#workers-nav');workersStatus=409;click('[data-workers-refresh]');
+      await wait(()=>expect(element('#workers-nav').hidden).toBe(true));
+      expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(window.document.querySelector('.workers-page')).toBeNull();
+      expect(requests.filter(url=>url==='/api/system/workers').length).toBeGreaterThanOrEqual(3);
+      mode('native');
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+  });
+
+  it('workers: backs off after a failed read of a run\'s worker and never asks again after a 409', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    const item=server.service.createTask({ projectId:project.id, title:'Wait for the cluster', status:'ready' });
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
+    const at=new Date().toISOString(),run=`run_${randomUUID()}`;let status=500;const requests: string[]=[];
+    const worker={ runId:run, taskId:item.id, projectId:project.id, namespace:'aiws-runs', job:'aiws-run-wait', pod:'aiws-run-wait-p1', state:'running', phase:'Running', createdAt:at, restarts:0, containers:[], events:[], followed:true };
+    const base=window.fetch;
+    window.fetch=(async (path: string, init?: RequestInit) => {
+      const url=String(path);
+      if(url===`/api/runs/${run}/worker`){requests.push(url);return new window.Response(JSON.stringify(status===200?{ runId:run, backend:'kubernetes', namespace:'aiws-runs', generatedAt:at, worker, warnings:[] }:{ error:status===409?'No workers in this mode.':'The cluster is unreachable.' }),{ status });}
+      return base(path,init);
+    }) as unknown as Window['fetch'];
+    // Lets the back-off of the run's entry pass without waiting for it, as if its time had come.
+    const elapse=()=>window.eval(`(()=>{const entry=runWorkers.get(${JSON.stringify(run)});if(entry)Object.assign(entry,{at:0,retryAt:0});})()`);
+    const entry=()=>window.eval(`runWorkers.get(${JSON.stringify(run)})`);
+    const poll=()=>window.eval('pollWorkers();render();');
+    try {
+      const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
+      server.service.store.state.runs.push(record as never);await window.eval('refresh()');
+      window.eval(`applyState({settings:{...state.settings,executionMode:'kubernetes'}});render();`);
+      click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
+      // A failed read shows its error and is not repeated by renders or the timer until its back-off has passed.
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('The cluster is unreachable.'));
+      expect(requests).toHaveLength(1);expect(entry().failures).toBe(1);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(6000);
+      window.eval(`(()=>{runWorkers.get(${JSON.stringify(run)}).at=0;})()`);poll();poll();
+      expect(requests).toHaveLength(1);
+      // Each failure in a row doubles the wait.
+      elapse();poll();
+      await wait(()=>expect(entry().failures).toBe(2));
+      expect(requests).toHaveLength(2);expect(entry().retryAt-entry().at).toBeGreaterThanOrEqual(12000);
+      // A successful read ends the back-off: the timer reads the worker on every tick again.
+      status=200;elapse();poll();
+      await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('aiws-run-wait-p1'));
+      await wait(()=>expect(entry()?.loading).toBeFalsy());expect(entry().failures).toBeUndefined();
+      const read=requests.length;poll();
+      await wait(()=>expect(requests.length).toBe(read+1));
+      // A 409 means the run's execution mode has no workers: the line goes away and the worker is never asked for again.
+      await wait(()=>expect(entry()?.loading).toBeFalsy());status=409;poll();
+      await wait(()=>expect(window.document.querySelector(`[data-run-worker="${run}"]`)).toBeNull());
+      const asked=requests.length;elapse();poll();poll();
+      await new Promise(resolve=>setTimeout(resolve,50));
+      expect(requests).toHaveLength(asked);expect(entry().refused).toBe(true);
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+  });
+
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const done=server.service.createTask({projectId:project.id,title:'Finished work',status:'done'});
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${done.id}"]`)).not.toBeNull());click(`[data-open-task="${done.id}"]`);
@@ -1872,6 +2436,32 @@ describe('control center renderer with the real local API', () => {
     nativeEvidence={processes:[],owners:{}};server.service.liveSessions.invalidate();click('[data-refresh-live]');await wait(()=>expect(window.document.querySelectorAll('[data-session-card^="external:"]')).toHaveLength(0));await wait(()=>expect(element('#task-panel').textContent).toContain('Harici oturum kapandı'));expect(element('.cv-timeline').textContent).toContain('External root live update');expect(server.service.snapshot().tasks).toHaveLength(0);
   },20000);
 
+  it('keeps polling live sessions when a render cancels a frame whose ID equals the poll timer', async () => {
+    click('#overview-nav');click('#overview-tab-sessions');await wait(()=>expect(window.eval('liveSessions.loaded')).toBe(true));
+    const transport=window.fetch,reads:string[]=[];
+    vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
+    // Browsers number frames and timers separately; a pending frame can carry the poll timer's number.
+    window.eval('renderFrame=liveSessionsTimer;cancelScheduledRender()');
+    await wait(()=>expect(reads).toContain('/api/live-sessions'));
+  });
+
+  it('refreshes the provider name of a running task console without scanning the machine for outside sessions', async () => {
+    const home=join(directory,'codex-history'),folder=join(home,'sessions'),sessionId='88888888-8888-4888-8888-000000000001',at=new Date().toISOString();await mkdir(folder,{recursive:true});
+    await writeFile(join(folder,'rollout-managed.jsonl'),[{type:'session_meta',timestamp:at,payload:{id:sessionId,cwd:directory}},{type:'event_msg',timestamp:at,payload:{type:'user_message',message:'Managed request'}}].map(row=>JSON.stringify(row)).join('\n')+'\n');
+    // An outside Codex session the native evidence would find: a task console must not ask for it.
+    const outside=seedCodexAgentFamily(home,directory),lock=join(home,'thread-writer-locks',outside.rootId+'.lock');await mkdir(join(home,'thread-writer-locks'),{recursive:true});await writeFile(lock,'');nativeEvidence={processes:[{pid:50002,name:'codex.exe',command:'codex'}],owners:{[lock]:[50002]}};
+    await createProject();const project=server.service.snapshot().projects[0]!,task=server.service.createTask({projectId:project.id,title:'Managed console',provider:'codex'});
+    server.service.store.state.runs.push({id:'run_managed_title',taskId:task.id,provider:'codex',sessionId,status:'running',startedAt:at,finishedAt:null,exitCode:null,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',workspacePath:directory} as never);
+    Object.assign(server.service.task(task.id),{currentRunId:'run_managed_title',status:'running'});server.service.emit('change',server.service.snapshot());
+    const transport=window.fetch,reads:string[]=[];
+    vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);click('[data-detail-tab="console"]');
+    await appendFile(join(home,'session_index.jsonl'),JSON.stringify({id:sessionId,thread_name:'Renamed managed thread'})+'\n');server.service.liveSessions.invalidate();
+    await wait(()=>expect(element('#task-detail-title').textContent).toBe('Renamed managed thread'));
+    expect(reads.length).toBeGreaterThan(0);expect(new Set(reads)).toEqual(new Set(['/api/live-sessions?scope=managed']));
+    expect((await (await fetch(new URL('/api/system/metrics',server.url))).json()).liveSessionScans.count).toBe(0);
+  },20000);
+
   it('opens subagents in one adjacent read-only offcanvas, clamps without saving the parent width, and closes the innermost pane first', async () => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);await createProject();click('#project-tab-sessions');await wait(()=>expect(window.document.querySelector('.history-session-card')).not.toBeNull());click('.history-session-card');await wait(()=>expect(element('#task-panel .cv-agent-count').textContent).toContain('5 alt agent'));
     Object.defineProperty(window,'innerWidth',{value:1600,writable:true,configurable:true});window.dispatchEvent(new window.Event('resize'));const parent=element('#task-panel'),root=element('#task-panel [data-agent-console]'),handle=element('#task-panel-resizer');handle.dispatchEvent(new window.KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}) as unknown as Event);expect(parent.style.getPropertyValue('--task-panel-width')).toBe('1584px');const preference=window.localStorage.getItem('aiws.detail-width');
@@ -2089,7 +2679,7 @@ describe('control center renderer with the real local API', () => {
   it('manages project labels on their settings page and keeps task labels in step', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const task=server.service.createTask({projectId:project.id,title:'Labelled',tags:['bug']});
     click('#project-tab-settings');click('#settings-tab-tracking');click('#settings-subtab-project-tracking-labels');expect(element('#settings-panel-tracking').hidden).toBe(false);expect(element('#settings-subpanel-project-tracking-labels').hidden).toBe(false);
-    await wait(()=>expect(element('#project-labels-list').textContent).toContain('bug'));expect(element('#project-labels-github').textContent).toContain('GitHub’a bağlanınca');
+    await wait(()=>expect(element('#project-labels-list').textContent).toContain('bug'));expect(element('#project-labels-remote').textContent).toContain('Proje GitHub ile bağlanınca');
     input('#project-label-new-name','feature');input('#project-label-new-description','New work');click('[data-label-create]');
     await wait(()=>expect(server.service.project(project.id).labels?.map(label=>label.name)).toEqual(['bug','feature']));expect(server.service.project(project.id).labels?.[1]).toMatchObject({color:'0075ca',description:'New work'});
     expect(element('#project-settings-save-state').textContent).toBe('');
@@ -2131,14 +2721,14 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());
   });
   it('debounces issue ID search on the actual server and imports remote Blocked by only on Save', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;server.service.updateProject(project.id,{github:{repository:'owner/repo',owner:'owner',number:1}});
+    await createProject();const project=server.service.snapshot().projects[0]!;server.service.updateProject(project.id,{connection:{host:'github',repository:'owner/repo',owner:'owner',number:1}});
     vi.spyOn(ControlGitHub.prototype,'lookupIssue').mockResolvedValue({number:77,title:'Existing issue blocker',body:'Remote issue',url:'https://github.com/owner/repo/issues/77',state:'open',nodeId:'I_77'});
     const search=vi.spyOn(server.service,'searchTasks');click('#create-task');input('#field-title','Wait for external issue');
     for(const value of ['#7','#77']){input('#blocked-by-search',value);element('#blocked-by-search').dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);}
     expect(search).not.toHaveBeenCalled();await wait(()=>expect(element('#blocked-by-results').textContent).toContain('Existing issue blocker'));
     expect(search).toHaveBeenCalledTimes(1);expect(search.mock.calls[0]?.[0]).toMatchObject({projectId:project.id,q:'#77'});expect(server.service.snapshot().tasks).toHaveLength(0);
     click('[data-dependency-result="0"]');expect(element<HTMLInputElement>('input[name="dependencyRefs"]').value).toBe('#77');expect(server.service.snapshot().tasks).toHaveLength(0);
-    submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));const child=server.service.snapshot().tasks.find(task=>task.title==='Wait for external issue')!;expect(server.service.task(child.dependsOn[0]!).github?.issueNumber).toBe(77);expect(child.status).toBe('backlog');
+    submit('#task-editor-form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));const child=server.service.snapshot().tasks.find(task=>task.title==='Wait for external issue')!;expect(server.service.task(child.dependsOn[0]!).workItem?.number).toBe(77);expect(child.status).toBe('backlog');
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
     // The dialog closes before the board receives the new task.
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${child.id}"]`)).not.toBeNull());click(`[data-open-task="${child.id}"]`);click('[data-detail-tab="info"]');const blocker=child.dependsOn[0]!;
@@ -2184,11 +2774,11 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));expect(server.service.task(child.id).dependsOn).toEqual([]);await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));
   });
   it('offers to delete the linked GitHub issue with the task, checked by default', async () => {
-    await createProject();const project=server.service.snapshot().projects[0]!;const linked=server.service.createTask({projectId:project.id,title:'Linked issue task'});server.service.task(linked.id).github={issueNumber:42,issueId:'I_42'};const kept=server.service.createTask({projectId:project.id,title:'Kept issue task'});server.service.task(kept.id).github={issueNumber:43,issueId:'I_43'};
+    await createProject();const project=server.service.snapshot().projects[0]!;const linked=server.service.createTask({projectId:project.id,title:'Linked issue task'});server.service.task(linked.id).workItem={number:42,remoteId:'I_42'};const kept=server.service.createTask({projectId:project.id,title:'Kept issue task'});server.service.task(kept.id).workItem={number:43,remoteId:'I_43'};
     const remove=vi.spyOn(ControlGitHub.prototype,'deleteIssue').mockResolvedValue();
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));click('[data-open-task="'+linked.id+'"]');click('[data-action="delete-task"]');
     expect(element<HTMLInputElement>('#modal [name="deleteIssue"]').checked).toBe(true);expect(element('#modal').textContent).toContain('#42');submit('#modal form');
-    await wait(()=>expect(remove).toHaveBeenCalledTimes(1));expect(remove.mock.calls[0]?.[1]).toMatchObject({issueNumber:42,issueId:'I_42'});
+    await wait(()=>expect(remove).toHaveBeenCalledTimes(1));expect(remove.mock.calls[0]?.[1]).toMatchObject({number:42,remoteId:'I_42'});
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));click('[data-open-task="'+kept.id+'"]');click('[data-action="delete-task"]');element<HTMLInputElement>('#modal [name="deleteIssue"]').checked=false;submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(0));expect(remove).toHaveBeenCalledTimes(1);remove.mockRestore();
   });
@@ -2196,22 +2786,124 @@ describe('control center renderer with the real local API', () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     vi.spyOn(ControlGitHub.prototype,'repositorySlug').mockResolvedValue('owner/repo');
     const issues=vi.spyOn(ControlGitHub.prototype,'issues').mockResolvedValue([{number:5,node_id:'I_5',author_association:'OWNER',title:'Remote bug',body:'From GitHub',html_url:'https://github.com/owner/repo/issues/5',state:'open',labels:[]}]);
-    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-github');
-    const button=element<HTMLButtonElement>('#project-settings-download-issues');expect(button.hidden).toBe(false);expect(element('#project-settings-sync').hidden).toBe(true);click('#project-settings-download-issues');
-    await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.github?.issueNumber])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-github');
+    const button=element<HTMLButtonElement>('[data-code-host-download="github"]');expect(button.hidden).toBe(false);expect(button.textContent).toBe('↓ Tüm issue kayıtlarını indir');expect(element('[data-code-host-sync="github"]').hidden).toBe(true);click('[data-code-host-download="github"]');
+    await wait(()=>expect(server.service.snapshot().tasks.map(task=>[task.projectId,task.title,task.workItem?.number])).toEqual([[project.id,'Remote bug',5]]));expect(issues).toHaveBeenCalledWith('owner/repo');
     await wait(()=>expect(button.disabled).toBe(false));
   });
   it('hides every GitHub control while the GitHub plugin is off and keeps the saved connection when project settings are saved', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
-    server.service.updateProject(project.id,{github:{repository:'owner/repo',owner:'owner',number:3}});
+    server.service.updateProject(project.id,{connection:{host:'github',repository:'owner/repo',owner:'owner',number:3}});
     await server.plugins.update('aiws.github',{enabled:false});
     await wait(()=>expect(element<HTMLButtonElement>('#sync-button').hidden).toBe(true));
     click('#project-tab-settings');click('#settings-tab-git');
-    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeNull());
-    expect(window.document.querySelector('#project-settings-download-issues')).toBeNull();
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-code-host-github')).toBeNull());
+    expect(window.document.querySelector('[data-code-host-download]')).toBeNull();expect(window.document.querySelector('#settings-github-enabled')).toBeNull();
     await server.plugins.update('aiws.github',{enabled:true});
-    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-github')).toBeTruthy());
-    expect(server.service.snapshot().projects[0]!.github?.repository).toBe('owner/repo');
+    await wait(()=>expect(window.document.querySelector('#settings-subtab-project-git-code-host-github')).toBeTruthy());
+    await wait(()=>expect(element<HTMLInputElement>('#settings-github-enabled').checked).toBe(true));
+    expect(server.service.snapshot().projects[0]!.connection?.repository).toBe('owner/repo');
+  });
+  it('shows the Azure DevOps plugin’s connection form and board row in project settings and disconnects from it', async () => {
+    await server.plugins.update('aiws.github',{enabled:false});await server.plugins.update('aiws.azure-devops',{enabled:true});
+    await wait(()=>expect(window.eval('AIWSPlugins.codeHostUiIds()')).toEqual(['azure-devops']));
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    server.service.updateProject(project.id,{connection:{host:'azure-devops',repository:'acme/Shop/app',areaPath:'Shop\\Web',workItemType:'User Story'}});
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-azure-devops');
+    await wait(()=>expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('acme/Shop/app'));
+    expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('Pano');expect(element('[data-code-host-status="azure-devops"]').textContent).toContain('User Story · Shop\\Web');
+    expect(element<HTMLInputElement>('#settings-azure-enabled').checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-areaPath').value).toBe('Shop\\Web');
+    expect(element<HTMLInputElement>('#settings-field-workItemType').value).toBe('User Story');
+    // A state that is not a task status is refused before the page is saved.
+    input('#settings-field-statuses','{"shipped":"Closed"}');submit('#project-settings-form');
+    await wait(()=>expect(element('#project-settings-form .form-error').textContent).toBe('Durum eşlemesi geçerli görev durumları ve iş öğesi durum adlarından oluşmalı.'));
+    const form=element('#settings-azure-enabled');input('#settings-field-statuses','{"review":"Resolved"}');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]!.connection).toMatchObject({host:'azure-devops',statuses:{review:'Resolved'}}));
+    // The page is built again from the saved project; turning the form off then disconnects it.
+    await wait(()=>expect(element('#settings-azure-enabled')).not.toBe(form));expect(element<HTMLInputElement>('#settings-azure-enabled').checked).toBe(true);
+    element<HTMLInputElement>('#settings-azure-enabled').checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toBeFalsy());
+    await server.plugins.update('aiws.azure-devops',{enabled:false});
+  });
+  it('shows a code host plugin’s own connection form, status rows and texts in the new project dialog, project settings and settings', async () => {
+    // A fake code host: its server code registers the "forge" host, its browser module the form, the status rows and the texts.
+    await server.plugins.update('aiws.github',{enabled:false});
+    const plugin=join(directory,'acme.forge');await mkdir(plugin);
+    await writeFile(join(plugin,'plugin.json'),JSON.stringify({id:'acme.forge',name:'Forge',version:'1.0.0',server:'server.js',main:'client.js'}));
+    await writeFile(join(plugin,'server.js'),`export function activate(context){context.codeHosts.register({id:'forge',name:'Forge',
+      connections:{validate:input=>({host:'forge',repository:String(input.repository),board:String(input.board||'')}),connect:async()=>({host:'forge',repository:'acme/app'})},
+      workItems:{noun:'ticket',sync:async(project,tasks)=>({tasks,labels:[]}),download:async()=>({repository:'acme/app',tasks:[],labels:[],untrusted:0}),lookup:async()=>{throw new Error('No ticket.');}}});}`);
+    await writeFile(join(plugin,'client.js'),`export function activate(aiws){aiws.codeHosts.register({id:'forge',
+      texts:{connection:{tr:'Forge deposu ve panosu.',en:'Forge repository and board.'},settings:'Forge eşitlemesi.',trigger:'Forge tetikleyici açıklaması.'},
+      statusRows:project=>[{label:'Pano',value:project.connection?.board||'—'}],
+      connectionForm:{render(container,ctx){
+        const saved=ctx.project?.connection?.host==='forge'?ctx.project.connection:null;
+        container.innerHTML='<label class="checkbox-field"><input type="checkbox" id="'+ctx.prefix+'forge-on"'+(saved?' checked':'')+'> Forge</label><input id="'+ctx.prefix+'forge-repository" value="'+aiws.ui.esc(saved?.repository||'')+'"><input id="'+ctx.prefix+'forge-board" value="'+aiws.ui.esc(saved?.board||'')+'">';
+        const field=name=>container.querySelector('#'+ctx.prefix+'forge-'+name),on=()=>field('on').checked,repository=()=>field('repository').value.trim();
+        return {validate:()=>on()&&!/^[^/]+\\/[^/]+$/.test(repository())?'Forge deposunu owner/repo biçiminde gir.':null,collect:()=>on()?{repository:repository(),board:field('board').value.trim()}:null,summary:()=>[{label:'Forge',value:on()?repository():'Yerel'}]};
+      }}});}`);
+    await server.plugins.install({path:plugin});
+    await wait(()=>expect(window.eval('AIWSPlugins.codeHostUiIds()'),JSON.stringify(window.eval('AIWSPlugins.list()'))).toEqual(['forge']));
+    await wait(()=>expect(window.eval('state.codeHosts.filter(host=>host.enabled).map(host=>host.id)')).toEqual(['forge']));
+    // The new project dialog: the host's subtab and form, its validation message and its summary rows.
+    click('#create-project');click('#new-project-tab-git');
+    expect(element('#settings-subtab-new-project-git-code-host-forge').textContent).toBe('Forge');expect(window.document.querySelector('[id^="settings-subtab-new-project-git-code-host-"]:not(#settings-subtab-new-project-git-code-host-forge)')).toBeNull();
+    expect(element('#settings-subpanel-new-project-git-code-host-forge .settings-subpanel-description').textContent).toBe('Forge deposu ve panosu.');
+    input('#field-name','Forge project');input('#field-repositoryPath',directory);(element<HTMLInputElement>('#forge-on')).checked=true;input('#forge-repository','not a slug');submit('#modal form');
+    await wait(()=>expect(element('#modal .form-error').textContent).toBe('Forge deposunu owner/repo biçiminde gir.'));expect(server.service.snapshot().projects).toHaveLength(0);
+    input('#forge-repository','acme/app');input('#forge-board','B1');click('#new-project-tab-review');
+    expect(element('#new-project-summary').textContent).toContain('Forge');expect(element('#new-project-summary').textContent).toContain('acme/app');
+    submit('#modal form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toEqual({host:'forge',repository:'acme/app',board:'B1'}));
+    // Project settings: the status card names the host and shows its rows; the form opens with the saved connection.
+    await wait(()=>expect(element('#breadcrumb-project').textContent).toBe('Forge project'));
+    click('#project-tab-settings');click('#settings-tab-git');click('#settings-subtab-project-git-code-host-forge');
+    expect(element('#settings-panel-git').textContent).toContain('Branch, birleştirme, worktree ve Forge bağlantısı.');
+    await wait(()=>expect(element('[data-code-host-status="forge"]').textContent).toContain('Forge · acme/app'));
+    expect(element('[data-code-host-status="forge"]').textContent).toContain('Pano');expect(element('[data-code-host-status="forge"]').textContent).toContain('B1');
+    expect(element<HTMLButtonElement>('[data-code-host-sync="forge"]').hidden).toBe(false);expect(element('[data-code-host-sync="forge"]').textContent).toBe('↻ Forge eşitle');
+    expect(element('[data-code-host-download="forge"]').textContent).toBe('↓ Tüm ticket kayıtlarını indir');
+    expect(element<HTMLInputElement>('#settings-forge-on').checked).toBe(true);expect(element<HTMLInputElement>('#settings-forge-board').value).toBe('B1');
+    expect(element('#settings-subpanel-project-git-code-host-forge').textContent).not.toContain('GitHub');
+    // The project's automatic start of new tickets sits under the connected host's form and saves with the page.
+    const intake='[data-code-host-intake="forge"]',autoStart=()=>element<HTMLInputElement>(`${intake} input[name="autoStartWorkItems"]`);
+    expect(element(intake).textContent).toContain('Yeni ticket kayıtlarını otomatik başlat');expect(element(intake).textContent).toContain('Forge üzerinde açtığı ticket kayıtları');expect(autoStart().checked).toBe(false);
+    // Next to it: whether only people whose linked account allows it may start work from the host.
+    const linkedOnly=()=>element<HTMLInputElement>(`${intake} input[name="linkedUsersOnly"]`);
+    expect(element(intake).textContent).toContain('Yalnız Forge hesabı bağlı ve bu projede yetkisi olan kullanıcılar');expect(linkedOnly().checked).toBe(false);
+    const saved=element(intake);autoStart().checked=true;linkedOnly().checked=true;input('#settings-field-autoStartLabel','ai-ready');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({autoStartWorkItems:true,autoStartLabel:'ai-ready',linkedUsersOnly:true,connection:{host:'forge'}}));
+    // The page is built again from the saved project.
+    await wait(()=>expect(element(intake)).not.toBe(saved));expect(autoStart().checked).toBe(true);expect(linkedOnly().checked).toBe(true);expect(element<HTMLInputElement>('#settings-field-autoStartLabel').value).toBe('ai-ready');
+    const labelled=element(intake);input('#settings-field-autoStartLabel','');linkedOnly().checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]).not.toHaveProperty('autoStartLabel'));expect(server.service.snapshot().projects[0]!.autoStartWorkItems).toBe(true);expect(server.service.snapshot().projects[0]).not.toHaveProperty('linkedUsersOnly');
+    // Turning the host's form off disconnects the project; the option has no place without a connection.
+    await wait(()=>expect(element(intake)).not.toBe(labelled));
+    (element<HTMLInputElement>('#settings-forge-on')).checked=false;submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.connection).toBeFalsy());
+    await wait(()=>expect(window.document.querySelector(intake)).toBeNull());
+    // Settings → Git: the app's sync settings, named after the host, with the host's own texts.
+    click('#settings-button');click('[data-settings-tab="git"]');
+    expect(element('#settings-subtab-work-git-code-hosts').textContent).toBe('Forge');expect(element('label[for="field-autoSyncSeconds"]').textContent).toBe('Forge eşitleme aralığı (saniye)');
+    expect(element('label[for="field-agentTrigger"]').textContent).toBe('Forge AI çağrısı');expect(element('#settings-subpanel-work-git-code-hosts').textContent).toContain('Forge tetikleyici açıklaması.');
+    expect(element('#settings-subpanel-work-git-code-hosts .settings-subpanel-description').textContent).toBe('Forge eşitlemesi.');
+    // The change detection mode is offered only while a host takes webhooks; Forge has none.
+    expect(window.document.querySelector('#field-changeDetection')).toBeNull();
+    // The repository claims switch likewise needs a host that records claims.
+    expect(window.document.querySelector('#field-controllerClaims')).toBeNull();
+    const mode=window.document.createElement('div');mode.innerHTML=window.eval(`changeDetectionField('both')`);
+    expect([...mode.querySelectorAll('option')].map(option=>[option.value,option.hasAttribute('selected')])).toEqual([['polling',false],['webhook',false],['both',true]]);
+    // Under the sync settings: what automatic sync watches and the budget the host has left.
+    await wait(()=>expect(element('#code-host-polling').textContent).toBe(server.service.snapshot().settings.autoSyncSeconds?'Henüz izlenen bağlı proje yok.':'Otomatik eşitleme kapalı.'));
+    const polling=window.document.createElement('div');polling.innerHTML=window.eval(`codeHostPollingMarkup(${JSON.stringify({autoSyncSeconds:30,reconcileMinutes:15,probed:2,pending:0,scopes:[{host:'forge',scope:'acme',projects:3,lastPollAt:'2026-12-16T09:00:00Z',waitingUntil:'2026-12-16T09:10:00Z',budget:[{resource:'graphql',limit:5000,remaining:4321,resetAt:'2026-12-16T10:00:00Z'}]}]})})`);
+    const lines=[...polling.querySelectorAll('li')].map(item=>[...item.children].map(child=>child.textContent));
+    expect(lines[0]![0]).toBe('Forge · acme');expect(lines[0]![1]).toMatch(/^3 proje · son denetim /);expect(lines[0]![2]).toMatch(/^graphql: 4\.321 \/ 5\.000 istek kaldı, /);expect(lines[0]![3]).toMatch(/^Forge beklemeyi istedi; /);
+    expect(lines[1]).toEqual(['2 proje tek tek denetleniyor']);
+    // The webhook endpoints: the address to give the host and the deliveries it sent, or why it takes none.
+    polling.innerHTML=window.eval(`codeHostPollingMarkup(${JSON.stringify({autoSyncSeconds:30,reconcileMinutes:15,probed:0,pending:0,scopes:[],webhooks:[{host:'forge',path:'/api/code-hosts/forge/webhook',url:'https://aiws.example.com/api/code-hosts/forge/webhook',active:true,accepted:4,duplicates:1,refused:2,lastDeliveryAt:'2026-12-16T09:00:00Z'},{host:'forge',path:'/api/code-hosts/forge/webhook',active:false,error:'<b>short</b>',accepted:0,duplicates:0,refused:0}]})})`);
+    const hooks=[...polling.querySelectorAll('li')].map(item=>[...item.children].map(child=>child.textContent));
+    expect(hooks[0]!.slice(0,2)).toEqual(['Forge webhook','https://aiws.example.com/api/code-hosts/forge/webhook']);expect(hooks[0]![2]).toMatch(/^4 teslim alındı · 1 tekrar · 2 reddedildi · son teslim /);
+    expect(hooks[1]).toEqual(['Forge webhook','/api/code-hosts/forge/webhook','Kapalı: değişiklik algılamada webhook seçili değil.','<b>short</b>']);
   });
   it('shows Blocked by on the card and focuses the blinking blocker card when clicked', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const blocker=server.service.createTask({projectId:project.id,title:'Card blocker'});const child=server.service.createTask({projectId:project.id,title:'Card dependent',dependsOn:[blocker.id]});
@@ -2435,8 +3127,9 @@ describe('control center renderer with the real local API', () => {
     expect(element('#settings-panel-general').getAttribute('aria-labelledby')).toBe('settings-tab-general');
     element('#settings-tab-general').focus();element('#project-settings-tabs').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}) as unknown as Event);element('#project-settings-tabs').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}) as unknown as Event);
     expect(element('#settings-tab-git').getAttribute('aria-selected')).toBe('true');expect(window.document.activeElement?.id).toBe('settings-tab-git');expect(element('#settings-panel-git').hidden).toBe(false);expect(element('#settings-panel-general').hidden).toBe(true);
-    expect(element('#settings-panel-git').querySelector('input[name="projectAutoMerge"]')).not.toBeNull();expect(element('#settings-panel-git').querySelector('#settings-subpanel-project-git-github #settings-detect-repository')).not.toBeNull();expect([...element('#settings-panel-git').querySelectorAll('[data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Branch ve birleştirme','Worktree','GitHub']);expect(element('#settings-panel-danger').querySelector('[data-action="delete-project"]')).not.toBeNull();
+    expect(element('#settings-panel-git').querySelector('input[name="projectAutoMerge"]')).not.toBeNull();expect(element('#settings-panel-git').querySelector('#settings-subpanel-project-git-code-host-github #settings-detect-repository')).not.toBeNull();expect([...element('#settings-panel-git').querySelectorAll('[data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Branch ve birleştirme','Worktree','GitHub']);expect(element('#settings-panel-danger').querySelector('[data-action="delete-project"]')).not.toBeNull();
     input('#field-taskMergeMode','pull-request');
+    const reviewSlot=element<HTMLSelectElement>('#settings-field-reviewSlot');expect(reviewSlot.value).toBe('');expect(reviewSlot.options[0]!.textContent).toBe('Genel ayarı kullan · Korunur');input('#settings-field-reviewSlot','release');
     click('#settings-tab-general');
     const description=element<HTMLTextAreaElement>('#settings-field-description'),name=element<HTMLInputElement>('#settings-field-name');expect(name.value).toBe('Renderer QA');
     description.value='Draft description in progress';description.dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);
@@ -2446,13 +3139,27 @@ describe('control center renderer with the real local API', () => {
     await new Promise(resolve=>setTimeout(resolve,50));
     expect(element<HTMLTextAreaElement>('#settings-field-description')).toBe(description);expect(description.value).toBe('Draft description in progress');expect(name.value).toBe('Renderer QA');expect(element('#project-settings-save-state').textContent).toBe('Kaydedilmemiş değişiklikler');
     name.value='Saved from settings page';submit('#project-settings-form');
-    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({name:'Saved from settings page',description:'Draft description in progress',taskMergeMode:'pull-request'}));
+    await wait(()=>expect(server.service.snapshot().projects[0]).toMatchObject({name:'Saved from settings page',description:'Draft description in progress',taskMergeMode:'pull-request',reviewSlot:'release'}));
     await wait(()=>expect(element('#project-settings-save-state').textContent).toBe('Tüm değişiklikler kaydedildi'));
     expect(element('#breadcrumb-project').textContent).toBe('Saved from settings page');expect(element<HTMLInputElement>('#settings-field-name')).not.toBe(name);expect(element<HTMLInputElement>('#settings-field-name').value).toBe('Saved from settings page');expect(element('#settings-panel-general').hidden).toBe(false);
     server.service.updateProject(project.id,{description:'Clean form follows the server'});
     await wait(()=>expect(element<HTMLTextAreaElement>('#settings-field-description').value).toBe('Clean form follows the server'));
+    // happy-dom reports the option before a selected last option as the value, so the rendered choice is read from the markup.
+    expect(element('#settings-field-reviewSlot option[selected]').getAttribute('value')).toBe('release');
     element<HTMLInputElement>('#settings-field-name').value='';submit('#project-settings-form');
     expect(window.document.activeElement?.id).toBe('settings-field-name');expect(server.service.snapshot().projects[0]?.name).toBe('Saved from settings page');
+    // Choosing the global setting again removes the project's own choice.
+    element<HTMLInputElement>('#settings-field-name').value='Saved from settings page';input('#settings-field-reviewSlot','');submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]!.reviewSlot).toBeUndefined());
+    // With sign-in, the limit of the project's team shows next to the project's own limit. A focused field keeps the page as it is, so focus leaves it first.
+    expect(element('#settings-field-projectMaxConcurrent').getAttribute('max')).toBe('50');expect(window.document.querySelector('[data-project-team-limit]')).toBeNull();
+    const blur=()=>(window.document.activeElement as HTMLElement|null)?.blur();
+    try {
+      blur();server.service.projectTeam=()=>({ id:'team_eng', name:'Engineering', maxConcurrent:3 });server.service.teamsChanged();
+      await wait(()=>expect(element('[data-project-team-limit]').textContent).toBe('Engineering ekibinin sınırı da geçerli: ekibin projeleri aynı anda en fazla 3 agent çalıştırır.'));
+      blur();server.service.projectTeam=()=>({ id:'team_eng', name:'Engineering' });server.service.teamsChanged();
+      await wait(()=>expect(element('[data-project-team-limit]').textContent).toBe('Engineering ekibinin agent sınırı yok.'));
+    } finally { server.service.projectTeam=()=>undefined; }
   });
   it('keeps card titles and descriptions selectable without opening the task, and Alt+drag selects instead of moving', async () => {
     await createProject();await createTask('Copy this task title');click('#close-panel');
@@ -2958,12 +3665,16 @@ describe('control center renderer with the real local API', () => {
     const original = window.document.documentElement.dataset.theme;
     click('#theme-button'); expect(window.document.documentElement.dataset.theme).not.toBe(original);expect(element('#theme-button').getAttribute('aria-label')).toBe(original==='dark'?'Koyu temaya geç':'Açık temaya geç');
     expect(window.localStorage.getItem('aiws.theme')).toBe(window.document.documentElement.dataset.theme);
-    click('#settings-button'); expect(element('#modal').hasAttribute('open')).toBe(false); expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('codex'); edit('#field-defaultProvider', 'claude'); edit('#field-maxConcurrent', '5'); click('#settings-tab-git'); edit('#field-taskMergeMode','pull-request'); click('#settings-tab-voice'); expect(element<HTMLSelectElement>('#field-voiceProvider').value).toBe('claude'); expect([...element<HTMLSelectElement>('#field-voiceProvider').options].map(option => option.value)).toEqual(['codex', 'claude']); edit('#field-voiceProvider', 'codex'); expect(element('#settings-tab-voice').classList.contains('has-changes')).toBe(true); expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('claude'); click('#settings-tab-git'); edit('#field-autoSyncSeconds', '0'); submit('#settings-form');
+    click('#settings-button'); expect(element('#modal').hasAttribute('open')).toBe(false); expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('codex'); edit('#field-defaultProvider', 'claude'); edit('#field-maxConcurrent', '5'); expect(element<HTMLSelectElement>('#field-reviewSlot').value).toBe('keep'); edit('#field-reviewSlot', 'release'); click('#settings-tab-git'); edit('#field-taskMergeMode','pull-request'); click('#settings-tab-voice'); expect(element<HTMLSelectElement>('#field-voiceProvider').value).toBe('claude'); expect([...element<HTMLSelectElement>('#field-voiceProvider').options].map(option => option.value)).toEqual(['codex', 'claude']); edit('#field-voiceProvider', 'codex'); expect(element('#settings-tab-voice').classList.contains('has-changes')).toBe(true); expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('claude'); click('#settings-tab-git'); edit('#field-autoSyncSeconds', '0'); submit('#settings-form');
     await wait(() => expect(server.service.snapshot().settings.maxConcurrent).toBe(5));
-    expect(server.service.snapshot().settings).toMatchObject({ defaultProvider: 'claude', voiceProvider: 'codex', autoSyncSeconds: 0, taskMergeMode:'pull-request' });
+    expect(server.service.snapshot().settings).toMatchObject({ defaultProvider: 'claude', voiceProvider: 'codex', autoSyncSeconds: 0, taskMergeMode:'pull-request', reviewSlot:'release' });
     expect(element('#voice-panel .voice-provider').getAttribute('data-provider')).toBe('codex');
     expect(element<HTMLImageElement>('#voice-panel .voice-provider .provider-icon img').getAttribute('src')).toBe('/icons/codex.svg');
-    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
+    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#settings-tab-general');expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');expect(element<HTMLSelectElement>('#field-reviewSlot').value).toBe('release');
+    // The execution modes are the service's registered execution backends.
+    click('#settings-tab-execution');expect([...element<HTMLSelectElement>('#field-executionMode').options].map(option=>[option.value,option.textContent])).toEqual([['native','Bu sistem (native)'],['docker','Docker container'],['kubernetes','Kubernetes Job']]);expect(element<HTMLSelectElement>('#field-executionMode').value).toBe('native');
+    // The worker image is marked unused while agents run on this system.
+    expect(element('#field-dockerImage').getAttribute('aria-describedby')).toBe('docker-image-hint');
     await createProject();
     const project = server.service.snapshot().projects[0]!;
     const task = server.service.createTask({ projectId: project.id, title: 'Finite process', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("done")'] } });
@@ -3105,10 +3816,10 @@ describe('control center renderer with the real local API', () => {
   it('saves provider CLI arguments one per line, preserves argv boundaries, and restores independent values on the settings page', async () => {
     const update=vi.spyOn(server.service,'updateSettings');click('#settings-button');click('#settings-tab-providers');
     expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe('');expect(element<HTMLTextAreaElement>('#provider-args-codex').placeholder).toBe('--yolo');expect(element('[data-provider-args="codex"]').hasAttribute('open')).toBe(true);expect(element('[data-provider-args="claude"]').hasAttribute('open')).toBe(false);
-    edit('#provider-args-codex','--yolo\n\n--config\nmodel_reasoning_effort="high"\n--model\n value with spaces \n   ');edit('#provider-args-claude','--verbose');edit('#provider-args-opencode','--log-level\nDEBUG');edit('#provider-args-copilot','--reasoning-effort\nhigh');click('#settings-tab-general');edit('#field-maxConcurrent','5');click('#settings-tab-git');edit('#field-autoSyncSeconds','0');
+    edit('#provider-args-codex','--yolo\n\n--config\nmodel_reasoning_effort="high"\n--model\n value with spaces \n   ');edit('#provider-args-claude','--verbose');edit('#provider-args-opencode','--log-level\nDEBUG');edit('#provider-args-copilot','--reasoning-effort\nhigh');click('#settings-tab-general');edit('#field-maxConcurrent','5');edit('#field-auditRetentionDays','90');click('#settings-tab-git');edit('#field-autoSyncSeconds','0');
     expect(element('#settings-save-status').textContent).toBe('Kaydedilmemiş değişiklikler var');expect(element('#settings-tab-providers').classList.contains('has-changes')).toBe(true);submit('#settings-form');
     const expected={codex:['--yolo','--config','model_reasoning_effort="high"','--model',' value with spaces '],claude:['--verbose'],opencode:['--log-level','DEBUG'],agy:[],copilot:['--reasoning-effort','high']};
-    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:expected,maxConcurrent:5,autoSyncSeconds:0}));expect(update).toHaveBeenCalledWith(expect.objectContaining({providerArgs:expected}));expect(server.service.snapshot().runs).toHaveLength(0);expect(server.service.snapshot().tasks).toHaveLength(0);
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:expected,maxConcurrent:5,autoSyncSeconds:0,auditRetentionDays:90}));expect(update).toHaveBeenCalledWith(expect.objectContaining({providerArgs:expected}));expect(server.service.snapshot().runs).toHaveLength(0);expect(server.service.snapshot().tasks).toHaveLength(0);
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));click('#overview-nav');click('#settings-button');click('#settings-tab-providers');expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe(expected.codex.join('\n'));expect(element<HTMLTextAreaElement>('#provider-args-claude').value).toBe('--verbose');expect(element<HTMLTextAreaElement>('#provider-args-opencode').value).toBe('--log-level\nDEBUG');click('#settings-tab-general');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('5');
     click('#settings-tab-providers');input('#provider-args-claude','');submit('#settings-form');await wait(()=>expect(server.service.snapshot().settings).toMatchObject({providerArgs:{...expected,claude:[]}}));
     await closeWindow(window, pageIdle);await mountRenderer();click('#settings-button');click('#settings-tab-providers');expect(element<HTMLTextAreaElement>('#provider-args-codex').value).toBe(expected.codex.join('\n'));expect(element<HTMLTextAreaElement>('#provider-args-claude').value).toBe('');expect(server.service.snapshot().runs).toHaveLength(0);
@@ -3123,11 +3834,28 @@ describe('control center renderer with the real local API', () => {
     expect(element<HTMLSelectElement>('#settings-page #language-select').value).toBe('tr');expect(element('#settings-back').textContent).toContain('Geri');
     click('#settings-back');expect(window.document.querySelector('#settings-page')).toBeNull();expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(element('#settings-button').classList.contains('active')).toBe(false);
   });
+  it('switches GPU terminal rendering from the appearance settings at once and follows the saved server setting', async () => {
+    const terminals = (window as unknown as { AIWSTerminal: { setGpu: (enabled: boolean) => void; gpuLimit: number } }).AIWSTerminal, setGpu = vi.spyOn(terminals, 'setGpu');
+    click('#settings-button');click('#settings-tab-general');click('[data-settings-subtab="appearance"]');
+    const toggle = element<HTMLInputElement>('#settings-terminal-gpu');
+    expect(toggle.checked).toBe(true);expect(toggle.closest('[data-settings-subpanel]')?.hasAttribute('hidden')).toBe(false);
+    expect(element('label[for="settings-terminal-gpu"]').textContent).toBe('Terminalleri GPU ile çiz');
+    expect(element('#settings-terminal-gpu-hint').textContent).toContain(`Görünen en fazla ${terminals.gpuLimit} terminal GPU kullanır`);
+    toggle.checked = false; toggle.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
+    expect(setGpu).toHaveBeenLastCalledWith(false);
+    await wait(() => expect(server.service.snapshot().settings.terminalGpu).toBe(false));
+    // The switch does not wait for the save bar.
+    expect(element('.settings-savebar').dataset.state).toBe('clean');
+    // A change made in another window reaches this one through the server.
+    server.service.updateSettings({ terminalGpu: true });
+    await wait(() => expect(toggle.checked).toBe(true));
+    expect(setGpu).toHaveBeenLastCalledWith(true);
+  });
   it('opens work settings as a page with keyboard tabs, detects providers, and persists provider toggles, the default and custom providers', async () => {
     await createProject();click('#settings-button');
     expect(element('#modal').hasAttribute('open')).toBe(false);expect(element('#settings-button').classList.contains('active')).toBe(true);expect(element('#settings-button').getAttribute('aria-current')).toBe('page');expect(element('#breadcrumb-project').textContent).toBe('Ayarlar');expect(element('#board-toolbar').hidden).toBe(true);expect(element('#create-task').hidden).toBe(true);
     expect(element('[role="tablist"].settings-tabs').getAttribute('aria-label')).toBe('Çalışma ayarları bölümleri');expect(element('#settings-tab-general').getAttribute('aria-selected')).toBe('true');expect(element('#settings-panel').getAttribute('role')).toBe('tabpanel');expect(element('#settings-panel').getAttribute('aria-labelledby')).toBe('settings-tab-general');expect(element('#settings-tab-providers').getAttribute('tabindex')).toBe('-1');
-    expect([...window.document.querySelectorAll('#settings-panel [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Sistem','Görünüm']);expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(true);
+    expect([...window.document.querySelectorAll('#settings-panel [data-settings-subtab]')].map(tab=>tab.textContent)).toEqual(['Sistem','Görünüm','Denetim kaydı']);expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);expect(element<HTMLInputElement>('#field-auditRetentionDays').value).toBe('365');expect(element('#settings-subpanel-work-general-audit [data-open-audit-log]')).not.toBeNull();expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(true);
     element('#settings-subtab-work-general-system').focus();element('#settings-subtab-work-general-system').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}) as unknown as Event);
     expect(element('#settings-subtab-work-general-appearance').getAttribute('aria-selected')).toBe('true');expect(window.document.activeElement?.id).toBe('settings-subtab-work-general-appearance');expect(element('#settings-subpanel-work-general-appearance').hidden).toBe(false);expect(element('#settings-subpanel-work-general-system').hidden).toBe(true);expect(JSON.parse(window.localStorage.getItem('aiws.settings-subtabs')||'{}')['work-general']).toBe('appearance');
     click('#settings-subtab-work-general-system');expect(element('#settings-subpanel-work-general-system').hidden).toBe(false);
@@ -3162,18 +3890,41 @@ describe('control center renderer with the real local API', () => {
   it('saves GitHub connection and custom status mappings without contacting GitHub', async () => {
     server.service.updateSettings({ autoSyncSeconds: 0 });
     await createProject();
-    click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-github');
-    expect(element('#project-settings-github-status').textContent).toContain('Yerel proje');
+    click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-code-host-github');
+    expect(element('[data-code-host-status="github"]').textContent).toContain('Yerel proje');
     (element('#settings-github-enabled') as HTMLInputElement).checked = true;
     element('#settings-github-enabled').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
     input('#settings-field-repository', 'qa-owner/qa-repo'); input('#settings-field-owner', 'qa-owner'); input('#settings-field-number', '7');
     input('#settings-field-statusField', 'Workflow'); input('#settings-field-statuses', '{"backlog":"Todo","running":"Doing"}'); submit('#project-settings-form');
-    await wait(() => expect(server.service.snapshot().projects[0]?.github?.statusField).toBe('Workflow'));
-    expect(server.service.snapshot().projects[0]?.github?.statuses).toEqual({ backlog: 'Todo', running: 'Doing' });
+    await wait(() => expect(server.service.snapshot().projects[0]?.connection?.statusField).toBe('Workflow'));
+    expect(server.service.snapshot().projects[0]?.connection?.statuses).toEqual({ backlog: 'Todo', running: 'Doing' });
     expect(element('#sync-status').textContent).toBe('İlk eşitleme bekleniyor');
     await wait(() => expect(element('#sync-button').hidden).toBe(false));
-    await wait(() => expect(element('#project-settings-github-status').textContent).toContain('GitHub · qa-owner/qa-repo'));
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('GitHub · qa-owner/qa-repo'));expect(element('[data-code-host-status="github"]').textContent).toContain('qa-owner · #7');
     expect((element('#settings-field-statuses') as HTMLTextAreaElement).value).toContain('Doing');
+    // Repository claims are off by default: no owner row and no takeover.
+    expect(element('[data-code-host-status="github"]').textContent).not.toContain('Sahip kontrol merkezi');
+    expect(element('[data-code-host-take-over]').hidden).toBe(true);
+    const claims = new Map([['qa-owner/qa-repo', 'payments-controller']]);
+    const read = vi.spyOn(ControlGitHub.prototype, 'repositoryClaim').mockImplementation(async (repository) => claims.get(repository) ?? null);
+    const takeOver = vi.spyOn(ControlGitHub.prototype, 'takeOverRepository').mockImplementation(async (repository, controller) => { claims.set(repository, controller); });
+    // A system administrator turns them on in Settings → Git; the connected project's claim is checked at once, and another control center's claim stops the work and offers a takeover.
+    click('#settings-button'); click('[data-settings-tab="git"]'); click('#settings-subtab-work-git-code-hosts');
+    const claimsSwitch = element<HTMLInputElement>('#field-controllerClaims');
+    expect(claimsSwitch.checked).toBe(false); expect(element('label[for="field-controllerClaims"]').textContent).toBe('Depo sahipliği (birden çok kontrol merkezi)');
+    claimsSwitch.checked = true; claimsSwitch.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
+    submit('#settings-form'); await wait(() => expect(server.service.snapshot().settings.controllerClaims).toBe(true));
+    await wait(() => expect(read).toHaveBeenCalledWith('qa-owner/qa-repo'));
+    const project = server.service.snapshot().projects[0]!;
+    await wait(() => expect(server.service.snapshot().projectClaims?.[project.id]).toMatchObject({ owner: 'payments-controller', own: false }));
+    click(`[data-project="${project.id}"]`); click('#project-tab-settings'); click('#settings-tab-git'); click('#settings-subtab-project-git-code-host-github');
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain('Başka bir kontrol merkezi (payments-controller)'));
+    expect(element('[data-code-host-take-over]').hidden).toBe(false);
+    click('[data-code-host-take-over]'); await confirmDialog();
+    const controller = server.service.snapshot().controllerId!;
+    await wait(() => expect(takeOver).toHaveBeenCalledWith('qa-owner/qa-repo', controller));
+    await wait(() => expect(element('[data-code-host-status="github"]').textContent).toContain(`Bu kontrol merkezi (${controller})`));
+    expect(element('[data-code-host-take-over]').hidden).toBe(true);
     click('#project-tab-board');
   });
   it('creates reusable agent instructions and skills in UI and executes the inherited frozen configuration', async () => {
@@ -3641,12 +4392,12 @@ describe('control center renderer with the real local API', () => {
   it('detects GitHub repository projects without connecting until one is chosen', async () => {
     server.service.updateSettings({autoSyncSeconds:0});
     vi.spyOn(server.service,'detectRepository').mockResolvedValue({repository:'owner/repo',owner:'owner',ownerType:'user',defaultBranch:'main',projects:[{id:'PVT_test',number:12,title:'Engineering board',url:'https://github.com/users/owner/projects/12',owner:'owner',ownerType:'user',linked:true},{id:'PVT_other',number:12,title:'Other owner board',url:'https://github.com/orgs/other/projects/12',owner:'other',ownerType:'organization',linked:false}],suggestedProject:12});
-    const connect=vi.spyOn(server.service,'connectProject').mockImplementation(async(id,options)=>{const value=options as {projectOwner:string;projectOwnerType:'user'|'organization'};return server.service.updateProject(id,{github:{repository:'owner/repo',owner:value.projectOwner,ownerType:value.projectOwnerType,number:12}});});
+    const connect=vi.spyOn(server.service,'connectProject').mockImplementation(async(id,options)=>{const value=options as {projectOwner:string;projectOwnerType:'user'|'organization'};return server.service.updateProject(id,{connection:{host:'github',repository:'owner/repo',owner:value.projectOwner,ownerType:value.projectOwnerType,number:12}});});
     click('#create-project');input('#field-name','Detected project');input('#field-repositoryPath',directory);click('#detect-repository');
     await wait(()=>expect(element('#connection-project').textContent).toContain('Engineering board'));
     expect((element('#connection-project') as HTMLSelectElement).value).toBe('');expect((element('#github-enabled') as HTMLInputElement).checked).toBe(false);input('#connection-project','PVT_other');submit('#modal form');
     await wait(()=>expect(connect).toHaveBeenCalledWith(expect.any(String),{importLabels:true,exportLabels:false,projectNumber:12,projectOwner:'other',projectOwnerType:'organization'}));
-    expect(server.service.snapshot().projects[0]?.github).toMatchObject({repository:'owner/repo',number:12,owner:'other',ownerType:'organization'});
+    expect(server.service.snapshot().projects[0]?.connection).toMatchObject({repository:'owner/repo',number:12,owner:'other',ownerType:'organization'});
   });
   it('defaults managed native sessions to public conversation records and opens their actual CLI only from the terminal tab', async () => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
@@ -3788,6 +4539,32 @@ describe('control center renderer with the real local API', () => {
     expect(element(`[data-terminal-pane="${terminal.id}"] .terminal-instance`)).toBe(terminalView);
     await wait(()=>expect(terminalView.textContent!.split('RUN_SCRIPT_OK').length).toBeGreaterThan(2));
   },20000);
+  it('sets the global worker defaults and a project\'s own worker image and limits', async () => {
+    await createProject();const project=server.service.snapshot().projects[0]!;
+    click('#settings-button');click('#settings-tab-execution');click('#settings-subtab-work-execution-worker');
+    expect(element<HTMLInputElement>('#field-worker-cpuLimit').value).toBe('2');expect(element<HTMLInputElement>('#field-worker-timeoutMinutes').value).toBe('1440');
+    // The fields come from the settings the service sends: the counts take numbers, CPU and memory take quantities.
+    expect(([...window.document.querySelectorAll('[name^="worker-"]')] as HTMLInputElement[]).map(field=>`${field.name}:${field.type}`)).toEqual(['worker-cpuRequest:text','worker-cpuLimit:text','worker-memoryRequest:text','worker-memoryLimit:text','worker-pidsLimit:number','worker-timeoutMinutes:number']);
+    edit('#field-worker-cpuLimit','4');edit('#field-worker-memoryLimit','8Gi');edit('#field-workerImages','ghcr.io/acme/python-worker:3.13\n registry.example.com/team-a/* \n');
+    submit('#settings-form');
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({worker:{cpuRequest:'250m',cpuLimit:'4',memoryRequest:'512Mi',memoryLimit:'8Gi',pidsLimit:512,timeoutMinutes:1440},workerImages:['ghcr.io/acme/python-worker:3.13','registry.example.com/team-a/*']}));
+    await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));
+    // A value the service refuses is shown and nothing is saved.
+    edit('#field-worker-cpuLimit','-1');submit('#settings-form');
+    await wait(()=>expect(element('#settings-save-status').textContent).toContain('worker.cpuLimit must be'));expect(server.service.snapshot().settings.worker.cpuLimit).toBe('4');
+    edit('#field-worker-cpuLimit','4');edit('#field-worker-pidsLimit','10');submit('#settings-form');
+    await wait(()=>expect(element('#settings-save-status').textContent).toContain('worker.pidsLimit must be a whole number of processes from 64 to 65536'));expect(server.service.snapshot().settings.worker.pidsLimit).toBe(512);
+    click('#settings-discard');
+    click('#settings-back');click('#project-tab-settings');click('#settings-tab-execution');click('#settings-subtab-project-execution-worker');
+    // Empty project fields show the global values they inherit.
+    expect(element<HTMLInputElement>('#settings-field-worker-cpuLimit').placeholder).toBe('4');expect(element<HTMLInputElement>('#settings-field-worker-image').placeholder).toBe('aiws-control-worker:local');
+    input('#settings-field-worker-image','ghcr.io/acme/python-worker:3.13');input('#settings-field-worker-memoryLimit','16Gi');input('#settings-field-worker-pidsLimit','2048');
+    submit('#project-settings-form');
+    await wait(()=>expect(server.service.snapshot().projects[0]?.worker).toEqual({image:'ghcr.io/acme/python-worker:3.13',memoryLimit:'16Gi',pidsLimit:2048}));
+    await wait(()=>expect(element('#project-settings-save-state').textContent).toBe('Tüm değişiklikler kaydedildi'));
+    input('#settings-field-worker-image','');submit('#project-settings-form');
+    await wait(()=>expect(server.service.project(project.id).worker).toEqual({memoryLimit:'16Gi',pidsLimit:2048}));
+  });
   it('adds, edits and removes run scripts, including custom commands, from a modal in project settings', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     click('#project-tab-settings');click('#settings-tab-execution');click('#settings-subtab-project-execution-scripts');expect(element('.run-scripts-empty').textContent).toContain('Henüz run scripti yok');

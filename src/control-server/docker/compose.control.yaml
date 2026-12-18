@@ -1,7 +1,8 @@
 name: aiws-control
 services:
   control:
-    image: aiws-control:local
+    # Local build by default; set AIWS_CONTROL_IMAGE to a published image (ghcr.io/<owner>/aiws-control:<tag>) to pull it.
+    image: "${AIWS_CONTROL_IMAGE:-aiws-control:local}"
     build:
       context: ../../..
       dockerfile: src/control-server/docker/Dockerfile.control
@@ -14,17 +15,49 @@ services:
       AIWS_CONTROL_HOST: 0.0.0.0
       AIWS_CONTROL_PORT: 4317
       AIWS_CONTROL_DATA_DIR: /data
+      # Repositories added with "clone from URL" go to the projects directory, so Docker workers can mount them.
+      AIWS_CONTROL_PROJECTS_ROOT: "${AIWS_WORKSPACE_ROOT}"
+      # Task worktrees too: the Docker daemon cannot bind mount a folder of the control-data volume into a worker.
+      AIWS_CONTROL_WORKTREES_ROOT: "${AIWS_WORKSPACE_ROOT}/.aiws-worktrees"
       AIWS_CONTROL_TOKEN: "${AIWS_CONTROL_TOKEN:?Set AIWS_CONTROL_TOKEN in your shell or .env}"
       AIWS_GITHUB_TOKEN: "${AIWS_GITHUB_TOKEN:-}"
+      # GitHub App (wiki: GitHub Integration → GitHub App); mount the private key as a secret and name its path here.
+      AIWS_GITHUB_APP_ID: "${AIWS_GITHUB_APP_ID:-}"
+      AIWS_GITHUB_APP_PRIVATE_KEY_FILE: "${AIWS_GITHUB_APP_PRIVATE_KEY_FILE:-}"
+      AIWS_GITHUB_APP_INSTALLATIONS: "${AIWS_GITHUB_APP_INSTALLATIONS:-}"
+      AIWS_GITHUB_WEBHOOK_SECRET_FILE: "${AIWS_GITHUB_WEBHOOK_SECRET_FILE:-}"
+      # Commit identity the service uses where neither the repository nor the user has one (Dockerfile.control).
+      AIWS_GIT_USER_NAME: "${AIWS_GIT_USER_NAME:-}"
+      AIWS_GIT_USER_EMAIL: "${AIWS_GIT_USER_EMAIL:-}"
       AIWS_CONTROL_AGENT_URL: "${AIWS_CONTROL_AGENT_URL:-http://control:4317}"
-      AIWS_CONTROL_DOCKER_NETWORK: aiws-control_default
+      # Workers join this project's default network, so they reach the service as `control`.
+      AIWS_CONTROL_DOCKER_NETWORK: "${AIWS_CONTROL_DOCKER_NETWORK:-${COMPOSE_PROJECT_NAME}_default}"
       AIWS_CONTROL_EXECUTION_MODE: docker
-      AIWS_CONTROL_DOCKER_IMAGE: aiws-control-worker:local
+      AIWS_CONTROL_DOCKER_IMAGE: "${AIWS_CONTROL_DOCKER_IMAGE:-aiws-control-worker:local}"
       AIWS_CONTROL_SKILLS_VOLUME: "${AIWS_CONTROL_SKILLS_VOLUME:-aiws-control_control-data}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       OPENCODE_API_KEY: "${OPENCODE_API_KEY:-}"
       COPILOT_GITHUB_TOKEN: "${COPILOT_GITHUB_TOKEN:-}"
+      # Multi-user sign-in (wiki: Configuration → Sign-in); empty values keep single-user mode.
+      AIWS_CONTROL_PUBLIC_URL: "${AIWS_CONTROL_PUBLIC_URL:-}"
+      AIWS_AUTH_ALLOWED: "${AIWS_AUTH_ALLOWED:-}"
+      AIWS_AUTH_OIDC_ISSUER: "${AIWS_AUTH_OIDC_ISSUER:-}"
+      AIWS_AUTH_OIDC_CLIENT_ID: "${AIWS_AUTH_OIDC_CLIENT_ID:-}"
+      AIWS_AUTH_OIDC_CLIENT_SECRET: "${AIWS_AUTH_OIDC_CLIENT_SECRET:-}"
+      AIWS_AUTH_OIDC_SCOPES: "${AIWS_AUTH_OIDC_SCOPES:-}"
+      AIWS_AUTH_OIDC_NAME: "${AIWS_AUTH_OIDC_NAME:-}"
+      AIWS_AUTH_OIDC_GROUPS_CLAIM: "${AIWS_AUTH_OIDC_GROUPS_CLAIM:-}"
+      AIWS_AUTH_CODE_HOST: "${AIWS_AUTH_CODE_HOST:-}"
+      AIWS_GITHUB_OAUTH_CLIENT_ID: "${AIWS_GITHUB_OAUTH_CLIENT_ID:-}"
+      AIWS_GITHUB_OAUTH_CLIENT_SECRET: "${AIWS_GITHUB_OAUTH_CLIENT_SECRET:-}"
+      AIWS_AUTH_SESSION_HOURS: "${AIWS_AUTH_SESSION_HOURS:-}"
+      AIWS_AUTH_IDLE_MINUTES: "${AIWS_AUTH_IDLE_MINUTES:-}"
+      AIWS_AUTH_BOOTSTRAP_TOKEN: "${AIWS_AUTH_BOOTSTRAP_TOKEN:-}"
+      AIWS_AUTH_BREAK_GLASS_TOKEN: "${AIWS_AUTH_BREAK_GLASS_TOKEN:-}"
+      # A reverse proxy on the host reaches the service from this network's gateway address; list that address alone
+      # (wiki: Docker Deployment → Security). Empty by default: a listed gateway lets every program on the host name any client.
+      AIWS_CONTROL_TRUSTED_PROXIES: "${AIWS_CONTROL_TRUSTED_PROXIES:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -40,7 +73,7 @@ services:
       timeout: 5s
       retries: 3
   worker-image:
-    image: aiws-control-worker:local
+    image: "${AIWS_CONTROL_DOCKER_IMAGE:-aiws-control-worker:local}"
     build:
       context: ../../..
       dockerfile: src/control-server/docker/Dockerfile.control

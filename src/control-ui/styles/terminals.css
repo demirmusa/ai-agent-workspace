@@ -97,6 +97,9 @@
 .image-paste-close:hover{color:var(--ink)}
 .terminal-instance.terminal-recorded{overflow:auto}
 .terminal-instance .xterm .xterm-viewport{background-color:var(--terminal)}
+/* xterm's own scrollbar shows only while the pointer is over the terminal; with scrollback (terminal.js marks it) it stays
+   shown on a track. Its slider colors reach xterm as theme options (terminal.js), and the fit addon keeps the text clear of it. */
+.terminal-instance.terminal-scrollback .xterm-scrollable-element>.scrollbar.vertical{opacity:1;pointer-events:auto;background:var(--terminal-scrollbar-track)}
 .terminal-exit-bar{display:flex;align-items:center;gap:10px;padding:7px 12px;border-top:1px solid var(--terminal-line);background:var(--terminal-bar);color:var(--terminal-text);font-size:12px}
 .terminal-exit-bar>span:nth-child(2){flex:1;min-width:0}
 .terminal-empty{grid-area:1/1;position:relative;z-index:1;display:grid;place-items:center;padding:24px;color:var(--terminal-text)}

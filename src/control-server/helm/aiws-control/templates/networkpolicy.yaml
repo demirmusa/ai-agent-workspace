@@ -1,0 +1,74 @@
+{{- if .Values.networkPolicy.enabled }}
+# Workers: nothing may connect to them; inside the cluster they reach only this release's service (and DNS).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aiws.fullname" . }}-workers
+  namespace: {{ include "aiws.runsNamespace" . }}
+  labels:
+    {{- include "aiws.labels" (list . "runs") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "aiws.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    {{- with .Values.networkPolicy.dns }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- with .Values.networkPolicy.workerEgress }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+# The service: only its HTTP port is open, to the workers and to `controlIngressFrom` (anyone when that is empty).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aiws.fullname" . }}-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "control") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aiws.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "aiws.runsNamespace" . }}
+      ports:
+        - protocol: TCP
+          port: 4317
+    - ports:
+        - protocol: TCP
+          port: 4317
+      {{- with .Values.networkPolicy.controlIngressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if and .Values.networkPolicy.controlIngressFrom .Values.networkPolicy.webhookIngressFrom }}
+    # The webhook Ingress's controller; the Ingress itself forwards only the webhook path.
+    - ports:
+        - protocol: TCP
+          port: 4317
+      from:
+        {{- toYaml .Values.networkPolicy.webhookIngressFrom | nindent 8 }}
+    {{- end }}
+{{- end }}

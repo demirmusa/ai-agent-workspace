@@ -1,0 +1,40 @@
+# One controller for many teams: install once, for example
+#   helm install aiws-control src/control-server/helm/aiws-control -n aiws --create-namespace -f examples/single-controller.yaml
+# Teams, roles and sign-in are set up inside AI Agent Workspace (wiki: Security → Users, teams and roles).
+mode: single-controller
+
+# Sign-in with OpenID Connect at https://aiws.example.com: AIWS_CONTROL_PUBLIC_URL comes from the Ingress below.
+env:
+  AIWS_AUTH_OIDC_ISSUER: https://login.example.com
+  AIWS_AUTH_OIDC_CLIENT_ID: aiws
+  AIWS_AUTH_ALLOWED: domain:example.com
+
+# Code host and sign-in secrets: a Secret you create in the release namespace, for example
+#   kubectl -n aiws create secret generic aiws-control-env \
+#     --from-literal=AIWS_GITHUB_TOKEN=... --from-literal=AIWS_AUTH_OIDC_CLIENT_SECRET=...
+controlSecrets:
+  existingSecrets: [aiws-control-env]
+
+ingress:
+  enabled: true
+  className: nginx
+  host: aiws.example.com
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  tls:
+    secretName: aiws-tls
+
+# The ingress controller's pod address range, so wrong-token limits count each client on its own; find it with
+#   kubectl get pods -n ingress-nginx -o wide
+# trustedProxies: [10.0.0.0/16]
+
+networkPolicy:
+  controlIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+
+runs:
+  resourceQuota:
+    enabled: true

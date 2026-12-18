@@ -1,0 +1,182 @@
+{{- include "aiws.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aiws.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "control") | nindent 4 }}
+spec:
+  # One service owns the data directory and the runs: never two at once, also not during an upgrade.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "aiws.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aiws.labels" (list . "control") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "aiws.fullname" . }}
+      # The service creates and follows Jobs through the Kubernetes API with this account's token.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      # A stopping service records where it was in each run's log, so it follows the runs again from there.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: control
+          image: {{ include "aiws.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 4317
+              protocol: TCP
+          env:
+            - name: AIWS_CONTROL_HOST
+              value: 0.0.0.0
+            - name: AIWS_CONTROL_PORT
+              value: "4317"
+            - name: AIWS_CONTROL_DATA_DIR
+              value: /data
+            - name: HOME
+              value: /home/aiws
+            - name: AIWS_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aiws.controlTokenSecret" . }}
+                  key: token
+            - name: AIWS_CONTROL_EXECUTION_MODE
+              value: kubernetes
+            - name: AIWS_CONTROL_K8S_NAMESPACE
+              value: {{ include "aiws.runsNamespace" . }}
+            - name: AIWS_CONTROL_K8S_PROVIDER_SECRET
+              value: {{ .Values.providerKeys.secretName | quote }}
+            - name: AIWS_CONTROL_K8S_TTL_SECONDS
+              value: {{ .Values.worker.jobTtlSeconds | quote }}
+            - name: AIWS_CONTROL_AGENT_URL
+              value: {{ include "aiws.agentUrl" . }}
+            - name: AIWS_CONTROL_DOCKER_IMAGE
+              value: {{ include "aiws.workerImage" . }}
+            {{- with .Values.controllerId }}
+            - name: AIWS_CONTROLLER_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "aiws.controllerClaims" . }}
+            - name: AIWS_CONTROLLER_CLAIMS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.trustedProxies }}
+            - name: AIWS_CONTROL_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if include "aiws.webhookSecret" . }}
+            - name: {{ .Values.webhook.secretFileEnv }}
+              value: /run/secrets/aiws-webhook/secret
+            {{- end }}
+            {{- range $name, $value := .Values.env }}
+            {{- if ne $name "AIWS_CONTROL_PUBLIC_URL" }}
+            - name: {{ $name }}
+              value: {{ $value | toString | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with include "aiws.publicUrl" . }}
+            - name: AIWS_CONTROL_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+          {{- if or .Values.controlSecrets.existingSecrets .Values.controlSecrets.values }}
+          envFrom:
+            {{- range .Values.controlSecrets.existingSecrets }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+            {{- if .Values.controlSecrets.values }}
+            - secretRef:
+                name: {{ include "aiws.fullname" . }}-env
+            {{- end }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: home
+              mountPath: /home/aiws
+            {{- if include "aiws.webhookSecret" . }}
+            - name: webhook-secret
+              mountPath: /run/secrets/aiws-webhook
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" (include "aiws.fullname" .)) .Values.persistence.existingClaim }}
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        {{- with include "aiws.webhookSecret" . }}
+        - name: webhook-secret
+          secret:
+            secretName: {{ . }}
+            # Readable by the service's group only (fsGroup 1000): 0440.
+            defaultMode: 288
+            items:
+              - key: {{ $.Values.webhook.secret.key }}
+                path: secret
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

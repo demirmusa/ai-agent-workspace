@@ -10,11 +10,15 @@ src/
   desktop-app/      Electron main process, tray, IPC, preload
   control-server/   Control service
     http/           request guards, static assets, SSE, routes/*
-    service/        tasks, runs, delivery, questions, conversations, GitHub bridge
+    service/        tasks, runs, delivery, questions, conversations, code host sync, change detection and webhooks
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
+    execution-backends/  where agents run: one ExecutionBackend class per execution mode (native, docker), registered in ExecutionBackendsService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
+    code-hosts.ts   code host extension point (repositories, work items, comments, pull requests)
     docker/         server/worker Dockerfile and Compose
-  control-ui/       Browser/Electron UI, build-free classic scripts
+    helm/           Helm chart aiws-control (Kubernetes Deployment)
+  plugins/          server code of built-in plugins compiled with AIWS (github: the GitHub code host)
+  control-ui/       Browser/Electron UI, classic scripts (no build step to edit; bundled for production)
     index.html      load order of every script and stylesheet
     styles.css      theme tokens only
     styles/         one stylesheet per component
@@ -25,6 +29,7 @@ src/
   templates/        generated repository integration files
   assets/           shipped runtime, workflows, agent skills, built-in plugins
 examples/plugins/   installable example plugins
+.github/workflows/  container image publishing (container-images.yml), Helm chart checks (helm-chart.yml)
 media/              demo video and screenshots used by the README and this wiki
 wiki/               source of this wiki
 ```
@@ -38,7 +43,7 @@ Node.js 22.13 or newer is required.
 ```bash
 cd src
 npm install
-npm run build          # clean + tsc
+npm run build          # clean + tsc + UI bundle
 npm link               # puts aiws on PATH
 npm run desktop        # build and open the Electron app
 npm run control        # serve the built API + UI on http://127.0.0.1:4317
@@ -46,7 +51,20 @@ npm run control        # serve the built API + UI on http://127.0.0.1:4317
 
 On Windows, `.\run.ps1` from the repository root does install, link, build and start in one step (`-NoDesktop` skips the app).
 
-The UI has no build step: edit a file in `src/control-ui` and reload the window. Server and CLI changes need `npm run build`.
+The UI needs no build step while you edit it: change a file in `src/control-ui` and reload the window. Server and CLI changes need `npm run build`.
+
+### UI bundle
+
+`index.html` loads about 115 stylesheets and 210 classic scripts. For production, `npm run build` ends with `scripts/build-ui.ts`, which reads `index.html` and writes `src/dist/ui-bundle`:
+
+- `ui.js`: the local scripts in `index.html` order, each minified with esbuild and joined into one strict classic script. They stay classic scripts, not modules, so their top-level declarations still share one global scope. A top-level name declared in two files fails the build.
+- `ui.css`: the local stylesheets in `index.html` order, minified and joined.
+- `ui.js.map`, `ui.css.map`: index source maps with one section per file, so DevTools shows and steps through the original files.
+- `manifest.json`: the files of each bundle and a content hash of each file.
+
+Vendor files (`/vendor/`: xterm, Monaco, EasyMDE, DOMPurify), plugin files and plugin themes stay separate. A vendor file, an inline style or a tag with other attributes ends a run of local files, so a page that interleaves them gets more than one bundle (`ui-2.js`), each where its first file was. Only `index.html` lists the files; the build, the server and the UI tests all read it through `control-server/http/ui-bundle.ts`.
+
+The service (`npm run control`, the desktop app, the Docker image) serves `/bundle/` from `dist/ui-bundle` and rewrites the page to name the bundle only while its manifest matches the page and every bundled file's content: an edited file, or a file added to or moved in `index.html`, makes the next page load name the separate files again until the next build. So editing stays build-free, and a stale bundle is never served. `AIWS_UI_BUNDLE=off` serves the separate files even when the bundle is current. `startControlServer` with its own `staticDir`, as the tests use it, serves a bundle only when it is also given `uiBundleDir`.
 
 ## Tests
 
@@ -65,6 +83,15 @@ UI tests (`src/control-ui/tests`) are slow. Run only the tests related to your c
 npx vitest run control-ui/tests -t "<test name>"
 ```
 
+The UI tests run the separate files. To run the same tests against the production bundle, build first and point `AIWS_UI_TEST_BUNDLE` at it; a bundle older than the files fails the run:
+
+```bash
+npm run build
+AIWS_UI_TEST_BUNDLE=dist/ui-bundle npx vitest run control-ui/tests/control-ui.test.ts -t "<test name>"
+```
+
+The Helm chart tests (`control-server/tests/control-helm-chart.test.ts`) render the chart and are skipped when `helm` is not on `PATH`; `.github/workflows/helm-chart.yml` runs them in CI together with `helm lint` and kubeconform. See [Kubernetes Deployment](Kubernetes-Deployment#checks).
+
 Checks that need a logged-in provider or Docker are separate and are not part of `npm test`: `test:provider`, `test:pty`, `test:planning`, `test:draft`, `test:history`, `test:subagents`, `test:docker`. They can consume real quota.
 
 ## Rules for changes
@@ -79,8 +106,8 @@ The full rules are in [`AGENTS.md`](https://github.com/demirmusa/ai-agent-worksp
 | One stylesheet per component | Change a component's rule in its own file under `styles/`; do not override it from another file |
 | One look per component | All windows open with `showModal` (`app/modal.js`) and the `.app-modal` frame. Menus and popovers carry the `popup-menu` class and use `AIWSUI.menuNavigate` for keyboard navigation |
 | No duplicated front-end helpers | `esc`, `copyText` and menu navigation live in `ui-common.js` (`window.AIWSUI`). Translations go through `i18n.js` and `translations-en.js`. `AIWSI18n.template` does not escape: pass every value that enters HTML through `esc` |
-| Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice |
-| Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
+| Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`, the only list of them; the production bundle joins them in that order. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice. Every script is strict code (`'use strict'` at its top or its wrapper's), because the bundle is one strict script |
+| Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. Code hosts (GitHub and others) implement `code-hosts.ts`; the core reads `Project.connection` and `Task.workItem` and has no GitHub branches. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
 | Do not fix by layering | Change the original rule or behavior instead of appending an override, and delete what became dead |
 
 If a change cannot follow one of these rules, fix it in the same change or explain why.
@@ -90,13 +117,59 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 | Area | Folder | Entry point |
 |---|---|---|
 | Control server | `src/control-server` | `startControlServer()` in `server.ts`; `http/` only wires requests to the `ControlService` facade (`service.ts`), which delegates to `service/*` |
-| UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js` |
-| Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it |
+| UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js`; production serves them as one bundle (see [UI bundle](#ui-bundle)) |
+| Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it, or on the connection `connections.ts` holds (the saved remote services and `AIWS_CONTROL_URL`); `connection-session.ts` applies a connection's token and trusted certificate to the window session and tests connections; `desktop-language.ts` holds the interface language the pages report, for the tray menu |
 | CLI | `src/cli` | `index.ts` and `program.ts`; `commands/control` is the HTTP client behind `aiws control` |
 | Shared code | `src/shared` | `config/`, `core/`, `git/`, `github/` |
 | Runner runtime | `src/runtime`, `src/templates`, `src/assets` | `aiws init` and `aiws up` |
 
-State lives in SQLite (`store.ts`) plus `settings.json`; agent processes are started by `runner.ts` through a PTY helper process, directly as a stream, or as a Docker worker. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcasts](#saves-and-broadcasts)); a terminal replay that has to be cut is cut by `replay-cut.ts`, which redraws the dropped part with `@xterm/headless`, the Agent Console's emulator without a window. Agent processes are started by `runner.ts`, which builds the provider's command line and hands it to the run's execution backend (see [Execution backends](#execution-backends)): the native backend runs it in the shared PTY host (`pty-hosts.ts` on the service side, `pty-host.ts` the host process; one for every terminal) or directly as a stream, the Docker backend in a worker container. One watchdog (`process-supervisor.ts`) ends what the service started outside the PTY host when the service dies. The UI talks to the server over HTTP, server-sent events and one WebSocket for voice. See [HTTP API](HTTP-API) and [Configuration](Configuration).
+
+### Saves and broadcasts
+
+The service keeps the whole state in memory and changes it in place. After a change it calls `ctx.changed()` (the broadcaster's `changed`, which also calls the store's `scheduleSave`): a save follows 150 ms later and a state broadcast within 40 ms. Neither serializes the whole state again. The store's change journal (`StateChanges` in `control-server/state-changes.ts`) records which records changed, and each consumer, the scheduled save and the broadcast's patch (`http/state-patches.ts`), serializes only those and keeps the JSON of the others from before.
+
+Pass the records the code changed in place to `changed()`:
+
+| Call | Means |
+|---|---|
+| `ctx.changed({ tasks: [task] })` | The task changed, with its runs and questions. Code that acts on one task uses this form |
+| `ctx.changed({ runs: [run], projects: [projectId] })` | Exactly these records, by record or id. Every collection with ids (`projects`, `tasks`, `runs`, `terminals`, `questions`, `agents`, `skills`, `workflows`, `plannerMessages`, `schedules`) can be listed |
+| `ctx.changed({})` | No record changed in place: only the journal (events, messages), a top-level value such as `settings`, or records that were added or removed |
+| `ctx.changed()`, `ctx.changed({ full: true })` | Anything may have changed: the next save and broadcast compare the whole state, as before this journal existed. Always correct; use it when the records are not known, and for rare operations |
+
+- Added, removed and reordered records need no mark: the consumers compare the ids.
+- Top-level values that are not collections are small and always compared.
+- The store's `scheduleSave(change)` takes the same argument. Its `changes.mark(change)` only records a change, without a save or a broadcast; typing into a terminal uses it.
+- A run's growing terminal stream marks the run by itself.
+- An explicit `store.save()` and the save on close compare everything.
+
+A forgotten mark does not lose data. Each save and broadcast also re-serializes a rotating 1/32 of the records, so an unmarked change still goes out after at most 32 saves or broadcasts, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save and broadcast also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`.
+
+## Execution backends
+
+Where agents run is an execution backend: one class implementing `ExecutionBackend` (`src/control-server/execution-backends/types.ts`), registered in `ExecutionBackendsService` (`execution-backends/service.ts`). The registry is the only list of execution modes: settings validation, `AIWS_CONTROL_EXECUTION_MODE`, the execution mode list in **Settings → Execution** (`state.executionBackends`) and `aiws control settings set --execution-mode` read it. A backend's `name` is the English name the API and CLI show; its `label` is the Turkish source text that Settings → Execution translates through `AIWSI18n.text`, so a new backend adds its label's English entry to `src/control-ui/translations-en.js`. A run keeps the ID of the backend that started it in `Run.executionMode`. Built in are `native` (`native.ts`: the provider runs on this machine as the service's user), `docker` (`docker.ts`: each provider turn in its own `docker run --rm` worker container) and `kubernetes` (`kubernetes.ts`: each provider turn a Job in a cluster, see [Kubernetes workers](Configuration#kubernetes-workers)). `worker.ts` owns what every worker container gets, its paths and resource limits; Docker and Kubernetes read them from there.
+
+| Part | What it does |
+|---|---|
+| `capabilities.host` | The agent runs on this machine as the service's user. Only then does a run keep the control token instead of a [run token](Security#run-tokens), resume or open host provider sessions, use provider accounts, get its session ID up front, take part in live sessions and share the main checkout's installed dependencies. |
+| `capabilities.pause` | Runs can pause and resume; otherwise pausing is refused. |
+| `capabilities.pty` | Runs can use an interactive terminal; otherwise every run streams its output. |
+| `capabilities.maxConcurrent` (optional) | The highest [concurrency limit](Configuration#concurrency-limits) (global, team or project) the backend accepts; absent, 50 (`MACHINE_MAX_CONCURRENT`, one machine). Kubernetes allows 500. `executionBackends.concurrencyLimit(value, mode, subject)` validates every limit against it. |
+| `capabilities.workloads` (optional) | The backend can list its workers (`workloads`). Only then do `GET /api/system/workers` and `GET /api/runs/:id/worker` answer (409 otherwise) and does the interface offer the workers screen. Kubernetes has it. |
+| `agentPaths(run, project)` | The workspace, input folder (`prompt.md`, `agents.json`, `images/`) and skills folder as the agent sees them. Prompts, provider arguments (`LaunchContext.paths`), image attachments and the run's working directory use these. Docker: `/workspace`, `/run/aiws/input`, `/run/aiws/skills`. |
+| `prepare(spec)` | Wraps the provider's command line and environment (`LaunchSpec`) into the command that starts on this machine: the provider itself (native) or `docker run ...`. |
+| `launch(spec, prepared, callbacks)` | Starts it in stream or PTY mode and returns a `RuntimeHandle` (`stop`, `pause`, `resume`, terminal `input`/`resize`). Output and the end come back through the callbacks. `execution-backends/processes.ts` has the local primitives (`launchStream`, `launchPty`); a backend that drives a container passes a `ContainerControl`, so stop, pause and resume act on the container and the watchdog removes it if the service dies. |
+| `reattach(spec, callbacks)` (optional) | After a service restart, attaches a run whose agent kept working elsewhere again, with a new run token. A backend without it loses its agents with the service: their runs are interrupted and continue as after any restart. When the service closes, a handle with `detach()` of such a backend is let go instead of stopped. |
+| `cleanup(run)` (optional) | Removes what the backend kept for a run that ended for good (completed, failed, cancelled or interrupted). |
+| `workloads(filter?)` (optional, with `capabilities.workloads`) | The backend's workers as they are now, leftovers no run follows included, or one run's (`{ runId }`): a `WorkloadsSnapshot` of `WorkerWorkload` records (`types.ts`; the shape is in [Workers](HTTP-API#workers)). `executionBackends.workloads(mode)` and `runWorker(run)` serve the two routes. Kubernetes lists its Jobs and pods by label, reads the events of workers that are not running and reuses the answer for one poll interval. |
+| `assertRunFiles(dataDirectory)` (optional) | Refuses run files kept outside the data directory that cannot reach the agent (Docker with `AIWS_CONTROL_SKILLS_VOLUME` and a planning turn in a temporary folder). |
+
+A backend whose workers share no disk with the service moves the workspace through the [workspace transfer](HTTP-API#workspace-transfer) endpoints (`service/run-transfer.ts`): the worker's init step runs `aiws control transfer download`, its finish step `aiws control transfer upload`. Such a backend reports `close` only once the finish step is over: until then the worker's run token can still upload a result after the run completed. `src/control-server/tests/control-run-transfer.test.ts` runs a task through a test backend of that kind up to the pull request. The Kubernetes backend is one: it talks to the cluster only through `KubernetesClient` (`kubernetes-client.ts`, which loads `@kubernetes/client-node` on first use), so `control-kubernetes-backend.test.ts` runs, streams, stops, fails and reattaches runs, and lists their workers, against a fake cluster.
+
+A backend that runs workers reads what they get from `execution-backends/worker.ts`, the one owner of worker paths (`WORKER_PATHS`), the worker user (`WORKER_USER`) and the worker settings: `resolveWorker(settings, project)` merges a project's overrides (`Project.worker`) with the global defaults (`dockerImage`, `worker`) into `RuntimeOptions.worker` (image, CPU and memory requests and limits as Kubernetes quantities, process limit, run timeout). The same module validates the values and decides when a project's image needs a system administrator (`workerChangeNeedsSystem`, used by the `PATCH projects/:project` permission rule). Docker turns the spec into `docker run` flags, Kubernetes into the Job's resources and deadline; see [Worker image and resources](Configuration#worker-image-and-resources).
+
+The core never compares execution mode IDs: it asks `executionBackends.capabilities(mode)` (an unregistered mode, such as a run of a removed backend, can do nothing) or the run's backend. To add a backend, implement `ExecutionBackend` and register it; `src/control-server/tests/control-execution-backends.test.ts` registers a remote test backend from a test, without touching the core, and runs, stops, restarts and reattaches runs through it.
 
 ## Adding a voice provider
 
@@ -111,8 +184,16 @@ The provider's credentials are read only on the server and never reach the brows
 ## Adding things
 
 - **A provider:** add one class under `src/control-server/ai-providers/` and register it; settings, model lists, detection, usage, the CLI and the UI read from the registry.
+- **An execution backend:** add one class under `src/control-server/execution-backends/` and register it in `ExecutionBackendsService`; see [Execution backends](#execution-backends).
 - **A UI feature:** a new file under `src/control-ui/app/` (and a stylesheet under `styles/`), placed in `index.html` after the files it depends on.
-- **A built-in plugin:** a folder under `src/assets/plugins`.
+- **A built-in plugin:** a folder under `src/assets/plugins`; server code compiled with AIWS (such as a code host) goes under `src/plugins/<name>` and is listed in `src/plugins/index.ts`.
+- **A code host:** implement `CodeHostProvider` (`src/control-server/code-hosts.ts`) and register it from a plugin's server code with `context.codeHosts.register`; see [Plugins and Themes](Plugins-and-Themes#code-hosts).
+- **Sign-in and the request's principal:** `src/control-server/auth/` owns them (`authentication.ts`: sessions, CSRF, bootstrap and break-glass tokens, `RouteContext.principal`; `oidc.ts`: the OpenID Connect relying party). A code host signs people in through its `signIn` capability. Tests run against the mock provider in `control-server/tests/helpers/mock-oidc.ts`, with the shared setup of `control-server/tests/helpers/sign-in.ts`.
+- **API tokens:** `src/control-server/auth/api-tokens.ts` owns personal and service tokens: creating (shown once), listing, revoking and verifying them (digest only, constant time). `Authentication.authenticate` verifies them as bearers next to the control token; `Permissions` narrows them by scope (`requiredScope`, `ACTION_SCOPES`) and `Access` carries the scopes to the state and the stream. `actingUser` and `actorOf` in `authentication.ts` name the person and the actor of a request for every principal. The UI is `control-ui/app/api-tokens.js`, the CLI `cli/commands/control/tokens.ts`; tests in `control-server/tests/control-api-tokens.test.ts`.
+- **Users, teams and roles:** `src/control-server/auth/directory.ts` owns them: memberships (by hand, group mappings, the role for everyone), who may change them, and which team owns a project (`teamOf`; `project.teamId`, absent for the default team). `auth/store.ts` only stores teams in `auth.json`. Permission checks ask the directory instead of reading teams themselves. The UI is `control-ui/app/team-admin.js`.
+- **Audit log:** `src/control-server/audit-log.ts` is the one writer (`AuditLog.record`); `store.ts` keeps the append-only `audit` table. The server runs every request inside `auditOrigin` with its principal and client, so a record names who did it and from where without passing them along. Service actions of the API are recorded centrally once the request succeeded, by the route's rule in `http/routes/audit-rules.ts`; sign-in, tokens and the directory record their own events through `service.audit`, code host triggers through `CodeHostSync`, and the writes delivery makes to a code host with the service's credential (push, pull request, branch deletion) through `TaskDelivery` in `service/delivery.ts`, with the service as the actor (`SERVICE_ORIGIN`). Never put audit records into the state or the journal. The UI is `control-ui/app/audit-log.js`, the CLI `cli/commands/control/audit.ts`; tests in `control-server/tests/control-audit.test.ts`.
+- **An API route:** declare it in the module of its resource under `src/control-server/http/routes/` with `route(method, path, handler)`, where `path` is a pattern after `/api/` such as `tasks/:task/run` (`http/route-pattern.ts`; the router picks the most specific pattern). Then declare who may call it in `http/routes/permissions.ts` (`METHOD path` → permission). Name the path segment of a project, task, run, question or schedule `:project`, `:task`, `:run`, `:question` or `:schedule`: that is how a project action finds its project. A route without a permission is refused for everyone, and `control-server/tests/control-permissions.test.ts` lists it. Every route that is not a GET also needs an entry in `http/routes/audit-rules.ts`: a rule that says how the audit log records it, or `null` (`control-server/tests/control-audit.test.ts` lists a missing one). If a run token must reach the route, add it to the grant's routes in `run-tokens.ts`.
+- **Permissions:** `src/control-server/auth/permissions.ts` is the one check every route and the event stream go through: what each project action needs (`PROJECT_ACTIONS`), what a principal may see (`Access`), and the filtered state and stream messages. `http/state-stream.ts` groups event stream listeners by their access, with one patch baseline per group. The UI hides and disables controls through `control-ui/app/access.js`, which reads `state.access`; give a new control that a viewer may not use a selector there.
 - **An extension point:** `control-ui/plugin-host/*`, plus the documentation and skill updates mentioned above.
 
 ## Performance
@@ -129,8 +210,8 @@ npm run perf:snapshot -- --compare before.json after.json # what changed between
 
 The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so build first; the desktop app runs from the same build. It prints the snapshot as JSON, then a short table:
 
-- **Processes** of this installation by role, with count, private memory and working set: the Electron main, renderer, GPU and utility processes, the control service, the PTY hosts and their ConPTY console hosts, the watchdogs, and helper PowerShell processes (the launcher of an agent CLI and the service's own scripts). The snapshot starts at the service that holds the data directory's lock (while it is down, at the desktop app's browser profile) and follows the process tree, so other Electron apps and other data directories are left out. Programs running inside terminals and runs (agent CLIs, shells, Git) are listed separately and are not part of the AIWS total. Windows reads `Win32_Process`, macOS and Linux read `ps`; private memory is reported on Windows and Linux.
-- **Database**: `control.db` opened read-only, which takes no lock and is safe while the app runs. File and WAL size, page and free-page counts, rows and bytes per table and per `records` collection, and the stored terminal replays: how many belong to task runs, to terminals or to nothing any more, and the largest one.
+- **Processes** of this installation by role, with count, private memory and working set: the Electron main, renderer, GPU and utility processes, the control service, the PTY host and its ConPTY console hosts, the watchdog, and helper PowerShell processes (the launcher of an agent CLI and the service's own scripts). The snapshot starts at the service that holds the data directory's lock (while it is down, at the desktop app's browser profile) and follows the process tree, so other Electron apps and other data directories are left out. Programs running inside terminals and runs (agent CLIs, shells, Git) are listed separately and are not part of the AIWS total. Windows reads `Win32_Process`, macOS and Linux read `ps`; private memory is reported on Windows and Linux.
+- **Database**: `control.db` opened read-only, which takes no lock and is safe while the app runs. File and WAL size, page and free-page counts, the `auto_vacuum` mode, rows and bytes per table and per `records` collection, and the stored terminal replays: how many belong to task runs, to terminals or to nothing any more, how many are compressed rows (the rest are chunks of live runs), their stored bytes and the largest one.
 - **Service metrics** from `GET /api/system/metrics`. When the service is not running, or runs a build without the endpoint, the snapshot says so and still reports processes and the database. A service started with `AIWS_CONTROL_TOKEN` needs the same variable for the snapshot.
 
 `--compare` prints only the metrics that differ between the two snapshots, with the change and its percentage.
@@ -146,7 +227,9 @@ The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so buil
 | `statePatches` | The patch part of each broadcast, built only while a client listens |
 | `saves`, `terminalSaves` | `ControlStore.save` and the save that writes only terminal output |
 | `terminalBytes` | Terminal output relayed to clients, in UTF-8 bytes per second |
-| `liveSessionScans` | Scans for agent sessions started outside the app, per minute, and their duration |
+| `liveSessionScans` | Scans for agent sessions started outside the app, per minute, and their duration. A scan is reused for 10 seconds, or until a run or agent terminal of the service starts, exits or changes its session |
+| `liveSessionDiscovery` | The part of those scans that asks the operating system which processes hold the session files, per minute, and its duration. Sessions of processes AIWS started need no such question, so a scan that finds nothing else skips it. A scan the Windows helper refuses during its backoff is not counted |
+| `liveSessionHelperStarts` | Since the service started: how many times the Windows discovery helper (one PowerShell per service) started. It starts on the first scan and again only after it exited, failed, timed out or sat idle for 2 minutes. A helper that fails before its first answer is started again only after a backoff of 5 seconds, doubling with each further such failure up to 5 minutes, so this count grows slowly while PowerShell is unavailable |
 | `ptys` | PTYs running now: project terminals and task runs in a native terminal |
 | `memory` | `process.memoryUsage()` of the service |
 
@@ -166,6 +249,60 @@ Every performance change measures this scenario before and after, on the same ma
 
 Compare the new snapshot with the one taken before the change with `--compare`.
 
+### Terminal input latency
+
+The terminal measures its own input latency when asked. In DevTools (Ctrl+Shift+I), run `AIWSTerminal.latency.start()`, type into one or more terminals, then run `AIWSTerminal.latency.stop()`. The result has one entry per run:
+
+- `written`: from the keydown to the moment xterm has written the first live output that followed it (the echo, in a shell)
+- `frame`: from the keydown to the start of the next frame after that write
+- `samples`: the raw times in milliseconds
+
+Each of `written` and `frame` gives the count, p50, p95 and max. Keys typed together before an echo share that echo. The measurement is off by default and costs one check per key while it is off. Measure at least 200 keys, both on an idle service and during the reference scenario.
+
+A key travels this path: an HTTP `POST .../input` from `control-ui/terminal.js`, the PTY host (`pty-host.ts`), and back through `StateBroadcaster.terminal` as a `terminal` event on the SSE stream `/api/events`. The PTY host and the broadcaster both send a quiet terminal's first output chunk at once. Output that follows within their interval (10 ms in the PTY host, 16 ms in the broadcaster) goes out together in one message. A plain trailing timer is wrong here: on Windows a 16 ms timer fires after about 31 ms, because timers wake in steps of 15.6 ms. Before December 2026 the broadcaster used one, and it added 28-31 ms to every echo.
+
+Three more delays sat outside the transport:
+
+- **Chromium's deferral after input.** After a key press Chromium holds a page's network results (fetch, SSE and WebSocket alike) back until it has produced the next frame (the `DeferRendererTasksAfterInput` feature). Every echo waited up to a frame, 8 ms on average, even though the service had sent it in about 3 ms. The desktop app turns the feature off (`desktop-app/main.ts`). A browser tab keeps the deferral; the echo there arrives one frame later.
+- **Saving a flood.** The store wrote a terminal's output since its last save as one database row, about once a second. A 50 MB `cat` produced a 25 MB row whose write blocked the service for about 600 ms, and every other terminal's keys and echoes waited for it. The store now keeps only the last replay's worth of a flood (see [Database size](Configuration#database-size)).
+- **Parsing a flood.** All terminals of a window share its main thread, and xterm.js parses everything it has been given in slices of up to 12 ms. During a flood a key and its echo each waited for a slice. `terminal.js` now hands xterm a large write in pieces of 32,768 characters, one per task (`WRITE_PIECE`), and gives smaller output to xterm at once.
+
+A WebSocket for terminal I/O would not have helped: in the same window a key's round trip over POST + SSE and over a WebSocket differ by about 0.5 ms, and both wait for the frame after a key press.
+
+These numbers were measured in December 2026 on Windows 11, in an Electron window with the 8 terminals of the reference scenario:
+
+- The before and desktop app idle and load cells each have 400 keys, from two interleaved rounds.
+- Each `cat` cell has two runs. It shows the echo of keys typed into another terminal while the `cat` ran.
+- The browser tab column is the same build with Chromium's deferral left on, measured in one round.
+
+All times are in ms.
+
+| keydown → echo written | before | after, desktop app | after, browser tab |
+|---|---|---|---|
+| idle p50 / p95 | 26.9 / 36.0 | 2.3 / 3.2 | 14.0 / 14.6 |
+| reference load p50 / p95 | 26.6 / 31.1 | 2.2 / 3.0 | 13.9 / 14.7 |
+| other terminal during a 50 MB `cat`, p50 / p95 | 30.6 / 278.5 | 3.9 / 6.8 | 11.1 / 16.9 |
+| 50 MB `cat` written in xterm | 1429, 1460 | 1477, 1405 | 1543 |
+
+### Startup
+
+The page sets the performance mark `aiws:first-state` when the first state has arrived and rendered (the `firstState` promise in `app/live-state.js`). DevTools shows it in the Performance panel's Timings track, and `performance.getEntriesByName('aiws:first-state')[0].startTime` is the time from navigation start to the first rendered state. Startup changes are measured as the median of 5 cold starts of the desktop app (quit and start again), read from that mark.
+
+### Series summary
+
+The performance series of December 2026: Perf 1/9 (PR #29) added `perf:snapshot` and the service metrics above, and each later part measured its change before and after on the same machine. The numbers are the final ones, after review fixes, each from its own scenario.
+
+| Part | Change | Measured | Before → after | PR |
+|---|---|---|---|---|
+| Perf 2/9 | xterm.js WebGL renderer | Reference scenario, DevTools time per second on the renderer main thread, mean of 3 runs; renderer process CPU | Scripting 14.3 → 8.4 ms/s; rendering 54.0 → 4.9 ms/s; renderer CPU 10.8–11.8 → 4.2–5.1 % of one core | #30 |
+| Perf 3/9 | Cheap Windows live-session discovery | Sessions page open for 2 minutes (`perf:snapshot --compare`) | Live-session scan avg 603.2 → 99.1 ms, p99 634.7 → 106.9 ms; PowerShell processes started 20 → 1 | #31 |
+| Perf 4/9 | Smaller control database (replay compaction, retention, vacuum) | A copy of a real 900 MB `control.db` | File 899.8 → 23.5 MB; stored replays 286.7 → 8.3 MB; reopen median about 56 → 49.1 ms | #32 |
+| Perf 5/9 | One shared PTY host, no per-terminal watchdogs | Reference scenario (8 terminals), AIWS processes | Processes 33 → 10; private memory 575.8 → 263.9 MB; working set 1.1 GB → 334 MB | #38 |
+| Perf 6/9 | Dirty records instead of re-serializing the whole state | `GET /api/system/metrics`, mean of 4 runs | Broadcast build p99 12.22 → 3.09 ms; save p99 29.0 → 17.6 ms; service RSS 178 → 125 MB | #42 |
+| Perf 7/9 | Incremental Codex quota scan | 7 rollout files (about 47 MB), a scan with nothing changed | Bytes read 8,257,998 → 0; time about 14.5–16.8 → 0.5 ms | #33 |
+| Perf 8/9 | Terminal input latency | keydown → echo written, p50 / p95, desktop app (see [Terminal input latency](#terminal-input-latency)) | Reference load 26.6 / 31.1 → 2.2 / 3.0 ms; another terminal during a 50 MB `cat` 30.6 / 278.5 → 3.9 / 6.8 ms | #56 |
+| Perf 9/9 | Bundled UI scripts and styles | Desktop app start to `aiws:first-state`, median of 5 | Caches kept 293.6 → 191.8 ms; caches cleared 395.3 → 208.7 ms; requests per page load 250 → 13–20 | #34 |
+
 ## Packaging
 
 The publishable package is prepared from `src`:
@@ -176,13 +313,38 @@ npm pack --dry-run
 npm pack
 ```
 
-`prepack` copies the root `README.md`, `LICENSE` and `examples/` into `src`, builds and runs the tests; `postpack` removes the copies.
+`prepack` copies the root `README.md`, `LICENSE` and `examples/` into `src`, builds (which writes the UI bundle into `dist/ui-bundle`, part of the package) and runs the tests; `postpack` removes the copies.
 
 Docker images are built from the repository root:
 
 ```bash
 docker compose -f src/control-server/docker/compose.control.yaml --profile build build
 ```
+
+The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the production dependencies, with the native `node-pty`, are installed per target platform. A multi-platform build therefore emulates only that step:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/control-server/docker/Dockerfile.control .
+```
+
+### Releasing the images
+
+`.github/workflows/container-images.yml` builds the `server` and `worker` targets for `linux/amd64` and `linux/arm64` and pushes them to `ghcr.io/<owner>/aiws-control` and `ghcr.io/<owner>/aiws-control-worker` with an SBOM, a `mode=max` provenance attestation and, in a public repository, a keyless cosign signature. It needs no secret beyond the workflow's own `GITHUB_TOKEN`.
+
+Automatic publishing is turned off for now: the workflow has only the `workflow_dispatch` trigger, so nothing is published when `main` changes or a tag is pushed. Start it by hand under **Actions → Container images → Run workflow** (or `gh workflow run container-images.yml --ref <branch or tag>`) and choose the ref:
+
+- A run on `main` publishes `edge` and `sha-<commit>`.
+- A release is a tag `vX.Y.Z` equal to the `version` in `src/package.json`; the workflow fails on any other tag. Bump the version, merge to `main`, then push the tag and run the workflow on it:
+
+  ```bash
+  git tag v0.2.0 && git push origin v0.2.0
+  ```
+
+  This publishes `0.2.0`, `0.2`, `latest` and, from 1.0 on, the major tag. Set the Helm chart's `appVersion` (`src/control-server/helm/aiws-control/Chart.yaml`) to the same version, and raise its `version` when the chart changes; a test fails when `appVersion` and the package version differ.
+
+To turn automatic publishing back on, restore the `push` trigger for `main` and `v*.*.*` tags next to `workflow_dispatch` (the comment at the top of the workflow shows it) and update the trigger check in `control-server/tests/control-container-images.test.ts`.
+
+New packages are private; the owner makes them public once in the package settings. `control-server/tests/control-container-images.test.ts` keeps the workflow, the Dockerfile targets and the Compose image names in step. Users pull the images as described in [Docker Deployment](Docker-Deployment#published-images).
 
 ## Related pages
 

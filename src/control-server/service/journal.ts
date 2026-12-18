@@ -1,31 +1,35 @@
 import { redactSecrets } from '../../shared/core/redact.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { RUN_TOKEN_PATTERN, RUN_TOKEN_PREFIX } from '../run-tokens.js';
+import { API_TOKEN_PATTERN, PERSONAL_TOKEN_PREFIX, SERVICE_TOKEN_PREFIX } from '../auth/api-tokens.js';
 import type { ControlStore } from '../store.js';
 import type { ControlEvent, Run, TaskMessage } from '../types.js';
 import { newId, now } from './common.js';
 
 const MAX_EVENTS = 20_000, MAX_EVENT_BYTES = 8_000_000, MAX_MESSAGES = 10_000;
-const GITHUB_TOKEN_ENV = ['AIWS_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'];
+/** Tokens recognised by their shape, without knowing their value: run tokens and API tokens. */
+const TOKEN_PREFIXES = [RUN_TOKEN_PREFIX, PERSONAL_TOKEN_PREFIX, SERVICE_TOKEN_PREFIX], TOKEN_PATTERNS = [RUN_TOKEN_PATTERN, API_TOKEN_PATTERN];
 
 /**
  * Writes the event journal and task conversations. Every entry is redacted of the
- * control token and the credentials in the environment, and both logs stay bounded.
+ * control token, run and API tokens and the credentials in the environment, and both logs stay bounded.
  */
 export class Journal {
   private source: ControlEvent[] | undefined;
   private bytes = 0;
-  constructor(private readonly store: ControlStore, private readonly token: () => string | undefined) {}
+  /** `credentialEnv` names the environment variables of code host credentials (CodeHosts.credentialEnv); `heldSecrets` are secret values held in memory (CodeHosts.secrets). */
+  constructor(private readonly store: ControlStore, private readonly token: () => string | undefined, private readonly credentialEnv: () => string[] = () => [], private readonly heldSecrets: () => string[] = () => []) {}
 
-  /** Secret values that must never reach the journal, a conversation or GitHub. */
+  /** Secret values that must never reach the journal, a conversation or a code host. */
   private secrets(): string[] {
-    return [this.token(), ...GITHUB_TOKEN_ENV.map((name) => process.env[name]), ...aiProviders.list().flatMap((provider) => provider.credentialEnv.map((name) => process.env[name]))]
+    return [this.token(), ...this.credentialEnv().map((name) => process.env[name]), ...this.heldSecrets(), ...aiProviders.list().flatMap((provider) => provider.credentialEnv.map((name) => process.env[name]))]
       .filter((secret): secret is string => Boolean(secret && secret.length >= 8));
   }
   redact<T>(value: T): T {
     const secrets = this.secrets();
     // Output lines are journaled often; most contain no secret at all.
-    if (!secrets.length || (typeof value === 'string' && !secrets.some((secret) => value.includes(secret)))) return value;
-    return redactSecrets(value, { secrets, replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
+    if (typeof value === 'string' && !TOKEN_PREFIXES.some((prefix) => value.includes(prefix)) && !secrets.some((secret) => value.includes(secret))) return value;
+    return redactSecrets(value, { secrets, patterns: TOKEN_PATTERNS, replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
   }
   event(runId: string | null, taskId: string | null, type: string, message: string, data?: unknown): ControlEvent {
     const events = this.store.state.events;

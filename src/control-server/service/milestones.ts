@@ -1,4 +1,4 @@
-import type { MilestoneSync } from '../github-milestones.js';
+import type { CodeHostProvider, MilestoneSync } from '../code-hosts.js';
 import { MILESTONE_LIMIT, milestoneKey, settleCurrentMilestone, validateMilestoneFields } from '../milestones.js';
 import { ControlError, type Project, type ProjectMilestone } from '../types.js';
 import { jsonObject } from '../validation.js';
@@ -6,8 +6,8 @@ import { has, newId, now } from './common.js';
 import type { ControlContext } from './context.js';
 
 /**
- * Project milestones as on GitHub: create, edit, close and delete them, choose the current milestone new tasks join, and
- * move tasks between milestones. Linked projects reconcile them with the repository on every GitHub sync.
+ * Project milestones: create, edit, close and delete them, choose the current milestone new tasks join, and move tasks
+ * between milestones. Connected projects reconcile them with the code host repository on every sync.
  */
 export class MilestoneManager {
   constructor(private readonly ctx: ControlContext) {}
@@ -29,11 +29,11 @@ export class MilestoneManager {
     if (value.current === true) { if (milestone.state !== 'open') throw new ControlError('Only an open milestone can be current.'); project.currentMilestoneId = milestone.id; }
     return this.saved(project);
   }
-  /** Deletes the milestone; its tasks keep going without one, as issues do when a GitHub milestone is deleted. */
+  /** Deletes the milestone; its tasks keep going without one, as work items do when a code host milestone is deleted. */
   delete(projectId: string, milestoneId: string): Project {
     const project = this.ctx.project(projectId), milestone = this.milestone(project, milestoneId);
     project.milestones = project.milestones!.filter((entry) => entry.id !== milestoneId);
-    if (milestone.github && project.github) project.milestoneDeletions = [...new Set([...(project.milestoneDeletions ?? []), milestone.github.number])];
+    if (milestone.remote && project.connection) project.milestoneDeletions = [...new Set([...(project.milestoneDeletions ?? []), milestone.remote.number])];
     for (const task of this.ctx.state.tasks) if (task.projectId === projectId && task.milestoneId === milestoneId) { delete task.milestoneId; task.updatedAt = now(); }
     if (project.currentMilestoneId === milestoneId) delete project.currentMilestoneId;
     return this.saved(project);
@@ -64,16 +64,16 @@ export class MilestoneManager {
     return { moved };
   }
   /**
-   * Applies a GitHub sync's milestones. Milestones edited while the sync ran keep their edits and only take the GitHub link;
-   * ones deleted meanwhile stay deleted (on GitHub too, at the next sync); ones created meanwhile are kept.
+   * Applies the milestones of a code host sync. Milestones edited while the sync ran keep their edits and only take the remote link;
+   * ones deleted meanwhile stay deleted (on the host too, at the next sync); ones created meanwhile are kept.
    */
-  applySync(project: Project, before: ProjectMilestone[], result: MilestoneSync): void {
+  applySync(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): void {
     const current = project.milestones ?? [], previous = new Map(before.map((entry) => [entry.id, entry])), next: ProjectMilestone[] = [];
     const deletions = new Set((project.milestoneDeletions ?? []).filter((number) => !result.deleted.includes(number)));
     for (const synced of result.milestones) {
       const local = current.find((entry) => entry.id === synced.id);
-      if (!local) { if (!previous.has(synced.id)) next.push(synced); else if (synced.github) deletions.add(synced.github.number); continue; }
-      if (local.updatedAt !== previous.get(local.id)?.updatedAt) { if (synced.github) local.github = synced.github; next.push(local); } else next.push(synced);
+      if (!local) { if (!previous.has(synced.id)) next.push(synced); else if (synced.remote) deletions.add(synced.remote.number); continue; }
+      if (local.updatedAt !== previous.get(local.id)?.updatedAt) { if (synced.remote) local.remote = synced.remote; next.push(local); } else next.push(synced);
     }
     for (const local of current) if (!previous.has(local.id) && !next.includes(local)) next.push(local);
     project.milestones = next;
@@ -81,7 +81,7 @@ export class MilestoneManager {
     const known = new Set(next.map((entry) => entry.id));
     for (const task of this.ctx.state.tasks) if (task.projectId === project.id && task.milestoneId && !known.has(task.milestoneId)) delete task.milestoneId;
     settleCurrentMilestone(project);
-    for (const error of result.errors) this.ctx.event(null, null, 'github.error', `Milestone ${error}`, { projectId: project.id });
+    for (const error of result.errors) this.ctx.event(null, null, `${host.id}.error`, `Milestone ${error}`, { projectId: project.id });
   }
   private milestone(project: Project, milestoneId: string): ProjectMilestone {
     const milestone = project.milestones?.find((entry) => entry.id === milestoneId);

@@ -1,0 +1,4 @@
+/* The new project's source (project-source.js): the code host buttons and the filter of the repository picker. */
+.project-source-hosts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.project-source-hosts:empty{display:none}
+.project-source-filter{width:100%;margin-top:10px}

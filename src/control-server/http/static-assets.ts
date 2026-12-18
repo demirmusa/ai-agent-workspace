@@ -8,14 +8,15 @@ import { createHash } from 'node:crypto';
 import { isPathInside } from '../../shared/core/paths.js';
 import { IMAGE_CONTENT_TYPES } from '../../shared/core/media-types.js';
 import { ControlError } from '../types.js';
+import { BUNDLE_PREFIX, UiBundle } from './ui-bundle.js';
 
-/** Serves the control UI, its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
-const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+/** Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
+const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.map': 'application/json; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
   ...IMAGE_CONTENT_TYPES, '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
-const VENDOR: Record<string, string> = { '/vendor/easymde.js': 'easymde/dist/easymde.min.js', '/vendor/easymde.css': 'easymde/dist/easymde.min.css', '/vendor/purify.js': 'dompurify/dist/purify.min.js', '/vendor/xterm.js': '@xterm/xterm/lib/xterm.js', '/vendor/xterm.css': '@xterm/xterm/css/xterm.css', '/vendor/addon-fit.js': '@xterm/addon-fit/lib/addon-fit.js' };
+const VENDOR: Record<string, string> = { '/vendor/easymde.js': 'easymde/dist/easymde.min.js', '/vendor/easymde.css': 'easymde/dist/easymde.min.css', '/vendor/purify.js': 'dompurify/dist/purify.min.js', '/vendor/xterm.js': '@xterm/xterm/lib/xterm.js', '/vendor/xterm.css': '@xterm/xterm/css/xterm.css', '/vendor/addon-fit.js': '@xterm/addon-fit/lib/addon-fit.js', '/vendor/addon-webgl.js': '@xterm/addon-webgl/lib/addon-webgl.js' };
 /** Monaco loads its own modules, workers and stylesheet by name, so its whole browser build (the package's `min` folder) is served under one prefix. */
 const MONACO = { prefix: '/vendor/monaco/', entry: 'monaco-editor' };
-const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.md', '.txt', '.svg']);
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.md', '.txt', '.svg']);
 const CACHE_LIMITS = { entries: 512, bytes: 64 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, compressMin: 1024 };
 const gzipAsync = promisify(gzip);
 
@@ -27,9 +28,15 @@ export class StaticAssets {
   private cachedBytes = 0;
   private readonly vendor = new Map<string, string>();
   private readonly require = createRequire(import.meta.url);
+  private readonly bundle: UiBundle | undefined;
 
-  /** `pluginAsset` maps an installed plugin's id and relative path to its file. */
-  constructor(private readonly root: string, private readonly pluginAsset: (id: string, path: string) => Promise<string>) {}
+  /**
+   * `pluginAsset` maps an installed plugin's id and relative path to its file. `bundleDirectory` holds the production
+   * bundle (`dist/ui-bundle`); without it, or while it is out of date, the page names the individual files.
+   */
+  constructor(private readonly root: string, private readonly pluginAsset: (id: string, path: string) => Promise<string>, bundleDirectory?: string) {
+    this.bundle = bundleDirectory ? new UiBundle(bundleDirectory, (url) => this.file(url)) : undefined;
+  }
 
   private async file(path: string): Promise<string> {
     const vendor = VENDOR[path];
@@ -43,6 +50,7 @@ export class StaticAssets {
     // Plugin files: /plugins/<id>/<version stamp>/<path>; the stamp only changes the URL so updated modules are not served from cache.
     const plugin = /^\/plugins\/([^/]+)\/[^/]+\/(.+)$/.exec(path);
     if (plugin) return this.pluginAsset(plugin[1]!, plugin[2]!);
+    if (this.bundle && path.startsWith(BUNDLE_PREFIX)) return this.bundle.file(path);
     const file = resolve(this.root, path === '/' ? 'index.html' : path.slice(1));
     if (!isPathInside(this.root, file)) throw new ControlError('Invalid asset path.', 403);
     return file;
@@ -75,9 +83,9 @@ export class StaticAssets {
     response.writeHead(200, headers); response.end(method === 'HEAD' ? undefined : body);
   }
 
-  /** The page with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
+  /** The page, naming the bundle when it is current, with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
   private async stampedPage(file: string): Promise<Buffer> {
-    const html = (await readFile(file)).toString('utf8'), pattern = /\b(src|href)="(\/(?!\/)[^"?#]+\.(?:js|css|svg))"/g;
+    const source = (await readFile(file)).toString('utf8'), html = this.bundle ? await this.bundle.page(source) : source, pattern = /\b(src|href)="(\/(?!\/)[^"?#]+\.(?:js|css|svg))"/g;
     const urls = [...new Set([...html.matchAll(pattern)].map((match) => match[2]!))];
     const stamps = new Map(await Promise.all(urls.map(async (url): Promise<[string, string]> => {
       const info = await this.file(url).then((path) => stat(path)).catch(() => undefined);

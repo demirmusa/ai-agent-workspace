@@ -1,14 +1,20 @@
 import type { HistoryTaskSource } from './history-import.js';
 import type { AIProviderInfo } from './ai-providers/types.js';
 import type { UsageKey } from './ai-providers/usage.js';
+import type { CodeHostInfo } from './code-hosts.js';
+import type { RepositoryDiscoverySettings } from './repository-onboarding.js';
+import type { ProjectClaimStatus } from './service/code-host-claims.js';
+import type { ExecutionBackendInfo } from './execution-backends/types.js';
 export type TaskStatus = 'backlog' | 'ready' | 'running' | 'waiting' | 'paused' | 'review' | 'completing' | 'done' | 'failed' | 'cancelled';
 export type Provider = 'codex' | 'claude' | 'opencode' | 'agy' | 'copilot' | 'command';
 export type DefaultProvider = Exclude<Provider, 'command'>;
 export type ProviderArgs = Record<Exclude<Provider, 'command'>, string[]>;
 export type RunStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type TerminalMode = 'stream' | 'pty';
+/** The ID of a registered execution backend (`execution-backends/`): where and how agent processes run. */
+export type ExecutionMode = string;
 export const TASK_PRIORITY = { high: 3, medium: 2, low: 1 } as const;
-export interface TaskSearchItem { id: string | null; reference: string; code: string; title: string; status: TaskStatus; projectId: string; issueNumber?: number; issueUrl?: string; remote: boolean }
+export interface TaskSearchItem { id: string | null; reference: string; code: string; title: string; status: TaskStatus; projectId: string; workItemNumber?: number; workItemUrl?: string; remote: boolean }
 export interface TaskSearchResult { items: TaskSearchItem[]; nextCursor: string | null }
 export type HistoryProvider = 'codex' | 'claude';
 export type AgentExecutionStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'stopped' | 'pending' | 'unknown';
@@ -73,26 +79,31 @@ export interface ExecutionSnapshot {
   task: { title: string; description: string }; createdAt: string;
   terminalMode?: TerminalMode; directory?: Array<Pick<AgentDefinition, 'id' | 'name' | 'provider' | 'description' | 'capabilities'>>;
 }
-export interface GitHubConnection {
-  repository: string;
-  owner: string;
-  number: number;
-  ownerType?: 'user' | 'organization';
-  statusField?: string;
-  statuses?: Partial<Record<TaskStatus, string>>;
+/**
+ * A project's link to its code host (see control-server/code-hosts.ts): `host` is the provider id, `repository` the repository
+ * there. The other fields belong to the host, such as the GitHub Projects board and its status mapping.
+ */
+export interface ProjectConnection { host: string; repository: string; [field: string]: unknown }
+/** A task's work item on the project's code host, such as a GitHub issue. `baseline` holds the values both sides agreed on at the last sync. */
+export interface WorkItemLink {
+  number: number; url?: string;
+  /** The host's own ids of the work item and of its card on the board. */
+  remoteId?: string; boardItemId?: string;
+  updatedAt?: string; lastSyncedAt?: string;
+  baseline?: { title: string; description: string; status: TaskStatus; labels?: string[]; milestone?: number | null };
 }
-/** A project label; the fields and limits match GitHub issue labels so they round-trip unchanged. */
+/** A project label; the fields and limits match code host (GitHub) issue labels so they round-trip unchanged. */
 export interface ProjectLabel { name: string; color: string; description: string }
 export type MilestoneState = 'open' | 'closed';
-/** The fields a project milestone shares with a GitHub milestone. `dueOn` is a calendar date (YYYY-MM-DD) or null. */
+/** The fields a project milestone shares with a code host milestone. `dueOn` is a calendar date (YYYY-MM-DD) or null. */
 export interface MilestoneFields { title: string; description: string; dueOn: string | null; state: MilestoneState }
 /**
- * A project milestone, as on GitHub: a titled, optionally dated goal that groups tasks and can be closed.
- * `github` links it to the repository milestone; `baseline` holds the values both sides agreed on at the last sync.
+ * A project milestone: a titled, optionally dated goal that groups tasks and can be closed.
+ * `remote` links it to the repository milestone on the code host; `baseline` holds the values both sides agreed on at the last sync.
  */
 export interface ProjectMilestone extends MilestoneFields {
   id: string; createdAt: string; updatedAt: string; closedAt?: string;
-  github?: { number: number; url?: string; baseline: MilestoneFields };
+  remote?: { number: number; url?: string; baseline: MilestoneFields };
 }
 /** A script of the project that can be started from the header's Run button. `path` is relative to the repository, with forward slashes. With `npmScript`, `path` is a package.json and the script is `npm run <npmScript>`. */
 /** A project run script: a script file or npm script inside the repository (`path`), or a custom shell `command` run in the project folder. */
@@ -101,31 +112,65 @@ export interface RunScript { id: string; name: string; path?: string; npmScript?
 export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'disabledProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
 export type TaskMergeMode = 'branch' | 'pull-request';
 export const DEFAULT_TASK_MERGE_MODE: TaskMergeMode = 'pull-request';
+/** Whether a task waiting in review keeps its execution slot ('keep') or frees it for the next task ('release'). */
+export type ReviewSlotMode = 'keep' | 'release';
+export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
+/**
+ * How automatic sync learns about changes on code hosts that can send webhooks: `polling` asks every interval;
+ * `webhook` reacts to deliveries and polls only as a slow fallback; `both` does both at full speed.
+ */
+export const CHANGE_DETECTION_MODES = ['polling', 'webhook', 'both'] as const;
+export type ChangeDetectionMode = typeof CHANGE_DETECTION_MODES[number];
+export const DEFAULT_CHANGE_DETECTION: ChangeDetectionMode = 'polling';
 export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
   id: string; name: string; description: string; repositoryPath: string;
-  github: GitHubConnection | null; createdAt: string; updatedAt: string;
+  connection: ProjectConnection | null; createdAt: string; updatedAt: string;
   autoMerge?: boolean; defaultBranch?: string;
   /** Instructions prepended to the prompt of every task run in this project. */
   systemPrompt?: string;
   useWorktree?: boolean; mainBranch?: string;
   /** Most agents this project may run at once; absent means only the global limit applies. */
   maxConcurrent?: number;
+  /** Overrides the global reviewSlot for this project's tasks; absent inherits it. */
+  reviewSlot?: ReviewSlotMode;
   /** Labels tasks of this project can carry; task `tags` hold their names. */
   labels?: ProjectLabel[];
   /** Milestones tasks of this project can belong to; task `milestoneId` holds the id. */
   milestones?: ProjectMilestone[];
   /** The open milestone new tasks join unless they name another; null means the user chose none. */
   currentMilestoneId?: string | null;
-  /** Numbers of linked GitHub milestones deleted here; the next sync deletes them on GitHub. */
+  /** Numbers of linked code host milestones deleted here; the next sync deletes them on the host. */
   milestoneDeletions?: number[];
   runScripts?: RunScript[];
   /** How a task continues with another agent when its agent runs out of tokens; absent means 'fresh'. */
   agentHandoffMode?: AgentHandoffMode;
+  /** New work items people with write access open on the connected code host become Ready without the trigger word. */
+  autoStartWorkItems?: boolean;
+  /** With autoStartWorkItems, only new work items with this label (any case) start; absent means every new one. */
+  autoStartLabel?: string;
+  /**
+   * Only people whose code host account is linked to an AIWS user, and whose role in the project's team allows it, may
+   * start work, send requests or answer agents from work items and comments (auth/permissions.ts `codeHostTrigger`).
+   * Absent: anyone with write access to the repository may, as before.
+   */
+  linkedUsersOnly?: boolean;
   /** The built-in general workspace: a plain folder of the control service, not tied to a repository or Git. */
   general?: true;
+  /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
+  teamId?: string;
+  /** The project's worker image and resources (execution-backends/worker.ts); a field it leaves out comes from the global settings. */
+  worker?: ProjectWorkerSettings;
 }
+/**
+ * How much of the machine a worker (a Docker container or a Kubernetes pod) may use. CPU and memory are Kubernetes
+ * quantities; requests are what Kubernetes reserves, limits the most the worker may use. `timeoutMinutes` is the
+ * longest one worker may run before it is stopped.
+ */
+export interface WorkerResources { cpuRequest: string; cpuLimit: string; memoryRequest: string; memoryLimit: string; pidsLimit: number; timeoutMinutes: number }
+/** A project's worker overrides. */
+export type ProjectWorkerSettings = Partial<WorkerResources> & { image?: string };
 /** Starts automatically from a schedule; ready tasks with a future `scheduledAt` wait until then. */
 export type ScheduleRecurrence =
   | { kind: 'once'; at: string }
@@ -222,13 +267,11 @@ export interface Task {
   pluginData?: Record<string, Record<string, unknown>>;
   /** The schedule that created this task, and the occurrence it was created for. */
   scheduleId?: string; scheduledFor?: string;
-  /** Requests from GitHub comments waiting for the task's first run. */
-  githubInstructions?: string[];
-  github?: {
-    issueNumber: number; issueUrl?: string; url?: string; issueId?: string; itemId?: string;
-    updatedAt?: string; lastSyncedAt?: string; syncedTitle?: string; syncedDescription?: string;
-    syncedStatus?: TaskStatus; baseline?: { title: string; description: string; status: TaskStatus; labels?: string[]; milestone?: number | null };
-  };
+  /** Requests from code host comments waiting for the task's first run. */
+  remoteInstructions?: string[];
+  /** Who asked on the code host for the run the task waits for; the run takes it over when it starts (`Run.triggeredBy`). */
+  triggeredBy?: RunTrigger;
+  workItem?: WorkItemLink;
   createdAt: string; updatedAt: string;
 }
 export interface RunExecutionInfo { model?: string; reasoningEffort?: string; modelSource?: 'configured' | 'reported'; branch?: string; detached?: boolean; worktreePath?: string; cwd?: string }
@@ -236,12 +279,16 @@ export interface RunExecutionInfo { model?: string; reasoningEffort?: string; mo
 export interface TokenCounts { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; totalTokens: number }
 /** Tokens and cost recorded when a run ends. The cost is only what the provider's client reported (null when it reports none); it is never estimated. */
 export interface RunUsage extends TokenCounts { costUsd: number | null; recordedAt: string }
+/** Where a provider's credentials for a run come from: its team's own, the installation's defaults, or nowhere. */
+export type CredentialSource = 'team' | 'installation' | 'none';
+/** A code host account (`host` is the host's id, `account` the login) that asked for work, and the AIWS user it is linked to (absent when nobody linked it). */
+export interface RunTrigger { host: string; hostName: string; account: string; userId?: string; name?: string }
 export interface Run {
   executionInfo?: RunExecutionInfo;
   id: string; taskId: string; status: RunStatus; provider: Provider;
   startedAt: string; finishedAt: string | null; exitCode: number | null;
   workspacePath?: string;
-  executionMode: 'native' | 'docker'; sessionId?: string; pid?: number;
+  executionMode: ExecutionMode; sessionId?: string; pid?: number;
   pendingCommands: string[]; continuation: number;
   historyResume?: HistoryResume;
   executionSnapshot?: ExecutionSnapshot; skillsDirectory?: string;
@@ -253,15 +300,21 @@ export interface Run {
   /** PTY size changes by stream offset, so a finished run's replay redraws each frame at the size it was drawn for. */
   terminalResizes?: { offset: number; cols: number; rows: number }[];
   activeMs?: number; lastResumedAt?: string; lastActivityAt?: string; stageIndex?: number; workflowId?: string;
-  /** Final answer an agent left with `aiws control reply`; posted to the linked GitHub issue when the run ends. */
+  /** Final answer an agent left with `aiws control reply`; posted to the linked work item when the run ends. */
   reply?: string;
   /** Tokens and reported cost of this run, recorded when it finished. */
   usage?: RunUsage;
+  /** Whose provider credentials the run's provider used at its latest turn: the project's team, and their source (auth/provider-credentials.ts). Never a value. */
+  credentialSource?: { teamId: string; source: CredentialSource };
   /** The pull request this run's work was delivered through; `Task.pullRequest` only holds the latest one. */
   pullRequest?: { number: number; url?: string };
+  /** The code host account (and the AIWS user it is linked to) whose work item or comment started this run. */
+  triggeredBy?: RunTrigger;
   /** This run continues the task after another agent's run was handed off. */
   handoff?: { fromRunId: string; fromProvider: Provider; fromAgentName: string; mode: AgentHandoffMode; reason?: string; summaryModel?: string };
 }
+/** A run's PTY size: the size it was last resized to, or the size every terminal starts with. */
+export const terminalSize = (run: Pick<Run, 'cols' | 'rows'>): { cols: number; rows: number } => ({ cols: run.cols ?? 100, rows: run.rows ?? 30 });
 /** A native CLI dialog read from the terminal screen: what it asks, about which command, and its choices. */
 export interface TerminalPrompt {
   title?: string; question: string; context: string[]; command?: string;
@@ -282,7 +335,17 @@ export interface ControlSettings {
   modelAutoMerge?: Partial<Record<DefaultProvider, Record<string, boolean>>> | undefined;
   systemEnabled: boolean;
   defaultProvider: DefaultProvider;
-  maxConcurrent: number; executionMode: 'native' | 'docker'; dockerImage: string; autoSyncSeconds: number;
+  maxConcurrent: number; executionMode: ExecutionMode; autoSyncSeconds: number;
+  /** How automatic sync learns about changes on hosts with webhooks; absent means DEFAULT_CHANGE_DETECTION. */
+  changeDetection?: ChangeDetectionMode;
+  /** The worker image of every project that names none. */
+  dockerImage: string;
+  /** The worker resources of every project that does not set its own. */
+  worker: WorkerResources;
+  /** Images team administrators may choose for their projects besides dockerImage: exact references or prefixes ending in `*`. */
+  workerImages: string[];
+  /** Whether tasks waiting in review keep their execution slot; absent means DEFAULT_REVIEW_SLOT. Projects may override it. */
+  reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;
   /** Built-in providers turned off in work settings: never the default, never chosen for new tasks or automatic agent selection. */
   disabledProviders: DefaultProvider[];
@@ -294,34 +357,56 @@ export interface ControlSettings {
   autoModeProviders: DefaultProvider[];
   /** User-defined command presets, launched like the `command` provider (prompt on stdin). */
   customProviders: CustomProvider[];
-  /** Word that addresses the agent in GitHub issue comments and new issue bodies. */
-  githubTrigger: string;
+  /** Word that addresses the agent in code host comments and new work items. */
+  agentTrigger: string;
   /** Prompt added to every task run, ahead of the project system prompt. */
   systemPrompt: string;
   /** Provider whose speech-to-text dictation uses in every text field. */
   voiceProvider: DefaultProvider;
   /** Footer usage pills: quota rows pinned per provider (row keys) and providers hidden from the footer. */
   usageFooter?: UsageFooterSettings;
+  /** Terminals draw with xterm's WebGL renderer (GPU) while shown; false keeps every terminal on the DOM renderer. */
+  terminalGpu: boolean;
+  /** Days after which a finished task run keeps only the end of its terminal replay (RETAINED_REPLAY_LIMIT in store.ts); 0 keeps replays whole. */
+  replayRetentionDays: number;
+  /** Days the audit log keeps a record (audit-log.ts); 0 keeps every record. */
+  auditRetentionDays: number;
+  /**
+   * Opt-in repository claims between controllers (service/code-host-claims.ts): a controller works only on repositories
+   * it claims on the code host. Absent or false: no claim is read or written. AIWS_CONTROLLER_CLAIMS sets it at every start.
+   */
+  controllerClaims?: boolean;
+  /** Opt-in discovery (service/onboarding.ts): repositories of this code host with a `.aiws.yml` or the topic become projects; absent turns it off. */
+  repositoryDiscovery?: RepositoryDiscoverySettings;
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }
 export interface CustomProvider { id: string; name: string; executable: string; args: string[]; enabled: boolean }
-export interface GitHubWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
+/** How far a connected project's intake and comment polling got. */
+export interface CodeHostWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
 /**
  * A user terminal of a project: a login shell, an agent CLI's own interactive TUI (optionally as one of the provider's accounts),
  * one of the project's run scripts, or the provider CLI signing a new account in. An agent terminal may reopen an existing session (resumeSessionId) in that session's workspace.
  * Terminals are stored with the state, so a restarted service opens them again where the user left them.
  */
 export interface ProjectTerminal extends Run { projectId: string; terminalKind: 'shell' | 'agent' | 'script' | 'login'; title: string; scriptId?: string; scriptArgs?: string; account?: string; resumeSessionId?: string }
+/** The team that owns a project and the team's limit on concurrent runs (auth/directory.ts); only with sign-in. */
+export interface ProjectTeam { id: string; name: string; maxConcurrent?: number }
 export interface ControlState {
   resolvedProviderSettings?: Record<string, ControlSettings>;
+  /** The owning team of each project, by project id; only with sign-in, where every project belongs to a team. */
+  projectTeams?: Record<string, ProjectTeam>;
+  /** This service's controller id, and the repository claim of each connected project as last read (service/code-host-claims.ts); computed, never persisted. */
+  controllerId?: string;
+  projectClaims?: Record<string, ProjectClaimStatus>;
   systemStatus?: 'running' | 'draining' | 'stopped';
   schemaVersion: 1; projects: Project[]; tasks: Task[]; runs: Run[];
   questions: Question[]; events: ControlEvent[]; settings: ControlSettings;
   /** Open and exited project terminals; their replays are terminal chunks like a run's. */
   terminals: ProjectTerminal[];
-  ignoredGitHubIssues?: Record<string, number[]>;
-  githubWatch?: Record<string, GitHubWatch>;
+  /** Work item numbers per project whose tasks were deleted here; sync never imports them again. */
+  ignoredWorkItems?: Record<string, number[]>;
+  codeHostWatch?: Record<string, CodeHostWatch>;
   agents: AgentDefinition[]; skills: SkillDefinition[];
   workflows: WorkflowDefinition[]; messages: TaskMessage[]; plannerMessages: PlannerMessage[];
   /** Scheduled and recurring task definitions of projects and the general workspace. */
@@ -335,8 +420,15 @@ export interface ControlState {
   aiProviders?: AIProviderInfo[];
   /** Latest AI task-queue organization per project; in memory only, never persisted. */
   organizations?: Record<string, TaskOrganization>;
-  /** Whether the GitHub plugin is on; computed, never persisted. */
-  githubEnabled?: boolean;
+  /** Registered code hosts and whether their plugin is on; computed, never persisted. */
+  codeHosts?: CodeHostInfo[];
+  /** Registered execution backends, the valid execution modes; computed, never persisted. */
+  executionBackends?: ExecutionBackendInfo[];
+  /**
+   * Only in the state of a signed-in person who may not do everything (auth/permissions.ts): their team role in each
+   * project they see, and the lowest role each project action needs. The interface hides what they cannot do.
+   */
+  access?: { roles: Record<string, string>; actions: Record<string, string> };
 }
 /** Relative 1–5 tiers of a model family: higher speed answers sooner, higher quality takes on harder work, higher cost spends more. */
 export interface ModelProfile { speed: number; quality: number; cost: number }
@@ -350,6 +442,7 @@ export interface TaskOrganization {
 }
 export type ControlProject = Project;
 export type ControlTask = Task;
+/** An error the API answers with `statusCode`; `headers` go with the reply (such as `Retry-After` on a 429). */
 export class ControlError extends Error {
-  constructor(message: string, public statusCode = 400) { super(message); this.name = 'ControlError'; }
+  constructor(message: string, public statusCode = 400, public readonly headers: Readonly<Record<string, string>> = {}) { super(message); this.name = 'ControlError'; }
 }

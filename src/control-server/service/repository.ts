@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
-import type { ControlGitHub } from '../github.js';
+import type { CodeHosts } from '../code-hosts.js';
 import { openDirectory, openProjectPath } from '../project-files.js';
 import { changeDiff, changeList, conflictedFiles, deleteWorktreeOrBranch, gitCommit, gitFetch, gitOverview, gitPull, gitPush, managedFolders, mergePlainBranch, taskChanges, taskForBranch, validateBranchName, workingChanges, worktreeEntries, type GitChanges, type GitMergeResult, type GitOverview } from '../repository-git.js';
-import { ControlError, type Task } from '../types.js';
+import { ControlError, type Project, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { projectBranches } from '../workspace.js';
 import { removeManagedFolder, validateMainBranch, WorktreeMergeConflict } from '../worktrees.js';
@@ -16,10 +16,10 @@ type ChangeScope = { projectId: string; worktree?: string | undefined } | { task
 export class RepositoryOperations {
   private gitBusy = new Set<string>();
   private mergedPullChanges = new Map<string, Promise<GitChanges>>();
-  constructor(private readonly ctx: ControlContext, private readonly github: ControlGitHub, private readonly delivery: TaskDelivery) {}
+  constructor(private readonly ctx: ControlContext, private readonly codeHosts: CodeHosts, private readonly delivery: TaskDelivery) {}
 
   branches(projectId: string): ReturnType<typeof projectBranches> { return projectBranches(this.ctx.project(projectId)); }
-  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.store.directory); }
+  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.worktrees); }
   changes(projectId: string, worktree?: string): Promise<GitChanges> { return workingChanges(this.ctx.project(projectId), worktree); }
   /** A task's changes against main; `changes` is null once its branch is gone. */
   async taskChanges(taskId: string): Promise<{ changes: GitChanges | null }> { const changes = await this.readTaskChanges(this.ctx.task(taskId)); return { changes: changes && changeList(changes) }; }
@@ -38,7 +38,8 @@ export class RepositoryOperations {
     const project = this.ctx.project(projectId); const value = jsonObject(input);
     if (!['fetch', 'pull', 'push', 'commit'].includes(command)) throw new ControlError('Unknown Git command.', 404);
     return this.exclusive(projectId, async () => {
-      const message = command === 'fetch' ? await gitFetch(project) : command === 'pull' ? await gitPull(project) : command === 'commit' ? await gitCommit(project, value) : await gitPush(project, value);
+      const auth = this.codeHosts.gitAuth;
+      const message = command === 'fetch' ? await gitFetch(project, auth) : command === 'pull' ? await gitPull(project, auth) : command === 'commit' ? await gitCommit(project, value) : await gitPush(project, value, auth);
       this.ctx.event(null, null, `git.${command}`, message, { projectId }); this.ctx.changed();
       return { message };
     });
@@ -46,7 +47,7 @@ export class RepositoryOperations {
   /** Opens one managed task folder in the file manager; only folders the Git panel lists can be opened. */
   async openFolder(projectId: string, input: unknown): Promise<{ ok: true }> {
     const project = this.ctx.project(projectId), value = jsonObject(input);
-    const folder = (await managedFolders(project, this.ctx.state.tasks, this.ctx.store.directory)).find((item) => item.path === value.path);
+    const folder = (await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees)).find((item) => item.path === value.path);
     if (!folder) throw new ControlError('Folder not found.', 404);
     return openDirectory(folder.path);
   }
@@ -54,7 +55,7 @@ export class RepositoryOperations {
   async deleteFolders(projectId: string, input: unknown): Promise<{ removed: string[]; errors: Array<{ path: string; error: string }> }> {
     const project = this.ctx.project(projectId), value = jsonObject(input), all = value.all === true;
     return this.exclusive(projectId, async () => {
-      const folders = await managedFolders(project, this.ctx.state.tasks, this.ctx.store.directory);
+      const folders = await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees);
       const working = (path: string) => this.ctx.state.runs.some((run) => this.ctx.busy(run) && run.workspacePath && resolve(run.workspacePath) === path);
       const targets = all ? folders : folders.filter((folder) => folder.path === value.path);
       if (!all && !targets.length) throw new ControlError('Folder not found.', 404);
@@ -99,7 +100,7 @@ export class RepositoryOperations {
     if (this.gitBusy.has(projectId)) throw new ControlError('Another Git operation is running for this project.', 409);
     const task = taskForBranch(ctx.state.tasks.filter((item) => item.projectId === projectId), branch);
     const tree = task?.worktree && !task.worktree.cleanedAt && task.worktree.branch === branch ? task.worktree : undefined;
-    if (task) delivery.recheckGitHubRemote(task);
+    if (task) delivery.recheckRemote(task);
     if (task && (tree || (delivery.usesPullRequests(task) && task.taskBranch === branch)) && (!keep || delivery.usesPullRequests(task))) {
       if (task.queuedContinuation?.mergeRecovery || ctx.running(task)) throw new ControlError('The task is still working on this branch. Wait for its run to finish.', 409);
       if (delivery.usesPullRequests(task)) {
@@ -122,7 +123,7 @@ export class RepositoryOperations {
       const active = (path: string) => ctx.state.runs.some((run) => ctx.busy(run) && resolve(ctx.runWorkspace(run)) === resolve(path));
       const checkedOut = (await worktreeEntries(project.repositoryPath)).filter((entry) => entry.branch === branch || entry.branch === mainBranch);
       if (active(project.repositoryPath) || checkedOut.some((entry) => active(entry.path))) throw new ControlError('An agent is using this branch or the main workspace. Wait for it to exit before merging.', 409);
-      const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep);
+      const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep, this.codeHosts.gitAuth);
       if (result.status === 'merged') {
         ctx.event(null, null, 'git.merge', `Merged ${branch} into ${mainBranch}${keep ? '.' : ' and deleted it.'}${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`, { projectId, sha: result.sha }); ctx.changed();
         return result;
@@ -141,15 +142,21 @@ export class RepositoryOperations {
   private async readTaskChanges(task: Task): Promise<GitChanges | null> {
     const project = this.ctx.project(task.projectId);
     if (task.pullRequest?.merged) {
-      const key = `${project.id}:${project.github?.repository ?? project.repositoryPath}:${task.pullRequest.number}`;
+      const key = `${project.id}:${project.connection?.repository ?? project.repositoryPath}:${task.pullRequest.number}`;
       let cached = this.mergedPullChanges.get(key);
       if (!cached) {
-        cached = this.github.pullRequestChanges(project, task).catch((error) => { this.mergedPullChanges.delete(key); throw error; });
+        cached = this.pullRequestChanges(project, task).catch((error) => { this.mergedPullChanges.delete(key); throw error; });
         if (this.mergedPullChanges.size >= 100) this.mergedPullChanges.delete(this.mergedPullChanges.keys().next().value!);
         this.mergedPullChanges.set(key, cached);
       }
       return cached;
     }
-    return await taskChanges(project, task) ?? (task.pullRequest?.number ? this.github.pullRequestChanges(project, task) : null);
+    return await taskChanges(project, task) ?? (task.pullRequest?.number ? this.pullRequestChanges(project, task) : null);
+  }
+  /** The code host keeps a pull request's files after its branch and worktree are gone. */
+  private async pullRequestChanges(project: Project, task: Task): Promise<GitChanges> {
+    const host = await this.codeHosts.ofFolder(project);
+    if (!host?.pullRequests) throw new ControlError('No code host plugin can read this pull request.', 409);
+    return host.pullRequests.changes(project, task);
   }
 }

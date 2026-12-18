@@ -1,0 +1,8 @@
+/* The change detection status under Settings → Git → code host (app/code-host-polling.js); its box is the shared .field-info. */
+.code-host-polling:empty{display:none}
+.code-host-polling-title{font-weight:600;color:var(--ink);margin-bottom:6px}
+.code-host-polling-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.code-host-polling-list li{display:grid;gap:2px}
+.code-host-polling-list strong{color:var(--ink)}
+.code-host-polling-note{margin:8px 0 0}
+.code-host-polling-problem{color:var(--danger)}

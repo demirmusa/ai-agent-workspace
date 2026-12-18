@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import { print, request, segment } from './client.js';
+import { uploadBeforeCompletion } from './transfer.js';
 
 /** Streams a PTY run to this terminal until Ctrl+] detaches or the run stops being interactive. */
 async function attachRun(command: Command, id: string): Promise<void> {
@@ -37,6 +38,10 @@ export function registerRunCommands(control: Command): void {
     const taskIds = new Set(state.tasks.filter((task: any) => task.projectId === options.project).map((task: any) => task.id));
     print(state.runs.filter((run: any) => (!options.project || taskIds.has(run.taskId)) && (!options.task || run.taskId === options.task) && (!options.status || run.status === options.status)));
   });
+  runs.command('worker <id>').description('Show the run\'s newest worker: its Kubernetes Job, pod, containers and recent events. Its output is `runs events`.')
+    .action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/worker`)));
+  control.command('workers').description('List the workers (Kubernetes Jobs and pods) of the active execution mode, leftover Jobs included. System administrators only.')
+    .action(async (_options, command) => print(await request(command, '/api/system/workers')));
   runs.command('events <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/events`)));
   runs.command('terminal <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/terminal`)));
   runs.command('input <id> <data>').option('--enter', 'append carriage return', false).action(async (id, data, options, command) => print(await request(command, `/api/runs/${segment(id)}/input`, 'POST', { data: `${data}${options.enter ? '\r' : ''}` })));
@@ -47,8 +52,13 @@ export function registerRunCommands(control: Command): void {
   for (const action of ['pause', 'resume', 'stop']) runs.command(`${action} <id>`).action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/${action}`, 'POST', {})));
   runs.command('send <id> <message>').action(async (id, message, _options, command) => print(await request(command, `/api/runs/${segment(id)}/command`, 'POST', { message })));
 
-  control.command('complete').description('Explicitly complete the current native TUI task.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).option('--summary <text>').option('--reply <text>', 'final answer for the requester; posted to a linked GitHub issue').option('--failed', 'mark failed', false)
-    .action(async (options, command) => { const run = requireRun(options); print(await request(command, `/api/runs/${segment(run)}/complete`, 'POST', completion(options))); });
+  control.command('complete').description('Explicitly complete the current task run. In a workspace a remote worker downloaded, its result is uploaded first.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).option('--summary <text>').option('--reply <text>', 'final answer for the requester; posted to a linked GitHub issue').option('--failed', 'mark failed', false)
+    .option('--workspace <dir>', 'the run\'s workspace folder (default: the current folder)')
+    .action(async (options, command) => {
+      const run = requireRun(options);
+      await uploadBeforeCompletion(command, run, options.workspace ?? process.cwd());
+      print(await request(command, `/api/runs/${segment(run)}/complete`, 'POST', completion(options)));
+    });
   control.command('reply <text>').description('Leave the final answer of the current run; a linked GitHub issue receives it as a comment when the run ends.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID)
     .action(async (text, options, command) => { const run = requireRun(options); print(await request(command, `/api/runs/${segment(run)}/reply`, 'POST', { text })); });
   control.command('session [sessionId]').description('Record the provider session of the current run on its task, so follow-ups and merge recovery resume it. Detects Claude Code and Codex sessions automatically.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).option('--model <id>', 'model ID the agent is running with')

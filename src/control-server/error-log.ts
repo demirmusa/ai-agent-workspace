@@ -6,7 +6,7 @@ const MAX_FIELD = 16_000;
 
 export interface ErrorLogEntry { source: 'server' | 'ui' | 'desktop'; message: string; stack?: string | undefined; context?: string }
 
-/** Appends errors with their full stack traces to `<data dir>/logs/errors.log`; the previous file is kept as `errors.log.1`. */
+/** Appends errors with their full stack traces, and notices of database maintenance, to `<data dir>/logs/errors.log`; the previous file is kept as `errors.log.1`. */
 export class ErrorLog {
   readonly path: string;
   constructor(directory: string) {

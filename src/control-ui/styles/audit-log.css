@@ -1,0 +1,10 @@
+/* The audit log dialog: its filter bar, the export actions and the next-page button. The list itself is the account administration list (team-admin.css). */
+.audit-log-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.4fr);gap:8px;margin-bottom:12px}
+.audit-log-filters>.form-field{margin:0;min-width:0}
+.audit-log-actions{display:inline-flex;gap:6px}
+.audit-log-message{color:var(--ink-strong);font-size:13px;overflow-wrap:anywhere}
+.audit-log-more{display:flex;justify-content:center;margin-top:10px}
+@media (max-width:760px){
+.audit-log-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+.audit-log-search{grid-column:1 / -1}
+}

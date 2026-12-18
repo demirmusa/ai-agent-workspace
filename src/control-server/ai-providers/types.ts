@@ -3,6 +3,7 @@ import type { UsageReading } from '../run-usage.js';
 import type { ContextReading } from '../context-window.js';
 import type { ProviderUsage, UsageContext, UsageWindow } from './usage.js';
 import type { VoiceSource } from './voice.js';
+import type { AgentPaths } from '../execution-backends/types.js';
 
 export interface ProviderInvocation { executable: string; args: string[]; input: string }
 
@@ -15,6 +16,8 @@ export interface LaunchContext {
   /** Short instruction for interactive terminals that points the agent at prompt.md. */
   nativePrompt: string;
   readOnly: boolean;
+  /** The run's workspace and files as the agent sees them in its execution backend. */
+  paths: AgentPaths;
 }
 
 /** Options a provider CLI accepts from work settings, and which of them change its permissions. */
@@ -115,7 +118,10 @@ export interface IAIProvider {
   readonly reasoningInModelId: boolean;
   /** Suggested model IDs until the provider's own list is refreshed. */
   readonly fallbackModels: readonly string[];
-  /** API keys passed through to Docker workers. */
+  /**
+   * The environment variables that hold the provider's API keys. Runs get them from their team's provider credentials,
+   * else from the installation (auth/provider-credentials.ts); teams store values only for these names.
+   */
   readonly credentialEnv: readonly string[];
   /** Environment variable that relocates the provider's home folder. */
   readonly homeEnv: string | null;

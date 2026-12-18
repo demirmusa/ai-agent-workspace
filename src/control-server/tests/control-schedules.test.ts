@@ -126,7 +126,7 @@ describe('recurring schedules', () => {
     expect(schedule).toMatchObject({ name: 'Nightly report', enabled: true, overlap: 'skip', catchUp: 'once', runCount: 0, task: { provider: 'command', priority: 2, tags: ['report'] } });
     expect(Date.parse(schedule.nextRunAt!)).toBeGreaterThan(Date.now() + 59 * 60_000);
     // Make the occurrence due now.
-    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });
     const created = await waitFor(() => service.snapshot().tasks.filter((task) => task.scheduleId === schedule.id), (tasks) => tasks.length === 1, 5000);
     expect(created[0]).toMatchObject({ title: 'Nightly report', description: 'Summarize changes', status: expect.stringMatching(/ready|running/), tags: ['report'] });
     const stored = service.schedules.schedule(schedule.id);
@@ -141,6 +141,8 @@ describe('recurring schedules', () => {
     const manual = service.schedules.runNow(schedule.id);
     expect(manual).toMatchObject({ scheduleId: schedule.id, status: 'ready' });
     expect(service.schedules.schedule(schedule.id).runCount).toBe(1);
+    // The audit log names the schedule as the source of the occurrence's task; a manual run is recorded by its request instead.
+    expect(service.auditLog.query({ sources: ['schedule'] }).items.map((record) => [record.type, record.taskId, record.message])).toEqual([['task.scheduled', created[0]!.id, 'Schedule Nightly report queued task Nightly report.']]);
     const prompt = await waitFor(() => { const run = service.snapshot().runs.find((item) => item.taskId === created[0]!.id); return run?.inputDirectory && existsSync(join(run.inputDirectory, 'prompt.md')) ? readFileSync(join(run.inputDirectory, 'prompt.md'), 'utf8') : ''; }, Boolean);
     expect(prompt).toContain(`schedule "Nightly report" (${schedule.id})`);
   });
@@ -155,7 +157,7 @@ describe('recurring schedules', () => {
     expect(project.useWorktree).toBe(false);
     const write = { executable: process.execPath, args: ['-e', 'require("fs").writeFileSync("scheduled.md","done")'] };
     const schedule = service.schedules.create({ projectId: project.id, timezone: 'UTC', recurrence: { kind: 'interval', every: 1, unit: 'hours' }, task: { title: 'Write a note', provider: 'command', command: write } });
-    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });
     const [created] = await waitFor(() => service.snapshot().tasks.filter((task) => task.scheduleId === schedule.id), (tasks) => tasks.length === 1, 5000);
     const task = await waitFor(() => service.task(created!.id), (value) => !['ready', 'running'].includes(value.status), 15000);
     expect(task.queueReason).toBeUndefined();
@@ -173,9 +175,9 @@ describe('recurring schedules', () => {
     // The previous occurrence is still waiting in Ready with a queue problem.
     const previous = service.schedules.runNow(schedule.id);
     const stored = service.store.state.tasks.find((task) => task.id === previous.id)!;
-    stored.dependsOn = [service.createTask({ projectId: project.id, title: 'Unfinished dependency', status: 'backlog' }).id];
+    stored.dependsOn = [service.createTask({ projectId: project.id, title: 'Unfinished dependency', status: 'backlog' }).id]; service.store.scheduleSave({ tasks: [stored] });
     await waitFor(() => service.task(previous.id).queueReason, Boolean, 5000);
-    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });
     const outcome = await waitFor(() => service.schedules.schedule(schedule.id).lastOutcome, (value) => value?.status === 'skipped', 5000);
     expect(outcome).toMatchObject({ taskId: previous.id, message: 'The previous task of this schedule cannot start: Task dependencies are not done.' });
   });
@@ -206,7 +208,7 @@ describe('recurring schedules', () => {
     const project = service.createProject({ name: 'Limits', repositoryPath: directory(root, 'repo') });
     const schedule = service.schedules.create({ projectId: project.id, recurrence: { kind: 'interval', every: 1, unit: 'days' }, maxRuns: 1, task: { title: 'Limited', provider: 'command', command } });
     expect(() => service.schedules.update(schedule.id, { endAt: '2000-01-01T00:00:00Z' })).toThrow(/after startAt/);
-    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });
     await waitFor(() => service.schedules.schedule(schedule.id).runCount, (count) => count === 1, 5000);
     expect(service.schedules.schedule(schedule.id).nextRunAt).toBeNull();
     const disabled = service.schedules.update(schedule.id, { enabled: false, maxRuns: null });
@@ -237,7 +239,7 @@ describe('general workspace', () => {
   it('is a fixed folder outside projects that runs tasks and schedules without Git', async () => {
     const root = temp(); const service = await open(root);
     const workspace = service.snapshot().generalWorkspace!;
-    expect(workspace).toMatchObject({ id: GENERAL_WORKSPACE_ID, general: true, github: null, repositoryPath: join(root, 'data', 'workspace') });
+    expect(workspace).toMatchObject({ id: GENERAL_WORKSPACE_ID, general: true, connection: null, repositoryPath: join(root, 'data', 'workspace') });
     expect(existsSync(workspace.repositoryPath)).toBe(true);
     expect(service.snapshot().projects).toHaveLength(0);
     expect(() => service.deleteProject(GENERAL_WORKSPACE_ID)).toThrow(/cannot be deleted/);
@@ -248,7 +250,7 @@ describe('general workspace', () => {
     expect(service.updateProject(GENERAL_WORKSPACE_ID, { name: 'Automations', systemPrompt: 'Be brief.' })).toMatchObject({ name: 'Automations', systemPrompt: 'Be brief.', general: true });
     const writer = { executable: process.execPath, args: ['-e', 'require("fs").writeFileSync("note.txt","from schedule")'] };
     const schedule = service.schedules.create({ projectId: GENERAL_WORKSPACE_ID, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Write a note', provider: 'command', command: writer } });
-    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });
     const task = (await waitFor(() => service.snapshot().tasks.filter((item) => item.scheduleId === schedule.id), (tasks) => tasks.length === 1, 5000))[0]!;
     await waitFor(() => service.task(task.id).status, (status) => ['review', 'done'].includes(status), 10000);
     expect(readFileSync(join(workspace.repositoryPath, 'note.txt'), 'utf8')).toBe('from schedule');

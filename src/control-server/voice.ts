@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import type { IncomingMessage, Server } from 'node:http';
+import { STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { aiProviders } from './ai-providers/index.js';
@@ -7,6 +7,8 @@ import type { VoiceConnection } from './ai-providers/voice.js';
 import { ControlError } from './types.js';
 
 export const VOICE_PATH = '/api/voice';
+/** The voice path's entry in the route permissions (http/routes/permissions.ts). */
+export const VOICE_ROUTE = 'GET voice';
 /** One PCM chunk from the browser is about 100 ms; anything far larger is not audio from our client. */
 const MAX_CHUNK = 256 * 1024;
 /** Audio held while the provider connection opens; about 30 s of PCM. A client that sends more is cut off. */
@@ -19,23 +21,28 @@ const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 export class VoiceRelay {
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_CHUNK });
 
-  constructor(private readonly options: { authorize(request: IncomingMessage, url: URL): void; env?: NodeJS.ProcessEnv; home?: string }) {}
+  constructor(private readonly options: { authorize(request: IncomingMessage, url: URL): void | Promise<void>; env?: NodeJS.ProcessEnv; home?: string }) {}
 
   /** Accepts the upgrade when it is for the voice path; returns false to let other upgrades through. */
   upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (url.pathname !== VOICE_PATH) return false;
+    void this.accept(request, socket, head, url);
+    return true;
+  }
+
+  private async accept(request: IncomingMessage, socket: Duplex, head: Buffer, url: URL): Promise<void> {
     try {
-      this.options.authorize(request, url);
+      await this.options.authorize(request, url);
       const provider = aiProviders.get(url.searchParams.get('provider') ?? '');
       if (!provider?.voice) throw new ControlError('This provider has no voice input.', 404);
       const language = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(url.searchParams.get('language') ?? '') ? url.searchParams.get('language')! : 'en';
       this.sockets.handleUpgrade(request, socket, head, (client) => { void this.serve(client, provider.id, language); });
     } catch (error) {
-      const code = error instanceof ControlError ? error.statusCode : 500;
-      socket.end(`HTTP/1.1 ${code} ${code === 401 ? 'Unauthorized' : 'Error'}\r\nConnection: close\r\n\r\n`);
+      // The refusal as an HTTP reply, with the error's headers (Retry-After of a 429).
+      const code = error instanceof ControlError ? error.statusCode : 500, headers = error instanceof ControlError ? error.headers : {};
+      socket.end(`HTTP/1.1 ${code} ${STATUS_CODES[code] ?? 'Error'}\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('')}Connection: close\r\n\r\n`);
     }
-    return true;
   }
 
   close(): void { for (const client of this.sockets.clients) client.terminate(); this.sockets.close(); }

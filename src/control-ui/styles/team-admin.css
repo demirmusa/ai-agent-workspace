@@ -1,0 +1,30 @@
+/* Users and teams of a multi-user service: the administration dialog's lists (teams, people, project ownership) and the team editor. */
+.team-admin-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.team-admin-toolbar h3{margin:0;font-size:13px;font-weight:600;color:var(--ink-strong)}
+.team-admin-summary{color:var(--muted);font-size:12.5px}
+.team-admin-list{display:flex;flex-direction:column;margin:0;padding:0;list-style:none;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
+.team-admin-list:empty{display:none}
+.team-admin-empty{margin:0;padding:12px;border:1px dashed var(--line);border-radius:var(--radius-sm)}
+.team-admin-row{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 12px;border-top:1px solid var(--line)}
+.team-admin-row:first-child{border-top:0}
+.team-admin-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.team-admin-main small{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-admin-name{display:flex;align-items:center;gap:6px;color:var(--ink-strong);font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.team-admin-avatar{display:inline-flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius-pill);background:var(--raised);color:var(--ink);font-size:11px;font-weight:600}
+.team-admin-chips{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;max-width:45%}
+.team-admin-chip{display:inline-flex;align-items:center;padding:1px 7px;border-radius:var(--radius-pill);background:var(--raised);color:var(--ink);font-size:11.5px;font-weight:500;white-space:nowrap}
+.team-admin-chip[data-tone]{background:var(--tone-bg);color:var(--tone)}
+.team-admin-switch{display:inline-flex;flex:none;align-items:center;gap:8px;color:var(--muted);font-size:12px;cursor:pointer}
+.team-admin-row>select{flex:none;width:auto;min-width:160px;max-width:40%}
+.team-editor-section{margin-top:18px}
+.team-editor-section>.form-hint{margin:0 0 10px}
+.team-editor-group>select[data-group-method]{flex:none;width:auto;min-width:130px}
+.team-editor-group>input{flex:1;min-width:0}
+.team-editor-group>select[data-group-role],.team-admin-row>select[data-member-role]{flex:none;width:auto;min-width:140px}
+.team-editor-add{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.team-editor-add select{width:auto;min-width:0;max-width:260px}
+@media (max-width:640px){
+.team-admin-row{flex-wrap:wrap}
+.team-admin-chips{max-width:none;justify-content:flex-start}
+.team-admin-row>select{max-width:none;flex:1}
+}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../server.js';
@@ -44,8 +45,8 @@ describe('service metrics endpoint', () => {
       memory: { rssBytes: expect.any(Number), heapUsedBytes: expect.any(Number), heapTotalBytes: expect.any(Number), externalBytes: expect.any(Number), arrayBuffersBytes: expect.any(Number) },
       ptys: { terminals: 0, runs: 0, total: 0 },
       eventLoopDelay: { windowMs: expect.any(Number), resolutionMs: expect.any(Number), samples: expect.any(Number), p50Ms: expect.any(Number), p99Ms: expect.any(Number), maxMs: expect.any(Number), meanMs: expect.any(Number) },
-      broadcasts: timing, statePatches: timing, saves: timing, terminalSaves: timing, liveSessionScans: timing,
-      terminalBytes: { count: 0, total: 0, perSecond: 0 },
+      broadcasts: timing, statePatches: timing, saves: timing, terminalSaves: timing, liveSessionScans: timing, liveSessionDiscovery: timing,
+      liveSessionHelperStarts: 0, terminalBytes: { count: 0, total: 0, perSecond: 0 },
     });
     // Only reads: the endpoint has no other methods or sub-paths.
     expect((await fetch(`${server.url}/api/system/metrics`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(404);
@@ -99,14 +100,23 @@ describe('service metrics endpoint', () => {
     } finally { broadcaster.close(); store.close(); }
   });
 
-  it('counts live-session scans, not the requests their cache answers', async () => {
-    const root = temp();
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => { await new Promise((resolve) => setTimeout(resolve, 20)); return { processes: [], owners: {} }; } } }); servers.push(server);
+  it('counts live-session scans and their native discovery, not the requests their cache answers', async () => {
+    const root = temp(), locks = join(root, 'codex', 'thread-writer-locks'); let discoveries = 0;
+    // A Codex lock file nothing of AIWS explains: the scan has to ask the operating system who holds it.
+    mkdirSync(locks, { recursive: true }); writeFileSync(join(locks, `${randomUUID()}.lock`), '');
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => { discoveries++; await new Promise((resolve) => setTimeout(resolve, 20)); return { processes: [], owners: {} }; } } }); servers.push(server);
     for (let index = 0; index < 3; index++) expect((await fetch(`${server.url}/api/live-sessions`)).status).toBe(200);
-    const scans = (await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport).liveSessionScans;
+    // A task console's own-runs refresh is no scan for outside sessions.
+    expect((await fetch(`${server.url}/api/live-sessions?scope=managed`)).status).toBe(200);
+    const report = await (await fetch(`${server.url}/api/system/metrics`)).json() as MetricsReport, scans = report.liveSessionScans;
     expect(scans.count).toBe(1);
     expect(scans.perMinute).toBeGreaterThan(0);
     expect(scans.avgMs).toBeGreaterThanOrEqual(15);
+    expect(discoveries).toBe(1);
+    expect(report.liveSessionDiscovery).toMatchObject({ count: 1 });
+    expect(report.liveSessionDiscovery.avgMs).toBeGreaterThanOrEqual(15);
+    // The injected evidence replaces the Windows helper, so no helper process starts.
+    expect(report.liveSessionHelperStarts).toBe(0);
   });
 });
 

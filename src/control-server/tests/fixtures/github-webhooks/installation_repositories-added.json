@@ -1,0 +1,24 @@
+{
+  "action": "added",
+  "installation": {
+    "id": 55501234,
+    "account": { "login": "acme", "id": 2002, "type": "Organization" },
+    "repository_selection": "selected",
+    "app_id": 123456,
+    "app_slug": "aiws-acme",
+    "target_type": "Organization",
+    "permissions": { "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "organization_projects": "write" },
+    "events": ["issues", "issue_comment", "pull_request", "projects_v2_item"],
+    "created_at": "2026-12-01T08:00:00Z",
+    "updated_at": "2026-12-16T09:00:00Z",
+    "suspended_at": null
+  },
+  "repository_selection": "selected",
+  "repositories_added": [
+    { "id": 812345678, "node_id": "R_kgDOLx0aBc", "name": "app", "full_name": "acme/app", "private": true },
+    { "id": 812345679, "node_id": "R_kgDOLx0aBd", "name": "unknown", "full_name": "acme/unknown", "private": true }
+  ],
+  "repositories_removed": [],
+  "requester": null,
+  "sender": { "login": "musa", "id": 1001, "type": "User" }
+}

@@ -1,7 +1,9 @@
 import { compactedContext, handoffBrief, handoffTranscript, validateHandoffMode } from '../agent-handoff.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { executionBackends } from '../execution-backends/index.js';
 import type { ControlCatalog } from '../catalog.js';
 import type { HistoryPointer, SessionHistory } from '../history.js';
+import type { GitAuthLookup } from '../git.js';
 import { compactConversation } from '../history-compact.js';
 import { transferTranscript } from '../history-transfer.js';
 import type { LiveSessions } from '../live-sessions.js';
@@ -39,6 +41,8 @@ export interface ConversationDependencies {
   assertDeliveryIdle(task: Task): void;
   /** Why the task cannot take an execution slot now. */
   capacityError(task: Task): ControlError | undefined;
+  /** The code host's credentials for fetching the base branch when a cleaned worktree is restored (CodeHosts.cachedGitAuth). */
+  gitAuth: GitAuthLookup;
   /** Types the message into a running project terminal of one of these provider sessions; false when none is open. */
   typeIntoSessionTerminal(projectId: string, sessionIds: readonly string[], message: string): boolean;
 }
@@ -65,7 +69,7 @@ export class Conversations {
     else if (authorType === 'user' && run && !runEnded(run)) this.deps.command(run.id, { message });
     const result = ctx.addMessage(taskId, authorType as 'user' | 'agent', message, run);
     if (agent) { result.agentId = agent.id; if (authorType === 'agent') result.authorName = agent.name; }
-    ctx.changed(); return structuredClone(result);
+    ctx.changed({ tasks: [task] }); return structuredClone(result);
   }
   /**
    * Reopens the task's provider session in a native terminal without a new turn, so
@@ -93,11 +97,11 @@ export class Conversations {
     }
     try {
       await this.deps.sendTaskMessage(taskId, { text: queued.instruction, continueSession: true, allowHistoryFallback: value.allowHistoryFallback === true || queued.allowHistoryFallback === true, ...(queued.openSession ? { openSession: true } : {}) });
-      delete task.queuedContinuation; this.ctx.changed();
+      delete task.queuedContinuation; this.ctx.changed({ tasks: [task] });
       return structuredClone(this.ctx.run(task.currentRunId!));
     } catch (error) {
       if (task.queuedContinuation === queued && error instanceof ControlError && error.message.startsWith('HISTORY_FALLBACK_CONFIRMATION:')) {
-        queued.confirmationRequired = true; task.queueReason = error.message; this.ctx.changed();
+        queued.confirmationRequired = true; task.queueReason = error.message; this.ctx.changed({ tasks: [task] });
       }
       throw error;
     }
@@ -126,7 +130,7 @@ export class Conversations {
       const sessionIds = [...(task.sessions ?? []).map((entry) => entry.sessionId), previousRun?.sessionId, task.historyResume?.sessionId, task.externalHistory?.sessionId].filter((id): id is string => Boolean(id));
       if (deps.typeIntoSessionTerminal(task.projectId, sessionIds, message)) {
         ctx.event(previousRun?.id ?? null, taskId, 'command', message);
-        const result = ctx.addMessage(taskId, author, message, previousRun); ctx.changed(); return structuredClone(result);
+        const result = ctx.addMessage(taskId, author, message, previousRun); ctx.changed({ tasks: [task] }); return structuredClone(result);
       }
     }
     if (ctx.closing) throw new ControlError('The service is shutting down.', 409);
@@ -136,7 +140,7 @@ export class Conversations {
     if (capacity) {
       task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.state.tasks), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
       task.status = 'ready'; task.queueReason = capacity.message; task.updatedAt = now();
-      ctx.event(previousRun?.id ?? null, taskId, 'queued', 'All execution slots are occupied. The continuation starts when a slot frees up.'); ctx.changed(); return null;
+      ctx.event(previousRun?.id ?? null, taskId, 'queued', `${capacity.message} The continuation starts when a slot frees up.`); ctx.changed({ tasks: [task] }); return null;
     }
     const before = structuredClone(task);
     this.continuingTasks.add(taskId);
@@ -144,12 +148,13 @@ export class Conversations {
       // A completed run may still be finishing its answer; a new instruction takes over now.
       if (previousRun && deps.isSettling(previousRun.id)) await deps.release(previousRun);
       if (previousRun && ctx.handles.has(previousRun.id)) throw new ControlError('The previous provider process is still stopping. Wait for it to exit before continuing.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.store.directory, task.worktree.mainBranch);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(ctx.project(task.projectId), task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
       const project = ctx.taskWorkspace(task); const source = task.externalHistory ?? task.historyResume;
       const provider = source?.provider ?? previousRun?.provider;
       if (!provider) throw new ControlError('No previous provider session exists.', 409);
-      const native = ctx.state.settings.executionMode === 'native';
-      const resumeSupported = aiProviders.isHistoryProvider(provider) && native;
+      // A resumed session needs this machine's provider history.
+      const host = executionBackends.capabilities(ctx.state.settings.executionMode).host;
+      const resumeSupported = aiProviders.isHistoryProvider(provider) && host;
       if (task.provider !== provider || task.providerOverride && task.providerOverride !== provider || task.agentId && deps.catalog.agent(task.agentId).provider !== provider) throw new ControlError('The selected agent/provider differs from the original conversation. Restore its original provider before continuing.', 409);
       // The latest session recorded for the task is the one to continue; earlier runs are fallbacks.
       const latest = task.sessions?.filter((entry) => entry.provider === provider).at(-1);
@@ -161,7 +166,7 @@ export class Conversations {
       deps.liveSessions.invalidate();
       if (pointer && await deps.liveSessions.activity(project, pointer.session.provider, pointer.session.sessionId) !== null) throw new ControlError('This conversation is open in another native terminal. Watch Live Sessions or send the instruction in that terminal.', 409);
       // Without a readable history file, a session the agent or provider confirmed is resumed by its ID.
-      const recorded = !pointer && native && (!source || sourceRecorded) && provider !== 'command' && latest && latest.source !== 'assigned' && !(previousRun?.historyResume && previousRun.status === 'failed') ? latest : undefined;
+      const recorded = !pointer && host && (!source || sourceRecorded) && provider !== 'command' && latest && latest.source !== 'assigned' && !(previousRun?.historyResume && previousRun.status === 'failed') ? latest : undefined;
       if (!recorded && (!pointer || pointer.session.provider !== provider || source && !sourceRecorded && pointer.session.sessionId !== source.sessionId || previousRun?.historyResume && previousRun.status === 'failed')) {
         if (!message) throw new ControlError('The original provider session could not be verified or its resume failed. Send a message to continue in a new conversation with the saved history.', 409);
         if (value.allowHistoryFallback !== true) throw new ControlError('HISTORY_FALLBACK_CONFIRMATION: The original provider session could not be verified or its resume failed. Start a new conversation with the available chat history?', 409);
@@ -172,7 +177,7 @@ export class Conversations {
         task.provider = provider; task.providerOverride = provider;
         task.conversationContext = context; task.description = message;
         const run = deps.startTask(taskId);
-        const result = ctx.addMessage(taskId, 'user', message, ctx.run(run.id)); ctx.changed(); return structuredClone(result);
+        const result = ctx.addMessage(taskId, 'user', message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
       }
       const resumeId = pointer?.session.sessionId ?? recorded!.sessionId;
       if (ctx.state.tasks.some((entry) => entry.id !== taskId && entry.historyResume?.provider === provider && entry.historyResume.sessionId === resumeId && ctx.project(entry.projectId).repositoryPath === project.repositoryPath && (entry.status === 'ready' || ctx.running(entry)))) throw new ControlError('This provider session is already queued or open in another task.', 409);
@@ -182,15 +187,15 @@ export class Conversations {
       task.terminalMode = task.terminalMode ?? previousRun?.terminalMode ?? 'pty';
       task.agentId = null; delete task.command; delete task.model; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.workflowProgress;
       const run = deps.startTask(taskId); deps.liveSessions.invalidate();
-      const result = ctx.addMessage(taskId, author, message, ctx.run(run.id)); ctx.changed(); return structuredClone(result);
+      const result = ctx.addMessage(taskId, author, message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
     } catch (error) {
       if (ctx.state.tasks.includes(task) && task.currentRunId === previousRun?.id && task.queuedContinuation === queuedContinuation) {
-        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task);
+        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
         // Callers recognise the queued continuation by identity.
         if (queuedContinuation) task.queuedContinuation = queuedContinuation;
       }
-      ctx.changed(); throw error;
+      ctx.changed({ tasks: [task] }); throw error;
     } finally { this.continuingTasks.delete(taskId); }
   }
   async forkTask(taskId: string, input: unknown): Promise<Task> {
@@ -200,7 +205,7 @@ export class Conversations {
     const context = await this.conversationHistory(source);
     const task = this.deps.createTask({ projectId: source.projectId, title: `Fork: ${source.title}`.slice(0, 240), description: message, provider: source.provider, model: source.model, command: source.command, agentId: source.agentId ?? null, skillIds: source.skillIds ?? [], terminalMode: source.terminalMode ?? 'pty', status: 'backlog', workflowId: null, autoMerge: false });
     const stored = ctx.task(task.id); stored.conversationContext = context; stored.forkedFromTaskId = source.id;
-    ctx.addMessage(stored.id, 'user', message); ctx.changed(); return structuredClone(stored);
+    ctx.addMessage(stored.id, 'user', message); ctx.changed({ tasks: [stored] }); return structuredClone(stored);
   }
   async transferTaskSession(taskId: string, input: unknown): Promise<{ task: Task; run?: Run; warnings: string[] }> {
     const { ctx, deps } = this, state = ctx.state;
@@ -271,7 +276,7 @@ export class Conversations {
       if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || runs.length !== state.runs.filter((run) => run.taskId === taskId).length || state.runs.some((run) => run.taskId === taskId && ctx.busy(run))) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
       const task = deps.createTask({ projectId: source.projectId, title: source.title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog' });
       const stored = ctx.task(task.id); stored.historyTransfer = { sourceTaskId: taskId, transcript, warnings: [...warnings] }; stored.status = 'ready';
-      ctx.changed();
+      ctx.changed({ tasks: [stored, taskId] });
       const started = this.startOrQueue(stored);
       return { ...started, warnings: [...warnings] };
     } finally { this.continuingTasks.delete(taskId); }
@@ -287,7 +292,7 @@ export class Conversations {
     const value = jsonObject(input); const task = ctx.task(taskId); const project = ctx.project(task.projectId);
     deps.assertDeliveryIdle(task);
     if (task.archivedAt) throw new ControlError('Restore the archived task before continuing it.', 409);
-    if (task.externalDependency) throw new ControlError('This record only tracks an external GitHub dependency and cannot run an agent.', 409);
+    if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     const previous = ctx.lastRun(task);
     if (!previous) throw new ControlError('This task has no agent run to hand off.', 409);
     const agentId = value.agentId === undefined || value.agentId === null || value.agentId === '' ? null : text(value.agentId, 'agentId', 200);
@@ -322,7 +327,7 @@ export class Conversations {
       // The new agent works in the same workspace; wait for the old process to release it.
       for (let waited = 0; ctx.handles.has(previous.id) && waited < 15_000; waited += 100) await delay(100);
       if (ctx.handles.has(previous.id)) throw new ControlError('The previous provider process is still stopping. Retry shortly.', 409);
-      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.store.directory, task.worktree.mainBranch);
+      if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
       const workspacePath = task.worktree?.path ?? previous.workspacePath ?? project.repositoryPath;
       const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch;
       const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.state.messages.filter((message) => message.taskId === taskId) });
@@ -339,13 +344,13 @@ export class Conversations {
       const stored = ctx.run(run.id); stored.handoff = { fromRunId: previous.id, fromProvider: previous.provider, fromAgentName: previousAgent, mode, ...(reason ? { reason } : {}), ...(mode === 'summary' && summaryModel ? { summaryModel } : {}) };
       ctx.event(run.id, taskId, 'handoff', `Continuing with ${target} after ${previousAgent} (${mode === 'transcript' ? 'full conversation copied' : mode === 'summary' ? `conversation compacted by ${summarizer}` : 'clean agent reviewing the Git changes'}).`);
       ctx.addMessage(taskId, 'system', `Handed off from ${previousAgent} to ${target}.`, stored);
-      ctx.changed(); return { task: structuredClone(task), run: structuredClone(stored) };
+      ctx.changed({ tasks: [task] }); return { task: structuredClone(task), run: structuredClone(stored) };
     } catch (error) {
       if (ctx.state.tasks.includes(task) && task.currentRunId === previous.id) {
-        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task);
+        if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
       }
-      ctx.changed(); throw error;
+      ctx.changed({ tasks: [task] }); throw error;
     } finally { this.continuingTasks.delete(taskId); }
   }
   /**
@@ -355,8 +360,8 @@ export class Conversations {
   startOrQueue(task: Task): { task: Task; run?: Run } {
     try { const run = this.deps.startTask(task.id); return { task: structuredClone(this.ctx.task(task.id)), run }; }
     catch (error) {
-      if (!(error instanceof ControlError && error.statusCode === 409)) { task.status = 'failed'; task.queueReason = (error as Error).message; this.ctx.changed(); throw error; }
-      task.queueReason = error.message; this.ctx.changed(); return { task: structuredClone(task) };
+      if (!(error instanceof ControlError && error.statusCode === 409)) { task.status = 'failed'; task.queueReason = (error as Error).message; this.ctx.changed({ tasks: [task] }); throw error; }
+      task.queueReason = error.message; this.ctx.changed({ tasks: [task] }); return { task: structuredClone(task) };
     }
   }
   /** Everything known about the task's conversation, as reference context for a new provider session. */

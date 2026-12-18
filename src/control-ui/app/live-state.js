@@ -4,11 +4,16 @@
 function dropRemovedTaskConsoles(){const taskIds=new Set(state.tasks.map(task=>`task:${task.id}`)),runIds=new Set(state.runs.map(run=>`tile:${run.id}`));for(const [id,view] of consoleViews)if((id.startsWith('task:')&&!taskIds.has(id))||(id.startsWith('tile:')&&!runIds.has(id))){floatingConsoles.get(view.element)?.close();view.controller.destroy();consoleViews.delete(id);}const projectIds=new Set([...state.projects.map(item=>item.id),...(state.generalWorkspace?[state.generalWorkspace.id]:[])]);for(const [id,entry] of projectShells)if(!projectIds.has(id)){for(const runId of [...entry.views.keys()])forgetTerminalPane(entry,runId);projectShells.delete(id);}}
 // The first state the page receives, from the event stream or a state read.
 let resolveFirstState;const firstState=new Promise(resolve=>{resolveFirstState=resolve;});
+// A performance mark when it arrives: the startup measurement (wiki/Development.md, Performance) reads it, and DevTools shows it.
+void firstState.then(()=>performance.mark('aiws:first-state'));
 function applyState(data,delta,{deferRender=false}={}) {
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data)journalVersion++;
   if(data.aiProviders)applyAIProviders(data.aiProviders);
-  Object.assign(state,data);
+  // A full state (every one carries schemaVersion) without an access summary belongs to someone who may do everything.
+  if('schemaVersion' in data&&!('access' in data))delete state.access;
+  Object.assign(state,data);syncAccess();
   if(data.aiProviders||data.settings)window.AIWSVoice?.refresh();
+  if(data.settings)applyTerminalGpu();
   applyOptimisticMoves();applyPendingTaskEdits();if(delta)mergeJournal(delta);
   notifyInputRequests();notifyOrganizations();aiNoticeTasks();
   if(selectedHistory&&!selectedHistory.external&&!state.projects.some(project=>project.id===selectedHistory.projectId))selectedHistory=null;
@@ -52,7 +57,7 @@ async function stream() {
   while(!controller.signal.aborted) {
     try {
       const response = await fetch('/api/events',{headers:token ? {Authorization:`Bearer ${token}`} : {},signal:controller.signal});
-      if (!response.ok) { if(response.status === 401) showTokenDialog(); throw new Error(globalThis.AIWSI18n.text('Canlı bağlantı kurulamadı')); }
+      if (!response.ok) { if(response.status === 401) void showSignInDialog(); throw new Error(globalThis.AIWSI18n.text('Canlı bağlantı kurulamadı')); }
       connection(true);
       // Search only newly received text for frame boundaries; rescanning a large
       // initial state on every network chunk is quadratic.

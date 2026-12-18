@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import { ControlStore } from '../store.js';
 import { canonicalTags, defaultLabelColor, mergeLabels, validateLabels } from '../labels.js';
 import { ProviderModels } from '../provider-models.js';
@@ -59,14 +59,14 @@ describe('project labels', () => {
 
   it('imports and exports GitHub labels and imports them while connecting', async () => {
     const { service, project } = await setup();
-    service.updateProject(project.id, { github: { repository: 'owner/repo', owner: 'owner', number: 1 } });
+    service.updateProject(project.id, { connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     service.setProjectLabels(project.id, { labels: [{ name: 'bug', color: '000000', description: '' }, { name: 'local', color: '0e8a16', description: 'Only here' }] });
     vi.spyOn(ControlGitHub.prototype, 'labels').mockResolvedValue([{ name: 'Bug', color: 'd73a4a', description: 'Something is wrong' }, { name: 'help wanted', color: '008672', description: '' }]);
-    const imported = await service.importGitHubLabels(project.id, { overwrite: true });
+    const imported = await service.importLabels(project.id, { overwrite: true });
     expect(imported).toMatchObject({ added: ['help wanted'], updated: ['bug'] });
     expect(service.project(project.id).labels).toEqual([{ name: 'bug', color: 'd73a4a', description: 'Something is wrong' }, { name: 'local', color: '0e8a16', description: 'Only here' }, { name: 'help wanted', color: '008672', description: '' }]);
     const exported = vi.spyOn(ControlGitHub.prototype, 'exportLabels').mockResolvedValue({ created: ['local'], updated: [] });
-    expect(await service.exportGitHubLabels(project.id)).toEqual({ created: ['local'], updated: [] });
+    expect(await service.exportLabels(project.id)).toEqual({ created: ['local'], updated: [] });
     expect(exported.mock.calls[0]![1].map((label) => label.name)).toEqual(['bug', 'local', 'help wanted']);
     vi.spyOn(ControlGitHub.prototype, 'connect').mockResolvedValue({ repository: 'owner/other', owner: 'owner', number: 2 });
     const second = service.createProject({ name: 'Second', repositoryPath: service.project(project.id).repositoryPath });
@@ -77,7 +77,7 @@ describe('project labels', () => {
   it('adopts existing task tags as labels for projects saved before labels existed', () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-labels-store-')); roots.push(root);
     const store = new ControlStore(root);
-    const project = { id: 'p', name: 'Old', description: '', repositoryPath: root, github: null, createdAt: '', updatedAt: '' } as Project;
+    const project = { id: 'p', name: 'Old', description: '', repositoryPath: root, connection: null, createdAt: '', updatedAt: '' } as Project;
     store.state.projects.push(project);
     store.state.tasks.push({ id: 't', projectId: 'p', title: 'Old', description: '', status: 'backlog', provider: 'codex', priority: 0, tags: ['frontend', 'Frontend', 'x'.repeat(80)], dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '' } as Task);
     store.save(); store.close();
@@ -88,7 +88,7 @@ describe('project labels', () => {
 });
 
 describe('GitHub label synchronization', () => {
-  const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', github: { repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
+  const project: Project = { id: 'p1', name: 'Demo', description: '', repositoryPath: '.', connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 7 }, createdAt: '', updatedAt: '' };
   const base: Task = { id: 't1', projectId: 'p1', title: 'Task', description: 'Body', status: 'ready', provider: 'codex', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: '', updatedAt: '' };
   function fake(remote: any[], labels: any[] = []) {
     const calls: Array<{ path: string; method: string; body: any }> = [];
@@ -113,14 +113,14 @@ describe('GitHub label synchronization', () => {
   it('imports remote labels with their definitions and creates issues with local labels', async () => {
     const remote = fake([issue([{ name: 'bug', color: 'd73a4a', description: 'Broken' }], { number: 9, body: 'Remote' })]);
     const result = await new ControlGitHub('token', remote.request).sync(project, [{ ...base, tags: ['ui'] }]);
-    expect(result.tasks.find((task) => task.github?.issueNumber === 9)?.tags).toEqual(['bug']);
+    expect(result.tasks.find((task) => task.workItem?.number === 9)?.tags).toEqual(['bug']);
     expect(result.labels).toEqual(expect.arrayContaining([{ name: 'bug', color: 'd73a4a', description: 'Broken' }]));
     expect(remote.calls.find((call) => call.path === 'repos/owner/repo/issues' && call.method === 'POST')?.body.labels).toEqual(['ui']);
-    expect(result.tasks.find((task) => task.id === 't1')?.github?.baseline?.labels).toEqual(['ui']);
+    expect(result.tasks.find((task) => task.id === 't1')?.workItem?.baseline?.labels).toEqual(['ui']);
   });
 
   it('pushes local label edits, pulls remote ones, and leaves unchanged labels alone', async () => {
-    const synced = { ...base, tags: ['bug'], github: { issueNumber: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' as const, labels: ['bug'] } } };
+    const synced = { ...base, tags: ['bug'], workItem: { number: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' as const, labels: ['bug'] } } };
     let remote = fake([issue([{ name: 'bug', color: 'd73a4a' }])]);
     await new ControlGitHub('token', remote.request).sync(project, [synced]);
     expect(remote.calls.some((call) => call.method === 'PATCH')).toBe(false);
@@ -133,7 +133,7 @@ describe('GitHub label synchronization', () => {
     expect(remote.calls.some((call) => call.method === 'PATCH')).toBe(false);
     // Tasks linked before labels existed take the remote labels.
     remote = fake([issue([{ name: 'p1', color: 'b60205' }])]);
-    const legacy = await new ControlGitHub('token', remote.request).sync(project, [{ ...base, github: { issueNumber: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' } } }]);
+    const legacy = await new ControlGitHub('token', remote.request).sync(project, [{ ...base, workItem: { number: 4, baseline: { title: 'Task', description: 'Body', status: 'ready' } } }]);
     expect(legacy.tasks[0]?.tags).toEqual(['p1']);
   });
 

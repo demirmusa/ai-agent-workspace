@@ -6,13 +6,14 @@ import { ControlService } from '../service.js';
 import { emptyProviderArgs, validateProviderArgs, withAutoMode } from '../provider-args.js';
 import { prepareRuntime } from '../runner.js';
 import type { Project, Run, Task } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 afterEach(async () => { await Promise.all(services.splice(0).map((service) => service.close())); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const task: Task = { id: 'task', projectId: 'project', title: 'Task', description: '', status: 'ready', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: '2026-10-16T10:00:00Z', updatedAt: '2026-10-16T10:00:00Z' };
-const project: Project = { id: 'project', name: 'Project', description: '', repositoryPath: process.cwd(), github: null, createdAt: task.createdAt, updatedAt: task.updatedAt };
+const project: Project = { id: 'project', name: 'Project', description: '', repositoryPath: process.cwd(), connection: null, createdAt: task.createdAt, updatedAt: task.updatedAt };
 const run: Run = { id: 'run', taskId: task.id, status: 'running', provider: 'codex', startedAt: task.createdAt, finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', inputDirectory: '/input', pendingCommands: [], continuation: 0 };
-const launch = (provider: Task['provider'], providerArgs = emptyProviderArgs(), readOnly = false) => prepareRuntime(project, { ...task, provider }, { ...run, provider, terminalMode: readOnly ? 'stream' : 'pty' }, 'Work', { image: 'worker', controlUrl: '', providerArgs: withAutoMode(providerArgs, ['codex', 'claude', 'opencode', 'agy']), readOnly });
+const launch = (provider: Task['provider'], providerArgs = emptyProviderArgs(), readOnly = false) => prepareRuntime(project, { ...task, provider }, { ...run, provider, terminalMode: readOnly ? 'stream' : 'pty' }, 'Work', { worker: defaultWorker('worker'), controlUrl: '', providerArgs: withAutoMode(providerArgs, ['codex', 'claude', 'opencode', 'agy']), readOnly });
 
 describe('provider auto mode', () => {
   it('validates and persists the providers that start in auto mode', async () => {

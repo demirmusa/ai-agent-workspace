@@ -32,7 +32,7 @@ function fixture(): { root: string; home: string; projects: Project[]; discovery
   skill(join(first, '.claude', 'skills', 'delta'), 'Delta skill', 'Project skill', { 'scripts/run.sh': 'echo run' });
   const timestamp = new Date().toISOString();
   const projects = [{ id: 'project_first', name: 'First', repositoryPath: first }, { id: 'project_second', name: 'Second', repositoryPath: second }]
-    .map((value) => ({ ...value, description: '', github: null, createdAt: timestamp, updatedAt: timestamp })) as Project[];
+    .map((value) => ({ ...value, description: '', connection: null, createdAt: timestamp, updatedAt: timestamp })) as Project[];
   return { root, home, projects, discovery: new SkillDiscovery({ home }) };
 }
 

@@ -38,6 +38,8 @@ export class AIProvidersService {
     return names.length > 1 ? `${names.slice(0, -1).join(', ')} ${conjunction} ${names.at(-1)}` : names.join('');
   }
   info(): AIProviderInfo[] { return this.list().map((provider) => provider.info()); }
+  /** Every provider's credential variables (IAIProvider.credentialEnv), each once. */
+  credentialEnv(): string[] { return [...new Set(this.list().flatMap((provider) => provider.credentialEnv))]; }
 }
 
 export const aiProviders = new AIProvidersService()

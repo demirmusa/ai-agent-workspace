@@ -4,12 +4,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
-import { PTY_HOST_SCRIPT, WATCHDOG_TARGET_VARIABLE } from '../../control-server/runner.js';
+import { WATCHDOG_MARKER } from '../../control-server/process-supervisor.js';
+import { PTY_HOST_SCRIPT } from '../../control-server/pty-hosts.js';
 import { LAUNCHER_ARGS_VARIABLE } from '../../control-server/windows-launch.js';
 import { SERVICE_LOCK_FILE } from '../../shared/core/control-endpoint.js';
 import { classifyProcesses, type ProcessAnchors, type ProcessInfo, type ProcessReport } from '../perf/processes.js';
 import { compareSnapshots, renderComparison, renderSnapshot, snapshotMetrics, takeSnapshot, type PerfSnapshot } from '../perf/snapshot.js';
 import { formatChange, formatValue, renderTable } from '../perf/format.js';
+import { ServiceMetrics, type MetricsReport } from '../../control-server/metrics.js';
 
 const MB = 1024 * 1024;
 const roots: string[] = [], servers: RunningControlServer[] = [], plain: Server[] = [];
@@ -29,7 +31,7 @@ const machine: ProcessInfo[] = [
   item(1, 0, 'explorer.exe', 'C:\\Windows\\explorer.exe'),
   item(10, 1, 'electron.exe', `"${electron}" "D:\\aiws\\src\\dist\\desktop-app\\main.js"`),
   child(11, 10, 'renderer'), child(12, 10, 'gpu-process'), child(13, 10, 'utility --utility-sub-type=network.mojom.NetworkService'), child(14, 10, 'utility --utility-sub-type=node.mojom.NodeService'),
-  item(20, 14, 'node.exe', `node D:\\aiws\\src\\dist\\control-server\\${PTY_HOST_SCRIPT}`), item(21, 14, 'electron.exe', `${electron} -e "const target=Number(process.env.${WATCHDOG_TARGET_VARIABLE});"`),
+  item(20, 14, 'node.exe', `node D:\\aiws\\src\\dist\\control-server\\${PTY_HOST_SCRIPT}`), item(21, 14, 'electron.exe', `${electron} -e "const ${WATCHDOG_MARKER}=new Map();"`),
   item(22, 20, 'OpenConsole.exe', 'OpenConsole.exe --headless'), item(23, 20, 'pwsh.exe', `pwsh.exe -NoLogo -Command "[string[]]$aiwsArgs = ConvertFrom-Json $env:${LAUNCHER_ARGS_VARIABLE}"`), item(24, 23, 'claude.exe', 'claude.exe --session-id x', 300 * MB),
   item(25, 14, 'node.exe', `node D:\\aiws\\src\\dist\\control-server\\${PTY_HOST_SCRIPT}`), item(26, 25, 'OpenConsole.exe', 'OpenConsole.exe --headless'), item(27, 25, 'powershell.exe', 'powershell.exe -NoLogo'),
   item(28, 27, 'node.exe', 'node npm-cli.js run perf:snapshot'), item(29, 28, 'cmd.exe', 'cmd.exe /d /s /c "node dist/scripts/perf-snapshot.js"'), item(30, 29, 'node.exe', 'node dist/scripts/perf-snapshot.js'), item(31, 30, 'powershell.exe', 'powershell.exe -Command Get-CimInstance Win32_Process'),
@@ -144,6 +146,20 @@ describe('perf snapshot comparison', () => {
     expect(text).toContain('-160.0 MB (-50.0%)');
     expect(text).not.toContain('pty-host count');
     expect(text).toMatch(/\d+ of \d+ metrics are unchanged\./);
+  });
+
+  it('reports the live-session discovery and helper starts, and shows them as missing for a service that predates them', () => {
+    const recorder = new ServiceMetrics(); recorder.liveSessionScans.record(80); recorder.liveSessionDiscovery.record(60); recorder.liveSessionHelperStarts = 1;
+    const current = recorder.report({ terminals: 0, runs: 0 }); recorder.close();
+    const { liveSessionDiscovery: _timing, liveSessionHelperStarts: _starts, ...older } = current;
+    const before = { ...snapshot(MB, 1), service: { url: 'http://127.0.0.1:1', metrics: older as MetricsReport } }, after = { ...snapshot(MB, 1), service: { url: 'http://127.0.0.1:1', metrics: current } };
+    const rows = compareSnapshots(before, after);
+    expect(rows.find((row) => row.label === 'live-session discovery rate')).toMatchObject({ unit: 'per min', before: null, after: expect.any(Number) });
+    expect(rows.find((row) => row.label === 'live-session discovery avg')).toMatchObject({ before: null, after: 60 });
+    expect(rows.find((row) => row.label === 'live-session helper starts')).toMatchObject({ unit: 'count', before: null, after: 1 });
+    expect(renderSnapshot(after)).toMatch(/live-session discovery\s+\S+ \/min\s+60\.0 ms/);
+    expect(renderSnapshot(after)).toContain('live-session helper started 1 times');
+    expect(renderSnapshot(before)).toMatch(/live-session discovery\s+-\s+-/);
   });
 });
 

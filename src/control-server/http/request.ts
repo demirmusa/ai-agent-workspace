@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { ControlError } from '../types.js';
 
 /** HTTP plumbing shared by the control server, its routes and the voice WebSocket: guards, JSON bodies and replies. */
@@ -20,14 +23,43 @@ export function tokenMatches(actual: string | undefined, expected: string): bool
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+/** The request's `Authorization: Bearer` value, or undefined. */
+export function bearerToken(request: IncomingMessage): string | undefined {
+  const header = request.headers.authorization;
+  return header?.startsWith('Bearer ') ? header.slice(7) : undefined;
+}
+
+/** The value of one cookie of the request, or undefined. */
+export function readCookie(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie ?? '').split(';')) {
+    const split = part.indexOf('=');
+    if (split > 0 && part.slice(0, split).trim() === name) return part.slice(split + 1).trim() || undefined;
+  }
+  return undefined;
+}
+export interface CookieOptions { maxAgeSeconds?: number; secure: boolean }
+/** Adds a Set-Cookie header: always HttpOnly, SameSite=Lax and Path=/; `maxAgeSeconds: 0` deletes the cookie. */
+export function setCookie(response: ServerResponse, name: string, value: string, options: CookieOptions): void {
+  const cookie = [`${name}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', ...(options.secure ? ['Secure'] : []), ...(options.maxAgeSeconds === undefined ? [] : [`Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds))}`])].join('; ');
+  const previous = response.getHeader('Set-Cookie');
+  response.setHeader('Set-Cookie', [...(Array.isArray(previous) ? previous : previous === undefined ? [] : [String(previous)]), cookie]);
+}
+/** The request URL for a log line: values of parameters that may carry a credential (OAuth code and state, tokens) are left out. */
+export function loggedUrl(url: string | undefined): string {
+  const parsed = new URL(url ?? '/', 'http://localhost');
+  for (const name of [...parsed.searchParams.keys()]) if (/^(?:code|state|token|id_token|access_token)$/i.test(name)) parsed.searchParams.set(name, '[redacted]');
+  return `${parsed.pathname}${parsed.search}`;
+}
+
 /**
  * Rejects requests a browser makes on behalf of another site. On loopback the Host must be a known name (DNS rebinding
  * points a foreign name at 127.0.0.1); API calls must come from this origin (CSRF), and a browser-reported cross-site
- * fetch is refused even for reads.
+ * fetch is refused even for reads. `knownHosts` are host names of addresses the operator configured for the service:
+ * the public URL people sign in at (behind a proxy) and the agent URL Docker workers call (host.docker.internal).
  */
-export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '') {
+export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', knownHosts: Array<string | undefined> = []) {
   const loopback = LOOPBACK_HOSTS.includes(listenHost);
-  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean)]);
+  const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...knownHosts.filter((value): value is string => Boolean(value))]);
   return {
     host(request: IncomingMessage, url: URL): void {
       if (loopback && !allowed.has(url.hostname.replace(/^\[|\]$/g, ''))) throw new ControlError('Unexpected Host header.', 403);
@@ -41,33 +73,125 @@ export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_C
 }
 export type RequestGuard = ReturnType<typeof requestGuard>;
 
+/** Who sent a request: its address, and whether it came straight from this computer (loopback, through no proxy). */
+export interface RequestClient { address: string; local: boolean }
+const FORWARDING_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip'] as const;
+/** An address as a socket or an `X-Forwarded-For` hop gives it, without brackets, port or the IPv4-mapped IPv6 prefix. */
+function plainAddress(value: string): string {
+  let address = value.trim();
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(address);
+  if (bracketed) address = bracketed[1]!;
+  else if (/^[\d.]+:\d+$/.test(address)) address = address.slice(0, address.lastIndexOf(':'));
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  return (mapped ? mapped[1]! : address).slice(0, 100);
+}
+const inList = (list: BlockList, address: string): boolean => { const family = isIP(address); return family !== 0 && list.check(address, family === 4 ? 'ipv4' : 'ipv6'); };
+const isLoopback = (address: string): boolean => /^127\.\d+\.\d+\.\d+$/.test(address) || address === '::1';
+
+/**
+ * The reverse proxies (`AIWS_CONTROL_TRUSTED_PROXIES`: IP addresses and CIDR ranges, comma-separated) whose
+ * `X-Forwarded-For` names the client; undefined when none is configured.
+ */
+export function trustedProxies(value: string | undefined): BlockList | undefined {
+  const entries = (value ?? '').split(/[,\s]+/).filter(Boolean);
+  if (!entries.length) return undefined;
+  const list = new BlockList();
+  for (const entry of entries) {
+    const [address = '', bits, extra] = entry.split('/'), family = isIP(address), prefix = bits === undefined ? undefined : Number(bits);
+    if (!family || extra !== undefined || (prefix !== undefined && !(/^\d+$/.test(bits!) && prefix <= (family === 4 ? 32 : 128)))) throw new ControlError(`AIWS_CONTROL_TRUSTED_PROXIES has an entry that is not an IP address or a CIDR range: ${entry}`);
+    if (prefix === undefined) list.addAddress(address, family === 4 ? 'ipv4' : 'ipv6'); else list.addSubnet(address, prefix, family === 4 ? 'ipv4' : 'ipv6');
+  }
+  return list;
+}
+
+/**
+ * The client of a request. Behind a trusted proxy it is the right-most `X-Forwarded-For` hop that is not a trusted proxy
+ * itself (a client cannot forge that hop: its proxy appends it); otherwise the socket's peer. Only a loopback peer whose
+ * request carries no forwarding header is local, so a proxy on the same computer does not make its clients local.
+ */
+export function requestClient(request: IncomingMessage, trusted?: BlockList): RequestClient {
+  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown';
+  if (trusted && inList(trusted, peer)) {
+    const hops = String(request.headers['x-forwarded-for'] ?? '').split(',').map(plainAddress).filter(Boolean);
+    for (let index = hops.length - 1; index >= 0; index--) if (index === 0 || !inList(trusted, hops[index]!)) return { address: hops[index]!, local: false };
+  }
+  return { address: peer, local: isLoopback(peer) && FORWARDING_HEADERS.every((name) => request.headers[name] === undefined) };
+}
+
 /** The request URL; a malformed percent-encoding is a client error, not a server failure. */
 export function requestPath(url: URL): string {
   try { return decodeURIComponent(url.pathname); } catch { throw new ControlError('Invalid request path.', 400); }
 }
 
-/** A JSON request body of at most `maximum` bytes; `__proto__` keys are dropped so a body can never reach a prototype. */
-export async function readJsonBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<unknown> {
-  const type = request.headers['content-type'];
-  if (type && !type.startsWith('application/json')) throw new ControlError('Use application/json for API requests.', 415);
+/** The request body as it arrived, at most `maximum` bytes; a larger one is refused (413) without reading the rest. */
+export async function readRawBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<Buffer> {
   if (Number(request.headers['content-length']) > maximum) throw new ControlError('Request body is too large.', 413);
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of request) {
     const buffer = Buffer.from(chunk as Uint8Array); size += buffer.length;
     if (size > maximum) throw new ControlError('Request body is too large.', 413); chunks.push(buffer);
   }
-  if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8'), (key, value: unknown) => key === '__proto__' ? undefined : value) as unknown; }
+  return Buffer.concat(chunks);
+}
+
+/** A JSON request body of at most `maximum` bytes; `__proto__` keys are dropped so a body can never reach a prototype. */
+export async function readJsonBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<unknown> {
+  const type = request.headers['content-type'];
+  if (type && !type.startsWith('application/json')) throw new ControlError('Use application/json for API requests.', 415);
+  const body = await readRawBody(request, maximum);
+  if (!body.length) return {};
+  try { return JSON.parse(body.toString('utf8'), (key, value: unknown) => key === '__proto__' ? undefined : value) as unknown; }
   catch { throw new ControlError('Invalid JSON request body.'); }
 }
 
-export function sendJson(response: ServerResponse, code: number, value: unknown): void {
-  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value));
+/**
+ * Writes a binary request body of one of `types` to a new file at `path`, streaming: at most `maximum` bytes, received
+ * within `timeoutMs` in all. A larger body is refused (413), a slower one (408) and an interrupted one (400); the reply
+ * then closes the connection, and the caller removes the partial file. Returns the number of bytes written.
+ */
+export async function receiveFile(request: IncomingMessage, response: ServerResponse, path: string, options: { maximum: number; timeoutMs: number; types: readonly string[] }): Promise<number> {
+  const type = (request.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  const tooLarge = (): ControlError => new ControlError(`The upload is larger than the limit of ${Math.round(options.maximum / 1024 / 1024)} MiB.`, 413);
+  // The rest of a refused body is never read: the reply closes the connection.
+  const refuse = (error: unknown): never => { response.setHeader('Connection', 'close'); throw error; };
+  if (!options.types.includes(type)) refuse(new ControlError(`Use ${options.types.join(' or ')} for this upload.`, 415));
+  if (Number(request.headers['content-length']) > options.maximum) refuse(tooLarge());
+  const chunks = request[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+  let size = 0, timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new ControlError(`The upload did not finish within ${Math.round(options.timeoutMs / 1000)} seconds.`, 408)), options.timeoutMs); });
+  async function* body(): AsyncGenerator<Buffer> {
+    for (;;) {
+      const next = await Promise.race([chunks.next().catch(() => { throw new ControlError('The upload was interrupted.', 400); }), expired]);
+      if (next.done) return;
+      size += next.value.length;
+      if (size > options.maximum) throw tooLarge();
+      yield next.value;
+    }
+  }
+  try { await pipeline(body, createWriteStream(path, { flags: 'wx', mode: 0o600 })); return size; }
+  catch (error) { return error instanceof ControlError ? refuse(error) : Promise.reject(error); }
+  finally { clearTimeout(timer); }
+}
+/**
+ * Sends a file as the reply, streaming it from disk. Sending that takes longer than `timeoutMs` closes the connection
+ * (408); a client that goes away ends it (400). Neither is a service error.
+ */
+export async function sendFile(response: ServerResponse, path: string, size: number, headers: Record<string, string>, timeoutMs: number): Promise<void> {
+  response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(size), 'Cache-Control': 'no-store', ...headers });
+  let expired = false;
+  const timer = setTimeout(() => { expired = true; response.destroy(); }, timeoutMs);
+  try { await pipeline(createReadStream(path), response); }
+  catch { throw expired ? new ControlError(`Sending did not finish within ${Math.round(timeoutMs / 1000)} seconds.`, 408) : new ControlError('The download was interrupted.', 400); }
+  finally { clearTimeout(timer); }
+}
+
+export function sendJson(response: ServerResponse, code: number, value: unknown, headers: Readonly<Record<string, string>> = {}): void {
+  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); response.end(JSON.stringify(value));
 }
 
 /** Replies with the error as JSON; a stream that already started is just ended. */
 export function sendError(response: ServerResponse, error: unknown): void {
   if (response.headersSent) { response.end(); return; }
-  if (error instanceof ControlError) { sendJson(response, error.statusCode, { error: error.message }); return; }
+  if (error instanceof ControlError) { sendJson(response, error.statusCode, { error: error.message }, error.headers); return; }
   sendJson(response, 500, { error: (error as Error)?.message || 'Internal service error.' });
 }

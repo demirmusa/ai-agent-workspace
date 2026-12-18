@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import { ControlGitHub } from '../github.js';
+import { ControlGitHub } from '../../plugins/github/client.js';
 import type { Task } from '../types.js';
 
 const roots: string[] = []; const services: ControlService[] = []; const servers: RunningControlServer[] = [];
@@ -51,10 +51,10 @@ describe('automatic agent orchestration', () => {
     const root = temp(); const value = await service(root);
     const project = value.createProject({ name: 'Archived drain', repositoryPath: directory(root, 'archived-drain') });
     const task = value.createTask({ projectId: project.id, title: 'Archived mid-merge' });
-    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { status: 'completing', archivedAt: new Date().toISOString() });
+    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { status: 'completing', archivedAt: new Date().toISOString() }); value.store.scheduleSave({ tasks: [task.id] });
     value.updateSettings({ systemEnabled: false });
     expect(value.snapshot().systemStatus).toBe('stopped');
-    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { archivedAt: undefined });
+    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { archivedAt: undefined }); value.store.scheduleSave({ tasks: [task.id] });
     expect(value.snapshot().systemStatus).toBe('draining');
   });
 
@@ -119,9 +119,9 @@ describe('automatic agent orchestration', () => {
     value.task(blocker.id).externalDependency = true;
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
     delete value.task(blocker.id).externalDependency;
-    value.task(blocker.id).github = { issueNumber: 42 } as Task['github'];
+    value.task(blocker.id).workItem = { number: 42 } as Task['workItem'];
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
-    delete value.task(blocker.id).github;
+    delete value.task(blocker.id).workItem;
     const agent = value.catalog.createAgent({ name: 'Workflow agent', provider: 'command', command });
     const definition = value.workflows.create({ name: 'Unfinished workflow', steps: [{ name: 'Next stage', agentId: agent.id }] });
     for (const status of ['running', 'failed'] as const) {
@@ -232,7 +232,7 @@ describe('automatic agent orchestration', () => {
   it.each([false, true])('skips GitHub merge for a local task without a PR or issue (linked project: %s)', async (linked) => {
     const root = temp(); const value = await service(root);
     const project = value.createProject({ name: 'Local completion', repositoryPath: directory(root, 'local'), autoMerge: true,
-      ...(linked ? { github: { repository: 'example/repo', owner: 'example', number: 1 } } : {}) });
+      ...(linked ? { connection: { host: 'github', repository: 'example/repo', owner: 'example', number: 1 } } : {}) });
     value.updateSettings({ autoSyncSeconds: 0 });
     const merge = vi.spyOn(ControlGitHub.prototype, 'mergePullRequest').mockRejectedValue(new Error('No verified task pull request is available.'));
     const task = value.createTask({ projectId: project.id, title: 'Local task', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
@@ -315,12 +315,15 @@ describe('automatic agent orchestration', () => {
     const root = temp(); const workspace = directory(root, 'terminal');
     const server = await startControlServer({ port: 0, token: 'terminal-test-token', dataDir: join(root, 'data') }); servers.push(server);
     const script = join(root, 'terminal.cjs');
-    writeFileSync(script, `const fs=require('node:fs');process.stdin.setRawMode(true);process.stdout.write('\\x1b[32mPTY-READY\\x1b[0m\\r\\n');process.stdin.on('data',async data=>{fs.writeFileSync('terminal-proof.json',JSON.stringify({tty:process.stdin.isTTY,outputTTY:process.stdout.isTTY,input:data.toString(),cols:process.stdout.columns,rows:process.stdout.rows}));process.stdout.write('KEY:'+data.toString()+'\\r\\n');if(data.toString()==='b')process.stdout.write('B'.repeat(200000));if(data.toString().includes('q')){await fetch(process.env.AIWS_CONTROL_URL+'/api/runs/'+process.env.AIWS_RUN_ID+'/complete',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+process.env.AIWS_CONTROL_TOKEN},body:JSON.stringify({summary:'Verified native terminal completion'})})}});setInterval(()=>{},1000);`);
+    writeFileSync(script, `const fs=require('node:fs');process.stdin.setRawMode(true);process.stdout.on('resize',()=>process.stdout.write('SIZE:'+process.stdout.columns+'x'+process.stdout.rows+'\\r\\n'));process.stdout.write('\\x1b[32mPTY-READY\\x1b[0m\\r\\n');process.stdin.on('data',async data=>{fs.writeFileSync('terminal-proof.json',JSON.stringify({tty:process.stdin.isTTY,outputTTY:process.stdout.isTTY,input:data.toString(),cols:process.stdout.columns,rows:process.stdout.rows}));process.stdout.write('KEY:'+data.toString()+'\\r\\n');if(data.toString()==='b')process.stdout.write('B'.repeat(200000));if(data.toString().includes('q')){await fetch(process.env.AIWS_CONTROL_URL+'/api/runs/'+process.env.AIWS_RUN_ID+'/complete',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+process.env.AIWS_CONTROL_TOKEN},body:JSON.stringify({summary:'Verified native terminal completion'})})}});setInterval(()=>{},1000);`);
     const project = server.service.createProject({ name: 'Terminal', repositoryPath: workspace });
     const task = server.service.createTask({ projectId: project.id, title: 'Actual terminal', provider: 'command', command: { executable: process.execPath, args: [script] }, terminalMode: 'pty' });
     const run = server.service.startTask(task.id);
     await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('PTY-READY'), 20000);
-    server.service.resize(run.id, { cols: 120, rows: 40 }); server.service.input(run.id, { data: 'x' });
+    // The new size reaches the child on its own path (a resize signal), not in order with the input: wait until it sees it.
+    server.service.resize(run.id, { cols: 120, rows: 40 });
+    await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('SIZE:120x40'));
+    server.service.input(run.id, { data: 'x' });
     await waitFor(() => server.service.terminal(run.id), (item) => item.output.includes('KEY:x'));
     const proof = JSON.parse(readFileSync(join(workspace, 'terminal-proof.json'), 'utf8'));
     expect(proof.tty).toBe(true); expect(proof.outputTTY).toBe(true); expect(proof.input).toBe('x'); expect(proof.cols).toBe(120); expect(proof.rows).toBe(40);

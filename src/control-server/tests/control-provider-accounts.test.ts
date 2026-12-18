@@ -11,6 +11,7 @@ import { prepareRuntime } from '../runner.js';
 import { TokenUsageMonitor } from '../token-usage.js';
 import { ControlService } from '../service.js';
 import type { Project, Run, Task } from '../types.js';
+import { defaultWorker } from '../execution-backends/worker.js';
 
 const roots: string[] = [], services: ControlService[] = [], terminals: ProjectTerminals[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-provider-accounts-')); roots.push(root); return root; }
@@ -162,13 +163,13 @@ describe('Claude Code accounts through claude-swap', () => {
   it('runs the provider with the account environment and without overriding credentials', () => {
     vi.stubEnv('ANTHROPIC_API_KEY', 'service-key');
     const root = temp(), at = new Date().toISOString();
-    const project: Project = { id: 'project', name: 'Accounts', description: '', repositoryPath: root, github: null, createdAt: at, updatedAt: at };
+    const project: Project = { id: 'project', name: 'Accounts', description: '', repositoryPath: root, connection: null, createdAt: at, updatedAt: at };
     const task: Task = { id: 'task', projectId: project.id, title: 'Task', description: '', provider: 'claude', account: '2', status: 'ready', priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     const run: Run = { id: 'run', taskId: task.id, provider: 'claude', terminalMode: 'stream', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0 };
-    const options = { image: 'unused', controlUrl: 'http://127.0.0.1:1', accountEnv: { CLAUDE_CONFIG_DIR: join(root, 'profile') } };
+    const options = { worker: defaultWorker('unused'), controlUrl: 'http://127.0.0.1:1', accountEnv: { CLAUDE_CONFIG_DIR: join(root, 'profile') } };
     const prepared = prepareRuntime(project, task, run, 'prompt', options);
     expect(prepared.env.CLAUDE_CONFIG_DIR).toBe(join(root, 'profile')); expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
-    expect(prepareRuntime(project, task, run, 'prompt', { image: 'unused', controlUrl: 'http://127.0.0.1:1' }).env.ANTHROPIC_API_KEY).toBe('service-key');
+    expect(prepareRuntime(project, task, run, 'prompt', { worker: defaultWorker('unused'), controlUrl: 'http://127.0.0.1:1' }).env.ANTHROPIC_API_KEY).toBe('service-key');
     expect(() => prepareRuntime(project, task, { ...run, executionMode: 'docker' }, 'prompt', options)).toThrow('native execution mode');
   });
 
@@ -201,7 +202,7 @@ describe('Claude Code accounts through claude-swap', () => {
     const login: ProviderAccountLogin = { executable: process.execPath, args: [script], env: { CLAUDE_CONFIG_DIR: join(root, 'login') }, intro: 'SIGN-IN-INTRO\r\n', ready: async () => signedIn, finish };
     vi.spyOn(aiProviders.require('claude').accounts!, 'login').mockResolvedValue(login);
     const shells = new ProjectTerminals(); terminals.push(shells);
-    const project: Project = { id: 'project', name: 'Accounts', description: '', repositoryPath: root, github: null, createdAt: at, updatedAt: at };
+    const project: Project = { id: 'project', name: 'Accounts', description: '', repositoryPath: root, connection: null, createdAt: at, updatedAt: at };
     await expect(shells.create(project, { kind: 'login', provider: 'codex' })).rejects.toThrow('no accounts');
     await expect(shells.create(project, { kind: 'shell', account: '2' })).rejects.toThrow('account');
     const terminal = await shells.create(project, { kind: 'login', provider: 'claude' });

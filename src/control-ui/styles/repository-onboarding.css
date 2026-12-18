@@ -1,0 +1,26 @@
+/* Bulk repository onboarding and opt-in discovery (repository-onboarding.js): the repository picker, the defaults and the job's progress. */
+.repository-onboarding,.repository-discovery{display:grid;gap:14px}
+.repository-onboarding-toolbar{display:flex;align-items:center;gap:12px}
+.repository-onboarding-toolbar input[type=search]{flex:1;min-width:0}
+.repository-onboarding-all{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap}
+.repository-onboarding-list{max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius-md)}
+.repository-onboarding-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:12px;cursor:pointer}
+.repository-onboarding-row:last-child{border-bottom:0}
+.repository-onboarding-row:hover{background:var(--surface-hover)}
+.repository-onboarding-row>span:nth-of-type(1){flex:1;min-width:0;overflow-wrap:anywhere}
+.repository-onboarding-row.is-onboarded>span:nth-of-type(1){color:var(--muted)}
+.repository-onboarding-list>.form-hint{padding:10px}
+.repository-onboarding-defaults{border:1px solid var(--line);border-radius:var(--radius-md);padding:10px 12px}
+.repository-onboarding-defaults>summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink-strong)}
+.repository-onboarding-defaults[open]{display:grid;gap:12px}
+.repository-onboarding-items{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--radius-md);max-height:420px;overflow:auto}
+.repository-onboarding-item{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 10px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:12px}
+.repository-onboarding-item:last-child{border-bottom:0}
+.repository-onboarding-item>small{grid-column:2/-1;color:var(--muted);overflow-wrap:anywhere}
+.repository-onboarding-item>small.is-warning{color:var(--warning)}
+.repository-onboarding-name{overflow-wrap:anywhere}
+.repository-onboarding-state{font-size:11px;font-weight:600;padding:1px 8px;border-radius:var(--radius-pill);border:1px solid var(--tone-idle-line);background:var(--tone-idle-bg);color:var(--tone-idle)}
+.repository-onboarding-item[data-status=running] .repository-onboarding-state{border-color:var(--tone-running-line);background:var(--tone-running-bg);color:var(--tone-running)}
+.repository-onboarding-item[data-status=created] .repository-onboarding-state{border-color:var(--tone-done-line);background:var(--tone-done-bg);color:var(--tone-done)}
+.repository-onboarding-item[data-status=failed] .repository-onboarding-state{border-color:var(--tone-failed-line);background:var(--tone-failed-bg);color:var(--tone-failed)}
+.repository-onboarding-item[data-status=failed]>small:not(.is-warning){color:var(--danger)}

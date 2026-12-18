@@ -19,7 +19,7 @@ aiws control tasks create project_ID 'Fix cart rounding' --base-branch feature/s
 
 Without worktrees, a task switches the project's own checkout to `aiws/<task-id>`. Only one agent can then work in that folder at a time, and you should commit or stash your changes before switching tasks.
 
-Turn on **Run tasks in separate Git worktrees** in **Project settings** (off by default, per project) and choose the main branch. From then on each new task runs in its own persistent worktree under the control data directory, and separate tasks run concurrently.
+Turn on **Run tasks in separate Git worktrees** in **Project settings** (off by default, per project) and choose the main branch. From then on each new task runs in its own persistent worktree, and separate tasks run concurrently. Worktrees live under the worktrees root: `wt/<project>/<task>` in the control data directory, or the folder `AIWS_CONTROL_WORKTREES_ROOT` (`aiws control serve --worktrees-root`) names. The Compose setup puts them next to your projects so Docker workers can mount them; see [Docker Deployment](Docker-Deployment#task-worktrees).
 
 ```sh
 aiws control projects branches <project-id>
@@ -46,7 +46,7 @@ The merge method (**Pull request (PR) / branch merge**) in the general settings 
 
 | Method | What happens |
 |---|---|
-| Pull request (default) | The task branch is committed and pushed to `origin`, and a pull request linked to the task is created. Needs a GitHub remote. |
+| Pull request (default) | The task branch is committed and pushed to `origin`, and a pull request linked to the task is created. Needs a remote on a code host that opens pull requests, such as GitHub or Azure DevOps. |
 | Direct branch merge | Task changes are committed, the latest local main is merged into the task branch, then main is fast-forwarded to the result. Nothing is pushed. |
 
 Worktree pull requests use a merge commit that keeps history, so the repository must allow that method.
@@ -76,9 +76,21 @@ An agent finishing its work is not the same as the work being delivered. While a
 - verification of local main,
 - cleanup of the worktree and the local and remote branches.
 
-Tasks waiting in review also keep their slot. If a step fails, the task becomes failed and can be completed again after the problem is fixed. Tasks that depend on this one start only after it has been delivered successfully.
+If a step fails, the task becomes failed and can be completed again after the problem is fixed. Tasks that depend on this one start only after it has been delivered successfully.
 
 If you merged the task branch by hand, AIWS verifies that the task's commit is on `origin` and on local main and then treats the task as delivered without a new pull request.
+
+### Tasks waiting in review
+
+By default a task waiting in **Review** with a branch or pull request to deliver also keeps its slot. With automatic merge off, a few pull requests waiting for human review can then block every new task.
+
+To let the queue go on, release the slot of tasks in review: **Slot of a task in review** in **Settings → General**, set to **Released**, or `aiws control settings set --review-slot release`. A project can override it under **Execution → Agents** in its project settings, or with `aiws control projects update <id> --review-slot keep|release|inherit`; `inherit` follows the global setting.
+
+With the slot released:
+
+- A task in review does not count against the global, team or project [concurrency limit](Configuration#concurrency-limits), so the next Ready task starts. With **Concurrent agents** at 1, a second task starts while the first waits in review.
+- Answering the review needs a slot again. A follow-up request (from Agent Console, a code host comment or moving the task back to Ready) and a conflict recovery wait in Ready until a slot is free. Like every continuation, they take the next free slot ahead of other Ready tasks.
+- The merge itself runs no agent and starts at once. While it runs, the task is **Completing** and holds a slot as described above.
 
 ## Conflicts
 
@@ -94,6 +106,26 @@ After a successful merge, AIWS removes the task worktree and its local `aiws/<ta
 
 Merge metadata and the conversation are kept. A failed cleanup is recorded and retried in the background without undoing the merge. Continuing a cleaned-up task recreates its worktree at the same path from the latest merge target.
 
+## Delivery in the journal and the audit log
+
+Each delivery step is a journal event of the task (in the task's activity, `GET /api/state` `events`). Events of a pull request delivery carry the code host's id as their prefix, such as `github.` or `azure-devops.`; a local merge uses `worktree.`.
+
+| Event | When |
+|---|---|
+| `<host>.branch.pushed` | AIWS pushed the task branch to the code host (each time it delivers new commits) |
+| `<host>.pull-request.opened` | AIWS opened the task's pull request, or took over the one the agent opened for the branch |
+| `<host>.merge`, `.merge.waiting`, `.merge.retry`, `.merge.recovery`, `.merge.error` | The merge result the code host reports (when AIWS merged the pull request, the event carries the host, number, URL, head and merge commit), waiting for the main workspace, a retry after an outage, a recovery handed to the agent, a failure |
+| `worktree.merge`, `worktree.merge.recovery`, `worktree.merge.error` | A direct branch merge, its conflict recovery and its failure |
+| `<host>.branch.deleted`, `worktree.branch.deleted` | AIWS deleted a merged branch on a remote (`git push --delete`) or through the code host's API; the message names the remote or the host. The prefix follows how the task is delivered, not what the project usually does: `<host>.` for a task delivered through a pull request, `worktree.` for a task merged directly. A merge task's source branch, deleted after its merge, gets the same prefix as its task |
+| `worktree.cleanup`, `.cleanup.warning`, `.cleanup.error`, `.cleanup.recovery` | Main verified and the worktree and branches removed; a folder still in use; a failed cleanup and its recovery |
+
+The writes AIWS makes to the code host with its own credential are also in the [audit log](Security#audit-log), with the service as the actor (`source: service`, actor `AIWS`) and the project, the task and the run in the record: `git.push` for the push of the task branch, `pull-request.opened` for a new pull request, `pull-request.merged` when AIWS merges the pull request and `git.delete` for a deleted merged branch. Who asked for the merge is the separate `task.merge-requested` record of their request.
+
+Limits of these records:
+
+- A merge the code host only confirms, because a person or the host's own auto-merge already merged the pull request, is not the service's write: it has the `<host>.merge` journal event but no `pull-request.merged` record.
+- The push and the pull request are recorded when the code host reports the pull request. If AIWS pushes the branch and the code host then fails to open the pull request (an API error, or a branch with no new commits), that push has no `git.push` record; the journal shows what happened instead.
+
 ## Git panel
 
 With a project open, the Git button at the left of the bottom bar shows the current branch, commits to push (↑) and pull (↓), uncommitted changes (●) and a conflict warning (!). Click it to open the panel.
@@ -108,6 +140,13 @@ With a project open, the Git button at the left of the bottom bar shows the curr
 | **Worktrees** tab | Each worktree with branch, path, uncommitted changes, linked task and unresolved conflict files |
 
 Network commands never prompt for credentials; Git authentication must already be set up.
+
+The service's Git (this panel, merges, deliveries, worktrees) runs no Git hooks and takes programs such as the SSH
+command, credential helpers, filters and merge drivers only from your own (system or global) Git configuration, not
+from the repository's `.git/config`, because an agent can write that folder. Your `pre-commit` or `pre-push` hooks do
+not run for commits and pushes made here, but a push still uploads Git LFS objects (the service runs `git lfs push`
+first). A repository whose own configuration sets `core.worktree` or includes another configuration file
+(`include.path`, `includeIf`) is refused. See [Security](Security#the-services-git-in-a-repository-an-agent-wrote-to).
 
 ### Merge into main and delete
 

@@ -18,22 +18,27 @@ function updateSessionCounts(){const managed=state.runs.filter(activeRun).length
 function historySourcePath(selection){return selection.external?`/live-sessions/${encodeURIComponent(selection.id)}`:`/projects/${encodeURIComponent(selection.projectId)}/sessions/${encodeURIComponent(selection.id)}`;}
 // Managed consoles take the provider's session title once the live session list names it.
 function retitleManagedConsoles(){for(const view of consoleViews.values()){const managed=view.snapshot?.runs?.findLast(run=>liveSessions.managedTitles[run.id]);if(managed){view.snapshot={...view.snapshot,title:consoleTitle(managed)};if(view.element.isConnected)view.controller.update(view.snapshot);}}}
-async function loadLiveSessions(){
+// `managed` loads only the provider session names of AIWS's own runs; the full list also scans the machine for sessions started outside the app.
+async function loadLiveSessions(managed=false){
   if(liveSessions.loading)return;liveSessions.loading=true;
   try{
-    const response=await api('/live-sessions');Object.assign(liveSessions,response,{loaded:true,error:''});retitleManagedConsoles();
-    if(selectedHistory?.external){const current=liveSessions.items.find(item=>item.id===selectedHistory.id);if(current)selectedHistory.session={...selectedHistory.session,...current};else selectedHistory.session={...selectedHistory.session,active:false};renderDetail();}
+    const response=await api(managed?'/live-sessions?scope=managed':'/live-sessions');
+    if(managed)liveSessions.managedTitles=response.managedTitles;else Object.assign(liveSessions,response,{loaded:true,error:''});
+    retitleManagedConsoles();
+    if(!managed&&selectedHistory?.external){const current=liveSessions.items.find(item=>item.id===selectedHistory.id);if(current)selectedHistory.session={...selectedHistory.session,...current};else selectedHistory.session={...selectedHistory.session,active:false};renderDetail();}
     if(task()?.currentRunId&&detailTab==='console')$('#task-detail-title').textContent=consoleTitle(runById(task().currentRunId));
   }
-  catch(error){liveSessions.error=error.message;liveSessions.loaded=true;}
+  catch(error){liveSessions.error=error.message;if(!managed)liveSessions.loaded=true;}
   finally{liveSessions.loading=false;updateSessionCounts();if(liveSessionsVisible())updateSessionsPage();}
 }
 // External provider sessions have no AIWS terminal; they open read-only in the task panel.
 function openExternalSession(id){const session=liveSessions.items.find(item=>item.id===id);if(!session)return;detailReturnFocus=document.activeElement;selectedTaskId=null;selectedHistory={external:true,projectId:session.projectId,id,session,events:[],messages:[],nextCursor:null,loading:false,error:'',warnings:[]};detailTab='console';render();$('#close-panel')?.focus({preventScroll:true});void loadSelectedHistory();}
-// While a view shows live provider sessions, their list and the open external history are polled.
+// While a view shows live provider sessions, their list and the open external history are polled. The console of an AIWS
+// run follows the run's own state and events; it only refreshes its provider session name and never scans the machine.
 function pollLiveSessions(){
   if(document.hidden)return;const current=task();
-  if(liveSessionsVisible()||selectedHistory?.external||current?.externalHistory||current&&activeRun(current)&&historyProviders.includes(runById(current.currentRunId)?.provider))void loadLiveSessions();
+  if(liveSessionsVisible()||selectedHistory?.external||current?.externalHistory)void loadLiveSessions();
+  else if(current&&activeRun(current)&&historyProviders.includes(runById(current.currentRunId)?.provider))void loadLiveSessions(true);
   if(selectedHistory?.external&&selectedHistory.session.active!==false)void loadSelectedHistory(true);
   if(current?.externalHistory&&activeRun(current))taskHistory(current,true,true);
 }

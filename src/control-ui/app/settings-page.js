@@ -17,6 +17,7 @@ function renderSettingsPage(force=false){
     placeSettingsPill($('#work-settings-tabs',board));
     syncZoomSetting();
     window.AIWSPlugins?.renderSettings($('#plugins-settings',board));
+    void renderCodeHostPolling($('#code-host-polling',board));
   }
   window.AIWSUI.motion.enter(board,'[data-motion-key]','data-motion-key',{stagger:30,max:6});
   updateSettingsDynamic();
@@ -37,7 +38,7 @@ function updateSettingsDynamic(){
 async function saveSettings(){
   if(settingsSaveState.status==='saving'||!settingsDirty())return;
   const values=settingsValues(),sent=JSON.stringify(values);let body;
-  try{body={...providerSettingsFromValues(values),taskMergeMode:values.taskMergeMode,maxConcurrent:Number(values.maxConcurrent),executionMode:values.executionMode,dockerImage:String(values.dockerImage).trim(),autoSyncSeconds:Number(values.autoSyncSeconds),githubTrigger:String(values.githubTrigger).trim()||'/ai',systemPrompt:String(values.systemPrompt).trim(),voiceProvider:values.voiceProvider};}
+  try{body={...providerSettingsFromValues(values),taskMergeMode:values.taskMergeMode,maxConcurrent:Number(values.maxConcurrent),reviewSlot:values.reviewSlot,executionMode:values.executionMode,dockerImage:String(values.dockerImage).trim(),worker:workerRequest(name=>values.worker[name]),workerImages:String(values.workerImages).split(/\r\n|\r|\n/).map(line=>line.trim()).filter(Boolean),autoSyncSeconds:Number(values.autoSyncSeconds),changeDetection:values.changeDetection,agentTrigger:String(values.agentTrigger).trim()||'/ai',systemPrompt:String(values.systemPrompt).trim(),voiceProvider:values.voiceProvider,auditRetentionDays:Number(values.auditRetentionDays),controllerClaims:values.controllerClaims};}
   catch(cause){settingsSaveState={status:'error',message:cause.message};updateSettingsDynamic();return;}
   settingsSaveState={status:'saving',message:''};updateSettingsDynamic();
   try{const saved=await api('/settings','PATCH',body);const customChanged=JSON.stringify((state.settings.customProviders||[]).map(item=>item.executable))!==JSON.stringify((saved.customProviders||[]).map(item=>item.executable));state.settings=saved;window.AIWSVoice?.refresh();if(JSON.stringify(settingsDraft)===sent)settingsDraft=null;settingsSaveState={status:'saved',message:''};if(customChanged)void detectProviders();await refresh();}
@@ -52,5 +53,5 @@ document.addEventListener('click',event=>{
   if(target.id==='settings-discard'){settingsDraft=null;settingsSaveState={status:'idle',message:''};renderSettingsPage(true);return;}
 });
 document.addEventListener('keydown',event=>{if(!event.target.matches?.('[data-settings-tab]'))return;const next=window.AIWSUI.tabStep(event,settingsTabIds,settingsTab);if(next)selectSettingsTab(next,true);});
-for(const type of ['input','change'])document.addEventListener(type,event=>{if(event.target.id==='settings-system-enabled'&&type==='change'){void setSystemEnabled(event.target.checked);return;}if(event.target.id==='motion-select'){if(type==='change')window.AIWSUI.setMotionPreference(event.target.value);return;}if(updateSettingsField(event.target)&&!projectProviderEditor())updateSettingsDynamic();});
+for(const type of ['input','change'])document.addEventListener(type,event=>{if(event.target.id==='settings-system-enabled'&&type==='change'){void setSystemEnabled(event.target.checked);return;}if(event.target.id==='motion-select'){if(type==='change')window.AIWSUI.setMotionPreference(event.target.value);return;}if(event.target.id==='settings-terminal-gpu'){if(type==='change')void setTerminalGpu(event.target.checked);return;}if(updateSettingsField(event.target)&&!projectProviderEditor())updateSettingsDynamic();});
 document.addEventListener('submit',event=>{if(event.target.id!=='settings-form')return;event.preventDefault();syncSettingsForm();void saveSettings();});

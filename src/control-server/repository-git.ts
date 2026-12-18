@@ -3,10 +3,10 @@ import { join, resolve } from 'node:path';
 import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
-import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName } from './worktrees.js';
-import { gitAsync as git, gitResult as run } from './git.js';
+import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type BranchRemoval, type WorktreeFolders } from './worktrees.js';
+import { gitAsync as git, gitResult as run, gitWorktreeAddAsync, remoteGit, type GitAuthResolver } from './git.js';
 
-/** Git for the footer panel. Every command is asynchronous; network commands never prompt for credentials. */
+/** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
 const NETWORK_TIMEOUT = 180_000;
 /** Git processes one overview may run at once; a repository with hundreds of branches or worktrees must not start hundreds. */
 const GIT_FAN_OUT = 8;
@@ -20,7 +20,7 @@ export interface GitBranch {
   worktreePath: string | null; task: GitTaskLink | null;
 }
 export interface GitWorktree { path: string; branch: string | null; head: string; main: boolean; locked: boolean; prunable: boolean; changes: number; additions: number; deletions: number; conflicts: string[]; task: GitTaskLink | null }
-/** A folder under the managed `worktrees/<project>` directory; `active` ones belong to a task that is working. */
+/** A task folder under one of the project's worktree roots (projectWorktreeRoots); `active` ones belong to a task that is working. */
 export interface GitFolder { name: string; path: string; registered: boolean; branch: string | null; changes: number; active: boolean; task: GitTaskLink | null }
 /** A recent commit of the current branch. */
 export interface GitCommit { sha: string; subject: string; author: string; date: string }
@@ -96,8 +96,8 @@ async function recentCommits(path: string): Promise<GitCommit[]> {
 
 const ACTIVE_STATUSES = new Set<TaskStatus>(['running', 'waiting', 'paused', 'completing']);
 /** Every folder AIWS created for this project's tasks, registered with Git or left behind. */
-export async function managedFolders(project: Project, tasks: Task[], directory: string): Promise<GitFolder[]> {
-  const folders = projectWorktreeRoots(directory, project.id).filter(root => existsSync(root)).flatMap(root => readdirSync(root, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => ({ name: item.name, path: join(root, item.name) })));
+export async function managedFolders(project: Project, tasks: Task[], worktrees: WorktreeFolders): Promise<GitFolder[]> {
+  const folders = projectWorktreeRoots(worktrees, project.id).filter(root => existsSync(root)).flatMap(root => readdirSync(root, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => ({ name: item.name, path: join(root, item.name) })));
   if (!folders.length) return [];
   const entries = await worktreeEntries(project.repositoryPath);
   const projectTasks = tasks.filter(task => task.projectId === project.id);
@@ -108,7 +108,7 @@ export async function managedFolders(project: Project, tasks: Task[], directory:
   });
 }
 
-export async function gitOverview(project: Project, tasks: Task[], directory: string): Promise<GitOverview> {
+export async function gitOverview(project: Project, tasks: Task[], folders: WorktreeFolders): Promise<GitOverview> {
   const repository = project.repositoryPath; const mainBranch = project.mainBranch ?? project.defaultBranch ?? 'main';
   const projectTasks = tasks.filter(task => task.projectId === project.id);
   await git(repository, ['rev-parse', '--git-dir']);
@@ -148,7 +148,7 @@ export async function gitOverview(project: Project, tasks: Task[], directory: st
   return {
     repositoryPath: repository, mainBranch, currentBranch, upstream: current?.upstream ?? null, ahead: current?.ahead ?? 0, behind: current?.behind ?? 0,
     changes: rootTree?.changes ?? await changeCount(repository), additions: lines.additions, deletions: lines.deletions, operation: state, conflicts: state ? await conflictedFiles(repository) : [],
-    remotes: (await git(repository, ['remote'])).split('\n').filter(Boolean), branches, worktrees: trees, folders: await managedFolders(project, tasks, directory),
+    remotes: (await git(repository, ['remote'])).split('\n').filter(Boolean), branches, worktrees: trees, folders: await managedFolders(project, tasks, folders),
     commits: await recentCommits(repository),
   };
 }
@@ -233,24 +233,28 @@ export async function taskChanges(project: Project, task: Task): Promise<GitChan
   return { root: null, branch, base, ...(await diffChanges(repository, base, `refs/heads/${branch}`)) };
 }
 
-export async function gitFetch(project: Project): Promise<string> {
+/** Fetches every remote, each with the credentials of its own code host; like `fetch --all`, one failing remote does not stop the others. */
+export async function gitFetch(project: Project, auth?: GitAuthResolver): Promise<string> {
   const remotes = (await git(project.repositoryPath, ['remote'])).split('\n').filter(Boolean);
   if (!remotes.length) throw new ControlError('The repository has no remote to fetch from.', 409);
-  await git(project.repositoryPath, ['fetch', '--all', '--prune'], NETWORK_TIMEOUT);
+  const failures: string[] = [];
+  for (const remote of remotes) await remoteGit(project.repositoryPath, remote, ['fetch', '--prune', remote], auth, NETWORK_TIMEOUT).catch((error: Error) => { failures.push(error.message); });
+  if (failures.length) throw new ControlError(failures.join('\n'), 409);
   return `Fetched ${remotes.join(', ')}.`;
 }
 /** Pulls only fast-forward the checked-out branch, so a pull never leaves the main workspace mid-merge. */
-export async function gitPull(project: Project): Promise<string> {
+export async function gitPull(project: Project, auth?: GitAuthResolver): Promise<string> {
   const repository = project.repositoryPath;
   let branch: string;
   try { branch = await git(repository, ['symbolic-ref', '--quiet', '--short', 'HEAD']); } catch { throw new ControlError('The repository has a detached HEAD. Check out a branch before pulling.', 409); }
   const upstream = await run(repository, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
   if (upstream.code) throw new ControlError(`Branch ${branch} has no upstream branch to pull from.`, 409);
-  const output = await git(repository, ['pull', '--ff-only', '--no-rebase'], NETWORK_TIMEOUT);
+  const remote = await run(repository, ['config', '--get', `branch.${branch}.remote`]);
+  const output = await remoteGit(repository, remote.stdout.trim() || 'origin', ['pull', '--ff-only', '--no-rebase'], auth, NETWORK_TIMEOUT);
   return output.split('\n').at(-1) || `Pulled ${upstream.stdout.trim()} into ${branch}.`;
 }
 /** Pushes a branch (the checked-out one by default); a branch without upstream is published to the first remote. */
-export async function gitPush(project: Project, input: { branch?: unknown }): Promise<string> {
+export async function gitPush(project: Project, input: { branch?: unknown }, auth?: GitAuthResolver): Promise<string> {
   const repository = project.repositoryPath;
   let branch: string;
   if (input.branch !== undefined) branch = validateBranchName(input.branch);
@@ -260,7 +264,7 @@ export async function gitPush(project: Project, input: { branch?: unknown }): Pr
   if (!remotes.length) throw new ControlError('The repository has no remote to push to.', 409);
   const configured = await run(repository, ['config', '--get', `branch.${branch}.remote`]);
   const remote = configured.code ? (remotes.includes('origin') ? 'origin' : remotes[0]!) : configured.stdout.trim();
-  await git(repository, ['push', ...(configured.code ? ['--set-upstream'] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], NETWORK_TIMEOUT);
+  await remoteGit(repository, remote, ['push', ...(configured.code ? ['--set-upstream'] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], auth, NETWORK_TIMEOUT);
   return `Pushed ${branch} to ${remote}.`;
 }
 
@@ -292,7 +296,7 @@ export async function predictConflicts(repository: string, mainBranch: string, b
  * worktree that has main checked out, or a temporary one; conflicts abort the merge
  * so main is never left half-merged.
  */
-export async function mergePlainBranch(repository: string, directory: string, mainBranch: string, branch: string, keep = false): Promise<GitMergeResult> {
+export async function mergePlainBranch(repository: string, directory: string, mainBranch: string, branch: string, keep = false, auth?: GitAuthResolver): Promise<GitMergeResult> {
   validateMainBranch(mainBranch); validateBranchName(branch);
   if (branch === mainBranch) throw new ControlError('The main branch cannot be merged into itself.', 409);
   await git(repository, ['rev-parse', '--verify', `refs/heads/${mainBranch}`]); await git(repository, ['rev-parse', '--verify', `refs/heads/${branch}`]);
@@ -304,7 +308,7 @@ export async function mergePlainBranch(repository: string, directory: string, ma
     const entries = await worktreeEntries(repository);
     let target = entries.find(entry => entry.branch === mainBranch)?.path;
     const temporary = !target;
-    if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, `branch-${Date.now().toString(36)}`); await git(repository, ['worktree', 'add', target, mainBranch]); }
+    if (!target) { const parent = join(directory, 'merge-worktrees'); mkdirSync(parent, { recursive: true }); target = join(parent, `branch-${Date.now().toString(36)}`); await gitWorktreeAddAsync(repository, target, mainBranch); }
     try {
       if (await git(target, ['status', '--porcelain', '--untracked-files=no'])) throw new ControlError('Main branch workspace has uncommitted changes. Commit or move them before merging.', 409);
       const result = await run(target, ['merge', '--no-edit', `refs/heads/${branch}`]);
@@ -317,36 +321,37 @@ export async function mergePlainBranch(repository: string, directory: string, ma
       sha = await git(target, ['rev-parse', 'HEAD']);
     } finally { if (temporary) await run(repository, ['worktree', 'remove', '--force', target]); }
   }
-  return { status: 'merged', branch, sha, warnings: keep ? [] : await deleteBranchAfterMerge(repository, mainBranch, branch) };
+  return { status: 'merged', branch, sha, warnings: keep ? [] : (await deleteBranchAfterMerge(repository, mainBranch, branch, auth)).warnings };
 }
 
 /**
  * Remove a branch that main already contains: its clean worktree, the local branch
  * and pushed copies. Anything with unmerged or uncommitted work is kept and reported.
  */
-export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string): Promise<string[]> {
+export async function deleteBranchAfterMerge(repository: string, mainBranch: string, branch: string, auth?: GitAuthResolver): Promise<BranchRemoval> {
+  const kept = (warning: string): BranchRemoval => ({ deletedFrom: [], warnings: [warning] });
+  if ((await run(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code) return { deletedFrom: [], warnings: [] };
+  if ((await run(repository, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${mainBranch}`])).code) return kept(`Branch ${branch} has commits that are not in ${mainBranch}; it was kept.`);
   const warnings: string[] = [];
-  if ((await run(repository, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code) return warnings;
-  if ((await run(repository, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${mainBranch}`])).code) return [`Branch ${branch} has commits that are not in ${mainBranch}; it was kept.`];
   const root = resolve(await git(repository, ['rev-parse', '--show-toplevel']));
   const entries = await worktreeEntries(repository);
   let tree = entries.find(entry => entry.branch === branch);
   if (tree && tree.path === root) {
     // The main checkout moves to main first; main already contains the branch, so nothing is lost.
     const mainTree = entries.find(entry => entry.branch === mainBranch);
-    if (mainTree) return [`Branch ${branch} is checked out in the main repository and ${mainBranch} is checked out in ${mainTree.path}; it was kept.`];
-    if (await git(root, ['status', '--porcelain', '--untracked-files=no'])) return [`The main repository has uncommitted changes on ${branch}; it was kept.`];
+    if (mainTree) return kept(`Branch ${branch} is checked out in the main repository and ${mainBranch} is checked out in ${mainTree.path}; it was kept.`);
+    if (await git(root, ['status', '--porcelain', '--untracked-files=no'])) return kept(`The main repository has uncommitted changes on ${branch}; it was kept.`);
     const switched = await run(root, ['checkout', mainBranch, '--']);
-    if (switched.code) return [`Could not switch the main repository to ${mainBranch}; branch ${branch} was kept: ${(switched.stderr || switched.stdout).trim().split('\n')[0]}`];
+    if (switched.code) return kept(`Could not switch the main repository to ${mainBranch}; branch ${branch} was kept: ${(switched.stderr || switched.stdout).trim().split('\n')[0]}`);
     tree = undefined;
   }
   if (tree) {
-    if (!tree.prunable && await git(tree.path, ['status', '--porcelain', '--untracked-files=all'])) return [`Worktree ${tree.path} has uncommitted changes; branch ${branch} was kept.`];
+    if (!tree.prunable && await git(tree.path, ['status', '--porcelain', '--untracked-files=all'])) return kept(`Worktree ${tree.path} has uncommitted changes; branch ${branch} was kept.`);
     warnings.push(...await removeWorktree(repository, tree.path));
   }
   await git(repository, ['branch', '-D', '--', branch]);
-  warnings.push(...await deleteRemoteBranches(repository, branch, mainBranch));
-  return warnings;
+  const remote = await deleteRemoteBranches(repository, branch, mainBranch, auth);
+  return { deletedFrom: remote.deletedFrom, warnings: [...warnings, ...remote.warnings] };
 }
 
 /** Unregisters a linked worktree and deletes its folder, uncommitted changes included; returns a warning when the folder stays in use. */

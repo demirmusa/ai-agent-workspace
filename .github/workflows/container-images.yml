@@ -1,0 +1,139 @@
+# Builds the `server` and `worker` targets of src/control-server/docker/Dockerfile.control for linux/amd64 and
+# linux/arm64 and publishes them to the GitHub Container Registry of the repository owner:
+#   ghcr.io/<owner>/aiws-control         (server)
+#   ghcr.io/<owner>/aiws-control-worker  (worker)
+# Run on a release tag vX.Y.Z, it publishes X.Y.Z, X.Y, X (from 1.0 on) and latest; run on main, it publishes edge.
+# Every run also gets an immutable sha-<commit> tag. See wiki/Docker-Deployment.md.
+name: Container images
+
+# Automatic publishing is turned off for now: the workflow runs only when started by hand (Actions -> Container
+# images -> Run workflow, choosing main or a release tag). To turn it back on, add this trigger next to
+# workflow_dispatch:
+#   push:
+#     branches: [main]
+#     tags: ['v*.*.*']
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-images-${{ github.ref }}
+  # A newer run on a branch replaces a build of that branch in progress; release builds always finish.
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  publish:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      # Keyless signing: the workflow's OIDC identity signs the image.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: server
+            image: aiws-control
+            description: AI Agent Workspace control server and web UI
+          - target: worker
+            image: aiws-control-worker
+            description: AI Agent Workspace worker with the agent CLIs, one container per task run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check that the release tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p "require('./src/package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match src/package.json version $version (expected v$version)."
+            exit 1
+          fi
+
+      - name: Image name
+        id: image
+        env:
+          IMAGE: ${{ matrix.image }}
+        # Registry paths must be lower case; owner names may not be.
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags, labels and annotations
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          # Multi-arch images: GHCR reads the description from the image index.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=edge,branch=main
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.description=${{ matrix.description }}
+          annotations: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.description=${{ matrix.description }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: src/control-server/docker/Dockerfile.control
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,scope=${{ matrix.target }},mode=max
+
+      # Keyless signatures are recorded in the public Sigstore transparency log, which would publish the name of a
+      # private repository; images of private repositories are therefore not signed.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: ${{ !github.event.repository.private }}
+
+      - name: Sign
+        if: ${{ !github.event.repository.private }}
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
+      - name: Summary
+        env:
+          IMAGE: ${{ matrix.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### $IMAGE"
+            echo "Digest: \`$DIGEST\`"
+            echo '```'
+            while read -r tag; do echo "docker pull $tag"; done <<< "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
