@@ -1,8 +1,7 @@
 import type { Command } from 'commander';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { startControlServer, startUiServer, DEFAULT_UI_PORT } from '../../control-server/index.js';
-import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
+import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL, DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
 import { registerAgentCommands } from './control/agents.js';
 import { registerAuditCommands } from './control/audit.js';
 import { print, request } from './control/client.js';
@@ -24,7 +23,10 @@ import { registerWorkspaceCommands } from './control/workspaces.js';
 
 export { controlRequest } from './control/client.js';
 
-/** `aiws control`: runs the local control service, and is a thin JSON client of its API (control/*.ts). */
+/**
+ * `aiws control`: runs the local control service, and is a thin JSON client of its API (control/*.ts). Registering the
+ * commands loads no server code: `serve` and `ui` import it when they run, so every other command starts quickly.
+ */
 export function registerControlCommands(program: Command): void {
   const control = program.command('control').description('Local-first Kanban, agent runs and the desktop backend.');
   control.option('--url <url>', `control server URL (default: AIWS_CONTROL_URL, the running local service, then ${DEFAULT_CONTROL_URL})`)
@@ -37,6 +39,7 @@ export function registerControlCommands(program: Command): void {
     .option('--worktrees-root <path>', 'folder new task worktrees go to (default: AIWS_CONTROL_WORKTREES_ROOT, else wt in the data directory)')
     .option('--no-ui', 'serve only the API, sign-in pages and plugin files, not the UI (default: AIWS_CONTROL_UI); the desktop app needs the UI, so connect it to a service with its UI or to the aiws control ui address')
     .action(async (options) => {
+      const { startControlServer } = await import('../../control-server/server.js');
       const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.ui === false ? { ui: false } : {}), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);
       // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
@@ -50,6 +53,7 @@ export function registerControlCommands(program: Command): void {
     .option('--host <host>', 'listen address', process.env.AIWS_UI_HOST ?? '127.0.0.1')
     .option('--port <port>', 'listen port', process.env.AIWS_UI_PORT ?? String(DEFAULT_UI_PORT))
     .action(async (options) => {
+      const { startUiServer } = await import('../../control-server/ui-server.js');
       const running = await startUiServer({ host: options.host, port: Number(options.port), controllerUrl: options.controller });
       process.stdout.write(`AI Agent Workspace UI: ${running.url} (controller: ${running.controller})\n`);
       for (const warning of running.warnings) process.stderr.write(`Warning: ${warning}\n`);

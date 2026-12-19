@@ -122,6 +122,12 @@ export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
 export const CHANGE_DETECTION_MODES = ['polling', 'webhook', 'both'] as const;
 export type ChangeDetectionMode = typeof CHANGE_DETECTION_MODES[number];
 export const DEFAULT_CHANGE_DETECTION: ChangeDetectionMode = 'polling';
+/** What an audit record (audit-log.ts) is about; the admin view filters by it. */
+export const AUDIT_CATEGORIES = ['auth', 'token', 'role', 'project', 'settings', 'credential', 'task', 'answer', 'merge', 'plugin', 'catalog', 'system'] as const;
+export type AuditCategory = typeof AUDIT_CATEGORIES[number];
+/** Where a change came from: the app, the CLI, another API client, an agent (with its run token), a code host trigger, a schedule, or the service itself. */
+export const AUDIT_SOURCES = ['ui', 'cli', 'api', 'agent', 'code-host', 'schedule', 'service'] as const;
+export type AuditSource = typeof AUDIT_SOURCES[number];
 /**
  * A workspace groups projects the way virtual desktops group windows (work, personal): the sidebar lists the projects
  * of the open workspace only. The default workspace holds every project that names no other and cannot be deleted.

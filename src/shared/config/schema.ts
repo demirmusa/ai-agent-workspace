@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { stableRunnerLabels } from '../core/names.js';
+import { AGENT_PROVIDERS } from './agent-providers.js';
 import {
   dockerImagePattern, dockerNamePattern, githubActorPattern, GitHubLabelSchema, identifierPattern,
   GitHubCommandSchema, isValidGitBranch, NonEmptyStringSchema, PositiveMinutesSchema, RelativeRepositoryPathSchema,
@@ -87,9 +88,8 @@ export const RunnerSchema = z
   })
   .strict();
 
-export const AgentProviderSchema = z.enum(['claude', 'codex', 'opencode']);
-/** Agents the Docker runtime installs; every CLI choice and check reads this list. */
-export const AGENT_PROVIDERS = AgentProviderSchema.options;
+export const AgentProviderSchema = z.enum(AGENT_PROVIDERS);
+export { AGENT_PROVIDERS };
 export const AgentEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export const AgentProfileSchema = z

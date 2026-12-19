@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage } from 'node:http';
 import { actorOf, type Principal } from './auth/authentication.js';
 import { CLIENT_HEADER } from '../shared/core/control-endpoint.js';
-import { ControlError } from './types.js';
+import { AUDIT_CATEGORIES, AUDIT_SOURCES, ControlError, type AuditCategory, type AuditSource } from './types.js';
 import { newId } from './service/common.js';
 
 /**
@@ -21,12 +21,8 @@ import { newId } from './service/common.js';
  * writes to the code host with the service's credential (service/delivery.ts) as the service's own.
  */
 
-/** What a record is about; the admin view filters by it. */
-export const AUDIT_CATEGORIES = ['auth', 'token', 'role', 'project', 'settings', 'credential', 'task', 'answer', 'merge', 'plugin', 'catalog', 'system'] as const;
-export type AuditCategory = typeof AUDIT_CATEGORIES[number];
-/** Where a change came from: the app, the CLI, another API client, an agent (with its run token), a code host trigger, a schedule, or the service itself. */
-export const AUDIT_SOURCES = ['ui', 'cli', 'api', 'agent', 'code-host', 'schedule', 'service'] as const;
-export type AuditSource = typeof AUDIT_SOURCES[number];
+// The categories and sources of a record live in types.ts, so the CLI's help can list them without loading this module.
+export { AUDIT_CATEGORIES, AUDIT_SOURCES, type AuditCategory, type AuditSource };
 
 export interface AuditActor {
   kind: 'user' | 'token' | 'control-token' | 'local' | 'agent' | 'code-host' | 'service' | 'anonymous';

@@ -1,12 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
+import { DEFAULT_CONTROL_URL, DEFAULT_UI_PORT } from '../shared/core/control-endpoint.js';
 import { ControlError } from './types.js';
 import { ControllerProxy } from './http/controller-proxy.js';
 import { LOOPBACK_HOSTS, PROXY_SECRET_ENV, PROXY_SECRET_MIN_LENGTH, SECURITY_HEADERS, listen, proxyTrust, requestClient, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
 import { isServicePath, uiAssets } from './http/static-assets.js';
 
-/** The port of `aiws control ui`, next to the control service's 4317. */
-export const DEFAULT_UI_PORT = 4318;
+export { DEFAULT_UI_PORT };
 /** The UI server's own health: it answers without asking the controller, so a stopped controller does not restart the UI. */
 export const UI_HEALTH_PATH = '/healthz';
 /** How long a confirmed credential check holds: a controller restarted without a credential is refused within this time. */

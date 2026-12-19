@@ -5,6 +5,8 @@ import { defaultControlDataDir } from './paths.js';
 /** The port of `aiws control serve`. The desktop app keeps its own (DESKTOP_SERVICE_PORT) and is found through the service lock. */
 export const DEFAULT_CONTROL_PORT = 4317;
 export const DEFAULT_CONTROL_URL = `http://127.0.0.1:${DEFAULT_CONTROL_PORT}`;
+/** The port of `aiws control ui`, next to the control service's 4317. */
+export const DEFAULT_UI_PORT = 4318;
 /**
  * The address agents (for example Docker workers) use to reach the service, when it differs from the service's own:
  * AIWS_CONTROL_AGENT_URL. The service also accepts its host name in the Host header (http/request.ts).

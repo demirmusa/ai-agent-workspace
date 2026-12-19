@@ -3,9 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // `aiws control serve` and `aiws control ui` only pass their options on; the servers are replaced here and tested in
 // control-server/tests/control-ui-server.test.ts.
 const started = vi.hoisted(() => ({ control: [] as unknown[], ui: [] as unknown[] }));
-vi.mock('../../control-server/index.js', async (original) => ({
-  ...await original<typeof import('../../control-server/index.js')>(),
+// Each command imports its server module when it runs, so the CLI's other commands load no server code.
+vi.mock('../../control-server/server.js', async (original) => ({
+  ...await original<typeof import('../../control-server/server.js')>(),
   startControlServer: vi.fn(async (options: unknown) => { started.control.push(options); return { url: 'http://127.0.0.1:1', auth: { signIn: undefined }, close: async () => undefined }; }),
+}));
+vi.mock('../../control-server/ui-server.js', async (original) => ({
+  ...await original<typeof import('../../control-server/ui-server.js')>(),
   startUiServer: vi.fn(async (options: unknown) => { started.ui.push(options); return { url: 'http://127.0.0.1:2', controller: 'http://127.0.0.1:1', warnings: (options as { host?: string }).host === '0.0.0.0' ? ['Set the proxy secret.'] : [], close: async () => undefined }; }),
 }));
 const { createProgram } = await import('../program.js');
