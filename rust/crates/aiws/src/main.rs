@@ -10,6 +10,7 @@ mod forward;
 
 use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
+use aiws_ui::Ui;
 use aiws_worker::{Ask, Context, Error, Reply, Session};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
@@ -60,6 +61,7 @@ enum Control {
     Ask(Ask),
     Reply(Reply),
     Session(Session),
+    Ui(Ui),
 }
 
 fn main() -> ExitCode {
@@ -101,6 +103,13 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         }
     };
     let Command::Control { url, command, .. } = cli.command;
+    let command = match command {
+        // The UI server talks to the controller its own options name, not to the control URL.
+        Control::Ui(ui) => {
+            return ui.run(forward::package_folder()).map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS);
+        }
+        other => other,
+    };
     let mut stdout = std::io::stdout().lock();
     let mut context = Context {
         client: Client::new(control_url(url.as_deref(), &process_vars), &process_vars),
@@ -111,6 +120,7 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Ask(ask) => ask.run(&mut context),
         Control::Reply(reply) => reply.run(&mut context),
         Control::Session(session) => session.run(&mut context),
+        Control::Ui(_) => unreachable!("the UI server runs above"),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

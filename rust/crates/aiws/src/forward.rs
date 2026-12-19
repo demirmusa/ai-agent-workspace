@@ -11,15 +11,19 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The TypeScript CLI of the package this binary belongs to.
-pub fn typescript_cli() -> Result<PathBuf, String> {
+/// The package this binary belongs to: the binary sits in its `native/bin`.
+pub fn package_folder() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| format!("Cannot locate the aiws binary: {error}"))?;
     // A symbolic link (/usr/local/bin/aiws in the images) leads to the package's copy.
     #[cfg(not(windows))]
     let exe = exe.canonicalize().unwrap_or(exe);
     let levels = native_binary::DIRECTORY.split('/').count();
-    let package = exe.ancestors().nth(levels + 1).map(PathBuf::from).unwrap_or_default();
-    let entry = CLI_ENTRY.split('/').fold(package, |path, part| path.join(part));
+    Ok(exe.ancestors().nth(levels + 1).map(PathBuf::from).unwrap_or_default())
+}
+
+/// The TypeScript CLI of the package this binary belongs to.
+pub fn typescript_cli() -> Result<PathBuf, String> {
+    let entry = CLI_ENTRY.split('/').fold(package_folder()?, |path, part| path.join(part));
     if entry.is_file() {
         Ok(entry)
     } else {

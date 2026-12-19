@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL, DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
+import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { registerAgentCommands } from './control/agents.js';
 import { registerAuditCommands } from './control/audit.js';
@@ -26,7 +26,8 @@ export { controlRequest } from './control/client.js';
 
 /**
  * `aiws control`: runs the local control service, and is a thin JSON client of its API (control/*.ts). Registering the
- * commands loads no server code: `serve` and `ui` import it when they run, so every other command starts quickly.
+ * commands loads no server code: `serve` imports it when it runs, so every other command starts quickly. The separate UI
+ * server (`aiws control ui`) is a command of the native binary.
  */
 export function registerControlCommands(program: Command): void {
   const control = program.command('control').description('Local-first Kanban, agent runs and the desktop backend.');
@@ -49,18 +50,6 @@ export function registerControlCommands(program: Command): void {
       // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
       if (running.auth.signIn) process.stdout.write(`Sign-in: ${running.auth.methods().map((method) => method.name).join(', ')} at ${running.auth.publicUrl}\n`);
       if (running.auth.bootstrapPending && running.auth.bootstrapFile) process.stdout.write(`First administrator: sign in with the bootstrap token in ${running.auth.bootstrapFile}\n`);
-      const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
-      process.once('SIGINT', close); process.once('SIGTERM', close);
-    });
-  control.command('ui').description('Start the web UI alone: it serves the UI and forwards the API to a running control service (aiws control serve --no-ui).')
-    .option('--controller <url>', `control service the UI forwards to (default: AIWS_UI_CONTROLLER_URL, else ${DEFAULT_CONTROL_URL})`, process.env.AIWS_UI_CONTROLLER_URL ?? DEFAULT_CONTROL_URL)
-    .option('--host <host>', 'listen address', process.env.AIWS_UI_HOST ?? '127.0.0.1')
-    .option('--port <port>', 'listen port', process.env.AIWS_UI_PORT ?? String(DEFAULT_UI_PORT))
-    .action(async (options) => {
-      const { startUiServer } = await import('../../control-server/ui-server.js');
-      const running = await startUiServer({ host: options.host, port: Number(options.port), controllerUrl: options.controller });
-      process.stdout.write(`AI Agent Workspace UI: ${running.url} (controller: ${running.controller})\n`);
-      for (const warning of running.warnings) process.stderr.write(`Warning: ${warning}\n`);
       const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
       process.once('SIGINT', close); process.once('SIGTERM', close);
     });

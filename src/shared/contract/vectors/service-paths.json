@@ -1,0 +1,5 @@
+{
+  "$comment": "The decoded request paths the control service answers itself (its API, WebSockets included, its sign-in pages and the files of installed plugins), which a separate UI server forwards to it, and paths of the UI itself. isServicePath (src/control-server/http/static-assets.ts) and is_service_path (rust/crates/aiws-ui/src/request.rs) both run these cases; the prefixes and the plugin pattern are staticAssets.servicePathPrefixes and pluginAssetPattern of native-contract.json.",
+  "service": ["/api/state", "/api/voice", "/api/", "/auth/login/oidc", "/plugins/github/1a2b/ui.js", "/plugins/demo/1/a/b.css"],
+  "ui": ["/", "/index.html", "/app/main.js", "/vendor/xterm.js", "/bundle/ui.js", "/plugins", "/plugins/x", "/plugins/x/1", "/plugins/x/1/", "/apix", "/api", "/authx", "/healthz"]
+}

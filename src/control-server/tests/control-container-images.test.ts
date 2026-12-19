@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
-import { DEFAULT_UI_PORT, UI_HEALTH_PATH } from '../ui-server.js';
+import { DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
 
 // The publish workflow, the Dockerfile and the Compose file name the same two images; these checks keep them in step.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -118,7 +118,7 @@ describe('container images', () => {
     expect(ui.command).toEqual(['node', 'dist/cli/index.js', 'control', 'ui']);
     expect(ui.ports).toEqual([`127.0.0.1:\${AIWS_UI_PORT:-${DEFAULT_UI_PORT}}:${DEFAULT_UI_PORT}`]);
     expect(ui.environment).toMatchObject({ AIWS_UI_PORT: DEFAULT_UI_PORT, AIWS_UI_CONTROLLER_URL: `http://control:${control.environment.AIWS_CONTROL_PORT}` });
-    expect(ui.healthcheck.test.join(' ')).toContain(`:${DEFAULT_UI_PORT}${UI_HEALTH_PATH}`);
+    expect(ui.healthcheck.test.join(' ')).toContain(`:${DEFAULT_UI_PORT}${NATIVE_CONTRACT.uiServer.healthPath}`);
     expect(ui.environment.AIWS_CONTROL_PROXY_SECRET).toBe(control.environment.AIWS_CONTROL_PROXY_SECRET);
     expect(control.environment.AIWS_CONTROL_UI).toBe('${AIWS_CONTROL_UI:-}');
   });

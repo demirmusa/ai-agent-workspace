@@ -131,6 +131,9 @@ aiws control ui --controller http://127.0.0.1:4317 --port 4318   # the UI, opene
 The UI server forwards `/api/`, `/auth/` and `/plugins/<id>/<stamp>/` requests and the voice WebSocket to the service
 and serves everything else itself. It passes the browser's `Host`, cookies and `Authorization` header unchanged, so the
 service's Host, Origin, CSRF and token checks judge the browser's own request, and streams replies as they arrive.
+It is a command of the native `aiws` binary ([Rust toolchain](Installation#rust-toolchain)): no Node.js process, about
+7 MB of memory, and the UI's files come from the package the binary was built in (`native/bin` of an installed or
+built package, or the service's container image).
 
 - **Client addresses.** The UI server resolves each browser's address (with `AIWS_CONTROL_TRUSTED_PROXIES` for proxies
   in front of it) and names it to the service in `X-Forwarded-For`, replacing whatever forwarding headers the browser

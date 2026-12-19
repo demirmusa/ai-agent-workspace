@@ -44,6 +44,9 @@
   "http": {
     "loopbackHosts": ["127.0.0.1", "localhost", "::1"],
     "proxySecret": { "header": "x-aiws-proxy-secret", "env": "AIWS_CONTROL_PROXY_SECRET", "minLength": 32 },
+    "$trustedProxiesEnv": "The reverse proxies (addresses and CIDR ranges) whose X-Forwarded-For names the client; allowedHostsEnv: more host names a server on loopback answers to.",
+    "trustedProxiesEnv": "AIWS_CONTROL_TRUSTED_PROXIES",
+    "allowedHostsEnv": "AIWS_CONTROL_ALLOWED_HOSTS",
     "forwardingHeaders": ["x-forwarded-for", "forwarded", "x-real-ip"],
     "hopByHopHeaders": ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"],
     "securityHeaders": {
@@ -93,11 +96,14 @@
       "/vendor/addon-fit.js": "@xterm/addon-fit/lib/addon-fit.js",
       "/vendor/addon-webgl.js": "@xterm/addon-webgl/lib/addon-webgl.js"
     },
-    "monaco": { "prefix": "/vendor/monaco/", "entry": "monaco-editor" },
+    "$vendor": "vendor and monaco.root are paths in the first node_modules folder up from the package that has them, as Node.js looks up packages.",
+    "monaco": { "prefix": "/vendor/monaco/", "root": "monaco-editor/min" },
     "bundlePrefix": "/bundle/",
     "bundleManifest": "manifest.json",
     "bundleManifestVersion": 2,
-    "bundlePage": "index.html"
+    "bundlePage": "index.html",
+    "$bundleEnv": "Set to off, the individual UI files are served even when a current bundle exists.",
+    "bundleEnv": "AIWS_UI_BUNDLE"
   },
   "nativeBinary": {
     "$comment": "Where npm run build puts the binary it builds with cargo (relative to the package folder, src/ in the repository), and the variable that names another binary instead. See src/scripts/build-native.mjs and src/shared/core/native-binary.ts.",
@@ -112,5 +118,5 @@
     "rootOptions": { "-C": "value", "--cwd": "value", "-v": "flag", "--verbose": "flag" },
     "controlOptions": { "--url": "value", "--json": "flag" }
   },
-  "nativeCommands": ["control ask", "control reply", "control session"]
+  "nativeCommands": ["control ask", "control reply", "control session", "control ui"]
 }

@@ -26,7 +26,12 @@ pub fn control_url(explicit: Option<&str>, vars: Vars) -> String {
         .map(str::to_owned)
         .or_else(|| non_empty(vars, control_endpoint::URL_ENV))
         .or_else(|| local_service_url(&service_data_dir(vars)?))
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", control_endpoint::DEFAULT_CONTROL_PORT))
+        .unwrap_or_else(default_control_url)
+}
+
+/// The address of a control service on this computer's default port.
+pub fn default_control_url() -> String {
+    format!("http://127.0.0.1:{}", control_endpoint::DEFAULT_CONTROL_PORT)
 }
 
 /// The data directory of the local service: `AIWS_CONTROL_DATA`, else `AIWS_CONTROL_DATA_DIR`, else the default
