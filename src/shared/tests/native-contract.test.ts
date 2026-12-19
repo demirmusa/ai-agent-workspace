@@ -91,9 +91,13 @@ describe('Rust workspace', () => {
   const workflowText = readFileSync(join(repository, '.github/workflows/rust.yml'), 'utf8');
   const workflow = parse(workflowText);
 
-  it('checks fmt, clippy and the tests on three systems and builds all six targets', () => {
+  it('checks fmt, clippy and the tests on three systems and the Windows GNU host, and builds all six targets', () => {
     const steps = (job: string): string => (workflow.jobs[job].steps as Array<{ run?: string }>).map((step) => step.run ?? '').join('\n');
-    expect(workflow.jobs.check.strategy.matrix.os).toEqual(['ubuntu-latest', 'windows-latest', 'macos-latest']);
+    expect(workflow.jobs.check.strategy.matrix.include).toEqual([{ os: 'ubuntu-latest' }, { os: 'windows-latest' }, { os: 'macos-latest' }, { os: 'windows-latest', host: 'x86_64-pc-windows-gnu' }]);
+    // The GNU host checks without a C compiler on PATH, as on a Windows machine without Visual Studio.
+    expect(steps('check')).toContain("rustup set default-host '${{ matrix.host }}'");
+    expect(steps('check')).toContain("$compilers = 'gcc.exe'");
+    expect(steps('check')).toContain('"PATH=$($kept -join \';\')" | Out-File -FilePath $env:GITHUB_ENV');
     expect(steps('check')).toContain('cargo fmt --all --check');
     expect(steps('check')).toContain('cargo clippy --all-targets --locked -- -D warnings');
     expect(steps('check')).toContain('cargo test --locked');

@@ -131,7 +131,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-`.github/workflows/rust.yml` runs them on Linux, Windows and macOS and builds the release binary for the six platforms: Linux x64 and arm64 (static musl, linked with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), Windows x64 and arm64 (MSVC) and macOS x64 and arm64. It only checks; nothing is published.
+`.github/workflows/rust.yml` runs them on Linux, Windows and macOS, and once more on Windows with the GNU host toolchain and no C compiler on PATH (so a crate that compiles C fails there as it would on a machine without Visual Studio), and builds the release binary for the six platforms: Linux x64 and arm64 (static musl, linked with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), Windows x64 and arm64 (MSVC) and macOS x64 and arm64. It only checks; nothing is published.
 
 The Helm chart tests (`control-server/tests/control-helm-chart.test.ts`) render the chart and are skipped when `helm` is not on `PATH`; `.github/workflows/helm-chart.yml` runs them in CI together with `helm lint` and kubeconform. See [Kubernetes Deployment](Kubernetes-Deployment#checks).
 

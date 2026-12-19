@@ -1,6 +1,6 @@
 # Checks the native `aiws` binary in rust/ (see AGENTS.md "Rust" and wiki/Development.md): rustfmt, clippy with warnings
-# as errors and the tests on Linux, Windows and macOS, then a release build for each of the six platforms the binary is
-# built for. Nothing is published: everyone builds the binary from source with cargo. The toolchain comes from
+# as errors and the tests on Linux, Windows (MSVC, and GNU with no C compiler) and macOS, then a release build for each
+# of the six platforms the binary is built for. Nothing is published: everyone builds the binary from source with cargo. The toolchain comes from
 # rust/rust-toolchain.toml, the shared constants from src/shared/contract/native-contract.json.
 name: Rust
 
@@ -35,23 +35,48 @@ defaults:
 
 jobs:
   check:
-    name: check (${{ matrix.os }})
+    name: check (${{ matrix.host || matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: macos-latest
+          # The Windows host toolchain that needs no Visual Studio, the one developers without the C++ build tools use.
+          - { os: windows-latest, host: x86_64-pc-windows-gnu }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Such a machine has no C compiler, but the runner image puts MinGW gcc, Strawberry Perl's gcc and LLVM on PATH.
+      # Without them a crate that compiles C fails here as it would there, and rustc links with its own MinGW linker.
+      - name: GNU host toolchain and no C compiler on PATH
+        if: matrix.host
+        shell: pwsh
+        working-directory: .
+        run: |
+          rustup set default-host '${{ matrix.host }}'
+          $compilers = 'gcc.exe', 'cc.exe', 'clang.exe', 'x86_64-w64-mingw32-gcc.exe'
+          $kept = $env:PATH -split ';' | Where-Object { $folder = $_; $folder -and -not ($compilers | Where-Object { Test-Path -LiteralPath (Join-Path $folder $_) }) }
+          "PATH=$($kept -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Toolchain of rust-toolchain.toml
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          rustc -vV
+          if [ -n "${{ matrix.host }}" ]; then
+            rustc -vV | grep -q '^host: ${{ matrix.host }}' || { echo "::error::rustc is not the ${{ matrix.host }} toolchain"; exit 1; }
+            for tool in gcc cc clang x86_64-w64-mingw32-gcc; do
+              if command -v "$tool"; then echo "::error::$tool is still on PATH"; exit 1; fi
+            done
+          fi
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          key: check-${{ matrix.os }}
+          key: check-${{ matrix.host || matrix.os }}
 
       - name: cargo fmt
         if: runner.os == 'Linux'
