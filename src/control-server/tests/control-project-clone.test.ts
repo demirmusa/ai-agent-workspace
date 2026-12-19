@@ -9,7 +9,7 @@ import { ControlService } from '../service.js';
 import { startControlServer } from '../server.js';
 import { listRepositories } from '../../plugins/github/projects.js';
 import { GitHubApi } from '../../plugins/github/api.js';
-import { createProgram } from '../../cli/index.js';
+import { createProgram } from '../../cli/program.js';
 import type { CodeHostProvider, CodeHostRepository } from '../code-hosts.js';
 import { ControlError } from '../types.js';
 import { removeTempRoot } from './helpers/temp-root.js';

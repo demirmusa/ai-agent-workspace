@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createProgram } from '../index.js';
+import { createProgram } from '../program.js';
 import { buildDefaultRepoConfig } from '../../shared/config/defaults.js';
 import { saveRepoConfig } from '../../shared/config/store.js';
 import { ConsoleLogger } from '../../shared/core/logger.js';

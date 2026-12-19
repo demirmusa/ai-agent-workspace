@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { DEFAULT_UI_PORT, UI_HEALTH_PATH } from '../ui-server.js';
 
 // The publish workflow, the Dockerfile and the Compose file name the same two images; these checks keep them in step.
@@ -73,11 +74,22 @@ describe('container images', () => {
 
   it('builds the server and UI once on the build machine and only the native dependencies per platform', () => {
     expect(dockerfile).toMatch(/^FROM --platform=\$BUILDPLATFORM \S+ AS build$/m);
-    // `npm run build` also produces the UI bundle, which reaches the image with dist.
-    expect(dockerfile).toMatch(/^RUN npm run build$/m);
+    // `npm run build` also produces the UI bundle, which reaches the image with dist. The native binary is built in a
+    // stage of its own and copied to where the package's build would have put it.
+    const { directory, name, pathEnv } = NATIVE_CONTRACT.nativeBinary;
+    expect(dockerfile).toContain(`\nRUN ${pathEnv}=/app/${directory}/${name} npm run build\n`);
+    expect(dockerfile).toContain(`COPY --from=native /${name} ./${directory}/${name}`);
     expect(dockerfile).toContain('COPY --from=build /app/dist ./dist');
     expect(dockerfile).toContain('COPY --from=deps /app/node_modules ./node_modules');
     expect(dockerfile).toMatch(/npm ci --omit=dev --ignore-scripts && npm rebuild node-pty/);
+  });
+
+  it('builds the native binary with the Rust release rust-toolchain.toml names', () => {
+    const channel = /^channel = "([^"]+)"/m.exec(read('rust/rust-toolchain.toml'))?.[1];
+    expect(channel).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(dockerfile).toContain(`\nARG RUST_VERSION=${channel}\n`);
+    expect(dockerfile).toMatch(/^FROM rust:\$\{RUST_VERSION\}-bookworm AS native$/m);
+    expect(dockerfile).toContain('RUSTUP_TOOLCHAIN=${RUST_VERSION} cargo build --release --locked -p aiws');
   });
 
   it('lets Docker workers mount task worktrees and join the network of any Compose project name', () => {

@@ -1,6 +1,9 @@
 //! Turns the shared contract (`src/shared/contract/native-contract.json`) and the package version (`src/package.json`)
 //! into Rust constants, so both languages read the same file and no value has a hand-written copy.
 //!
+//! Both files belong to the npm package. In the repository that is `src/`, next to this workspace (`rust/`); in the
+//! npm package the workspace is staged inside the package (`scripts/prepare-package.mjs`), so its parent is the package.
+//!
 //! Mapping, by the shape of the JSON:
 //! * an object whose keys are all camelCase names is a module (`runInputLimits` → `mod run_input_limits`);
 //! * any other object is a table, a slice of `(key, value)` pairs (`securityHeaders` → `SECURITY_HEADERS`);
@@ -13,8 +16,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-const CONTRACT: &str = "src/shared/contract/native-contract.json";
-const PACKAGE: &str = "src/package.json";
+/// The two files, relative to the package folder.
+const CONTRACT: &str = "shared/contract/native-contract.json";
+const PACKAGE: &str = "package.json";
 /// Names that cannot be a module or constant name.
 const KEYWORDS: &[&str] = &[
     "as", "async", "await", "box", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false",
@@ -24,14 +28,16 @@ const KEYWORDS: &[&str] = &[
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo"));
-    let repository = manifest.join("../../..");
-    let (contract_file, package_file) = (repository.join(CONTRACT), repository.join(PACKAGE));
+    let folder = package_folder(&manifest.join("../.."));
+    let (contract_file, package_file) = (folder.join(CONTRACT), folder.join(PACKAGE));
     println!("cargo:rerun-if-changed={}", contract_file.display());
     println!("cargo:rerun-if-changed={}", package_file.display());
 
     let package = read_json(&package_file);
-    let version =
-        package.get("version").and_then(Value::as_str).unwrap_or_else(|| fail(&format!("{PACKAGE} has no version")));
+    let version = package
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| fail(&format!("{} has no version", package_file.display())));
     let contract = read_json(&contract_file);
     let root = contract
         .as_object()
@@ -169,6 +175,13 @@ fn table_literal(table: &Map<String, Value>, at: &str) -> (String, String) {
     }
     let kind = kind.unwrap_or_else(|| "&str".into());
     (format!("&[(&str, {kind})]"), format!("&[{}]", pairs.join(", ")))
+}
+
+/// The npm package folder: `src` next to the workspace in the repository, else the workspace's parent (the package).
+fn package_folder(workspace: &Path) -> PathBuf {
+    let parent = workspace.join("..");
+    let repository = parent.join("src");
+    if repository.join(CONTRACT).is_file() { repository } else { parent }
 }
 
 fn read_json(path: &Path) -> Value {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import { startControlServer } from '../server.js';
-import { createProgram } from '../../cli/index.js';
+import { createProgram } from '../../cli/program.js';
 import { AIWS_FILE, onboardingDefaults, onboardingFields, parseAiwsFile, validateRepositoryDiscovery } from '../repository-onboarding.js';
 import { DEFAULT_WORKER_RESOURCES } from '../execution-backends/worker.js';
 import { RepositoryOnboarding, type OnboardingJob } from '../service/onboarding.js';

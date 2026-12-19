@@ -1,4 +1,19 @@
 # syntax=docker/dockerfile:1.7
+# The Rust release of rust/rust-toolchain.toml (a test keeps the two equal).
+ARG RUST_VERSION=1.100.1
+
+# The native aiws binary (rust/), built with cargo for the target platform, so a multi-arch build emulates this stage
+# too; the package's build does not build it (AIWS_NATIVE_BIN below). See "Native binary (Rust)" in wiki/Development.md.
+FROM rust:${RUST_VERSION}-bookworm AS native
+ARG RUST_VERSION
+WORKDIR /repo
+COPY src/package.json src/package.json
+COPY src/shared/contract src/shared/contract
+COPY rust rust
+# The image's toolchain is the pinned release; naming it keeps rustup from also installing rustfmt and clippy.
+RUN cd rust && RUSTUP_TOOLCHAIN=${RUST_VERSION} cargo build --release --locked -p aiws \
+ && install -m 0755 target/release/aiws /aiws
+
 # The build output (server JavaScript and the UI bundle) is the same on every platform, so it is built once on the
 # build machine; a multi-arch build then emulates only the native dependencies below.
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS build
@@ -7,7 +22,8 @@ COPY src/package.json src/package-lock.json ./
 # Electron is only needed for its TypeScript definitions during the server build.
 RUN npm ci --ignore-scripts
 COPY src ./
-RUN npm run build
+# The native binary comes from the native stage, to the path this names.
+RUN AIWS_NATIVE_BIN=/app/native/bin/aiws npm run build
 
 # Production dependencies, with node-pty compiled for the target platform.
 FROM node:22-bookworm-slim AS deps
@@ -30,6 +46,7 @@ COPY --from=build /app/package.json ./
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/assets ./assets
 COPY --from=build /app/control-ui ./control-ui
+COPY --from=native /aiws ./native/bin/aiws
 COPY --from=deps /app/node_modules ./node_modules
 RUN chmod +x /app/dist/cli/index.js && ln -s /app/dist/cli/index.js /usr/local/bin/aiws
 ENV NODE_ENV=production AIWS_CONTROL_HOST=0.0.0.0 AIWS_CONTROL_PORT=4317 AIWS_CONTROL_DATA_DIR=/data

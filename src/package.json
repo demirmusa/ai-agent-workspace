@@ -21,6 +21,10 @@
     "assets",
     "control-ui",
     "examples",
+    "rust",
+    "!rust/target",
+    "scripts/build-native.mjs",
+    "shared/contract/native-contract.json",
     "README.md",
     "LICENSE",
     "!control-ui/tests"
@@ -31,7 +35,7 @@
   "packageManager": "npm@10.9.2",
   "scripts": {
     "clean": "node --eval \"import('node:fs').then(({rmSync})=>rmSync('dist',{recursive:true,force:true}))\"",
-    "build": "npm run clean && tsc -p tsconfig.json && node dist/scripts/build-cli.js && node dist/scripts/build-ui.js",
+    "build": "node scripts/build-native.mjs && npm run clean && tsc -p tsconfig.json && node dist/scripts/build-cli.js && node dist/scripts/build-ui.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:docker": "npm run build && node runtime/tests/docker-smoke.mjs",
@@ -46,6 +50,7 @@
     "desktop:install": "node node_modules/electron/install.js",
     "desktop": "npm run desktop:install && npm run build && electron dist/desktop-app/main.js",
     "desktop:start": "npm run desktop:install && npm run build && electron dist/desktop-app/main.js",
+    "postinstall": "node scripts/build-native.mjs --postinstall",
     "prepack": "node scripts/prepare-package.mjs && npm run build && npm test",
     "test:ui": "vitest run control-ui/tests",
     "test:server": "vitest run control-server/tests",

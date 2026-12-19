@@ -7,3 +7,6 @@ coverage
 **/.tmp-control-review
 **/tests
 *.log
+# Built by cargo and npm run build on this machine; the image builds its own.
+rust/target
+src/native

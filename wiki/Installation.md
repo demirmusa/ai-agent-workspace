@@ -6,11 +6,22 @@ AIWS is installed from source: clone the repository and start it. On Windows one
 | --- | --- |
 | [Node.js](https://nodejs.org/) 22.13 or newer | Includes npm. Check with `node --version`. |
 | [Git](https://git-scm.com/) | Needed for cloning and for task branches and worktrees. |
+| [Rust toolchain](#rust-toolchain) (rustup) | The build compiles the native `aiws` binary from source with cargo. Check with `cargo --version`. |
 | At least one agent CLI, signed in | For example Claude Code (`claude`) or Codex (`codex`). See [AI Providers](AI-Providers). |
 | [GitHub CLI](https://cli.github.com/) (`gh`), optional | Only for the [GitHub integration](GitHub-Integration). |
 | Build tools, Linux only | Python 3, `make` and a C++ compiler, for the native terminal module (`node-pty`). |
 
 AIWS runs the agent CLI that is installed on your machine under your own account. Sign in to it once in a normal terminal (run `claude` or `codex` and follow its login) before you start your first task.
+
+## Rust toolchain
+
+Part of `aiws` (the commands agents and workers run inside a task) is a native binary written in Rust. There are no prebuilt binaries: every build compiles it from the sources in `rust/` with cargo, so the Rust toolchain must be installed before you build.
+
+1. Install rustup from [rustup.rs](https://rustup.rs) (on Windows, `rustup-init.exe`; on macOS and Linux, the `curl` command shown there).
+2. On Windows, the default host toolchain (MSVC) needs the Visual Studio C++ build tools. Without them, use the GNU toolchain, which needs nothing else: `rustup default stable-x86_64-pc-windows-gnu`.
+3. Open a new terminal and check `cargo --version`.
+
+The Rust release AIWS uses is named in `rust/rust-toolchain.toml`; rustup downloads it on the first build. Without cargo the build stops with a message that points here, and the previous build (if any) keeps working.
 
 ## Windows
 
@@ -25,7 +36,7 @@ cd ai-agent-workspace
 1. Checks that Node.js 22.13+ and npm are available.
 2. Installs dependencies (`npm install` in `src`).
 3. Links the `aiws` command globally (`npm link`), so agents can ask you questions and report results.
-4. Builds the project.
+4. Builds the project, including the native `aiws` binary (with cargo).
 5. Opens the desktop app. The first start downloads the Electron binary.
 
 Run the same script again after `git pull` to update. It can be called from any directory and does not touch your Git history or application data.

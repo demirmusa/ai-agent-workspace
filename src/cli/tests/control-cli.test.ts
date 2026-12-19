@@ -10,7 +10,7 @@ import { controlRequest } from '../commands/control.js';
 import { readZipArchive } from '../../control-server/plugins.js';
 import { startControlServer } from '../../control-server/index.js';
 import { executionBackends, NativeBackend } from '../../control-server/execution-backends/index.js';
-import { createProgram } from '../index.js';
+import { createProgram } from '../program.js';
 
 const servers: ReturnType<typeof createServer>[] = [];
 const directories: string[] = [];

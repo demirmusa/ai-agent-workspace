@@ -11,7 +11,7 @@ import type { CodeHostProvider } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
 import { downloadRunWorkspace, uploadRunResult, type TransferTarget } from '../../cli/commands/control/transfer.js';
 import { writeZipArchive } from '../../shared/core/zip-archive.js';
-import { createProgram } from '../../cli/index.js';
+import { createProgram } from '../../cli/program.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { everyProvider } from './helpers/every-provider.js';
 
