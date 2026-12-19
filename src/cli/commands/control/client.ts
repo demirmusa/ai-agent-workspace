@@ -6,7 +6,7 @@ import { CLIENT_HEADER, replacedControlToken, resolveControlToken, resolveContro
 import { NATIVE_CONTRACT } from '../../../shared/contract/native-contract.js';
 
 /** Longest API error body quoted in a CLI error; a proxy or crash page can be huge. */
-const MAX_ERROR_TEXT = 2_000;
+const MAX_ERROR_TEXT = NATIVE_CONTRACT.client.maxErrorText;
 /** How long a request may take; slow ones (a clone) pass their own. */
 const REQUEST_TIMEOUT = NATIVE_CONTRACT.client.requestTimeoutMs;
 

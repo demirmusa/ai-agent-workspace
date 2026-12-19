@@ -6,5 +6,22 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+aiws-contract.workspace = true
+serde_json.workspace = true
+
+# TLS from the operating system: SChannel on Windows (pure Rust bindings, no C compiler for the GNU toolchain) and
+# rustls with the ring provider elsewhere; both trust the system's certificate store, so an internal CA works.
+[target.'cfg(windows)'.dependencies]
+ureq = { workspace = true, features = ["native-tls-no-default"] }
+# native-tls's SChannel bindings. Later releases link Windows functions as raw-dylib, which needs dlltool.exe on PATH
+# for the GNU toolchain (rustup ships it only inside the toolchain); 0.1.27 links through windows-targets' import
+# libraries and builds on a GNU host with nothing else installed.
+schannel = "=0.1.27"
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { workspace = true, features = ["rustls-no-provider", "platform-verifier"] }
+rustls.workspace = true
+
 [lints]
 workspace = true

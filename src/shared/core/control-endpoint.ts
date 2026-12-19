@@ -27,7 +27,7 @@ export function processAlive(pid: number): boolean {
 }
 
 /** The data directory of the local service: AIWS_CONTROL_DATA, else the default one. */
-export const serviceDataDir = (): string => process.env.AIWS_CONTROL_DATA || defaultControlDataDir();
+export const serviceDataDir = (): string => process.env[endpoint.dataEnv] || defaultControlDataDir();
 
 /** The service holding this data directory's lock: its process ID and, once it listens, its address. Undefined when none runs. */
 export function readServiceLock(directory = serviceDataDir()): { pid: number; url?: string } | undefined {
@@ -43,7 +43,7 @@ export function localServiceUrl(directory?: string): string | undefined { return
 
 /** Which service `aiws control` talks to: the given URL, AIWS_CONTROL_URL, the running local service, then the default. */
 export function resolveControlUrl(explicit?: string): string {
-  return explicit || process.env.AIWS_CONTROL_URL || localServiceUrl() || DEFAULT_CONTROL_URL;
+  return explicit || process.env[endpoint.urlEnv] || localServiceUrl() || DEFAULT_CONTROL_URL;
 }
 
 /**
@@ -51,10 +51,12 @@ export function resolveControlUrl(explicit?: string): string {
  * mounted Secret that the service replaces in place when it issues a new one (after a restart).
  */
 export const CONTROL_TOKEN_FILE_ENV = endpoint.tokenFileEnv;
+/** The variables a run's agent gets: where the service is (AIWS_CONTROL_URL), its credential (AIWS_CONTROL_TOKEN) and its run (AIWS_RUN_ID). */
+export const CONTROL_URL_ENV = endpoint.urlEnv, CONTROL_TOKEN_ENV = endpoint.tokenEnv, RUN_ID_ENV = NATIVE_CONTRACT.runs.runIdEnv;
 
 /** The credential `aiws control` sends: AIWS_CONTROL_TOKEN, else the content of the file AIWS_CONTROL_TOKEN_FILE names, read again on every call. */
 export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (env.AIWS_CONTROL_TOKEN) return env.AIWS_CONTROL_TOKEN;
+  if (env[endpoint.tokenEnv]) return env[endpoint.tokenEnv];
   const file = env[CONTROL_TOKEN_FILE_ENV];
   if (!file) return undefined;
   try { return readFileSync(file, 'utf8').trim() || undefined; }
@@ -66,9 +68,9 @@ export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): strin
  * (the service issued a new one after a restart, and the kubelet refreshes a mounted Secret only within about a minute)
  * and returns it. Undefined at once when `previous` did not come from that file, or when the file did not change in time.
  */
-export async function replacedControlToken(previous: string, waitMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = 1_000): Promise<string | undefined> {
+export async function replacedControlToken(previous: string, waitMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = NATIVE_CONTRACT.client.tokenRefreshPollMs): Promise<string | undefined> {
   const read = (): string | undefined => { try { return resolveControlToken(env); } catch { return undefined; } };
-  if (env.AIWS_CONTROL_TOKEN || !env[CONTROL_TOKEN_FILE_ENV] || read() !== previous) return undefined;
+  if (env[endpoint.tokenEnv] || !env[CONTROL_TOKEN_FILE_ENV] || read() !== previous) return undefined;
   for (const deadline = Date.now() + waitMs; Date.now() < deadline;) {
     await new Promise((resolve) => setTimeout(resolve, pollMs));
     const current = read();

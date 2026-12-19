@@ -49,7 +49,7 @@ describe('shared contract with the Rust binary', () => {
   it('is the only place that defines the shared values', () => {
     const files = sources().map((path) => ({ path: relative(src, path).replaceAll('\\', '/'), text: readFileSync(path, 'utf8') }));
     // Every shared constant is defined once, from the contract, with no literal of its own.
-    const names = ['RUN_INPUT_LIMITS', 'RUN_INPUT_FOLDERS', 'RESULT_BUNDLE_TYPES', 'SOURCE_HEADERS', 'DEFAULT_TRANSFER_TIMEOUT_SECONDS', 'REQUEST_TIMEOUT', 'TOKEN_REFRESH_WAIT', 'MAX_IMAGE_BYTES',
+    const names = ['RUN_INPUT_LIMITS', 'RUN_INPUT_FOLDERS', 'RESULT_BUNDLE_TYPES', 'SOURCE_HEADERS', 'DEFAULT_TRANSFER_TIMEOUT_SECONDS', 'REQUEST_TIMEOUT', 'TOKEN_REFRESH_WAIT', 'MAX_ERROR_TEXT', 'MAX_IMAGE_BYTES',
       'CLIENT_HEADER', 'DEFAULT_CONTROL_PORT', 'DEFAULT_UI_PORT', 'SERVICE_LOCK_FILE', 'SERVICE_LOCK_STALE_MS', 'CONTROL_TOKEN_FILE_ENV', 'UI_HEALTH_PATH', 'CREDENTIAL_CHECK_MS',
       'CONTROLLER_CONNECT_TIMEOUT_MS', 'HOP_BY_HOP', 'LOOPBACK_HOSTS', 'SECURITY_HEADERS', 'FORWARDING_HEADERS', 'PROXY_SECRET_HEADER', 'PROXY_SECRET_ENV', 'PROXY_SECRET_MIN_LENGTH',
       'IMAGE_CONTENT_TYPES', 'CONTENT_TYPES', 'VENDOR', 'MONACO', 'PLUGIN_ASSET', 'COMPRESSIBLE', 'CACHE_LIMITS', 'BUNDLE_PREFIX', 'BUNDLE_MANIFEST'];

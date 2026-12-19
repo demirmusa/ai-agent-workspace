@@ -182,7 +182,7 @@ aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
 ```
 
-`ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment.
+`ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment. `ask`, `reply` and `session` are commands of the native `aiws` binary ([Development](Development#native-binary-rust)): their options are the same, and `aiws control <command> --help` shows them.
 
 `transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths and symbolic links are refused. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
 

@@ -21,7 +21,7 @@ In native mode, for each provider you want to use:
 
 1. **The CLI is on `PATH`** of the account that starts the control service. Restart the service after installing a CLI so it picks up the new `PATH`.
 2. **You are logged in** with the provider's own login command, in that same account. AIWS does not log you in. (The older `aiws login` command manages the Docker runtime of the [GitHub Actions Runner](GitHub-Actions-Runner), not the control center.)
-3. **`aiws` is on `PATH`** so agents can call `aiws control ask` and `aiws control complete`. In a source install, `run.ps1` or `npm link` does this.
+3. **`aiws` is on `PATH`** so agents can call `aiws control ask` and `aiws control complete`. The service puts the native `aiws` binary first on each native run's `PATH`; it hands the commands it does not own (such as `complete`) to the TypeScript CLI, which needs Node.js on that `PATH`. In a source install, `run.ps1` or `npm link` also puts `aiws` on your own `PATH`.
 
 Provider processes can inherit the service's environment variables, and they run with permissions prepared for unattended execution. Use the backend account and its tokens only with tasks you trust. See [Security](Security).
 

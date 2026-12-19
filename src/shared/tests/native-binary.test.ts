@@ -1,11 +1,11 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NATIVE_CONTRACT } from '../contract/native-contract.js';
-import { isNativeCommand, nativeBinary } from '../core/native-binary.js';
+import { isNativeCommand, nativeBinary, withNativeBinaryFirst } from '../core/native-binary.js';
 import { PACKAGE_ROOT, PACKAGE_VERSION } from '../version.js';
 import { buildNativeBinary, findCargo, NATIVE_BINARY } from '../../scripts/build-native.mjs';
 
@@ -28,17 +28,22 @@ describe('native binary location and command list', () => {
     expect(nativeBinary({ [pathEnv]: '/opt/aiws' })).toBe('/opt/aiws');
   });
 
-  it('matches a command line by its leading command words', () => {
-    const commands = ['control ask', 'control transfer'];
-    expect(isNativeCommand(['control', 'ask', 'Which branch?', '--approval'], commands)).toBe(true);
-    expect(isNativeCommand(['control', 'transfer', 'download', '--workspace', 'w'], commands)).toBe(true);
-    expect(isNativeCommand(['control', 'ask'], commands)).toBe(true);
-    for (const args of [['control'], ['control', 'asks'], ['control', 'tasks', 'ask'], ['-v', 'control', 'ask'], ['--version'], []]) {
-      expect(isNativeCommand(args, commands), args.join(' ')).toBe(false);
+  it('finds the command through the options before it, as the shared vectors say', () => {
+    const vectors = JSON.parse(readFileSync(join(src, 'shared/contract/vectors/native-commands.json'), 'utf8')) as { commands: string[]; cases: Array<{ args: string[]; command: string | null }> };
+    for (const { args, command } of vectors.cases) {
+      const expected = command !== null;
+      expect(isNativeCommand(args, vectors.commands), args.join(' ')).toBe(expected);
+      // One command path alone: the line names it, or none.
+      if (command) expect(isNativeCommand(args, [command]), args.join(' ')).toBe(true);
     }
-    // The contract's own list: the binary owns no command yet.
-    expect(NATIVE_CONTRACT.nativeCommands).toEqual([]);
-    expect(isNativeCommand(['control', 'ask', 'x'])).toBe(false);
+    expect(isNativeCommand(['control', 'ask', 'x'])).toBe(NATIVE_CONTRACT.nativeCommands.includes('control ask'));
+  });
+
+  it('puts the binary\'s folder first on a native run\'s PATH, in the spelling the environment uses', () => {
+    const folder = dirname(nativeBinary({}));
+    expect(withNativeBinaryFirst({ Path: ['a', 'b'].join(delimiter), X: '1' })).toEqual({ Path: [folder, 'a', 'b'].join(delimiter), X: '1' });
+    expect(withNativeBinaryFirst({})).toEqual({ PATH: folder });
+    expect(withNativeBinaryFirst({ PATH: 'a', [pathEnv]: join('/opt', 'aiws', 'aiws') })[`PATH`]).toBe([join('/opt', 'aiws'), 'a'].join(delimiter));
   });
 });
 
@@ -78,18 +83,21 @@ describe('npm run build and the npm package build the binary with cargo', () => 
 });
 
 /**
- * The CLI entry, bundled with a contract whose `nativeCommands` lists commands, as a moved command will be listed.
- * `-e` stands for a command when Node itself plays the binary.
+ * The CLI entry, bundled with a contract whose `nativeCommands` lists `control ask` and a `play` command: with Node as
+ * the binary (AIWS_NATIVE_BIN), `play` is a script that runs the JavaScript given as its first argument.
  */
 describe.skipIf(!cargo)('the CLI hands a native command to the binary (needs cargo; skipped without the Rust toolchain)', () => {
   let folder = '';
   let entry = '';
+  let play = '';
 
   beforeAll(async () => {
     buildNativeBinary();
     folder = mkdtempSync(join(src, 'node_modules', '.aiws-native-cli-'));
+    play = relative(src, join(folder, 'play.cjs'));
+    writeFileSync(join(src, play), 'const script = process.argv[2]; process.argv.splice(1, 2); eval(script);\n');
     const contract = join(folder, 'native-contract.json');
-    writeFileSync(contract, JSON.stringify({ ...NATIVE_CONTRACT, nativeCommands: ['control ask', '-e'] }));
+    writeFileSync(contract, JSON.stringify({ ...NATIVE_CONTRACT, nativeCommands: ['control ask', play] }));
     entry = join(folder, 'index.mjs');
     await build({
       absWorkingDir: src,
@@ -109,16 +117,26 @@ describe.skipIf(!cargo)('the CLI hands a native command to the binary (needs car
   });
 
   it('runs the binary with the whole command line and takes its output and exit code', () => {
-    // The binary's `control ask` takes no argument yet, so it rejects the one it was given.
-    const result = run([entry, 'control', 'ask', 'Which branch?'], baseEnv);
-    expect(result.stderr).toContain("unexpected argument 'Which branch?' found");
-    expect(result.stderr).toContain('Usage: aiws control ask');
-    expect([result.status, result.stdout]).toEqual([1, '']);
+    const help = run([entry, '-v', 'control', 'ask', '--help'], baseEnv);
+    expect([help.status, help.stderr]).toEqual([0, '']);
+    expect(help.stdout).toContain('Usage: aiws control ask [OPTIONS] <TEXT>');
+    const failed = run([entry, 'control', 'ask', 'Which branch?'], { ...baseEnv, AIWS_RUN_ID: '' });
+    expect([failed.status, failed.stdout, failed.stderr]).toEqual([1, '', '✗ Use --run or AIWS_RUN_ID when asking a question.\n']);
+  });
+
+  it('never hands a command back to a binary that forwarded it, and keeps that mark from the processes it starts', () => {
+    const forwardedEnv = NATIVE_CONTRACT.nativeBinary.forwardedEnv;
+    const result = run([entry, 'control', 'ask', 'x'], { ...baseEnv, [forwardedEnv]: '1' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('The native aiws binary handed this command to the TypeScript CLI, which hands it back: they come from different builds.');
+    const script = `process.stdout.write(String(process.env.${forwardedEnv}))`;
+    const other = run([entry, play, script], { ...baseEnv, [pathEnv]: process.execPath, [forwardedEnv]: '' });
+    expect([other.status, other.stdout]).toEqual([0, 'undefined']);
   });
 
   it('passes arguments, standard input, output and error and the exit code through unchanged', () => {
     const script = "let input='';process.stdin.on('data',(chunk)=>input+=chunk).on('end',()=>{process.stdout.write(JSON.stringify({args:process.argv.slice(1),input}));process.stderr.write('to stderr');process.exit(7)})";
-    const result = run([entry, '-e', script, 'two words', '--flag', ''], { ...baseEnv, [pathEnv]: process.execPath }, 'from stdin\n');
+    const result = run([entry, play, script, 'two words', '--flag', ''], { ...baseEnv, [pathEnv]: process.execPath }, 'from stdin\n');
     expect(result.status).toBe(7);
     expect(JSON.parse(result.stdout)).toEqual({ args: ['two words', '--flag', ''], input: 'from stdin\n' });
     expect(result.stderr).toBe('to stderr');
@@ -140,7 +158,7 @@ describe.skipIf(!cargo)('the CLI hands a native command to the binary (needs car
   it.skipIf(process.platform === 'win32')('passes a signal sent to it on to the binary and ends the way the binary ended', async () => {
     const ended = (handled: boolean) => new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string }>((resolve, reject) => {
       const script = `${handled ? "process.on('SIGTERM',()=>{process.stdout.write(' got SIGTERM');process.exit(3)});" : ''}process.stdout.write('ready');setInterval(()=>{},1000)`;
-      const child = spawn(process.execPath, [entry, '-e', script], { cwd: src, env: { ...baseEnv, [pathEnv]: process.execPath } });
+      const child = spawn(process.execPath, [entry, play, script], { cwd: src, env: { ...baseEnv, [pathEnv]: process.execPath } });
       let stdout = '';
       child.stdout.on('data', (chunk: Buffer) => {
         stdout += chunk.toString();
