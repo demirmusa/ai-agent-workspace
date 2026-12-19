@@ -2,7 +2,7 @@ import { afterEach, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startControlServer, type RunningControlServer } from '../../server.js';
+import { startControlServer, type ControlServerOptions, type RunningControlServer } from '../../server.js';
 import { CSRF_HEADER, type SignInOptions } from '../../auth/authentication.js';
 import { MockOidcProvider } from './mock-oidc.js';
 
@@ -22,9 +22,9 @@ export function signInTestKit() {
   });
   const temporary = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-sign-in-')); roots.push(root); return root; };
   async function provider(): Promise<MockOidcProvider> { const idp = await new MockOidcProvider().start(); providers.push(idp); return idp; }
-  /** Starts a service on a fresh data folder; `start` restarts one on an existing folder. */
-  async function start(data: string, signIn: SignInOptions | null, token?: string): Promise<RunningControlServer> {
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: data, signIn, ...(token ? { token } : {}) }); servers.push(server);
+  /** Starts a service on a fresh data folder; `start` restarts one on an existing folder. `options` are further server options. */
+  async function start(data: string, signIn: SignInOptions | null, token?: string, options: ControlServerOptions = {}): Promise<RunningControlServer> {
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: data, signIn, ...(token ? { token } : {}), ...options }); servers.push(server);
     return server;
   }
   async function boot(signIn: SignInOptions | null, token?: string): Promise<{ server: RunningControlServer; data: string }> {

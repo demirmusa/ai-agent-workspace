@@ -40,11 +40,22 @@ aiws control serve                       # API + web UI on http://127.0.0.1:4317
 aiws control serve --host 127.0.0.1 --port 4317 --data-dir D:\AIWS\control-data
 aiws control serve --projects-root /srv/projects   # where projects create --clone puts repositories
 aiws control serve --worktrees-root /srv/projects/.aiws-worktrees   # where new task worktrees go
+aiws control serve --no-ui               # the API alone, without the web UI
+aiws control ui --controller http://127.0.0.1:4317 --port 4318   # the web UI alone, in front of a running service
 aiws control state                       # full local state
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
 
 With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer (the control token, or a personal or service API token); browser sessions are for the UI. `serve` refuses to start when `AIWS_CONTROL_TOKEN` holds an API token: unset it in the shell that runs the service.
+
+`aiws control serve` starts the API and the web UI together, as the desktop app does. To run them apart, start the
+service with `--no-ui` (or `AIWS_CONTROL_UI=off`): it then answers only its API, its sign-in pages and plugin files, and
+a UI page with 404. `aiws control ui` starts the UI on its own (`--host`, `--port`, default `127.0.0.1:4318`;
+`--controller`, default `AIWS_UI_CONTROLLER_URL`, else `http://127.0.0.1:4317`). It serves the UI's files and forwards
+everything else of the service to it, the event stream and the voice WebSocket included, so the browser talks to one
+address and tokens and sign-in work as with the combined service. It keeps no data: stop or restart it while the
+service runs on, and the service's API answers 502 through it while the service is down. The UI may listen beyond
+loopback only in front of a service that requires a token or sign-in. See [Configuration](Configuration#separate-ui).
 
 ## Projects
 

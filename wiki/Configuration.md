@@ -78,6 +78,9 @@ An older version of AIWS can still open the database, but it does not show the r
 | `AIWS_CONTROL_METRICS` | `off` turns off the service metrics of `/api/system/metrics`; they are on by default |
 | `AIWS_DEBUG_STATE_DIFF=1` | Checks every save and state broadcast against a full comparison of the state and writes a line to stderr for each record changed without a mark; see [Development](Development#saves-and-broadcasts). Costs a full comparison per save and broadcast |
 | `AIWS_UI_BUNDLE` | `off` serves the UI's separate files instead of its production bundle; see [Development](Development#ui-bundle) |
+| `AIWS_CONTROL_UI` | `off` runs the service without its UI (`aiws control serve --no-ui`); see [Separate UI](#separate-ui) |
+| `AIWS_UI_HOST`, `AIWS_UI_PORT`, `AIWS_UI_CONTROLLER_URL` | Listen address of `aiws control ui` (default `127.0.0.1:4318`) and the service it forwards to (default `http://127.0.0.1:4317`); see [Separate UI](#separate-ui) |
+| `AIWS_CONTROL_PROXY_SECRET` | A secret of at least 32 characters shared by the service and `aiws control ui`: the service believes the client the UI server names only with it. Never passed to agents; see [Separate UI](#separate-ui) |
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the server-side folder browser (`;` on Windows, `:` elsewhere) |
 | `AIWS_CONTROL_EXECUTION_MODE`, `AIWS_CONTROL_DOCKER_IMAGE`, `AIWS_CONTROL_DOCKER_NETWORK`, `AIWS_CONTROL_SKILLS_VOLUME`, `AIWS_GIT_USER_NAME`, `AIWS_GIT_USER_EMAIL` | Docker execution and the container image, see [Docker Deployment](Docker-Deployment). The first two also choose Kubernetes execution (`kubernetes`) and its worker image |
 | `AIWS_CONTROL_K8S_*` | Kubernetes workers, see [Kubernetes workers](#kubernetes-workers) |
@@ -98,7 +101,32 @@ An older version of AIWS can still open the database, but it does not show the r
 
 Agent processes inherit the environment of the service. Start the service from an account and shell that only hold credentials you are willing to give to agents.
 
-Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run. A Kubernetes worker gets its run token as a file instead (`AIWS_CONTROL_TOKEN_FILE`), see [Kubernetes workers](#kubernetes-workers). Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) and `AIWS_CONTROL_CREDENTIALS_KEY` are removed from the environment of runs. On a multi-user service the provider variables of a run are those its project's team may use: the team's own, the installation's, or none ([Team provider credentials](Security#team-provider-credentials)).
+Each run additionally receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and `AIWS_CONTROL_TOKEN`: in native mode the service's token when it has one, in Docker mode a [run token](Security#run-tokens) that reaches only that run. A Kubernetes worker gets its run token as a file instead (`AIWS_CONTROL_TOKEN_FILE`), see [Kubernetes workers](#kubernetes-workers). Sign-in secrets (`AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_AUTH_BOOTSTRAP_TOKEN`, `AIWS_AUTH_BREAK_GLASS_TOKEN`), `AIWS_CONTROL_CREDENTIALS_KEY` and `AIWS_CONTROL_PROXY_SECRET` are removed from the environment of runs. On a multi-user service the provider variables of a run are those its project's team may use: the team's own, the installation's, or none ([Team provider credentials](Security#team-provider-credentials)).
+
+## Separate UI
+
+`aiws control serve` serves the API and the web UI from one process. They can also run apart, on one computer or in
+different containers ([Kubernetes](Kubernetes-Deployment#separate-ui), [Docker](Docker-Deployment#separate-ui)):
+
+```bash
+aiws control serve --no-ui --port 4317                      # the service: API, sign-in pages, plugin files
+aiws control ui --controller http://127.0.0.1:4317 --port 4318   # the UI, opened at http://127.0.0.1:4318
+```
+
+The UI server forwards `/api/`, `/auth/` and `/plugins/<id>/<stamp>/` requests and the voice WebSocket to the service
+and serves everything else itself. It passes the browser's `Host`, cookies and `Authorization` header unchanged, so the
+service's Host, Origin, CSRF and token checks judge the browser's own request, and streams replies as they arrive.
+
+- **Client addresses.** The UI server resolves each browser's address (with `AIWS_CONTROL_TRUSTED_PROXIES` for proxies
+  in front of it) and names it to the service in `X-Forwarded-For`, replacing whatever forwarding headers the browser
+  sent. The service believes that header when the UI server's address is in its own `AIWS_CONTROL_TRUSTED_PROXIES`, or
+  when both have the same `AIWS_CONTROL_PROXY_SECRET`, which works wherever the UI runs. Without either, every browser
+  counts as the UI server's address for [wrong-token limits](Security#control-center), and one browser's wrong tokens
+  refuse the others.
+- **Listening beyond loopback.** A UI server on a non-loopback address in front of a service on this computer's loopback
+  checks at start that the service requires a token or sign-in; a service without either trusts every local request,
+  and the UI server would hand that to the network.
+- **Sign-in.** Set `AIWS_CONTROL_PUBLIC_URL` of the service to the address people open, the UI server's.
 
 ## Sign-in
 
