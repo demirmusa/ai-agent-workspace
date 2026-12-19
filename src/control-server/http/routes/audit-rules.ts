@@ -121,6 +121,11 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   // Projects.
   'POST projects': rule('project', 'project.created', 'added project'),
   'POST projects/reorder': null,
+  // Workspaces only arrange the sidebar, like the project order.
+  'POST workspaces': null,
+  'PATCH workspaces/:workspace': null,
+  'DELETE workspaces/:workspace': null,
+  'POST workspaces/:workspace/projects': null,
   // The job names itself in the reply ("12 repositories from GitHub"); service/onboarding.ts records each project it adds as project.created.
   'POST onboarding': rule('project', 'project.onboarding', 'started onboarding', { values: ['host', 'connect', 'team'] }),
   'POST onboarding/scan': rule('project', 'project.discovery', 'scanned the code host for repositories that opted in'),

@@ -154,6 +154,12 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET projects/:project': 'view',
   'PATCH projects/:project': projectSettings,
   'DELETE projects/:project': 'system',
+  // Workspaces group the projects of the whole service, so changing them is for system administrators like ordering projects.
+  'GET workspaces': 'signed-in',
+  'POST workspaces': 'system',
+  'PATCH workspaces/:workspace': 'system',
+  'DELETE workspaces/:workspace': 'system',
+  'POST workspaces/:workspace/projects': 'system',
   // Bulk onboarding and opt-in discovery add projects from a code host, so they are system administrator actions like adding one.
   'POST onboarding': 'system',
   'GET onboarding': 'system',

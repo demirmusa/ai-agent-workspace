@@ -6,6 +6,8 @@ import { ControlError, type Run, type Task, type TaskStatus } from '../types.js'
 
 /** The built-in workspace for work outside any repository, such as recurring automations. */
 export const GENERAL_WORKSPACE_ID = 'project_general';
+/** The workspace of every project that names no other (service/workspaces.ts). */
+export const DEFAULT_WORKSPACE_ID = 'workspace_default';
 export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'done', 'failed', 'cancelled'];
 /** Task statuses that only a run can enter. */
 export const ACTIVE_TASK_STATUSES: readonly TaskStatus[] = ['running', 'waiting', 'paused'];

@@ -90,8 +90,26 @@ const sessionRoutes: Route[] = [
   route('POST', 'projects/:project/sessions/:session/compact', async (c) => { c.service.project(project(c)); return c.send(201, await c.service.compactSession(project(c), c.args.session!, await c.body())); }),
 ];
 
+/** Workspaces group projects in the sidebar (service/workspaces.ts); `:workspace` is an id or a name. */
+const workspace = (c: RouteContext): string => c.args.workspace!;
+const workspaceRoutes: Route[] = [
+  // Each workspace with the IDs of its projects the caller sees.
+  route('GET', 'workspaces', (c) => {
+    const { workspaces } = c.service, projects = c.service.publicState(false).projects.filter((item) => c.access.sees(item.id));
+    return c.send(200, workspaces.list().map((workspace) => ({ ...workspace, projectIds: projects.filter((item) => workspaces.holds(workspace, item)).map((item) => item.id) })));
+  }),
+  route('POST', 'workspaces', async (c) => c.send(201, c.service.workspaces.create(await c.body()))),
+  route('PATCH', 'workspaces/:workspace', async (c) => c.send(200, c.service.workspaces.rename(workspace(c), await c.body()))),
+  route('DELETE', 'workspaces/:workspace', (c) => c.send(200, c.service.workspaces.delete(workspace(c)))),
+  route('POST', 'workspaces/:workspace/projects', async (c) => c.send(200, c.service.workspaces.moveProjects(workspace(c), await c.body()))),
+];
+
 export const projectRoutes: readonly Route[] = [
-  route('GET', 'projects', (c) => c.send(200, c.service.publicState(false).projects.filter((item) => c.access.sees(item.id)))),
+  // `?workspace=` (an id or a name) lists only the projects of that workspace.
+  route('GET', 'projects', (c) => {
+    const ref = c.query.get('workspace'), workspace = ref ? c.service.workspaces.find(ref) : undefined;
+    return c.send(200, c.service.publicState(false).projects.filter((item) => c.access.sees(item.id) && (!workspace || c.service.workspaces.holds(workspace, item))));
+  }),
   // `clone` instead of `repositoryPath` clones a repository URL into the projects root first.
   route('POST', 'projects', async (c) => { const input = await c.body(); return c.send(201, input && typeof input === 'object' && 'clone' in input ? await c.service.cloneProject(input) : c.service.createProject(input)); }),
   route('POST', 'projects/reorder', async (c) => c.send(200, c.service.reorderProjects(await c.body()))),
@@ -111,6 +129,7 @@ export const projectRoutes: readonly Route[] = [
   route('GET', 'projects/:project/script-parameters', async (c) => c.send(200, { parameters: await powerShellScriptParameters(c.service.project(project(c)).repositoryPath, c.query.get('path') ?? '') })),
   route('GET', 'projects/:project/run-script-history/:script', (c) => { c.service.project(project(c)); return c.send(200, { history: c.service.runScriptMemory.history(project(c), c.args.script!) }); }),
   route('PUT', 'projects/:project/run-script-history/:script', async (c) => { c.service.project(project(c)); return c.send(200, { history: c.service.runScriptMemory.save(project(c), c.args.script!, (await c.body() as { history?: unknown }).history) }); }),
+  ...workspaceRoutes,
   ...terminalRoutes,
   ...fileRoutes,
   route('GET', 'projects/:project/branches', async (c) => c.send(200, await c.service.branches(project(c)))),

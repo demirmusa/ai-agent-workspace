@@ -65,6 +65,25 @@ describe('Control CLI', () => {
       expect((await run('tasks', 'create', project.id, 'Without a current milestone')).milestoneId).toBeUndefined();
     } finally { await running.close(); vi.unstubAllEnvs(); }
   }, 30000);
+  it('groups projects into workspaces through a running control service', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'aiws-workspaces-cli-')); directories.push(directory);
+    vi.stubEnv('AIWS_CONTROL_TOKEN', '');
+    const running = await startControlServer({ port: 0, dataDir: join(directory, 'data') });
+    try {
+      let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed = String(value); return true; });
+      const run = async (...args: string[]) => { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, ...args]); return JSON.parse(printed); };
+      const personal = await run('workspaces', 'create', 'Personal');
+      const blog = await run('projects', 'create', 'Blog', '--path', directory, '--workspace', 'personal');
+      expect(blog.workspaceId).toBe(personal.id);
+      const work = running.service.createProject({ name: 'Api', repositoryPath: directory });
+      expect((await run('workspaces', 'list')).map((entry: any) => [entry.name, entry.projectIds])).toEqual([['Default', [work.id]], ['Personal', [blog.id]]]);
+      expect((await run('projects', 'list', '--workspace', 'Personal')).map((entry: any) => entry.id)).toEqual([blog.id]);
+      expect((await run('workspaces', 'move', 'Personal', work.id)).map((entry: any) => entry.workspaceId)).toEqual([personal.id]);
+      expect((await run('workspaces', 'rename', personal.id, 'Home')).name).toBe('Home');
+      expect(await run('workspaces', 'delete', 'Home')).toEqual({ movedProjectIds: [blog.id, work.id] });
+      expect((await run('projects', 'list', '--workspace', 'Default')).map((entry: any) => entry.id)).toEqual([blog.id, work.id]);
+    } finally { await running.close(); vi.unstubAllEnvs(); }
+  }, 30000);
   it('manages plugins through the control API and packs a plugin folder offline', async () => {
     const requests: { method: string; url: string; body: any }[] = [];
     const server = createServer(async (request, response) => {
