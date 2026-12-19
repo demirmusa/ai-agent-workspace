@@ -19,8 +19,9 @@
   // a few milliseconds each; smaller output goes straight in. See "Terminal input latency" in wiki/Development.md.
   const WRITE_PIECE = 32768;
   // A console answers the queries in output it parses within this time of the output arriving (see parse). Programs wait
-  // about a second or two for an answer (crossterm's cursor position: 2 s); a later answer is read as typed text.
-  const ANSWER_WITHIN_MS = 1000;
+  // a second or two for an answer (crossterm's cursor position: 2 s), and a later answer is read as typed text; Chrome
+  // and Electron delay a background page's timers by up to a second, and such a page may be the terminal's only console.
+  const ANSWER_WITHIN_MS = 1500;
   // The next task, without the 4 ms that nested timers wait.
   const nextTask = (() => {
     const Channel = window.MessageChannel || globalThis.MessageChannel;

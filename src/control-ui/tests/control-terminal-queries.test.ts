@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 // colors) and xterm answers them through onData. An answer that comes when the program no longer waits for it is read as
 // typed text, and the shell or the agent's prompt shows `[?1;2c]11;rgb:1616/1515/1818\`. Only output parsed as it arrives
 // is answered, and each answer names the offset where that output ended, so the service passes on only the first answer
-// of the program's consoles. Output parsed more than a second after it arrived (held while the console was hidden, or late
+// of the program's consoles. Output parsed more than 1.5 s after it arrived (held while the console was hidden, or late
 // in a page in the background) and replayed output are not answered; a page in the background that parses in time still
 // answers, as it may be the only console. Typed input always goes out, without an offset.
 const windows: Window[] = [];
@@ -90,7 +90,7 @@ it('does not answer the queries in live output held while the console was hidden
   view.receive(8, `${DA}\x1b[?2004$p\x1b]11;?\x1b\\claude`);
   await parsed(); await Promise.resolve();
   expect(text()).not.toContain('claude');
-  later(1500);
+  later(2500);
   // Shown again, the console draws what it held, and the program does not get late answers as typed text.
   host.hidden = false; view.fitNow();
   await vi.waitFor(() => expect(text()).toContain('claude'));
@@ -125,7 +125,7 @@ it('answers in a page in the background while it parses in time, and not once it
   await vi.waitFor(() => expect(requests()).toEqual([[DA_ANSWER, 8 + DA.length]]));
   // The browser slowed the page's timers down, and xterm parses the next question late: the program no longer waits.
   view.receive(8 + DA.length, `\x1b]11;?\x1b\\${DA}`);
-  later(1500);
+  later(2500);
   await parsed(); await Promise.resolve();
   expect(sent()).toBe(DA_ANSWER);
   view.destroy();
