@@ -6,6 +6,7 @@ import { jsonObject } from './validation.js';
 import { ControlError, type AgentDefinition, type AgentTemplateSource, type SkillDefinition, type SkillFile, type Provider, type ExecutionSnapshot } from './types.js';
 import type { ControlStore } from './store.js';
 import { aiProviders } from './ai-providers/index.js';
+import { providerNotAdded } from './provider-args.js';
 
 export const SKILL_LIMITS = { files: 64, fileBytes: 256 * 1024, totalBytes: 1024 * 1024 };
 const own = (input: object, key: string): boolean => Object.prototype.hasOwnProperty.call(input, key);
@@ -57,6 +58,7 @@ export class ControlCatalog {
   private agentFields(input: Record<string, unknown>, previous?: AgentDefinition): Omit<AgentDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'> {
     const name = text(input.name, 'name', 200, previous?.name).trim(); if (!name) throw new ControlError('Agent name is required.');
     const provider = input.provider ?? previous?.provider ?? this.store.state.settings.defaultProvider; if (provider !== 'command' && !aiProviders.has(provider)) throw new ControlError('Invalid agent provider.');
+    if (provider !== previous?.provider && providerNotAdded(this.store.state.settings, provider)) throw new ControlError(`${String(provider)} is not added in work settings. Add it under Settings → Providers or choose another provider.`);
     const model = own(input, 'model') ? input.model === null ? undefined : text(input.model, 'model', 200) : previous?.model;
     // A level kept from another provider is dropped when the provider changes; an explicit choice must fit the provider.
     const efforts = provider === 'command' ? [] : aiProviders.require(String(provider)).reasoningEfforts;

@@ -9,6 +9,7 @@ import { prepareRuntime } from '../runner.js';
 import { execCli, windowsLauncher } from '../windows-launch.js';
 import type { Project, Run, Task } from '../types.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 afterEach(async () => { await Promise.all(services.splice(0).map((service) => service.close())); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -19,12 +20,12 @@ const run: Run = { id: 'run', taskId: task.id, status: 'running', provider: 'cod
 describe('provider-scoped literal CLI argument settings', () => {
   it('migrates older settings, persists partial provider changes and clears one provider independently', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'aiws-provider-settings-')); roots.push(directory);
-    let service = new ControlService({ dataDir: directory }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+    let service = new ControlService({ dataDir: everyProvider(directory) }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
     const legacy = service.store.readPersisted() as any; delete legacy.settings.providerArgs; await service.close(); services.pop(); for (const name of ['control.db', 'control.db-wal', 'control.db-shm', 'settings.json']) rmSync(join(directory, name), { force: true }); writeFileSync(join(directory, 'state.json'), JSON.stringify(legacy));
-    service = new ControlService({ dataDir: directory }); services.push(service); expect(service.snapshot().settings.providerArgs).toEqual(emptyProviderArgs());
+    service = new ControlService({ dataDir: everyProvider(directory) }); services.push(service); expect(service.snapshot().settings.providerArgs).toEqual(emptyProviderArgs());
     service.updateSettings({ providerArgs: { codex: ['--yolo', '--config', 'model_reasoning_effort="high"'], claude: ['--model', 'selected model with spaces'] } });
     service.updateSettings({ maxConcurrent: 5 }); service.updateSettings({ providerArgs: { opencode: ['--variant=high'] } });
-    await service.close(); services.pop(); service = new ControlService({ dataDir: directory }); services.push(service);
+    await service.close(); services.pop(); service = new ControlService({ dataDir: everyProvider(directory) }); services.push(service);
     expect(service.snapshot().settings.providerArgs).toEqual({ codex: ['--yolo', '--config', 'model_reasoning_effort="high"'], claude: ['--model', 'selected model with spaces'], opencode: ['--variant=high'], agy: [], copilot: [] });
     expect(service.updateSettings({ providerArgs: { codex: [] } }).providerArgs).toEqual({ codex: [], claude: ['--model', 'selected model with spaces'], opencode: ['--variant=high'], agy: [], copilot: [] });
   });
@@ -63,7 +64,7 @@ describe('provider-scoped literal CLI argument settings', () => {
 
   it('stores a task reasoning level for the effective provider and drops it when the provider no longer offers it', () => {
     const directory = mkdtempSync(join(tmpdir(), 'aiws-task-reasoning-')); roots.push(directory);
-    const service = new ControlService({ dataDir: join(directory, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+    const service = new ControlService({ dataDir: everyProvider(join(directory, 'data')) }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
     const created = service.createProject({ name: 'Reasoning', repositoryPath: directory });
     const item = service.createTask({ projectId: created.id, title: 'Think', provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'max' });
     expect(item.reasoningEffort).toBe('max');
@@ -77,7 +78,7 @@ describe('provider-scoped literal CLI argument settings', () => {
 
   it('keeps a reasoning level on agent profiles and schedules and applies it where the task does not choose one', () => {
     const directory = mkdtempSync(join(tmpdir(), 'aiws-agent-reasoning-')); roots.push(directory);
-    const service = new ControlService({ dataDir: join(directory, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+    const service = new ControlService({ dataDir: everyProvider(join(directory, 'data')) }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
     const created = service.createProject({ name: 'Reasoning', repositoryPath: directory });
     const agent = service.catalog.createAgent({ name: 'Thinker', provider: 'claude', reasoningEffort: 'high' });
     expect(agent.reasoningEffort).toBe('high');

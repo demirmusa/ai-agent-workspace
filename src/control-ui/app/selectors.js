@@ -61,8 +61,8 @@ const taskAgentLabel = item => {const agent=taskAgent(item);if(agent)return agen
 const taskModel = item => item.modelOverride || taskAgent(item)?.model || item.model;
 // Cards name the model next to the agent: the running run's reported model first, then the configured one.
 const taskCardLabel = (item,run) => {const label=taskAgentLabel(item)||globalThis.AIWSI18n.text('Otomatik agent'),last=run||taskLastRun(item),model=item.modelOverride||(last?.provider===taskProvider(item)?last.executionInfo?.model:'')||taskModel(item);return model&&!label.includes(model)?`${label} · ${model}`:label;};
-// Session continuations started from history belong to the sessions tab, not the board.
-const tasks = () => state.tasks.filter(item => !item.sessionContinuation&&(activeScreen==='overview'||item.projectId === projectId));
+// Session continuations started from history belong to the sessions tab, not the board. All projects shows the open workspace's tasks (app/workspaces.js).
+const tasks = () => {const shown=activeScreen==='overview'?openWorkspaceFilter():null;return state.tasks.filter(item => !item.sessionContinuation&&(shown?shown(item.projectId):item.projectId === projectId));};
 /** Search text folded the same way on both sides: Turkish lower case, with dotted and dotless i treated alike (AIWS matches aiws). */
 const searchFold = text => String(text).toLocaleLowerCase('tr').replace(/ı/g,'i');
 // The search matches the title, description, task key (AIWS-AB12CD or #42) and label names; task tags hold the label names.

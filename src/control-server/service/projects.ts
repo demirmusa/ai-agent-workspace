@@ -34,6 +34,8 @@ export interface ProjectDependencies {
   refreshInheritedProviders(projectId: string): void;
   /** The managed folder repositories cloned by URL go to (ControlServiceOptions.projectsRoot). */
   projectsRoot(): string;
+  /** The workspace a new project's `workspaceId` names (service/workspaces.ts); undefined is the default workspace. */
+  workspace(value: unknown): string | undefined;
 }
 
 /** Projects and the general workspace: their settings, order and labels. */
@@ -53,8 +55,10 @@ export class ProjectManager {
     this.ctx.state.generalWorkspace = { id: GENERAL_WORKSPACE_ID, name: 'Genel çalışma alanı', description: 'Projelerden bağımsız, zamanlanmış ve tekrarlanan işler için ortak çalışma alanı.', repositoryPath, connection: null, general: true,
       defaultBranch: 'main', useWorktree: false, mainBranch: 'main', labels: [], runScripts: [], systemPrompt: '', autoMerge: false, createdAt: timestamp, updatedAt: timestamp };
   }
+  /** Creates a project in the workspace `workspaceId` names, else in the default workspace. */
   create(input: unknown): Project {
-    const project = { id: newId('project'), ...this.validate(jsonObject(input)), createdAt: now(), updatedAt: now() };
+    const value = jsonObject(input), workspaceId = this.deps.workspace(value.workspaceId);
+    const project: Project = { id: newId('project'), ...this.validate(value), ...(workspaceId ? { workspaceId } : {}), createdAt: now(), updatedAt: now() };
     this.ctx.state.projects.push(project); this.ctx.changed();
     this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
     if (project.connection) this.deps.connectionChanged(null, project);
@@ -71,6 +75,7 @@ export class ProjectManager {
     if (value.repositoryPath !== undefined) throw new ControlError('Give either repositoryPath or clone, not both.');
     // The name is checked before the slow clone; everything else is checked by create, which a failure undoes.
     if (!text(value.name, 'name', 200).trim()) throw new ControlError('Project name is required.');
+    this.deps.workspace(value.workspaceId);
     const source = cloneSource(clone.url), folder = clone.folder === undefined || clone.folder === '' ? undefined : cloneFolderName(text(clone.folder, 'clone.folder', 100), true);
     const { clone: _clone, ...fields } = value;
     return await this.cloner.clone(source, folder, (repository) => {
@@ -207,7 +212,7 @@ export class ProjectManager {
       }
       const { id: _id, createdAt: _created, updatedAt: _updated, worker: _worker, ...fixed } = previous, worker = validateProjectWorker(input.worker, previous.worker);
       const name = text(input.name, 'name', 200, previous.name).trim(); if (!name) throw new ControlError('Project name is required.');
-      return { ...fixed, ...(worker ? { worker } : {}), providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
+      return { ...fixed, ...(worker ? { worker } : {}), providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings, previous.providerSettings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
     }
     const name = text(input.name, 'name', 200, previous?.name).trim();
     if (!name) throw new ControlError('Project name is required.');

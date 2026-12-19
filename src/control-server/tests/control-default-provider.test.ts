@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { ControlService } from '../service.js';
 import { emptyControlState } from '../store.js';
 import type { DefaultProvider } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-default-provider-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
   const dataDir = join(root, 'data');
-  const service = await ControlService.open({ dataDir }); services.push(service);
+  const service = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(service);
   service.updateSettings({ autoSyncSeconds: 0 });
   const project = service.createProject({ name: 'Provider defaults', repositoryPath: workspace });
   return { root, dataDir, workspace, service, project };
@@ -63,13 +64,13 @@ describe('global default provider', () => {
     expect(() => service.updateSettings({ defaultProvider: 'typo' })).toThrow('defaultProvider');
     service.updateSettings({ maxConcurrent: 4 });
     await service.close(); services.splice(services.indexOf(service), 1);
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.snapshot().settings).toMatchObject({ defaultProvider: 'claude', maxConcurrent: 4 });
     expect(restored.createTask({ projectId: project.id, title: 'After restart' }).provider).toBe('claude');
     await restored.close(); services.splice(services.indexOf(restored), 1);
     const legacy = emptyControlState(); delete (legacy.settings as Partial<typeof legacy.settings>).defaultProvider;
     for (const name of ['control.db', 'control.db-wal', 'control.db-shm', 'settings.json']) rmSync(join(dataDir, name), { force: true }); writeFileSync(join(dataDir, 'state.json'), JSON.stringify(legacy));
-    const migrated = await ControlService.open({ dataDir }); services.push(migrated);
+    const migrated = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(migrated);
     expect(migrated.snapshot().settings.defaultProvider).toBe('codex');
   });
 
@@ -131,7 +132,7 @@ describe('global default provider', () => {
     expect(() => service.updateProject(project.id, { providerSettings: { defaultProvider: 'missing' } })).toThrow('defaultProvider');
     expect(() => service.updateProject(project.id, { providerSettings: { modelAutoMerge: { codex: { bad: 'yes' } } } })).toThrow('booleans');
     await service.close(); services.splice(services.indexOf(service), 1);
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.project(project.id).providerSettings?.defaultProvider).toBe('codex');
     restored.updateProject(project.id, { providerSettings: null });
     expect(restored.task(inherited.id).provider).toBe('agy');

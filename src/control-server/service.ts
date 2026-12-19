@@ -50,6 +50,7 @@ import { SERVICE_SECRET_ENV } from './auth/provider-credentials.js';
 import { Permissions } from './auth/permissions.js';
 import { MilestoneManager } from './service/milestones.js';
 import { ProjectManager } from './service/projects.js';
+import { WorkspaceCatalog } from './service/workspaces.js';
 import { RepositoryOnboarding } from './service/onboarding.js';
 import { ProviderSessions } from './service/provider-sessions.js';
 import { Questions } from './service/questions.js';
@@ -143,6 +144,8 @@ export class ControlService extends EventEmitter {
   private readonly broadcaster: StateBroadcaster;
   private readonly settings: SettingsManager;
   private readonly projects: ProjectManager;
+  /** The workspaces projects are grouped in (service/workspaces.ts). */
+  readonly workspaces: WorkspaceCatalog;
   private readonly milestones: MilestoneManager;
   private readonly tasks: TaskManager;
   private readonly execution: ExecutionResolver;
@@ -227,6 +230,7 @@ export class ControlService extends EventEmitter {
     this.sessions = new ProviderSessions(ctx, { history: this.history, liveSessions: this.liveSessions, historyImporter: this.historyImporter, projectTerminals: this.projectTerminals, conversations: this.conversations, createTask: (input) => this.createTask(input),
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
+    this.workspaces = new WorkspaceCatalog(ctx);
     const unlinked = new Permissions({ state: () => this.store.state, directory: undefined });
     this.codeHostTrigger = (project, host, account, action) => unlinked.codeHostTrigger(project, host, account, action);
     this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, trigger: (project, host, account, action) => this.codeHostTrigger(project, host, account, action), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
@@ -251,7 +255,8 @@ export class ControlService extends EventEmitter {
     const projectsRoot = resolve(options.projectsRoot ?? join(this.store.directory, 'projects'));
     this.projects = new ProjectManager(ctx, { codeHosts: this.codeHosts, openTerminals: (projectId) => this.projectTerminals.list(projectId).length, syncing: (projectId) => this.codeHostSync.syncing(projectId),
       deleteTasks: (projectId) => this.tasks.deleteProjectTasks(projectId), refreshInheritedProviders: (projectId) => this.tasks.refreshInheritedProviders(projectId),
-      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, connectionChanged: (before, after) => this.codeHostSync.claims.changed(before, after), projectsRoot: () => projectsRoot });
+      forget: (projectId) => { this.schedules.deleteProject(projectId); this.codeHostSync.forget(projectId); this.assistant.forget(projectId); }, connectionChanged: (before, after) => this.codeHostSync.claims.changed(before, after), projectsRoot: () => projectsRoot,
+      workspace: (value) => this.workspaces.projectWorkspace(value) });
     this.onboarding = new RepositoryOnboarding(ctx, this.codeHosts, { audit: this.auditLog, clone: (input, fieldsOf) => this.projects.clone(input, fieldsOf), checkFields: (fields) => this.projects.checkFields(fields),
       repositories: (hostId) => this.codeHostSync.repositories(hostId), connect: (projectId, input) => this.codeHostSync.connectProject(projectId, input),
       // The team a project with this teamId belongs to (the default team without one): only the teamId is read.
@@ -276,6 +281,7 @@ export class ControlService extends EventEmitter {
       if (task.status === 'done' && !this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
     this.projects.ensureGeneralWorkspace();
+    this.workspaces.ensureDefault();
     this.store.save();
     const resuming = new Set(state.tasks.filter((task) => task.historyResume && task.status === 'ready').map((task) => task.projectId));
     for (const project of state.projects) if (resuming.has(project.id)) void this.history.list(project).catch(() => {});

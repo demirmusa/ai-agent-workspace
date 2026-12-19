@@ -8,6 +8,7 @@ import { prepareRuntime } from '../runner.js';
 import type { Project, Run, Task } from '../types.js';
 import { CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 const jsonl = (rows: unknown[]) => `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
@@ -15,7 +16,7 @@ async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-history-')); roots.push(root);
   const workspace = join(root, 'workspace'), other = join(root, 'other'), codexHome = join(root, 'codex'), claudeHome = join(root, 'claude');
   for (const path of [workspace, other, join(codexHome, 'sessions', '2026', '10', '16'), join(claudeHome, 'projects', 'encoded-project')]) mkdirSync(path, { recursive: true });
-  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'history-test', history: { codexHome, claudeHome }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); servers.push(server); server.service.updateSettings({ autoSyncSeconds: 0 });
+  const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), token: 'history-test', history: { codexHome, claudeHome }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); servers.push(server); server.service.updateSettings({ autoSyncSeconds: 0 });
   const project = server.service.createProject({ useWorktree: false, name: 'History', repositoryPath: workspace }); const otherProject = server.service.createProject({ name: 'Other', repositoryPath: other });
   const request = (path: string, method = 'GET', input?: unknown) => fetch(`${server.url}/api/${path}`, { method, headers: { authorization: 'Bearer history-test', 'content-type': 'application/json' }, ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
   function codex(cwd = workspace, sessionId = randomUUID(), extra: unknown[] = []) {

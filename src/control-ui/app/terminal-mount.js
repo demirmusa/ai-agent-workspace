@@ -1,7 +1,7 @@
 'use strict';
 // Terminal endpoints of task runs.
 // A task run's terminal endpoints, shared by the task panel and the Terminal tabs.
-function runTerminalOptions(run){return {load:()=>api(`/runs/${run.id}/terminal`),onImage:async file=>{const image=await api(`/runs/${run.id}/images`,'POST',{data:await window.AIWSImages.data(file)});return image.path;},onInput:data=>api(`/runs/${run.id}/terminal/input`,'POST',{data},{quiet:true}),onResize:size=>api(`/runs/${run.id}/terminal/resize`,'POST',size,{quiet:true}),onClear:()=>api(`/runs/${run.id}/terminal/clear`,'POST',{},{quiet:true})};}
+function runTerminalOptions(run){return {load:()=>api(`/runs/${run.id}/terminal`),onImage:async file=>{const image=await api(`/runs/${run.id}/images`,'POST',{data:await window.AIWSImages.data(file)});return image.path;},onInput:(data,reply)=>api(`/runs/${run.id}/terminal/input`,'POST',{data,reply},{quiet:true}),onResize:size=>api(`/runs/${run.id}/terminal/resize`,'POST',size,{quiet:true}),onClear:()=>api(`/runs/${run.id}/terminal/clear`,'POST',{},{quiet:true})};}
 // The pane parts of a task run, shared by the All projects and project Terminal tabs: closing a pane only hides the session.
 const runPaneParts={
   close:(run,title)=>terminalPaneButton('close',`data-terminal-close="${esc(run.id)}"`,'Paneli kapat (Ctrl+Shift+W) · Oturum çalışmaya devam eder',`${title} panelini kapat`),

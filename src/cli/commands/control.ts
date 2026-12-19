@@ -20,6 +20,7 @@ import { registerTaskCommands } from './control/tasks.js';
 import { registerTokenCommands } from './control/tokens.js';
 import { registerTransferCommands } from './control/transfer.js';
 import { registerWorkflowCommands } from './control/workflows.js';
+import { registerWorkspaceCommands } from './control/workspaces.js';
 
 export { controlRequest } from './control/client.js';
 
@@ -68,6 +69,7 @@ export function registerControlCommands(program: Command): void {
   registerAuditCommands(control);
   registerTaskCommands(control);
   registerMilestoneCommands(control);
+  registerWorkspaceCommands(control);
   registerScheduleCommands(control);
   registerRunCommands(control);
   registerQuestionCommands(control);

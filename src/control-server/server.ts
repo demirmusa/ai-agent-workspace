@@ -3,6 +3,7 @@ import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
 import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
+import { providerNotAdded } from './provider-args.js';
 import { executionBackends } from './execution-backends/index.js';
 import { TokenUsageMonitor, type TokenUsageOptions } from './token-usage.js';
 import { ProviderDetector, type ProviderDetectionOptions } from './provider-detection.js';
@@ -150,6 +151,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     guard.host(request, url); guard.origin(request);
     const principal = authenticate(request, 'GET', url.searchParams.get('token') ?? undefined);
     await permissions.authorize(principal, ROUTE_PERMISSIONS[VOICE_ROUTE], { method: 'GET', parts: requestPath(url).split('/').filter(Boolean), args: {}, query: url.searchParams, body: async () => undefined });
+    // Dictation uses one of the AI providers, so only an added one.
+    if (providerNotAdded(service.store.state.settings, url.searchParams.get('provider'))) throw new ControlError('The voice provider is not added in work settings.', 409);
   } });
   attachVoiceRelay(server, voiceRelay);
 
