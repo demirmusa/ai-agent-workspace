@@ -1,7 +1,6 @@
 import type { Command } from 'commander';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
-import { packPluginFolder } from '../../../control-server/plugins.js';
 import { print, request, segment } from './client.js';
 
 /** Plugin management through the control API (src/assets/agent-skills/aiws-plugin-development); `pack` works offline. */
@@ -22,6 +21,7 @@ export function registerPluginCommands(control: Command): void {
     .action(async (options, command) => print(await request(command, '/api/plugin-skill', 'POST', { force: options.force })));
   plugins.command('pack <folder>').description('Validate a plugin folder and write <id>-<version>.zip without contacting the server.').option('--out <file>', 'archive path')
     .action(async (folder, options) => {
+      const { packPluginFolder } = await import('../../../control-server/plugins.js');
       const packed = packPluginFolder(resolve(folder)), out = resolve(options.out ?? `${packed.manifest.id}-${packed.manifest.version}.zip`);
       await writeFile(out, packed.archive); print({ id: packed.manifest.id, version: packed.manifest.version, files: packed.files, archive: out });
     });

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
 import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
-import { RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer.js';
+import { RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer-protocol.js';
 import { receiveFile, sendFile } from '../request.js';
 import { route, type Route, type RouteContext } from './context.js';
 

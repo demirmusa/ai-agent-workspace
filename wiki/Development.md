@@ -44,7 +44,7 @@ Node.js 22.13 or newer is required.
 ```bash
 cd src
 npm install
-npm run build          # clean + tsc + UI bundle
+npm run build          # clean + tsc + CLI bundle + UI bundle
 npm link               # puts aiws on PATH
 npm run desktop        # build and open the Electron app
 npm run control        # serve the built API + UI on http://127.0.0.1:4317
@@ -66,6 +66,15 @@ The UI needs no build step while you edit it: change a file in `src/control-ui` 
 Vendor files (`/vendor/`: xterm, Monaco, EasyMDE, DOMPurify), plugin files and plugin themes stay separate. A vendor file, an inline style or a tag with other attributes ends a run of local files, so a page that interleaves them gets more than one bundle (`ui-2.js`), each where its first file was. Only `index.html` lists the files; the build, the server and the UI tests all read it through `control-server/http/ui-bundle.ts`.
 
 The service (`npm run control`, the desktop app, the Docker image) serves `/bundle/` from `dist/ui-bundle` and rewrites the page to name the bundle only while its manifest matches the page and every bundled file's content: an edited file, or a file added to or moved in `index.html`, makes the next page load name the separate files again until the next build. So editing stays build-free, and a stale bundle is never served. `AIWS_UI_BUNDLE=off` serves the separate files even when the bundle is current. `startControlServer` with its own `staticDir`, as the tests use it, serves a bundle only when it is also given `uiBundleDir`.
+
+### CLI bundle
+
+Every `aiws` command is a new Node.js process, and some run often: a Kubernetes or Docker worker calls `aiws control transfer` twice per run, agents call `aiws control ask`, `complete` and `session`, and the service and the separate UI start through `aiws control serve` and `aiws control ui`. So the command starts with as little code as possible:
+
+- Registering the commands (names, options, help) loads only what the help text needs. An action imports its implementation when it runs (`await import('./init.js')`), so `aiws --help` or `aiws control ask` loads no setup, Docker or server code. Do the same in a new command: a module that is large or pulls in a heavy dependency (the server, zod, YAML, prompts) is imported inside the action, not at the top of the file that registers it. A constant the help text shows belongs in a module without such imports (for example `shared/config/agent-providers.ts`, `control-server/service/run-transfer-protocol.ts`).
+- After tsc, `scripts/build-cli.ts` bundles `cli/index.ts` with esbuild into `dist/cli/index.js` (the package's `bin`), with one chunk per lazily imported part next to it. Dependencies in `node_modules` stay outside the bundle and load only when the code that needs them runs. The server modules (`control-server/server.ts`, `ui-server.ts`) and the logger are loaded from tsc's output, not copied into the bundle.
+
+A plain `tsc` leaves the unbundled `dist/cli/index.js`, which works the same, only starts slower.
 
 ## Tests
 

@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { gitAsync, gitQuery, isBranchName } from '../../../control-server/git.js';
-import { RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS, type TransferResult } from '../../../control-server/service/run-transfer.js';
+import { RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS, type TransferResult } from '../../../control-server/service/run-transfer-protocol.js';
 import { resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
 import { isPathInside } from '../../../shared/core/paths.js';
 import { archivePath, readZipEntries } from '../../../shared/core/zip-archive.js';

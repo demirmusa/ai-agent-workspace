@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Option, type Command } from 'commander';
-import { AUDIT_CATEGORIES, AUDIT_SOURCES } from '../../../control-server/audit-log.js';
+import { AUDIT_CATEGORIES, AUDIT_SOURCES } from '../../../control-server/types.js';
 import { print, projectRef, request } from './client.js';
 
 /** The filters of GET /api/audit (audit-log.ts reads them), as options. */

@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPOSITORY_CONFIG_DIRECTORY, REPOSITORY_CONFIG_FILENAME } from '../../shared/core/paths.js';
-import { folderFiles, writeZipArchive, type ArchiveFile, type ArchiveLimits } from '../../shared/core/zip-archive.js';
+import { folderFiles, writeZipArchive, type ArchiveFile } from '../../shared/core/zip-archive.js';
 import { ProtectedPathsSchema } from '../../shared/config/schema.js';
 import { git, gitAsync, gitQuery, gitResult } from '../git.js';
 import { ControlError, type Run, type Task } from '../types.js';
 import { runEnded } from './common.js';
+import { RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, type TransferResult } from './run-transfer-protocol.js';
 import type { ControlContext } from './context.js';
 
 /**
@@ -25,14 +26,6 @@ export interface TransferLimits {
   timeoutMs: number;
 }
 export const DEFAULT_TRANSFER_LIMITS: Readonly<TransferLimits> = Object.freeze({ maxBytes: 2 * 1024 ** 3, timeoutMs: 15 * 60_000 });
-/** The run input archive: prompt.md, agents.json, images and the run's skills. Workers read it with the same limits. */
-export const RUN_INPUT_LIMITS: Readonly<ArchiveLimits> = { files: 5_000, fileBytes: 32 * 1024 ** 2, totalBytes: 128 * 1024 ** 2 };
-/** The top folders of the run input archive and the run folders they come from. */
-export const RUN_INPUT_FOLDERS = ['input', 'skills'] as const;
-/** Content types a result bundle may be uploaded as. */
-export const RESULT_BUNDLE_TYPES: readonly string[] = ['application/x-git-bundle', 'application/octet-stream'];
-/** Response headers of the source download: the task branch and the commit the bundle holds, which the result must start from. */
-export const SOURCE_HEADERS = { branch: 'X-AIWS-Branch', commit: 'X-AIWS-Commit' } as const;
 
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const fail = (message: string): never => { throw new ControlError(message, 409); };
@@ -52,8 +45,6 @@ export function transferLimitsFromEnv(env: NodeJS.ProcessEnv = process.env): Tra
 
 /** A source bundle written for one download; `remove` deletes it once it was sent. */
 export interface SourceBundle { path: string; size: number; branch: string; commit: string; remove(): void }
-/** What applying a result did: the task branch moved from `base` to `head` by `commits` commits (none when the worker changed nothing). */
-export interface TransferResult { runId: string; branch: string; base: string; head: string; commits: number }
 
 export class RunTransfer {
   /** Runs whose result is being received or applied; one at a time per run. */

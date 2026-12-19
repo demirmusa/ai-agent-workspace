@@ -11,7 +11,6 @@ import { fileLabel, filePath, textLength, type ContextPart, type ContextReading 
 import type { ContextKind } from '../types.js';
 import { countFiles, hasOption, uniqueModels, withoutOptions } from './support.js';
 import type { LaunchContext, ModelContext, ModelListing, ProviderInvocation, StreamEventInfo } from './types.js';
-import { WebSocket } from 'ws';
 import { VOICE_SAMPLE_RATE, type VoiceSource } from './voice.js';
 import { readJson, requestUsage, savedBuckets, usageTimestamp, usageWindow, type RecordData, type UsageBucket, type UsageSource, type UsageWindows } from './usage.js';
 
@@ -104,6 +103,8 @@ const voice: VoiceSource = {
     if (typeof token !== 'string' || !token) throw new ControlError('Claude Code voice needs a Claude.ai login. Run `claude` and sign in with /login.', 401);
     if (Number.isFinite(expiresAt) && expiresAt < Date.now()) throw new ControlError('The Claude Code login has expired. Open `claude` once to renew it.', 401);
     const query = new URLSearchParams({ encoding: 'linear16', sample_rate: String(VOICE_SAMPLE_RATE), channels: '1', endpointing_ms: '300', utterance_end_ms: '1000', language: options.language, use_conversation_engine: 'true' });
+    // Loaded here, so code that only lists or checks providers (the CLI's help) does not load the WebSocket library.
+    const { WebSocket } = await import('ws');
     const socket = new WebSocket(`wss://api.anthropic.com/api/ws/speech_to_text/voice_stream?${query}`, { headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'aiws-voice', 'x-app': 'cli' } });
     let interim = '', lastFlushed = '', finishing = false, connected = false;
     const flush = (): void => {

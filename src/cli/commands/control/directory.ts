@@ -1,4 +1,3 @@
-import { password } from '@inquirer/prompts';
 import { Option, type Command } from 'commander';
 import { limitOption, print, projectRef, request, segment } from './client.js';
 
@@ -8,7 +7,10 @@ const ROLES = ['viewer', 'member', 'admin'];
 async function credentialValue(variable: string, fromEnv: string | undefined): Promise<string> {
   let value: string;
   if (fromEnv) value = process.env[fromEnv] ?? '';
-  else if (process.stdin.isTTY) value = await password({ message: `${variable} (stored encrypted for the team, not shown again)`, mask: '*' });
+  else if (process.stdin.isTTY) {
+    const { password } = await import('@inquirer/prompts');
+    value = await password({ message: `${variable} (stored encrypted for the team, not shown again)`, mask: '*' });
+  }
   else { const chunks: Buffer[] = []; for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk)); value = Buffer.concat(chunks).toString('utf8'); }
   value = value.trim();
   if (!value) throw new Error(fromEnv ? `${fromEnv} is not set.` : 'No value: type it at the prompt or pipe it on standard input.');

@@ -1,17 +1,11 @@
 import { Option, type Command } from 'commander';
-import { AGENT_PROVIDERS } from '../../shared/config/schema.js';
+import { AGENT_PROVIDERS } from '../../shared/config/agent-providers.js';
 import type { RunWithContext } from './context.js';
-import { runDoctor } from './doctor.js';
-import { runDown } from './down.js';
-import { runInit } from './init.js';
-import { runLogin } from './login.js';
-import { runLogs } from './logs.js';
-import { runRemove } from './remove.js';
-import { runStatus } from './status.js';
-import { runSync } from './sync.js';
-import { runUp } from './up.js';
 
-/** Repository installation lifecycle: init/sync of generated files, runner stack up/down, logins and diagnostics. */
+/**
+ * Repository installation lifecycle: init/sync of generated files, runner stack up/down, logins and diagnostics. Each
+ * action imports its implementation when it runs, so registering the commands (and `--help`) loads none of them.
+ */
 export function registerSetupCommands(program: Command, run: RunWithContext): void {
   program
     .command('init')
@@ -36,6 +30,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .option('-y, --yes', 'accept security prompts', false)
     .option('--dry-run', 'render and validate without writing or calling GitHub', false)
     .action(async (options, command) => {
+      const { runInit } = await import('./init.js');
       await run(command, (context) => runInit(context, options));
     });
 
@@ -47,6 +42,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .option('--force', 'replace locally modified generated files', false)
     .option('--dry-run', 'show the update without writing or calling GitHub', false)
     .action(async (options, command) => {
+      const { runSync } = await import('./sync.js');
       await run(command, (context) => runSync(context, options));
     });
 
@@ -56,6 +52,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .option('--pull', 'refresh base images before building', false)
     .option('--dry-run', 'show commands without executing them', false)
     .action(async (options, command) => {
+      const { runUp } = await import('./up.js');
       await run(command, (context) => runUp(context, options));
     });
 
@@ -64,6 +61,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .description('Stop the stack and remove its GitHub runner registration; keep volumes.')
     .option('--dry-run', 'show commands without executing them', false)
     .action(async (options, command) => {
+      const { runDown } = await import('./down.js');
       await run(command, (context) => runDown(context, options));
     });
 
@@ -72,6 +70,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .description('Show container, GitHub runner, provider-auth and recent-run state.')
     .option('--json', 'print machine-readable JSON', false)
     .action(async (options, command) => {
+      const { runStatus } = await import('./status.js');
       await run(command, (context) => runStatus(context, options));
     });
 
@@ -80,6 +79,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .description('Authenticate GitHub, Claude, Codex, OpenCode, or all enabled providers.')
     .addOption(new Option('--auth <method>', 'Codex authentication method').choices(['subscription', 'api-key']).default('subscription'))
     .action(async (provider, options, command) => {
+      const { runLogin } = await import('./login.js');
       await run(command, (context) => runLogin(context, { ...options, provider: provider ?? 'all' }));
     });
 
@@ -90,6 +90,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .option('-f, --follow', 'follow log output', false)
     .option('--tail <lines>', 'number of historical lines', '200')
     .action(async (options, command) => {
+      const { runLogs } = await import('./logs.js');
       await run(command, (context) => runLogs(context, options));
     });
 
@@ -98,6 +99,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .description('Check Git, GitHub, Docker, config, runtime and auth prerequisites.')
     .option('--json', 'print machine-readable JSON', false)
     .action(async (options, command) => {
+      const { runDoctor } = await import('./doctor.js');
       await run(command, (context) => runDoctor(context, options));
     });
 
@@ -114,6 +116,7 @@ export function registerSetupCommands(program: Command, run: RunWithContext): vo
     .option('-y, --yes', 'confirm destructive cleanup', false)
     .option('--dry-run', 'show cleanup without changing anything', false)
     .action(async (options, command) => {
+      const { runRemove } = await import('./remove.js');
       await run(command, (context) => runRemove(context, options));
     });
 }
