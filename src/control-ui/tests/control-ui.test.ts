@@ -192,11 +192,11 @@ describe('control center renderer with the real local API', () => {
     expect(element(`[data-open-task="${visible.id}"]`).textContent).toContain('Tamamlandı');
     click('.swimlane-head-cell:last-child [data-select-column]');expect(element('#task-selection-count').textContent).toBe('1 görev seçili');
   });
-  /** Monaco itself is not loaded in tests: a stand-in with the same calls records the model the editor shows. */
-  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),stub=window.monacoStub={themes:[],editor:null};
+  /** Monaco itself is not loaded in tests: a stand-in with the same calls records the models the editors show; editor is the last one created. */
+  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),stub=window.monacoStub={themes:[],editor:null,editors:[]};
       class Model{constructor(value,uri){this.value=value;this.uri=uri;this.id=1;this.listeners=[];}getValue(){return this.value;}setValue(value){this.value=value;this.id++;for(const listener of this.listeners)listener();}getAlternativeVersionId(){return this.id;}onDidChangeContent(listener){this.listeners.push(listener);}dispose(){models.delete(this.uri);}}
       window.monaco={Uri:{file:path=>path},languages:{},editor:{defineTheme:(name,data)=>stub.themes.push({name,...data}),setTheme(){},getModel:uri=>models.get(uri),createModel(value,language,uri){const model=new Model(value,uri);models.set(uri,model);return model;},
-        create(host,options){stub.options=options;return stub.editor={model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){}};}}};})()`);};
+        create(host,options){stub.options=options;stub.editor={host,model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){},dispose(){this.disposed=true;}};stub.editors.push(stub.editor);return stub.editor;}}};})()`);};
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
     await writeFile(notes,'first\n');await writeFile(join(directory,'other.txt'),'other');await writeFile(join(directory,'image.bin'),Buffer.from([0,1,2,3]));await mkdir(join(directory,'docs'));await writeFile(join(directory,'photo.png'),Buffer.from([0x89,0x50,0x4e,0x47]));
@@ -288,8 +288,9 @@ describe('control center renderer with the real local API', () => {
     click('#files-toggle');await wait(()=>expect(element('[data-file-path="d.txt"]')).toBeTruthy());
     for(const name of ['a.txt','b.txt','c.txt','d.txt']){click(`[data-file-path="${name}"]`);await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe(name));}
     expect(menu('d.txt')).toEqual([{label:'Kapat',disabled:false},{label:'Diğerlerini kapat',disabled:false},{label:'Sağdakileri kapat',disabled:true},{label:'Kaydedilenleri kapat',disabled:false},{label:'Tümünü kapat',disabled:false},
-      {label:'Yolu kopyala',disabled:false},{label:'Göreli yolu kopyala',disabled:false},{label:"Dosya Gezgini'nde göster",disabled:false},{label:'Gezgin görünümünde göster',disabled:false},{label:'Sabitle',disabled:false}]);
-    expect(window.document.querySelectorAll('.file-context-menu [role=separator]')).toHaveLength(3);
+      {label:'Yolu kopyala',disabled:false},{label:'Göreli yolu kopyala',disabled:false},{label:"Dosya Gezgini'nde göster",disabled:false},{label:'Gezgin görünümünde göster',disabled:false},{label:'Sabitle',disabled:false},
+      {label:'Sağa böl',disabled:false},{label:'Aşağı böl',disabled:false}]);
+    expect(window.document.querySelectorAll('.file-context-menu [role=separator]')).toHaveLength(4);
     choose('Göreli yolu kopyala');await wait(()=>expect(writeText).toHaveBeenLastCalledWith('d.txt'));expect(window.document.querySelector('.file-context-menu')).toBeNull();
     menu('d.txt');choose('Yolu kopyala');await wait(()=>expect(writeText).toHaveBeenLastCalledWith(join(directory,'d.txt')));
     // A pinned tab moves to the front, keeps a pin button instead of close, and survives bulk closes.
@@ -308,6 +309,91 @@ describe('control center renderer with the real local API', () => {
     // "Close all" still asks about unsaved changes; cancelling keeps the file open.
     menu('c.txt');choose('Tümünü kapat');await wait(()=>expect(element('#modal-title').textContent).toBe('Değişiklikler kaydedilmedi'));
     click('#close-modal');await wait(()=>expect(openTabs()).toEqual(['b.txt']));expect(await readFile(join(directory,'b.txt'),'utf8')).toBe('b.txt');
+  });
+  it('keeps split layout trees normalized when panes are inserted, removed, swapped and parsed', () => {
+    const layout=(code:string)=>window.eval(`(()=>{const {insert,remove,swap,parse,grid,ids}=AIWSUI.splitLayout;return ${code};})()`);
+    expect(layout(`insert(null,'a',null,'right')`)).toEqual({id:'a'});
+    expect(layout(`insert({id:'a'},'b','a','left')`)).toEqual({dir:'row',children:[{id:'b'},{id:'a'}],sizes:[.5,.5]});
+    // A pane put beside one in a split of the same direction shares that pane's space; along the whole tree it gets an equal share.
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c','b','right')`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'},{id:'c'}],sizes:[.5,.25,.25]});
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c',null,'bottom')`)).toEqual({dir:'column',children:[{dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},{id:'c'}],sizes:[.5,.5]});
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c','a','top')`)).toEqual({dir:'row',children:[{dir:'column',children:[{id:'c'},{id:'a'}],sizes:[.5,.5]},{id:'b'}],sizes:[.5,.5]});
+    // Removing a pane unwraps its split and gives its space back.
+    expect(layout(`remove({dir:'row',children:[{dir:'column',children:[{id:'c'},{id:'a'}],sizes:[.5,.5]},{id:'b'}],sizes:[.6,.4]},'c')`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.6,.4]});
+    expect(layout(`remove({dir:'row',children:[{id:'a'},{id:'b'},{id:'c'}],sizes:[.5,.25,.25]},'b')`)).toEqual({dir:'row',children:[{id:'a'},{id:'c'}],sizes:[2/3,1/3]});
+    expect(layout(`remove({id:'a'},'a')`)).toBeNull();
+    expect(layout(`swap({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'a','b')`)).toEqual({dir:'row',children:[{id:'b'},{id:'a'}],sizes:[.5,.5]});
+    // A saved tree is read defensively: unknown shapes, repeated panes and bad sizes are dropped.
+    expect(layout(`parse({dir:'row',children:[{id:'a'},{id:'a'},{dir:'diagonal',children:[]},{id:7},{id:'b'}],sizes:[1,1,1,1,-3]})`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]});
+    expect(layout(`parse('nonsense')`)).toBeNull();
+    expect(layout(`ids(grid(['a','b','c','d','e']))`)).toEqual(['a','b','c','d','e']);expect(layout(`grid(['a','b','c']).dir`)).toBe('column');
+  });
+  it('splits editor tabs into groups by dragging and from the keyboard, resizes and closes splits, and restores the groups after a reload', async () => {
+    for(const name of ['a.txt','b.txt','c.txt'])await writeFile(join(directory,name),name);
+    await createProject();installMonacoStub();const project=server.service.snapshot().projects[0]!;
+    const groups=()=>[...window.document.querySelectorAll('.file-editor-group')].map(group=>[...group.querySelectorAll('[data-editor-file]')].map(tab=>tab.getAttribute('data-editor-file')));
+    const saved=()=>JSON.parse(window.localStorage.getItem('aiws.editor-layout.'+project.id)||'null');
+    const box=(left:number,top:number,width:number,height:number)=>()=>({left,top,width,height,right:left+width,bottom:top+height,x:left,y:top,toJSON(){}}) as DOMRect;
+    // A tab dragged by its title past a few pixels previews its drop; the pointer is over whatever under(x, y) returns.
+    const dragTab=(group:number,path:string,points:Array<[number,number]>,under:(x:number,y:number)=>Element|null)=>{
+      const tab=window.document.querySelectorAll('.file-editor-group')[group]!.querySelector(`[data-editor-file="${path}"]`)!;
+      const elementFromPoint=vi.spyOn(window.document,'elementFromPoint').mockImplementation(under as never);
+      const fire=(type:string,[clientX,clientY]:[number,number])=>tab.dispatchEvent(new window.PointerEvent(type,{pointerId:5,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
+      fire('pointerdown',points[0]!);for(const point of points.slice(1))fire('pointermove',point);
+      const preview={hidden:element<HTMLElement>('.split-drop').hidden,side:element('.split-drop').getAttribute('data-side')};
+      // The browser follows the release with a click, which the drag swallows.
+      fire('pointerup',points.at(-1)!);tab.dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true}) as unknown as Event);elementFromPoint.mockRestore();return preview;
+    };
+    click('#files-toggle');await wait(()=>expect(element('[data-file-path="c.txt"]')).toBeTruthy());
+    for(const name of ['a.txt','b.txt']){click(`[data-file-path="${name}"]`);await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe(name));}
+    expect(groups()).toEqual([['a.txt','b.txt']]);expect(window.document.querySelector('.file-editor .split')).toBeNull();
+    // Dropping b.txt's tab on the right half of the editor opens it in a new group beside the first, with its own editor.
+    const body=element('.file-editor-group .file-editor-body');body.getBoundingClientRect=box(0,40,1000,600);
+    expect(dragTab(0,'b.txt',[[300,18],[500,200],[900,300]],()=>body.querySelector('.file-editor-host'))).toEqual({hidden:false,side:'right'});
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(true);
+    expect(groups()).toEqual([['a.txt'],['b.txt']]);expect(element('.file-editor > .split').classList.contains('split-row')).toBe(true);
+    expect(window.eval('monacoStub.editors.length')).toBe(2);expect(window.eval('monacoStub.editors[0].model.getValue()')).toBe('a.txt');expect(window.eval('monacoStub.editors[1].model.getValue()')).toBe('b.txt');
+    expect(element('.file-editor-group:last-child').classList.contains('focused')).toBe(true);expect(element('.file-editor-group:last-child').getAttribute('aria-label')).toBe('Editör grubu 2');
+    expect(saved()).toMatchObject({layout:{dir:'row',children:[{id:'g1'},{id:'g2'}],sizes:[.5,.5]},groups:{g1:{files:['a.txt'],active:'a.txt'},g2:{files:['b.txt'],active:'b.txt'}},active:'g2'});
+    // A tab cannot split away from a group it is alone in, and dropping a tab on its own group changes nothing.
+    const second=window.document.querySelectorAll<HTMLElement>('.file-editor-group .file-editor-body')[1]!;second.getBoundingClientRect=box(500,40,500,600);
+    expect(dragTab(1,'b.txt',[[600,18],[700,200],[950,300]],()=>second.querySelector('.file-editor-host')).hidden).toBe(true);expect(groups()).toEqual([['a.txt'],['b.txt']]);
+    // The divider between groups moves with the arrow keys and keeps its place.
+    const divider=element('.file-editor .split-resizer');expect(divider.getAttribute('role')).toBe('separator');expect(divider.getAttribute('tabindex')).toBe('0');
+    divider.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(saved().layout.sizes[0]).toBeCloseTo(.55);expect(element('.file-editor-group').style.flex).toMatch(/^5500 1 0/);
+    // "Split down" in the tab menu shows the same file in a new group under its own; both tabs share one model.
+    element('.file-editor-group [data-editor-file="a.txt"]').dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
+    [...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent==='Aşağı böl')!.click();
+    expect(groups()).toEqual([['a.txt'],['a.txt'],['b.txt']]);expect(element('.file-editor > .split-row > .split-column')).toBeTruthy();
+    window.eval('monacoStub.editor.model.setValue("shared edit")');
+    await wait(()=>expect(window.document.querySelectorAll('.file-editor-tab .ui-dot')).toHaveLength(2));expect(window.eval('monacoStub.editors[0].model.getValue()')).toBe('shared edit');
+    // Closing a tab whose file stays open in another group asks nothing; the empty group closes and its editor is released.
+    click('.file-editor-group:nth-child(3) [data-editor-close="a.txt"]');
+    expect(window.document.querySelector('#modal[open]')).toBeNull();expect(groups()).toEqual([['a.txt'],['b.txt']]);expect(window.eval('monacoStub.editors[2].disposed')).toBe(true);
+    // A file opened from the explorer goes into the focused group.
+    element('.file-editor-group [data-editor-file="a.txt"]').dispatchEvent(new window.FocusEvent('focusin',{bubbles:true}) as unknown as Event);
+    click('[data-file-path="c.txt"]');await wait(()=>expect(groups()).toEqual([['a.txt','c.txt'],['b.txt']]));
+    // Dropping a tab on another group's tab strip moves it there; the group it left closes.
+    const strip=element('.file-editor-group .file-editor-tabs');
+    expect(dragTab(1,'b.txt',[[600,18],[400,20],[200,18]],()=>strip).side).toBe('center');
+    expect(groups()).toEqual([['a.txt','c.txt','b.txt']]);expect(window.document.querySelector('.file-editor .split')).toBeNull();
+    // Ctrl+\ splits the shown file to the right.
+    element('.file-editor-host').dispatchEvent(new window.KeyboardEvent('keydown',{key:'\\',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(groups()).toEqual([['a.txt','c.txt','b.txt'],['b.txt']]);
+    // A reload brings the groups and their files back; a file deleted meanwhile is left out, and the unsaved edit is gone.
+    const kept=Object.fromEntries(['aiws.editor-layout.'+project.id,'aiws.project-tab.'+project.id].map(key=>[key,window.localStorage.getItem(key)!]));
+    expect(kept['aiws.project-tab.'+project.id]).toBe('editor');
+    await rm(join(directory,'c.txt'));
+    await closeWindow(window,pageIdle);await mountRenderer(kept,installMonacoStub);
+    await wait(()=>expect(groups()).toEqual([['a.txt','b.txt'],['b.txt']]));
+    await wait(()=>expect(window.eval('monacoStub.editors.map(editor=>editor.model?.getValue())')).toEqual(['b.txt','b.txt']));
+    expect(element('#project-tab-editor').getAttribute('aria-selected')).toBe('true');expect(element('.file-editor > .split').classList.contains('split-row')).toBe(true);
+    expect(saved().groups.g1.files).toEqual(['a.txt','b.txt']);
+    // Closing every tab closes the editor and forgets its layout.
+    click('.file-editor-group:last-child [data-editor-close="b.txt"]');expect(groups()).toEqual([['a.txt','b.txt']]);
+    click('[data-editor-close="b.txt"]');click('[data-editor-close="a.txt"]');
+    await wait(()=>expect(element('#project-tab-editor').hidden).toBe(true));expect(saved()).toBeNull();
   });
   it('shows project files in a right-hand panel as a tree with path and open actions in the context menu', async () => {
     await mkdir(join(directory,'src','nested'),{recursive:true});await writeFile(join(directory,'src','nested','deep.txt'),'x');await writeFile(join(directory,'README.md'),'x');
@@ -1361,7 +1447,8 @@ describe('control center renderer with the real local API', () => {
   let requestsInFlight = 0;
   const pageIdle = (): boolean => requestsInFlight === 0;
   // The app starts in English; these tests read the Turkish source texts unless a test asks for English.
-  async function mountRenderer(options: Record<string,string> = {}): Promise<void> {
+  // setup runs on the new page before its scripts, as stubs of vendor libraries must.
+  async function mountRenderer(options: Record<string,string> = {}, setup?: () => void): Promise<void> {
     const preferences={'aiws.language':'tr',...options};
     window = new Window({ url: server.url, settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true } });
     // Node's fetch accepts only its own AbortSignal, so the page's happy-dom signal is relayed to a native one.
@@ -1380,6 +1467,7 @@ describe('control center renderer with the real local API', () => {
     window.document.write(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
     // The interface defaults to English; these tests read the Turkish source texts unless they ask for English.
     for(const [name,value] of Object.entries({'aiws.language':'tr',...preferences}))window.localStorage.setItem(name,value);
+    setup?.();
     await runUiScripts(window);
     // Plugin modules load with import(), which this page cannot do; it imports the plugin's own file instead, as the browser would.
     (window as unknown as { AIWSPluginKit: { importModule(url: string): Promise<unknown> } }).AIWSPluginKit.importModule = importPluginModule;
@@ -4446,7 +4534,7 @@ describe('control center renderer with the real local API', () => {
     const ids=server.service.snapshot().runs.map(run=>run.id);
     click(`[data-session-card="${ids[0]}"]`);expect(panes()).toEqual([ids[0]]);
     click('#overview-tab-sessions');click(`[data-session-card="${ids[1]}"]`);click('#overview-tab-sessions');click(`[data-session-card="${ids[2]}"]`);
-    expect(panes()).toHaveLength(3);expect(element('.session-terminal .terminal-grid > .terminal-split')).not.toBeNull();
+    expect(panes()).toHaveLength(3);expect(element('.session-terminal .terminal-grid > .split')).not.toBeNull();
     await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${ids[0]}"] [data-agent-console]`)).not.toBeNull());const first=element(`[data-terminal-pane="${ids[0]}"] [data-agent-console]`);
     // Closing a pane only hides the session; it stays running and listed.
     click(`[data-terminal-pane="${ids[2]}"] [data-terminal-close]`);
@@ -4827,7 +4915,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-shell-status]').textContent).toBe('');
     // Every terminal is shown: the new one opens to the right of the focused one.
     expect(element<HTMLElement>(`[data-terminal-pane="${shell!.id}"]`).hidden).toBe(false);expect(element<HTMLElement>(`[data-terminal-pane="${agent!.id}"]`).hidden).toBe(false);
-    expect([...element('[data-terminal-grid] > .terminal-split-row').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'terminal-resizer',agent!.id]);
+    expect([...element('[data-terminal-grid] > .split-row').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'split-resizer',agent!.id]);
     // Talk to the agent, then let it exit: the tab and pane show the exit code and offer a restart.
     const agentPane=element(`[data-terminal-pane="${agent!.id}"]`);await wait(()=>expect(inputs.get(agentPane)).toBeTruthy());
     inputs.get(agentPane)!('hello\r');await wait(()=>expect(agentPane.textContent).toContain('HEARD:hello'));
@@ -4855,24 +4943,109 @@ describe('control center renderer with the real local API', () => {
     const elementFromPoint=vi.spyOn(window.document,'elementFromPoint').mockImplementation(((x:number)=>x<500?shellPane.querySelector('.terminal-host'):agentHead) as never);
     const drag=(type:string,clientX:number,clientY:number)=>agentHead.dispatchEvent(new window.PointerEvent(type,{pointerId:3,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
     drag('pointerdown',750,14);drag('pointermove',600,200);drag('pointermove',250,520);
-    expect(element<HTMLElement>('[data-terminal-drop]').hidden).toBe(false);expect(element('[data-terminal-drop]').getAttribute('data-side')).toBe('bottom');
-    expect(element<HTMLElement>('[data-terminal-drop]').style.transform).toContain('300px');expect(stage.classList.contains('dragging')).toBe(true);
-    drag('pointerup',250,520);elementFromPoint.mockRestore();
-    expect(element<HTMLElement>('[data-terminal-drop]').hidden).toBe(true);expect(stage.classList.contains('dragging')).toBe(false);
-    expect([...element('[data-terminal-grid] > .terminal-split-column').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'terminal-resizer',agent!.id]);
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(false);expect(element('.split-drop').getAttribute('data-side')).toBe('bottom');
+    expect(element<HTMLElement>('.split-drop').style.transform).toContain('300px');expect(window.document.documentElement.classList.contains('split-dragging')).toBe(true);
+    drag('pointerup',250,520);elementFromPoint.mockRestore();await new Promise(resolve=>setTimeout(resolve,0));
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(true);expect(window.document.documentElement.classList.contains('split-dragging')).toBe(false);
+    expect([...element('[data-terminal-grid] > .split-column').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'split-resizer',agent!.id]);
     expect(element(`[data-terminal-title="${agent!.id}"]`).getAttribute('aria-current')).toBe('true');
     expect(JSON.parse(window.localStorage.getItem('aiws.terminal-layout.'+project.id)!)).toMatchObject({dir:'column',children:[{id:shell!.id},{id:agent!.id}]});
     // Escape cancels a drag without moving anything.
     drag('pointerdown',750,14);drag('pointermove',600,200);window.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);drag('pointerup',600,200);
-    expect(element('[data-terminal-grid] > .terminal-split').classList.contains('terminal-split-column')).toBe(true);
+    expect(element('[data-terminal-grid] > .split').classList.contains('split-column')).toBe(true);
     // Closing a pane removes it at once and ends the agent's process.
     click(`[data-terminal-pane="${agent!.id}"] .terminal-pane-head [data-terminal-close]`);await confirmDialog();
-    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${agent!.id}"]`)).toBeNull());expect(window.document.querySelector('[data-terminal-grid] .terminal-split')).toBeNull();
+    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${agent!.id}"]`)).toBeNull());expect(window.document.querySelector('[data-terminal-grid] .split')).toBeNull();
     expect(JSON.parse(window.localStorage.getItem('aiws.terminal-layout.'+project.id)!)).toEqual({id:shell!.id});
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
     click('[data-shell-close]');await confirmDialog();await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(0));
     await wait(()=>expect(element<HTMLElement>('[data-terminal-empty]').hidden).toBe(false));
     expect(server.service.snapshot().tasks).toHaveLength(0);expect(server.service.snapshot().runs).toHaveLength(0);
+  },40000);
+  it('docks project terminals to the left, right and bottom of the window by dragging or from the pane menu while the board keeps working, and restores the dock', async () => {
+    let opens=0;
+    class DockProbe {
+      target:HTMLElement|null=null;options={disableStdin:false};
+      open(target:HTMLElement){this.target=target;opens++;}
+      write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;}
+      reset(){if(this.target)this.target.textContent='';}
+      onData(){} onResize(){} dispose(){} focus(){}
+    }
+    const useProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=DockProbe;};useProbe();
+    await usePtyHelper();
+    await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
+    for(const count of [1,2]){click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(count));}
+    const [first,second]=server.service.projectTerminals.list(project.id).map(run=>run.id) as [string,string];
+    await wait(()=>expect(window.document.querySelectorAll('[data-terminal-pane] .terminal-instance')).toHaveLength(2));
+    const box=(left:number,top:number,width:number,height:number)=>()=>({left,top,width,height,right:left+width,bottom:top+height,x:left,y:top,toJSON(){}}) as DOMRect;
+    element('#dock-frame').getBoundingClientRect=box(0,0,1600,900);
+    const centerPanes=()=>[...window.document.querySelectorAll('.project-terminal [data-terminal-grid] [data-terminal-pane]')].map(pane=>pane.getAttribute('data-terminal-pane'));
+    const sidePanes=(side:string)=>element<HTMLElement>(`#dock-${side}`).hidden?null:[...window.document.querySelectorAll(`#dock-${side} [data-terminal-pane]`)].map(pane=>pane.getAttribute('data-terminal-pane'));
+    const menu=()=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].map(button=>({label:button.textContent,disabled:button.disabled}));
+    const choose=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent===label)!.click();
+    const saved=()=>JSON.parse(window.localStorage.getItem('aiws.terminal-dock.'+project.id)||'null');
+    expect(centerPanes()).toEqual([first,second]);for(const side of ['left','right','bottom'])expect(sidePanes(side)).toBeNull();
+    // The pane's layout button opens a menu of the dock sides; choosing one moves the terminal and its running view there.
+    const secondInstance=element(`[data-terminal-pane="${second}"] .terminal-instance`);
+    click(`[data-terminal-dock-menu="${second}"]`);
+    expect(menu()).toEqual([{label:'Sola yerleştir',disabled:false},{label:'Sağa yerleştir',disabled:false},{label:'Alta yerleştir',disabled:false},{label:'Terminal sekmesine geri al',disabled:true}]);
+    choose('Sağa yerleştir');
+    expect(sidePanes('right')).toEqual([second]);expect(centerPanes()).toEqual([first]);
+    expect(element(`[data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('420px');
+    expect(saved()).toEqual({left:null,right:{id:second},bottom:null,size:{left:420,right:420,bottom:280}});
+    // Shift+F10 on a pane title opens the same menu from the keyboard; Escape closes it.
+    element(`[data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(menu().map(item=>item.label)).toEqual(['Sola yerleştir','Sağa yerleştir','Alta yerleştir','Terminal sekmesine geri al']);
+    element('.file-context-menu').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);expect(window.document.querySelector('.file-context-menu')).toBeNull();
+    // Dragging a pane by its header shows the dock guides; releasing over the left guide docks it on the left.
+    const rect=vi.spyOn(window.HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return this.dataset.dockGuide==='left'?box(12,428,44,44)():box(0,0,0,0)();} as never);
+    const head=element(`[data-terminal-pane="${first}"] .terminal-pane-head`);
+    const drag=(type:string,clientX:number,clientY:number)=>head.dispatchEvent(new window.PointerEvent(type,{pointerId:7,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
+    drag('pointerdown',100,14);drag('pointermove',200,200);
+    expect(element<HTMLElement>('.dock-guides').hidden).toBe(false);expect(element<HTMLElement>('[data-dock-guide="center"]').hidden).toBe(true);
+    drag('pointermove',30,450);expect(element('[data-dock-guide="left"]').classList.contains('active')).toBe(true);expect(element<HTMLElement>('.split-drop').hidden).toBe(false);
+    drag('pointerup',30,450);rect.mockRestore();await new Promise(resolve=>setTimeout(resolve,0));
+    expect(element<HTMLElement>('.dock-guides').hidden).toBe(true);expect(sidePanes('left')).toEqual([first]);expect(centerPanes()).toEqual([]);
+    // With every terminal docked, the Terminal tab says where they are.
+    expect(element<HTMLElement>('.project-terminal [data-terminal-empty]').hidden).toBe(false);expect(element('.project-terminal [data-terminal-empty]').textContent).toContain('Terminaller pencerenin kenarlarında');
+    // The board works in the middle while the docked terminals stay on screen with their views.
+    click('#project-tab-board');
+    expect(element('#board [data-drop-status="backlog"]')).toBeTruthy();expect(sidePanes('left')).toEqual([first]);expect(sidePanes('right')).toEqual([second]);
+    expect(element(`#dock-right [data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(opens).toBe(2);
+    click('#create-task');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(true));click('#close-modal');
+    // A dock side's inner edge resizes it with the arrow keys, and the size is saved.
+    const edge=element('#dock-right .dock-resizer');expect(edge.getAttribute('role')).toBe('separator');
+    edge.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('444px');expect(saved().size.right).toBe(444);
+    // A smaller window clamps the side to its share at once, and keeps the saved size for a larger window.
+    element('#dock-frame').getBoundingClientRect=box(0,0,600,700);window.dispatchEvent(new window.Event('resize') as unknown as Event);
+    await wait(()=>expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('360px'));expect(saved().size.right).toBe(444);
+    element('#dock-frame').getBoundingClientRect=box(0,0,1600,900);window.dispatchEvent(new window.Event('resize') as unknown as Event);
+    await wait(()=>expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('444px'));
+    // Shortcuts reach a docked terminal outside the Terminal tab: Ctrl+PageDown moves the focus to the next terminal.
+    element(`#dock-left [data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'PageDown',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(element(`[data-terminal-title="${second}"]`).getAttribute('aria-current')).toBe('true'));
+    // All projects has no dock; coming back to the project shows it again.
+    click('#overview-nav');expect(sidePanes('left')).toBeNull();expect(sidePanes('right')).toBeNull();
+    click(`[data-project="${project.id}"]`);expect(sidePanes('left')).toEqual([first]);
+    // A reload brings the dock back around the board.
+    const kept=Object.fromEntries(['aiws.terminal-dock.'+project.id,'aiws.terminal-layout.'+project.id,'aiws.project-tab.'+project.id].map(key=>[key,window.localStorage.getItem(key)]).filter(([,value])=>value!==null)) as Record<string,string>;
+    await closeWindow(window,pageIdle);await mountRenderer(kept,useProbe);
+    await wait(()=>{expect(sidePanes('left')).toEqual([first]);expect(sidePanes('right')).toEqual([second]);});
+    expect(element('#project-tab-board').getAttribute('aria-selected')).toBe('true');expect(saved().size.right).toBe(444);
+    await wait(()=>expect(element(`#dock-right [data-terminal-pane="${second}"] .terminal-instance`)).toBeTruthy());
+    // The bottom side sits under the middle area; taking a terminal back to the Terminal tab outside it says so, and the emptied side closes.
+    click(`[data-terminal-dock-menu="${second}"]`);choose('Alta yerleştir');
+    expect(sidePanes('bottom')).toEqual([second]);expect(sidePanes('right')).toBeNull();expect(element('#dock-bottom').previousElementSibling?.id).toBe('dock-right');
+    click(`[data-terminal-dock-menu="${second}"]`);choose('Terminal sekmesine geri al');
+    expect(element('#toast').textContent).toBe('Terminal, Terminal sekmesine geri alındı.');expect(sidePanes('bottom')).toBeNull();
+    click('#project-tab-terminal');expect(centerPanes()).toEqual([second]);expect(sidePanes('left')).toEqual([first]);
+    expect(saved()).toMatchObject({left:{id:first},right:null,bottom:null});
+    // Closing a docked terminal closes its side.
+    click(`[data-terminal-pane="${first}"] [data-terminal-close]`);await confirmDialog();
+    await wait(()=>expect(sidePanes('left')).toBeNull());expect(saved()).toMatchObject({left:null});
+    await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
+    await server.service.projectTerminals.remove(project.id,second);
   },40000);
   it('renders actual PTY output, accepts raw terminal input, and explicitly completes through the task UI', async () => {
     let onInput!: (value:string)=>void,onResize!: (size:{cols:number;rows:number})=>void,onTerminalScroll=()=>{},onWriteParsed=()=>{},opens=0,fits=0;const activeBuffer={viewportY:0,baseY:0};

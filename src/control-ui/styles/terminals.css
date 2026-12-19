@@ -1,4 +1,5 @@
-/* Project terminals: a toolbar with the focused terminal's folder and status, then a stage where every terminal is a pane in a resizable grid. */
+/* Project terminals: a toolbar with the focused terminal's folder and status, then a stage where every terminal is a pane in a resizable
+   split layout (styles/split-layout.css). Terminals docked to the window's sides use the same stage and panes (styles/terminal-dock.css). */
 /* Terminal hosts inside panels, the xterm instance and its plain-text fallback, and the terminal shortcuts button. */
 .terminal-host{flex:1;min-height:200px;overflow:hidden;background:var(--terminal);padding:10px}
 .terminal-instance{height:100%;width:100%;min-height:min(180px,100%)}
@@ -59,19 +60,10 @@
 .terminal-stage{position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);flex:1;min-height:0}
 .terminal-grid{grid-area:1/1;display:flex;min-width:0;min-height:0}
 .terminal-grid>*{flex:1 1 0}
-.terminal-split{display:flex;min-width:0;min-height:0}
-.terminal-split-row{flex-direction:row}
-.terminal-split-column{flex-direction:column}
-.terminal-resizer{flex:none;background:var(--terminal-line);touch-action:none;position:relative;z-index:1}
-.terminal-split-row>.terminal-resizer{width:3px;cursor:col-resize}
-.terminal-split-column>.terminal-resizer{height:3px;cursor:row-resize}
-.terminal-resizer:hover,.terminal-split.resizing>.terminal-resizer{background:var(--accent)}
-.terminal-split.resizing{user-select:none}
-.terminal-split-row.resizing{cursor:col-resize}
-.terminal-split-column.resizing{cursor:row-resize}
+.terminal-grid{--split-resizer-color:var(--terminal-line)}
 .terminal-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .terminal-pane-head{display:flex;align-items:center;gap:4px;min-height:28px;padding:0 4px 0 6px;font-size:11.5px;color:var(--terminal-muted);background:var(--terminal-head);border-bottom:1px solid var(--terminal-hover);user-select:none;touch-action:none}
-.terminal-stage.multiple .terminal-pane-head{cursor:grab}
+.terminal-stage.movable .terminal-pane-head{cursor:grab}
 .terminal-stage.multiple .terminal-pane.focused .terminal-pane-head{color:var(--terminal-cursor);background:var(--terminal-head-active);box-shadow:inset 0 2px 0 var(--accent)}
 .terminal-pane-title{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%;height:22px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:inherit;font-size:12px;white-space:nowrap;cursor:inherit}
 .terminal-pane-title:hover{color:var(--terminal-cursor)}
@@ -80,12 +72,8 @@
 .terminal-pane-close{flex:none;display:grid;place-items:center;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:inherit;font-size:15px;line-height:1;opacity:.65;cursor:pointer}
 .terminal-pane-close:hover{opacity:1;background:var(--terminal-line);color:var(--terminal-cursor)}
 .terminal-pane-title:focus-visible,.terminal-pane-close:focus-visible,.terminal-new>button:focus-visible,.terminal-quick>button:focus-visible,.terminal-menu-item:focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
-.terminal-stage.dragging,.terminal-stage.dragging *{cursor:grabbing!important}
-.terminal-stage.dragging .terminal-host{pointer-events:none}
+.split-dragging .terminal-host{pointer-events:none}
 .terminal-pane.drag-source{opacity:.45}
-.terminal-drop{position:absolute;top:0;left:0;z-index:5;pointer-events:none;border:2px solid var(--accent);border-radius:4px;background:color-mix(in srgb,var(--accent) 22%,transparent);transition:left var(--dur-fast) var(--ease-out),top var(--dur-fast) var(--ease-out),width var(--dur-fast) var(--ease-out),height var(--dur-fast) var(--ease-out)}
-.terminal-drop[data-side=center]{border-style:dashed;background:color-mix(in srgb,var(--accent) 12%,transparent)}
-.terminal-drop[hidden]{display:none}
 .project-shell-host{flex:1;min-height:0;padding:8px 4px 4px 12px;overflow:hidden}
 .project-shell-host .terminal-instance{width:100%;height:100%}
 .terminal-instance{position:relative}

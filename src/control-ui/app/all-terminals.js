@@ -66,7 +66,7 @@ function projectTerminalItems(){
 // Shows a project terminal in a pane; its view and output load only now.
 function showAllProjectTerminal(runId){
   const entry=sessionTerminals();if(!terminalOwnerId(runId))return;
-  if(!entry.shown.includes(runId)){const placed=layoutIds(entry.layout),target=placed.includes(entry.selected)?entry.selected:placed.at(-1)||null;entry.shown.push(runId);saveShownTerminals(entry);if(!placed.includes(runId))entry.layout=layoutInsert(entry.layout,runId,target,terminalSplitSide(entry,target));}
+  if(!entry.shown.includes(runId)){entry.shown.push(runId);saveShownTerminals(entry);insertTerminalPane(entry,runId);}
   updateSessionTerminals();selectTerminal(entry,runId,{focus:true});
 }
 // Hides a project terminal from All projects only: the terminal keeps running and its project's workspace is not touched.
@@ -79,7 +79,7 @@ async function openAllProjectTerminal(spec,placement=null){
   const entry=sessionTerminals(),target=allTerminalTarget();if(!target)return;
   const run=await openProjectTerminal(target,spec);if(!run)return;
   if(!entry.shown.includes(run.id)){entry.shown.push(run.id);saveShownTerminals(entry);}
-  if(placement&&!layoutIds(entry.layout).includes(run.id))entry.layout=layoutInsert(entry.layout,run.id,placement.target,placement.side);
+  if(placement)insertTerminalPane(entry,run.id,placement);
   selectTerminal(entry,run.id,{focus:true});
 }
 function updateSessionTerminals(){
@@ -106,7 +106,7 @@ function updateSessionTerminals(){
 // Opens a task session in a pane and shows the tab.
 function openSessionTerminal(runId){
   const entry=sessionTerminals();if(!state.runs.some(run=>run.id===runId))return;
-  if(!entry.open.includes(runId)){const placed=layoutIds(entry.layout),target=placed.includes(entry.selected)?entry.selected:placed.at(-1)||null;entry.open.push(runId);entry.layout=layoutInsert(entry.layout,runId,target,terminalSplitSide(entry,target));saveSessionTerminals(entry);}
+  if(!entry.open.includes(runId)){entry.open.push(runId);insertTerminalPane(entry,runId);saveSessionTerminals(entry);}
   showOverviewTab('terminal');selectTerminal(entry,runId,{focus:true});
 }
 function closeSessionTerminal(runId){

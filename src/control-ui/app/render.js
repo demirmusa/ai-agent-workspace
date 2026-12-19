@@ -30,6 +30,7 @@ function render() {
     renderSidebar();
     renderRunStatus();
     renderScreen(current);
+    syncTerminalDock();
     renderNotifications();
     syncTaskPanelShell();
     updateSessionCounts();
