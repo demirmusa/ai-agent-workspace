@@ -94,6 +94,22 @@ describe('Kubernetes configuration', () => {
     expect((await target.credentials()).headers.Authorization).toBe('Bearer second');
   });
 
+  it('reads a kubeconfig token-file, relative to the kubeconfig, again after a minute; a token wins over it', async () => {
+    const root = folder();
+    writeFileSync(join(root, 'token'), 'first\n');
+    const config = parseKubeConfig(kubeconfig({ server: 'https://k.example' }, { 'token-file': 'token' }), root);
+    vi.useFakeTimers({ now: Date.parse('2026-12-19T10:00:00Z'), toFake: ['Date'] });
+    const target = kubernetesTarget({}, config);
+    expect((await target.credentials()).headers.Authorization).toBe('Bearer first');
+    writeFileSync(join(root, 'token'), 'second');
+    vi.setSystemTime(Date.parse('2026-12-19T10:00:59Z'));
+    expect((await target.credentials()).headers.Authorization).toBe('Bearer first');
+    vi.setSystemTime(Date.parse('2026-12-19T10:01:01Z'));
+    expect((await target.credentials()).headers.Authorization).toBe('Bearer second');
+    const both = parseKubeConfig(kubeconfig({ server: 'https://k.example' }, { token: 'tok', 'token-file': join(root, 'missing') }));
+    expect((await kubernetesTarget({}, both).credentials()).headers.Authorization).toBe('Bearer tok');
+  });
+
   it('authenticates with a token, a client certificate, a user name and password, or impersonation', async () => {
     const target = (cluster: Record<string, unknown>, user: Record<string, unknown>) => kubernetesTarget({}, parseKubeConfig(kubeconfig({ server: 'https://k.example', ...cluster }, user)));
     expect(await target({ 'insecure-skip-tls-verify': true, 'tls-server-name': 'api.internal', 'certificate-authority-data': Buffer.from('CA').toString('base64') },

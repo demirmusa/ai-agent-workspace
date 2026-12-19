@@ -35,17 +35,17 @@ type Maybe<T> = T | undefined;
 interface Cluster { name: string; server: string; caData?: Maybe<string>; caFile?: Maybe<string>; skipTLSVerify: boolean; tlsServerName?: Maybe<string>; proxyUrl?: Maybe<string> }
 interface ExecConfig { command?: string; args?: string[]; env?: Array<{ name: string; value: string }> | null }
 interface User {
-  name: string; token?: Maybe<string>; username?: Maybe<string>; password?: Maybe<string>; impersonateUser?: Maybe<string>;
+  name: string; token?: Maybe<string>; tokenFile?: Maybe<string>; username?: Maybe<string>; password?: Maybe<string>; impersonateUser?: Maybe<string>;
   certData?: Maybe<string>; certFile?: Maybe<string>; keyData?: Maybe<string>; keyFile?: Maybe<string>;
   exec?: Maybe<ExecConfig>; authProvider?: Maybe<{ name?: string; config?: Record<string, string> & { exec?: ExecConfig } }>;
 }
 interface ExecCredentialStatus { token?: string; clientCertificateData?: string; clientKeyData?: string; expirationTimestamp?: string }
 interface Context { name: string; cluster: string; user?: Maybe<string>; namespace?: Maybe<string> }
-/** The parts of a kubeconfig the backend reads, as kubectl and `@kubernetes/client-node` read them. */
+/** The parts of a kubeconfig the backend reads, as kubectl reads them. */
 export interface KubeConfig { clusters: Cluster[]; users: User[]; contexts: Context[]; currentContext?: string }
 
 const SERVICE_ACCOUNT = '/var/run/secrets/kubernetes.io/serviceaccount';
-/** How long a token file is used before it is read again: a projected service account token rotates. */
+/** How long a token file (a user's `token-file`, the service account's token) is used before it is read again: a projected service account token rotates. */
 const TOKEN_FILE_REFRESH_MS = 60_000;
 
 const exists = (path: string, mode?: number): boolean => { try { accessSync(path, mode); return true; } catch { return false; } };
@@ -70,7 +70,7 @@ export function parseKubeConfig(text: string, directory?: string): KubeConfig {
     const user = (item.user ?? {}) as Record<string, any>;
     return { name: item.name, authProvider: user['auth-provider'], exec: user.exec, impersonateUser: user.as, username: user.username, password: user.password,
       certData: user['client-certificate-data'], certFile: absolute(root, user['client-certificate']), keyData: user['client-key-data'], keyFile: absolute(root, user['client-key']),
-      token: user.token || (user['token-file'] ? readFileSync(user['token-file'], 'utf8') : undefined) };
+      token: user.token, tokenFile: absolute(root, user['token-file']) };
   });
   const contexts = list('contexts').map((item, index): Context => {
     if (!item.name) throw new Error(`contexts[${index}].name is missing`);
@@ -109,7 +109,7 @@ function inCluster(env: NodeJS.ProcessEnv, account: string): KubeConfig {
   const namespaceFile = join(account, 'namespace');
   return {
     clusters: [{ name: 'inCluster', server: `${scheme}://${host && isIPv6(host) ? `[${host}]` : host}:${port}`, caFile: join(account, 'ca.crt'), skipTLSVerify: false }],
-    users: [{ name: 'inClusterUser', authProvider: { name: 'tokenFile', config: { tokenFile: join(account, 'token') } } }],
+    users: [{ name: 'inClusterUser', tokenFile: join(account, 'token') }],
     contexts: [{ name: 'inClusterContext', cluster: 'inCluster', user: 'inClusterUser', ...(exists(namespaceFile) ? { namespace: readFileSync(namespaceFile, 'utf8') } : {}) }],
     currentContext: 'inClusterContext',
   };
@@ -130,7 +130,7 @@ function wslKubeConfig(): KubeConfig | undefined {
 }
 
 /**
- * The kubeconfig in the order kubectl and `@kubernetes/client-node` look for it: the files of KUBECONFIG (merged),
+ * The kubeconfig in the order kubectl looks for it: the files of KUBECONFIG (merged),
  * `~/.kube/config`, on Windows the WSL distribution's, inside a pod its service account, else `http://localhost:8080`.
  */
 export function loadKubeConfig({ env = process.env, platform = process.platform, serviceAccount = SERVICE_ACCOUNT }: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; serviceAccount?: string } = {}): KubeConfig {
@@ -195,7 +195,11 @@ function authenticator(cluster: Cluster, user: User | undefined): () => Promise<
     exec = value;
     return value;
   };
-  /** The id-token of the legacy `oidc` auth provider, refreshed with its refresh token once it expired. */
+  /**
+   * The id-token of the legacy `oidc` auth provider, refreshed with its refresh token once it expired. Best effort: the
+   * token is not verified here (the API server validates it), and a refreshed one stays in memory, not written back to
+   * the kubeconfig as kubectl's removed `oidc` plugin did.
+   */
   const oidcToken = async (config: Record<string, string>): Promise<string | undefined> => {
     if (!config['id-token']) return undefined;
     oidcExpiry ||= jwtExpiry(config['id-token']);
@@ -210,6 +214,11 @@ function authenticator(cluster: Cluster, user: User | undefined): () => Promise<
     if (typeof answer.refresh_token === 'string') config['refresh-token'] = answer.refresh_token;
     oidcExpiry = jwtExpiry(answer.id_token) || (typeof answer.expires_in === 'number' ? Date.now() / 1000 + answer.expires_in : 0);
     return answer.id_token;
+  };
+  /** The token in `file`, read again once it is TOKEN_FILE_REFRESH_MS old; surrounding white space is dropped, as kubectl does. */
+  const fileToken = (file: string): string => {
+    if (!tokenFile || Date.now() - tokenFile.readAt > TOKEN_FILE_REFRESH_MS) tokenFile = { token: readFileSync(file, 'utf8').trim(), readAt: Date.now() };
+    return tokenFile.token;
   };
   return async () => {
     const credentials: KubernetesCredentials = { headers: {} }, { headers } = credentials;
@@ -228,14 +237,12 @@ function authenticator(cluster: Cluster, user: User | undefined): () => Promise<
       if (status.clientCertificateData) credentials.cert = status.clientCertificateData;
       if (status.clientKeyData) credentials.key = status.clientKeyData;
       if (status.token) headers.Authorization = `Bearer ${status.token}`;
-    } else if (provider?.config?.tokenFile) {
-      if (!tokenFile || Date.now() - tokenFile.readAt > TOKEN_FILE_REFRESH_MS) tokenFile = { token: readFileSync(provider.config.tokenFile, 'utf8'), readAt: Date.now() };
-      if (tokenFile.token) headers.Authorization = `Bearer ${tokenFile.token}`;
     } else if (provider?.name === 'oidc' && provider.config) {
       const token = await oidcToken(provider.config);
       if (token) headers.Authorization = `Bearer ${token}`;
     }
-    if (user.token) headers.Authorization = `Bearer ${user.token}`;
+    const userToken = user.token || (user.tokenFile ? fileToken(user.tokenFile) : undefined);
+    if (userToken) headers.Authorization = `Bearer ${userToken}`;
     if (user.username && !headers.Authorization) headers.Authorization = `Basic ${Buffer.from(`${user.username}:${user.password}`).toString('base64')}`;
     return credentials;
   };
@@ -252,7 +259,7 @@ export function kubernetesTarget(connection: KubernetesConnection, config: KubeC
     credentials: authenticator(cluster, find(config.users, context.user)) };
 }
 
-/** Whether the target may be reached: plain HTTP only with `insecure-skip-tls-verify`, as `@kubernetes/client-node` required. */
+/** Whether the target may be reached: plain HTTP only with `insecure-skip-tls-verify`. */
 export function checkTransport(server: string, credentials: KubernetesCredentials): void {
   if (server.startsWith('http:') && credentials.rejectUnauthorized !== false) throw new Error('HTTP protocol is not allowed when skipTLSVerify is not set or false');
 }

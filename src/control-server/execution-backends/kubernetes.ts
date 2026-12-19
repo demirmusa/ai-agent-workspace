@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CONTROL_TOKEN_FILE_ENV } from '../../shared/core/control-endpoint.js';
 import { ControlError, type Run } from '../types.js';
-import { connectKubernetes, type CoreV1Event, type KubernetesClient, type KubernetesConnection, type V1Container, type V1ContainerStatus, type V1EnvVar, type V1Job, type V1Pod, type V1Secret } from './kubernetes-client.js';
+import type { CoreV1Event, KubernetesClient, KubernetesConnection, V1Container, V1ContainerStatus, V1EnvVar, V1Job, V1Pod, V1Secret } from './kubernetes-client.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle, WorkerContainer, WorkerEvent, WorkerState, WorkerWorkload, WorkloadsSnapshot } from './types.js';
 import { WORKER_PATHS, WORKER_USER, workerAgentPaths } from './worker.js';
 
@@ -116,7 +116,9 @@ export class KubernetesBackend implements ExecutionBackend {
 
   /** `connect` and `pollMs` are for tests: a fake cluster and fast polling. */
   constructor(options: { connect?: (connection: KubernetesConnection) => Promise<KubernetesClient>; pollMs?: number; env?: NodeJS.ProcessEnv } = {}) {
-    this.connect = options.connect ?? connectKubernetes;
+    // The client (HTTP, TLS, the kubeconfig parser) loads when the backend first connects: the backend registry, which
+    // every process reads (`aiws control settings set` offers its IDs), would otherwise load it for any command.
+    this.connect = options.connect ?? (async (connection) => (await import('./kubernetes-client.js')).connectKubernetes(connection));
     this.pollMs = options.pollMs ?? 2_000;
     this.env = options.env ?? process.env;
   }
