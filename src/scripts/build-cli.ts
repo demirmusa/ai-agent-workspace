@@ -14,7 +14,8 @@ const out = resolve(root, 'dist/cli');
 /**
  * Modules the bundle loads from tsc's output instead of carrying a copy: the servers `aiws control serve` and
  * `aiws control ui` start (they find their files next to their own modules), and the logger, whose AiwsError the
- * entry point's error handler recognizes in errors from either side.
+ * entry point's error handler recognizes in errors from either side. A module with process-wide state that both the CLI
+ * and the server import belongs here too (see "CLI bundle" in wiki/Development.md).
  */
 const SEPARATE = ['control-server/server.ts', 'control-server/ui-server.ts', 'shared/core/logger.ts'].map((path) => resolve(root, path));
 
