@@ -1,7 +1,61 @@
-import { request as httpRequest, STATUS_CODES, type IncomingMessage, type RequestOptions } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
-import { ControlError } from '../types.js';
+import { lookup } from 'node:dns/promises';
+import { Agent as HttpAgent, request as httpRequest, STATUS_CODES, type ClientRequestArgs, type IncomingMessage } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
+import { connect as netConnect, isIPv4, isIPv6, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { connect as tlsConnect } from 'node:tls';
+import { checkTransport, kubernetesTarget, type KubernetesConnection, type KubernetesTarget } from './kubernetes-config.js';
+
+export type { KubernetesConnection } from './kubernetes-config.js';
+
+/*
+ * The Kubernetes objects the backend writes and reads, with only the fields it uses; names and shapes are those of the
+ * Kubernetes API (core/v1, batch/v1). Times are RFC 3339 strings, as the API sends them.
+ */
+export interface V1OwnerReference { apiVersion: string; kind: string; name: string; uid: string }
+export interface V1ObjectMeta {
+  name?: string; uid?: string; labels?: Record<string, string>; ownerReferences?: V1OwnerReference[];
+  creationTimestamp?: string; deletionTimestamp?: string;
+}
+export interface V1Secret { apiVersion?: string; kind?: string; metadata?: V1ObjectMeta; type?: string; stringData?: Record<string, string> }
+export interface V1EnvVar { name: string; value?: string; valueFrom?: { secretKeyRef?: { name: string; key: string; optional?: boolean } } }
+export interface V1Container {
+  name: string; image?: string; imagePullPolicy?: string; command?: string[]; workingDir?: string; env?: V1EnvVar[];
+  resources?: { requests?: Record<string, string>; limits?: Record<string, string> };
+  securityContext?: { allowPrivilegeEscalation?: boolean; runAsNonRoot?: boolean; capabilities?: { drop?: string[] } };
+  volumeMounts?: Array<{ name: string; mountPath: string; readOnly?: boolean }>;
+}
+export interface V1Volume {
+  name: string; emptyDir?: Record<string, never>;
+  secret?: { secretName: string; defaultMode?: number; items?: Array<{ key: string; path: string }> };
+}
+export interface V1PodSpec {
+  restartPolicy?: string; automountServiceAccountToken?: boolean; enableServiceLinks?: boolean; terminationGracePeriodSeconds?: number; nodeName?: string;
+  securityContext?: { runAsUser?: number; runAsGroup?: number; fsGroup?: number; seccompProfile?: { type: string } };
+  initContainers?: V1Container[]; containers: V1Container[]; volumes?: V1Volume[];
+}
+export interface V1Condition { type: string; status: string; reason?: string; message?: string }
+export interface V1ContainerStatus {
+  name: string; restartCount?: number; ready?: boolean;
+  state?: {
+    running?: { startedAt?: string };
+    waiting?: { reason?: string; message?: string };
+    terminated?: { exitCode: number; reason?: string; message?: string; startedAt?: string; finishedAt?: string };
+  };
+}
+export interface V1Pod {
+  metadata?: V1ObjectMeta; spec?: V1PodSpec;
+  status?: { phase?: string; reason?: string; message?: string; startTime?: string; conditions?: V1Condition[]; initContainerStatuses?: V1ContainerStatus[]; containerStatuses?: V1ContainerStatus[] };
+}
+export interface V1Job {
+  apiVersion?: string; kind?: string; metadata?: V1ObjectMeta;
+  spec?: { backoffLimit?: number; activeDeadlineSeconds?: number; ttlSecondsAfterFinished?: number; template: { metadata?: V1ObjectMeta; spec?: V1PodSpec } };
+  status?: { conditions?: V1Condition[] };
+}
+export interface CoreV1Event {
+  metadata?: V1ObjectMeta; involvedObject: { kind?: string; name?: string }; type?: string; reason?: string; message?: string; count?: number;
+  series?: { count?: number; lastObservedTime?: string }; lastTimestamp?: string; eventTime?: string; firstTimestamp?: string;
+}
 
 /**
  * The part of the Kubernetes API the Kubernetes execution backend uses, in one namespace. The backend talks only to
@@ -36,9 +90,6 @@ export interface KubernetesClient {
 }
 export interface LogSink { data(text: string): void; end(error?: Error): void }
 
-/** Where the backend connects: a kubeconfig context (else the current one, or the in-cluster account) and a namespace (else the context's, else `default`). */
-export interface KubernetesConnection { context?: string; namespace?: string }
-
 /**
  * One line for a request the Kubernetes API refused: the request, the HTTP status, and the reason and message of the
  * Status object the API answered with, such as `Kubernetes refused to list events (403 Forbidden): events is forbidden:
@@ -52,71 +103,175 @@ export function kubernetesRefusal(request: string, code: number, body: unknown):
   const why = [code, typeof reason === 'string' && reason ? reason : STATUS_CODES[code]].filter(Boolean).join(' ');
   return Object.assign(new Error(`Kubernetes refused to ${request} (${why})${typeof message === 'string' && message ? `: ${message}` : ''}`), { code });
 }
-/** Turns the client library's error for a refused request, whose message holds the raw body and every response header, into `kubernetesRefusal`'s; others (no connection) stay as they are. */
-const refusal = (request: string) => (error: unknown): never => {
-  const { code, body } = error as { code?: unknown; body?: unknown };
-  throw typeof code === 'number' ? kubernetesRefusal(request, code, body) : error;
-};
-const notFound = (error: unknown): boolean => (error as { code?: number }).code === 404;
-const ignoreMissing = (error: unknown): void => { if (!notFound(error)) throw error; };
+const ignoreMissing = (error: unknown): void => { if ((error as { code?: number }).code !== 404) throw error; };
 
-/**
- * Connects to the cluster of the kubeconfig (KUBECONFIG, ~/.kube/config) or, inside a pod, of its service account.
- * `@kubernetes/client-node` is loaded only here, so a service that never runs Kubernetes workers does not load it.
- */
-export async function connectKubernetes(connection: KubernetesConnection): Promise<KubernetesClient> {
-  const k8s = await import('@kubernetes/client-node');
-  const config = new k8s.KubeConfig();
-  config.loadFromDefault();
-  if (connection.context) {
-    if (!config.getContextObject(connection.context)) throw new ControlError(`The kubeconfig has no context named ${connection.context}.`);
-    config.setCurrentContext(connection.context);
-  }
-  const cluster = config.getCurrentCluster();
-  if (!cluster) throw new ControlError('No Kubernetes cluster is configured: set KUBECONFIG, AIWS_CONTROL_K8S_CONTEXT or run the service inside the cluster.');
-  const namespace = connection.namespace || config.getContextObject(config.getCurrentContext())?.namespace || 'default';
-  const core = config.makeApiClient(k8s.CoreV1Api), batch = config.makeApiClient(k8s.BatchV1Api);
-  const mergePatch = k8s.setHeaderOptions('Content-Type', k8s.PatchStrategy.MergePatch);
-  const logRequest = async (pod: string, query: URLSearchParams): Promise<IncomingMessage> => {
-    const url = new URL(`${cluster.server.replace(/\/$/, '')}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(pod)}/log?${query}`);
-    const options: RequestOptions & Record<string, unknown> = { method: 'GET', headers: {} };
-    await config.applyToHTTPSOptions(options as Parameters<typeof config.applyToHTTPSOptions>[0]);
+/** How long a request may wait for the API (no answer, no data); a followed log has no limit. */
+const API_TIMEOUT_MS = 300_000;
+/** How long opening a connection may take. */
+const CONNECT_TIMEOUT_MS = 10_000;
+/** How long an idle kept-alive connection stays open. */
+const IDLE_SOCKET_MS = 60_000;
+/** How much of a refusal's body is read for its Status message. */
+const REFUSAL_BODY_LIMIT = 64 * 1024;
+const USER_AGENT = 'ai-agent-workspace';
+
+const bareHost = (host: string): string => host.replace(/^\[(.*)\]$/, '$1');
+/** Reads exactly the bytes a proxy handshake expects next; `release` hands the socket on. */
+function reader(socket: Socket): { read(size: number): Promise<Buffer>; release(): void } {
+  let buffered = Buffer.alloc(0), waiting: { size: number; resolve(value: Buffer): void; reject(error: Error): void } | undefined, failure: Error | undefined;
+  const settle = (): void => {
+    if (!waiting) return;
+    if (buffered.length >= waiting.size) { const { size, resolve } = waiting; waiting = undefined; const value = buffered.subarray(0, size); buffered = buffered.subarray(size); resolve(value); }
+    else if (failure) { const { reject } = waiting; waiting = undefined; reject(failure); }
+  };
+  const onData = (chunk: Buffer): void => { buffered = Buffer.concat([buffered, chunk]); settle(); };
+  const onEnd = (error?: Error): void => { failure = error ?? new Error('The proxy closed the connection.'); settle(); };
+  const onClose = (): void => onEnd();
+  socket.on('data', onData).on('error', onEnd).on('close', onClose);
+  return {
+    read: (size) => new Promise((resolve, reject) => { waiting = { size, resolve, reject }; settle(); }),
+    release: () => { socket.off('data', onData).off('error', onEnd).off('close', onClose); },
+  };
+}
+/** A connection to `host:port` through a SOCKS proxy (`socks4`, `socks4a`, `socks5`, `socks5h`, `socks`: 5 with names resolved by the proxy). */
+async function socksTunnel(proxy: URL, host: string, port: number): Promise<Socket> {
+  const socket = netConnect({ host: bareHost(proxy.hostname), port: Number(proxy.port) || 1080 });
+  const silent = (): void => { socket.destroy(new Error(`The SOCKS proxy ${proxy.host} did not answer.`)); };
+  socket.setTimeout(CONNECT_TIMEOUT_MS).on('timeout', silent);
+  const { read, release } = reader(socket), user = decodeURIComponent(proxy.username), password = decodeURIComponent(proxy.password);
+  const refused = (why: string): never => { socket.destroy(); throw new Error(`The SOCKS proxy ${proxy.host} refused the connection to ${host}:${port}: ${why}.`); };
+  const portBytes = Buffer.from([port >> 8, port & 0xff]);
+  try {
+    if (proxy.protocol.startsWith('socks4')) {
+      const ip = isIPv4(host) ? host : proxy.protocol === 'socks4:' ? (await lookup(host, { family: 4 })).address : undefined;
+      socket.write(Buffer.concat([Buffer.from([4, 1]), portBytes, Buffer.from(ip ? ip.split('.').map(Number) : [0, 0, 0, 1]), Buffer.from(`${user}\0${ip ? '' : `${host}\0`}`)]));
+      const reply = await read(8);
+      if (reply[1] !== 0x5a) refused(`code ${reply[1]}`);
+    } else {
+      socket.write(Buffer.from(user ? [5, 2, 0, 2] : [5, 1, 0]));
+      const [, method] = await read(2);
+      if (method === 2) {
+        socket.write(Buffer.concat([Buffer.from([1, Buffer.byteLength(user)]), Buffer.from(user), Buffer.from([Buffer.byteLength(password)]), Buffer.from(password)]));
+        if ((await read(2))[1] !== 0) refused('the user name or password is wrong');
+      } else if (method !== 0) refused('no supported authentication method');
+      // An IPv4 address as such; a name (or an IPv6 address) for the proxy to resolve.
+      const address = isIPv4(host) ? Buffer.from([1, ...host.split('.').map(Number)]) : Buffer.concat([Buffer.from([3, Buffer.byteLength(host)]), Buffer.from(host)]);
+      socket.write(Buffer.concat([Buffer.from([5, 1, 0]), address, portBytes]));
+      const head = await read(4);
+      if (head[1] !== 0) refused(`code ${head[1]}`);
+      await read(head[3] === 1 ? 6 : head[3] === 4 ? 18 : (await read(1))[0]! + 2);
+    }
+  } catch (error) { socket.destroy(); throw error; }
+  socket.setTimeout(0).off('timeout', silent);
+  release();
+  return socket;
+}
+/** A connection to `host:port` through the cluster's `proxy-url`: an HTTP(S) proxy's CONNECT, or a SOCKS proxy. */
+function tunnel(proxyUrl: string, host: string, port: number): Promise<Socket> {
+  const proxy = new URL(proxyUrl);
+  if (proxy.protocol.startsWith('socks')) return socksTunnel(proxy, host, port);
+  if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') return Promise.reject(new Error('Unsupported proxy type'));
+  return new Promise((resolve, reject) => {
+    const authority = `${isIPv6(host) ? `[${host}]` : host}:${port}`;
+    const credentials = proxy.username ? { 'Proxy-Authorization': `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}` } : {};
+    const request = (proxy.protocol === 'https:' ? httpsRequest : httpRequest)({ host: bareHost(proxy.hostname), port: Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80),
+      method: 'CONNECT', path: authority, headers: { Host: authority, ...credentials }, agent: false, timeout: CONNECT_TIMEOUT_MS });
+    request.once('connect', (response, socket) => {
+      if (response.statusCode === 200) { resolve((socket as Socket).setTimeout(0)); return; }
+      socket.destroy(); reject(new Error(`The proxy ${proxy.host} refused the connection to ${authority} (${response.statusCode}).`));
+    });
+    request.once('timeout', () => request.destroy(new Error(`The proxy ${proxy.host} did not answer.`)));
+    request.once('error', reject);
+    request.end();
+  });
+}
+/** A kept-alive agent for the API server: direct, or through `proxyUrl`. Requests pass their TLS material, which the agent keys its connections by. */
+function apiAgent(secure: boolean, proxyUrl: string | undefined): HttpAgent {
+  const options = { keepAlive: true, timeout: IDLE_SOCKET_MS }, agent = secure ? new HttpsAgent(options) : new HttpAgent(options);
+  if (!proxyUrl) return agent;
+  // The agent waits for the callback when createConnection returns no socket.
+  agent.createConnection = (args: ClientRequestArgs, callback?: (error: Error | null, stream: Duplex) => void): undefined => {
+    tunnel(proxyUrl, bareHost(args.host ?? 'localhost'), Number(args.port)).then(
+      (socket) => callback?.(null, secure ? tlsConnect({ ...(args as object), socket }) : socket), (error: Error) => callback?.(error, undefined as never));
+    return undefined;
+  };
+  return agent;
+}
+
+/** A request to the API server: path below the server URL, what it does (for errors), body, its content type, time limit. */
+interface ApiRequest { method: string; path: string; what: string; body?: unknown; contentType?: string; timeoutMs?: number }
+
+/** Sends requests to the target's API server; a 2xx answer resolves with the response, any other rejects with `kubernetesRefusal`'s error. */
+function kubernetesTransport(target: KubernetesTarget): (request: ApiRequest) => Promise<IncomingMessage> {
+  const secure = target.server.startsWith('https:'), agent = apiAgent(secure, target.proxyUrl);
+  return async ({ method, path, what, body, contentType = 'application/json', timeoutMs }) => {
+    const { headers, ...tls } = await target.credentials();
+    checkTransport(target.server, { headers, ...tls });
+    const url = new URL(`${target.server}${path}`), payload = body === undefined ? undefined : JSON.stringify(body);
     return await new Promise<IncomingMessage>((resolve, reject) => {
-      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, options, (response) => {
-        if (response.statusCode === 200) { resolve(response); return; }
-        let body = ''; response.setEncoding('utf8');
-        response.on('data', (chunk: string) => { body = `${body}${chunk}`.slice(0, 2_000); });
-        response.on('end', () => {
-          reject(kubernetesRefusal(`read the log of pod ${pod}`, response.statusCode ?? 0, body));
-        });
+      const request = (secure ? httpsRequest : httpRequest)(url, { method, agent, ...(secure ? tls : {}), ...(timeoutMs ? { timeout: timeoutMs } : {}),
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT, ...headers, ...(payload === undefined ? {} : { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(payload) }) } }, (response) => {
+        const status = response.statusCode ?? 0;
+        if (status >= 200 && status < 300) { resolve(response); return; }
+        let text = ''; response.setEncoding('utf8');
+        response.on('data', (chunk: string) => { if (text.length < REFUSAL_BODY_LIMIT) text += chunk; });
+        response.on('end', () => reject(kubernetesRefusal(what, status, text)));
+        response.on('error', reject);
       });
-      request.on('error', reject); request.end();
+      request.once('socket', (socket: Socket) => {
+        if (!socket.connecting) return;
+        const timer = setTimeout(() => request.destroy(new Error(`Could not connect to the Kubernetes API at ${url.host} within ${CONNECT_TIMEOUT_MS / 1000} seconds.`)), CONNECT_TIMEOUT_MS);
+        socket.once('connect', () => clearTimeout(timer)).once('close', () => clearTimeout(timer));
+      });
+      if (timeoutMs) request.on('timeout', () => request.destroy(new Error(`The Kubernetes API did not answer the request to ${what} within ${timeoutMs / 1000} seconds.`)));
+      request.on('error', reject);
+      request.end(payload);
     });
   };
+}
+
+const text = async (response: IncomingMessage): Promise<string> => {
+  let value = ''; response.setEncoding('utf8');
+  for await (const chunk of response) value += chunk as string;
+  return value;
+};
+
+/**
+ * Connects to the cluster of the kubeconfig (KUBECONFIG, ~/.kube/config) or, inside a pod, of its service account
+ * (`kubernetes-config.ts`), through the few API calls the backend makes over `node:http(s)`: no client library, whose
+ * generated models and dependencies would cost the service tens of megabytes of memory.
+ */
+export async function connectKubernetes(connection: KubernetesConnection): Promise<KubernetesClient> {
+  const target = kubernetesTarget(connection), { namespace } = target, send = kubernetesTransport(target);
+  const core = `/api/v1/namespaces/${encodeURIComponent(namespace)}`, batch = `/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}`;
+  const call = async <T>(request: Omit<ApiRequest, 'timeoutMs'>): Promise<T> => JSON.parse(await text(await send({ ...request, timeoutMs: API_TIMEOUT_MS }))) as T;
+  const query = (values: Record<string, string | number | undefined>): string => `?${new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))}`;
+  const name = (value: string): string => encodeURIComponent(value);
+  const logRequest = (pod: string, values: Record<string, string>, timeoutMs?: number): Promise<IncomingMessage> =>
+    send({ method: 'GET', path: `${core}/pods/${name(pod)}/log${query(values)}`, what: `read the log of pod ${pod}`, ...(timeoutMs ? { timeoutMs } : {}) });
   return {
     namespace,
-    async createSecret(secret) { await core.createNamespacedSecret({ namespace, body: secret }).catch(refusal(`create secret ${secret.metadata?.name}`)); },
-    async patchSecret(name, patch) {
+    async createSecret(secret) { await call({ method: 'POST', path: `${core}/secrets`, what: `create secret ${secret.metadata?.name}`, body: secret }); },
+    async patchSecret(secret, patch) {
       const { ownerReferences, ...body } = patch;
-      await core.patchNamespacedSecret({ name, namespace, body: { ...body, ...(ownerReferences ? { metadata: { ownerReferences } } : {}) } }, mergePatch).catch(refusal(`patch secret ${name}`));
+      await call({ method: 'PATCH', path: `${core}/secrets/${name(secret)}`, what: `patch secret ${secret}`, contentType: 'application/merge-patch+json',
+        body: { ...body, ...(ownerReferences ? { metadata: { ownerReferences } } : {}) } });
     },
-    async deleteSecret(name) { await core.deleteNamespacedSecret({ name, namespace }).catch(refusal(`delete secret ${name}`)).catch(ignoreMissing); },
-    async createJob(job) { return await batch.createNamespacedJob({ namespace, body: job }).catch(refusal(`create job ${job.metadata?.name}`)); },
-    async listJobs(labelSelector) { return (await batch.listNamespacedJob({ namespace, labelSelector }).catch(refusal('list jobs'))).items; },
-    async deleteJob(name) { await batch.deleteNamespacedJob({ name, namespace, propagationPolicy: 'Background' }).catch(refusal(`delete job ${name}`)).catch(ignoreMissing); },
-    async listPods(labelSelector) { return (await core.listNamespacedPod({ namespace, labelSelector }).catch(refusal('list pods'))).items; },
-    async listEvents(fieldSelector, limit) { return (await core.listNamespacedEvent({ namespace, fieldSelector, limit }).catch(refusal('list events'))).items; },
-    async readLog(pod, container, tailLines) {
-      const response = await logRequest(pod, new URLSearchParams({ container, tailLines: String(tailLines) }));
-      let text = ''; response.setEncoding('utf8');
-      for await (const chunk of response) text += chunk as string;
-      return text;
+    async deleteSecret(secret) { await call({ method: 'DELETE', path: `${core}/secrets/${name(secret)}`, what: `delete secret ${secret}` }).catch(ignoreMissing); },
+    async createJob(job) { return await call<V1Job>({ method: 'POST', path: `${batch}/jobs`, what: `create job ${job.metadata?.name}`, body: job }); },
+    async listJobs(labelSelector) { return (await call<{ items?: V1Job[] }>({ method: 'GET', path: `${batch}/jobs${query({ labelSelector })}`, what: 'list jobs' })).items ?? []; },
+    async deleteJob(job) {
+      await call({ method: 'DELETE', path: `${batch}/jobs/${name(job)}${query({ propagationPolicy: 'Background' })}`, what: `delete job ${job}` }).catch(ignoreMissing);
     },
+    async listPods(labelSelector) { return (await call<{ items?: V1Pod[] }>({ method: 'GET', path: `${core}/pods${query({ labelSelector })}`, what: 'list pods' })).items ?? []; },
+    async listEvents(fieldSelector, limit) {
+      return (await call<{ items?: CoreV1Event[] }>({ method: 'GET', path: `${core}/events${query({ fieldSelector, limit })}`, what: 'list events' })).items ?? [];
+    },
+    async readLog(pod, container, tailLines) { return await text(await logRequest(pod, { container, tailLines: String(tailLines) }, API_TIMEOUT_MS)); },
     followLog(pod, container, sinceTime, sink) {
       let stopped = false, response: IncomingMessage | undefined, ended = false;
       const end = (error?: Error): void => { if (ended) return; ended = true; if (!stopped) sink.end(error); };
-      const query = new URLSearchParams({ container, follow: 'true', timestamps: 'true', ...(sinceTime ? { sinceTime } : {}) });
-      void logRequest(pod, query).then((opened) => {
+      void logRequest(pod, { container, follow: 'true', timestamps: 'true', ...(sinceTime ? { sinceTime } : {}) }).then((opened) => {
         response = opened;
         if (stopped) { opened.destroy(); return; }
         opened.setEncoding('utf8');
