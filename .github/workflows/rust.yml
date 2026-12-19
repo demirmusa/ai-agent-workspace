@@ -1,0 +1,141 @@
+# Checks the native `aiws` binary in rust/ (see AGENTS.md "Rust" and wiki/Development.md): rustfmt, clippy with warnings
+# as errors and the tests on Linux, Windows (MSVC, and GNU with no C compiler) and macOS, then a release build for each
+# of the six platforms the binary is built for. Nothing is published: everyone builds the binary from source with cargo. The toolchain comes from
+# rust/rust-toolchain.toml, the shared constants from src/shared/contract/native-contract.json.
+name: Rust
+
+on:
+  push:
+    branches: [main, dev]
+    paths: &rust-paths
+      - rust/**
+      - src/shared/contract/**
+      - src/package.json
+      - .github/workflows/rust.yml
+  pull_request:
+    paths: *rust-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # A fresh checkout gains nothing from incremental builds, and the cache stays smaller without them.
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+jobs:
+  check:
+    name: check (${{ matrix.host || matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+          - os: macos-latest
+          # The Windows host toolchain that needs no Visual Studio, the one developers without the C++ build tools use.
+          - { os: windows-latest, host: x86_64-pc-windows-gnu }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Such a machine has no C compiler, but the runner image puts MinGW gcc, Strawberry Perl's gcc and LLVM on PATH.
+      # Without them a crate that compiles C fails here as it would there, and rustc links with its own MinGW linker.
+      - name: GNU host toolchain and no C compiler on PATH
+        if: matrix.host
+        shell: pwsh
+        working-directory: .
+        run: |
+          rustup set default-host '${{ matrix.host }}'
+          $compilers = 'gcc.exe', 'cc.exe', 'clang.exe', 'x86_64-w64-mingw32-gcc.exe'
+          $kept = $env:PATH -split ';' | Where-Object { $folder = $_; $folder -and -not ($compilers | Where-Object { Test-Path -LiteralPath (Join-Path $folder $_) }) }
+          "PATH=$($kept -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Toolchain of rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -vV
+          if [ -n "${{ matrix.host }}" ]; then
+            rustc -vV | grep -q '^host: ${{ matrix.host }}' || { echo "::error::rustc is not the ${{ matrix.host }} toolchain"; exit 1; }
+            for tool in gcc cc clang x86_64-w64-mingw32-gcc; do
+              if command -v "$tool"; then echo "::error::$tool is still on PATH"; exit 1; fi
+            done
+          fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: check-${{ matrix.host || matrix.os }}
+
+      - name: cargo fmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: static musl binaries for the container images, linked by zig, so no C cross toolchain is needed.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, runs: true }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true }
+          # Windows and macOS: their own linkers (MSVC, Xcode), on a runner of the other architecture for the second one.
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, runs: true }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin, runs: true }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    env:
+      TARGET: ${{ matrix.target }}
+      ZIG_VERSION: 0.13.0
+      CARGO_ZIGBUILD_VERSION: 0.25.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Toolchain of rust-toolchain.toml and the target
+        run: rustup toolchain install && rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: build-${{ matrix.target }}
+
+      - name: zig and cargo-zigbuild
+        if: matrix.zig
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet "ziglang==$ZIG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
+      - name: cargo build --release
+        run: |
+          if [ "${{ matrix.zig }}" = true ]; then cargo zigbuild --release --locked --target "$TARGET"; else cargo build --release --locked --target "$TARGET"; fi
+          ls -l "target/$TARGET/release"
+
+      - name: The binary prints the package version
+        if: matrix.runs
+        run: |
+          expected="$(node -p "require('../src/package.json').version")"
+          actual="$("target/$TARGET/release/aiws" --version)"
+          echo "aiws --version: $actual"
+          [ "$actual" = "$expected" ] || { echo "::error::aiws --version printed $actual, src/package.json says $expected"; exit 1; }

@@ -1,0 +1,18 @@
+[package]
+name = "aiws-contract"
+description = "Constants shared with the TypeScript code, generated from src/shared/contract/native-contract.json"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+# Tables keep the order of the file.
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { renderTerminalScreen } from '../terminal-screen.js';
 import { ControlError, type Run, type Task, type TaskStatus } from '../types.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** Shared helpers and constants of the control service modules. */
 
@@ -11,7 +12,7 @@ export const DEFAULT_WORKSPACE_ID = 'workspace_default';
 export const TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'done', 'failed', 'cancelled'];
 /** Task statuses that only a run can enter. */
 export const ACTIVE_TASK_STATUSES: readonly TaskStatus[] = ['running', 'waiting', 'paused'];
-const finishedRunStatuses = new Set<Run['status']>(['completed', 'failed', 'cancelled', 'interrupted']);
+const finishedRunStatuses = new Set<string>(NATIVE_CONTRACT.runs.endedStatuses);
 /** True once a run has ended; its process may still be exiting. */
 export const runEnded = (run: Pick<Run, 'status'>): boolean => finishedRunStatuses.has(run.status);
 

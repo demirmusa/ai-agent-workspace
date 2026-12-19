@@ -26,11 +26,13 @@ src/
     app/            application shell, one file per feature, main.js last
     plugin-host/    plugin extension points
   shared/           config, core helpers, git, github (used by CLI and server)
+    contract/       native-contract.json: the constants TypeScript and the Rust binary share
   runtime/          Docker runtime preparation for the Actions runner
   templates/        generated repository integration files
   assets/           shipped runtime, workflows, agent skills, built-in plugins
+rust/               the native aiws binary: Cargo workspace, crates/ (aiws, aiws-contract, aiws-client, aiws-worker, aiws-ui)
 examples/plugins/   installable example plugins
-.github/workflows/  container image publishing (container-images.yml), Helm chart checks (helm-chart.yml)
+.github/workflows/  container image publishing (container-images.yml), Helm chart checks (helm-chart.yml), Rust checks (rust.yml)
 media/              demo video and screenshots used by the README and this wiki
 wiki/               source of this wiki
 ```
@@ -77,6 +79,26 @@ Every `aiws` command is a new Node.js process, and some run often: a Kubernetes 
 
 A plain `tsc` leaves the unbundled `dist/cli/index.js`, which works the same, only starts slower.
 
+### Native binary (Rust)
+
+The commands workers and agents run inside a task run (`aiws control transfer`, `ask`, `complete`, `reply`, `session`) and later the separate UI server move to a native `aiws` binary written in Rust, so a worker needs neither Node.js nor the package for them and a waiting `aiws control ask` holds a few MB instead of a Node.js process. It lives in `rust/`, outside the npm package:
+
+- `crates/aiws`: the binary. It takes the same command lines as the TypeScript CLI. `aiws --version` prints the version of `src/package.json`; the hidden `aiws __native-commands` prints the commands it implements.
+- `crates/aiws-contract`: the shared constants, generated at build time from `src/shared/contract/native-contract.json` and `src/package.json`.
+- `crates/aiws-client`, `crates/aiws-worker`, `crates/aiws-ui`: the control API client, the worker commands and the UI server. They are empty until their commands move.
+
+There are no prebuilt binaries: the binary is built from source with cargo. Building it needs [rustup](https://rustup.rs); `rust/rust-toolchain.toml` names the Rust release (1.100.1) with rustfmt and clippy, and rustup installs it the first time cargo runs in `rust/`. On Windows either host toolchain works: the default MSVC one needs the Visual Studio C++ build tools, the GNU one (`rustup default stable-x86_64-pc-windows-gnu`) needs nothing else, because no crate compiles C code.
+
+```bash
+cd rust
+cargo build --release   # target/release/aiws(.exe)
+cargo test
+```
+
+The binary implements no command yet; `npm run build` does not build it, and the TypeScript CLI still runs every command. `nativeCommands` in the contract lists the commands the binary owns once they move; a command moves whole, and its TypeScript implementation is deleted in the same change.
+
+**Shared constants.** A value both sides need (the run input limits, header and variable names, ports, timeouts, the UI server's tables) is written only in `src/shared/contract/native-contract.json`. TypeScript reads it through `shared/contract/native-contract.ts`; the module that owns the concept re-exports it under its usual name (`RUN_INPUT_LIMITS` in `run-transfer-protocol.ts`, `CLIENT_HEADER` in `control-endpoint.ts`, `SECURITY_HEADERS` in `http/request.ts`). Rust gets one constant per value: `transfer.runInputLimits.files` becomes `aiws_contract::transfer::run_input_limits::FILES`, and an object whose keys are not names (`http.securityHeaders`) becomes a slice of pairs. `shared/tests/native-contract.test.ts` fails when a TypeScript file defines one of these values itself, and the `aiws-contract` tests fail when the constants differ from the file.
+
 ## Tests
 
 ```bash
@@ -101,6 +123,17 @@ npm run build
 AIWS_UI_TEST_BUNDLE=dist/ui-bundle npx vitest run control-ui/tests/control-ui.test.ts -t "<test name>"
 ```
 
+The Rust workspace has its own checks; run them in `rust/` when you change it or the contract:
+
+```bash
+cd rust
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+`.github/workflows/rust.yml` runs them on Linux, Windows and macOS, and once more on Windows with the GNU host toolchain and no C compiler on PATH (so a crate that compiles C fails there as it would on a machine without Visual Studio), and builds the release binary for the six platforms: Linux x64 and arm64 (static musl, linked with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)), Windows x64 and arm64 (MSVC) and macOS x64 and arm64. It only checks; nothing is published.
+
 The Helm chart tests (`control-server/tests/control-helm-chart.test.ts`) render the chart and are skipped when `helm` is not on `PATH`; `.github/workflows/helm-chart.yml` runs them in CI together with `helm lint` and kubeconform. See [Kubernetes Deployment](Kubernetes-Deployment#checks).
 
 Checks that need a logged-in provider or Docker are separate and are not part of `npm test`: `test:provider`, `test:pty`, `test:planning`, `test:draft`, `test:history`, `test:subagents`, `test:docker`. They can consume real quota.
@@ -119,6 +152,7 @@ The full rules are in [`AGENTS.md`](https://github.com/demirmusa/ai-agent-worksp
 | No duplicated front-end helpers | `esc`, `copyText` and menu navigation live in `ui-common.js` (`window.AIWSUI`). Translations go through `i18n.js` and `translations-en.js`. `AIWSI18n.template` does not escape: pass every value that enters HTML through `esc` |
 | Classic scripts and load order | UI files share one global scope and load in the order listed in `index.html`, the only list of them; the production bundle joins them in that order. A file may use only what earlier files declared; place new files accordingly and never declare the same top-level name twice. Every script is strict code (`'use strict'` at its top or its wrapper's), because the bundle is one strict script |
 | Plugins come from one place | Server code in `plugins.ts` and `plugin-*.ts`, UI extension points in `control-ui/plugin-host/*`. `app/*` only calls the host's hooks. Code hosts (GitHub and others) implement `code-hosts.ts`; the core reads `Project.connection` and `Task.workItem` and has no GitHub branches. When you add or change an extension point, update the [Plugins and Themes](Plugins-and-Themes) page (`wiki/Plugins-and-Themes.md`) and the `aiws-plugin-development` skill in the same change |
+| Shared constants with Rust | A value TypeScript and the Rust binary both need lives only in `src/shared/contract/native-contract.json`; owner modules re-export it, Rust reads it through `aiws-contract`. A command moves to Rust whole, never half |
 | Do not fix by layering | Change the original rule or behavior instead of appending an override, and delete what became dead |
 
 If a change cannot follow one of these rules, fix it in the same change or explain why.

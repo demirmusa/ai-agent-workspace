@@ -1,0 +1,33 @@
+# The native `aiws` binary: the commands workers and agents run inside a task run, and later the separate UI server.
+# The TypeScript package in ../src owns everything else. See AGENTS.md ("Rust") and wiki/Development.md.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# The version comes from src/package.json (aiws-contract's build script); crates are never published on their own.
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+aiws-contract = { path = "crates/aiws-contract" }
+# Pure Rust only: the Windows GNU toolchain and the zig cross builds have no C compiler for build scripts.
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# Small and lean: one static binary per platform, started for every worker command.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

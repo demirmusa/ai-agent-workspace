@@ -1,0 +1,92 @@
+{
+  "$comment": "Plain data the TypeScript code and the Rust binary (rust/) share. This file is their only owner: TypeScript reads it through native-contract.ts, Rust through the build script of the aiws-contract crate. Keys starting with $ are notes. See AGENTS.md.",
+  "transfer": {
+    "runInputLimits": { "files": 5000, "fileBytes": 33554432, "totalBytes": 134217728 },
+    "runInputFolders": ["input", "skills"],
+    "sourceHeaders": { "branch": "X-AIWS-Branch", "commit": "X-AIWS-Commit" },
+    "resultBundleTypes": ["application/x-git-bundle", "application/octet-stream"],
+    "defaultTimeoutSeconds": 900
+  },
+  "client": {
+    "header": "x-aiws-client",
+    "requestTimeoutMs": 180000,
+    "tokenRefreshWaitMs": 150000
+  },
+  "attachments": {
+    "maxImageBytes": 10485760,
+    "questionImageExtensions": ["png", "jpg", "gif", "webp"],
+    "maxQuestionImages": 20
+  },
+  "runs": {
+    "endedStatuses": ["completed", "failed", "cancelled", "interrupted"]
+  },
+  "controlEndpoint": {
+    "defaultControlPort": 4317,
+    "defaultUiPort": 4318,
+    "serviceLockFile": "service.lock",
+    "serviceLockStaleMs": 60000,
+    "tokenFileEnv": "AIWS_CONTROL_TOKEN_FILE"
+  },
+  "uiServer": {
+    "healthPath": "/healthz",
+    "credentialCheckMs": 5000,
+    "controllerConnectTimeoutMs": 5000
+  },
+  "http": {
+    "loopbackHosts": ["127.0.0.1", "localhost", "::1"],
+    "proxySecret": { "header": "x-aiws-proxy-secret", "env": "AIWS_CONTROL_PROXY_SECRET", "minLength": 32 },
+    "forwardingHeaders": ["x-forwarded-for", "forwarded", "x-real-ip"],
+    "hopByHopHeaders": ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"],
+    "securityHeaders": {
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    }
+  },
+  "staticAssets": {
+    "servicePathPrefixes": ["/api/", "/auth/"],
+    "pluginAssetPattern": "^/plugins/([^/]+)/[^/]+/(.+)$",
+    "contentTypes": {
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".mjs": "text/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".map": "application/json; charset=utf-8",
+      ".md": "text/markdown; charset=utf-8",
+      ".txt": "text/plain; charset=utf-8",
+      ".woff": "font/woff",
+      ".woff2": "font/woff2",
+      ".ttf": "font/ttf"
+    },
+    "imageContentTypes": {
+      ".svg": "image/svg+xml",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".gif": "image/gif",
+      ".webp": "image/webp",
+      ".ico": "image/x-icon",
+      ".bmp": "image/bmp",
+      ".avif": "image/avif"
+    },
+    "compressible": [".html", ".js", ".mjs", ".css", ".json", ".map", ".md", ".txt", ".svg"],
+    "cacheLimits": { "entries": 512, "bytes": 67108864, "fileBytes": 8388608, "compressMin": 1024 },
+    "vendor": {
+      "/vendor/easymde.js": "easymde/dist/easymde.min.js",
+      "/vendor/easymde.css": "easymde/dist/easymde.min.css",
+      "/vendor/purify.js": "dompurify/dist/purify.min.js",
+      "/vendor/xterm.js": "@xterm/xterm/lib/xterm.js",
+      "/vendor/xterm.css": "@xterm/xterm/css/xterm.css",
+      "/vendor/addon-fit.js": "@xterm/addon-fit/lib/addon-fit.js",
+      "/vendor/addon-webgl.js": "@xterm/addon-webgl/lib/addon-webgl.js"
+    },
+    "monaco": { "prefix": "/vendor/monaco/", "entry": "monaco-editor" },
+    "bundlePrefix": "/bundle/",
+    "bundleManifest": "manifest.json"
+  },
+  "nativeCommands": []
+}

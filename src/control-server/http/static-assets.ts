@@ -10,24 +10,25 @@ import { isPathInside } from '../../shared/core/paths.js';
 import { IMAGE_CONTENT_TYPES } from '../../shared/core/media-types.js';
 import { ControlError } from '../types.js';
 import { BUNDLE_PREFIX, UiBundle } from './ui-bundle.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
-const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.map': 'application/json; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
-  ...IMAGE_CONTENT_TYPES, '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
-const VENDOR: Record<string, string> = { '/vendor/easymde.js': 'easymde/dist/easymde.min.js', '/vendor/easymde.css': 'easymde/dist/easymde.min.css', '/vendor/purify.js': 'dompurify/dist/purify.min.js', '/vendor/xterm.js': '@xterm/xterm/lib/xterm.js', '/vendor/xterm.css': '@xterm/xterm/css/xterm.css', '/vendor/addon-fit.js': '@xterm/addon-fit/lib/addon-fit.js', '/vendor/addon-webgl.js': '@xterm/addon-webgl/lib/addon-webgl.js' };
+const assets = NATIVE_CONTRACT.staticAssets;
+const CONTENT_TYPES: Readonly<Record<string, string>> = { ...assets.contentTypes, ...IMAGE_CONTENT_TYPES };
+const VENDOR: Readonly<Record<string, string>> = assets.vendor;
 /** Monaco loads its own modules, workers and stylesheet by name, so its whole browser build (the package's `min` folder) is served under one prefix. */
-const MONACO = { prefix: '/vendor/monaco/', entry: 'monaco-editor' };
+const MONACO = assets.monaco;
 /** Plugin files: /plugins/<id>/<version stamp>/<path>; the stamp only changes the URL so updated modules are not served from cache. */
-const PLUGIN_ASSET = /^\/plugins\/([^/]+)\/[^/]+\/(.+)$/;
+const PLUGIN_ASSET = new RegExp(assets.pluginAssetPattern);
 /**
  * Paths the control service answers itself, also when it serves no UI: its API (WebSockets included), its sign-in pages
  * and the files of installed plugins. A separate UI server (ui-server.ts) forwards exactly these to it.
  */
 export function isServicePath(path: string): boolean {
-  return path.startsWith('/api/') || path.startsWith('/auth/') || PLUGIN_ASSET.test(path);
+  return assets.servicePathPrefixes.some((prefix) => path.startsWith(prefix)) || PLUGIN_ASSET.test(path);
 }
-const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.md', '.txt', '.svg']);
-const CACHE_LIMITS = { entries: 512, bytes: 64 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, compressMin: 1024 };
+const COMPRESSIBLE = new Set(assets.compressible);
+const CACHE_LIMITS = assets.cacheLimits;
 const gzipAsync = promisify(gzip);
 
 /** `bytes` reserves room for the gzip copy made on first compressed request. */

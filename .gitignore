@@ -12,4 +12,4 @@ coverage/
 /src/README.md
 /src/LICENSE
 *.tgz
-
+/rust/target/

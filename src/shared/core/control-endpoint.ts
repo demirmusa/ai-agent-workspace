@@ -1,12 +1,15 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultControlDataDir } from './paths.js';
+import { NATIVE_CONTRACT } from '../contract/native-contract.js';
+
+const endpoint = NATIVE_CONTRACT.controlEndpoint;
 
 /** The port of `aiws control serve`. The desktop app keeps its own (DESKTOP_SERVICE_PORT) and is found through the service lock. */
-export const DEFAULT_CONTROL_PORT = 4317;
+export const DEFAULT_CONTROL_PORT = endpoint.defaultControlPort;
 export const DEFAULT_CONTROL_URL = `http://127.0.0.1:${DEFAULT_CONTROL_PORT}`;
 /** The port of `aiws control ui`, next to the control service's 4317. */
-export const DEFAULT_UI_PORT = 4318;
+export const DEFAULT_UI_PORT = endpoint.defaultUiPort;
 /**
  * The address agents (for example Docker workers) use to reach the service, when it differs from the service's own:
  * AIWS_CONTROL_AGENT_URL. The service also accepts its host name in the Host header (http/request.ts).
@@ -14,10 +17,10 @@ export const DEFAULT_UI_PORT = 4318;
 export const configuredAgentUrl = (): string | undefined => process.env.AIWS_CONTROL_AGENT_URL || undefined;
 /** Held by the one service using a data directory; once it listens, the lock also names its address. */
 /** The header the app and the CLI name themselves with (`ui`, `cli`) in API requests; the audit log records it as the source. */
-export const CLIENT_HEADER = 'x-aiws-client';
-export const SERVICE_LOCK_FILE = 'service.lock';
+export const CLIENT_HEADER = NATIVE_CONTRACT.client.header;
+export const SERVICE_LOCK_FILE = endpoint.serviceLockFile;
 /** The owner touches its lock regularly; a reused PID never does, so a lock left by a crash goes stale. */
-export const SERVICE_LOCK_STALE_MS = 60_000;
+export const SERVICE_LOCK_STALE_MS = endpoint.serviceLockStaleMs;
 
 export function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
@@ -47,7 +50,7 @@ export function resolveControlUrl(explicit?: string): string {
  * Names a file holding the control credential, read instead of AIWS_CONTROL_TOKEN: a Kubernetes worker's run token is a
  * mounted Secret that the service replaces in place when it issues a new one (after a restart).
  */
-export const CONTROL_TOKEN_FILE_ENV = 'AIWS_CONTROL_TOKEN_FILE';
+export const CONTROL_TOKEN_FILE_ENV = endpoint.tokenFileEnv;
 
 /** The credential `aiws control` sends: AIWS_CONTROL_TOKEN, else the content of the file AIWS_CONTROL_TOKEN_FILE names, read again on every call. */
 export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string | undefined {

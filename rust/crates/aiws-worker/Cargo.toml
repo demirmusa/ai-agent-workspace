@@ -1,0 +1,10 @@
+[package]
+name = "aiws-worker"
+description = "The commands agents and workers run inside a task run: ask, reply, session, complete, transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { isPathInside } from '../../shared/core/paths.js';
 import { ControlError } from '../types.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /**
  * The production bundle of the control UI. `index.html` names every classic script and stylesheet in load order, and it
@@ -10,8 +11,8 @@ import { ControlError } from '../types.js';
  * one minified file with a source map under `dist/ui-bundle`, served at `/bundle/`. The page names the bundle only while
  * the files it was built from are unchanged, so an edited file is served on its own at the next reload without a build.
  */
-export const BUNDLE_PREFIX = '/bundle/';
-export const BUNDLE_MANIFEST = 'manifest.json';
+export const BUNDLE_PREFIX = NATIVE_CONTRACT.staticAssets.bundlePrefix;
+export const BUNDLE_MANIFEST = NATIVE_CONTRACT.staticAssets.bundleManifest;
 
 export type AssetKind = 'script' | 'style';
 /** A script or stylesheet tag of the page, in document order. `local` ones are bundled: classic scripts and stylesheets of the UI itself. */

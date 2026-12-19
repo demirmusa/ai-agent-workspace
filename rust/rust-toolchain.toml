@@ -1,0 +1,6 @@
+# The Rust release that builds and checks rust/ everywhere: on developer machines (rustup installs it on first use),
+# in CI (.github/workflows/rust.yml) and later in the container images.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
