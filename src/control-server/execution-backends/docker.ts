@@ -1,4 +1,5 @@
 import { isAbsolute, posix, relative } from 'node:path';
+import { CONTROL_TOKEN_ENV, CONTROL_URL_ENV, RUN_ID_ENV } from '../../shared/core/control-endpoint.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { ControlError, type Run } from '../types.js';
 import { launchPty, launchStream, spawnPortable, type ContainerControl } from './processes.js';
@@ -99,13 +100,13 @@ export class DockerBackend implements ExecutionBackend {
         : `type=bind,src=${run.inputDirectory},dst=${INPUT},readonly`] : []),
       '--add-host', 'host.docker.internal:host-gateway',
       ...(process.env.AIWS_CONTROL_DOCKER_NETWORK ? ['--network', process.env.AIWS_CONTROL_DOCKER_NETWORK] : []),
-      '--env', `AIWS_RUN_ID=${run.id}`, '--env', `AIWS_TASK_ID=${task.id}`,
+      '--env', `${RUN_ID_ENV}=${run.id}`, '--env', `AIWS_TASK_ID=${task.id}`,
       '--env', `AIWS_AGENT_ID=${run.executionSnapshot?.agent?.id ?? ''}`, '--env', `AIWS_SKILLS_DIR=${SKILLS}`,
       '--env', `AIWS_AGENT_DIRECTORY_FILE=${INPUT}/agents.json`,
-      '--env', `AIWS_CONTROL_URL=${options.controlUrl}`,
+      '--env', `${CONTROL_URL_ENV}=${options.controlUrl}`,
       // Values the container needs from the service's environment are passed by name, so they never appear in its arguments.
       ...Object.keys(providerEnv).flatMap((name) => ['--env', name]),
-      ...(options.token ? ['--env', 'AIWS_CONTROL_TOKEN'] : []),
+      ...(options.token ? ['--env', CONTROL_TOKEN_ENV] : []),
       // Only the provider credentials of the run's team (or the installation's where it may use them): runner.ts put exactly those in `env`.
       ...aiProviders.credentialEnv().filter((name) => env[name]).flatMap((name) => ['--env', name]),
       '--interactive', ...(run.terminalMode === 'pty' ? ['--tty'] : []), options.worker.image, invocation.executable, ...invocation.args];

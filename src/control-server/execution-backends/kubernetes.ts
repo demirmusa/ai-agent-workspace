@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CONTROL_TOKEN_FILE_ENV } from '../../shared/core/control-endpoint.js';
+import { CONTROL_TOKEN_FILE_ENV, CONTROL_URL_ENV, RUN_ID_ENV } from '../../shared/core/control-endpoint.js';
 import { ControlError, type Run } from '../types.js';
 import type { CoreV1Event, KubernetesClient, KubernetesConnection, V1Container, V1ContainerStatus, V1EnvVar, V1Job, V1Pod, V1Secret } from './kubernetes-client.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle, WorkerContainer, WorkerEvent, WorkerState, WorkerWorkload, WorkloadsSnapshot } from './types.js';
@@ -126,7 +126,7 @@ export class KubernetesBackend implements ExecutionBackend {
   prepare({ run, options, invocation, env, providerEnv }: LaunchSpec): PreparedLaunch {
     // Planning, drafting and organizing turns are not runs of the state: the transfer API cannot serve them.
     if (!run.inputDirectory || !options.token || options.readOnly) throw new ControlError('Kubernetes workers run task runs only, which move their workspace through the run transfer API. Planning, drafting and organizing need the native or Docker execution mode.', 409);
-    const names = ['AIWS_RUN_ID', 'AIWS_TASK_ID', 'AIWS_AGENT_ID', 'AIWS_SKILLS_DIR', 'AIWS_AGENT_DIRECTORY_FILE', 'AIWS_CONTROL_URL', ...Object.keys(providerEnv)];
+    const names = [RUN_ID_ENV, 'AIWS_TASK_ID', 'AIWS_AGENT_ID', 'AIWS_SKILLS_DIR', 'AIWS_AGENT_DIRECTORY_FILE', CONTROL_URL_ENV, ...Object.keys(providerEnv)];
     const values: Record<string, string> = Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]!]));
     return { executable: 'sh', args: ['-c', AGENT_SCRIPT, 'aiws-agent', invocation.executable, ...invocation.args], input: invocation.input,
       env: { ...values, ...workerEnv() } };
@@ -245,7 +245,7 @@ export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: str
     { name: 'token', mountPath: TOKEN_FOLDER, readOnly: true }];
   const download: V1Container = { name: CONTAINERS.download, image, imagePullPolicy: 'IfNotPresent', resources, securityContext,
     command: ['aiws', 'control', 'transfer', 'download', '--workspace', WORKER_PATHS.workspace, '--input', WORKER_PATHS.input, ...(run.skillsDirectory ? ['--skills', WORKER_PATHS.skills] : [])],
-    env: env({ AIWS_RUN_ID: run.id, AIWS_CONTROL_URL: options.controlUrl, ...workerEnv() }), volumeMounts: mounts(false) };
+    env: env({ [RUN_ID_ENV]: run.id, [CONTROL_URL_ENV]: options.controlUrl, ...workerEnv() }), volumeMounts: mounts(false) };
   const agent: V1Container = { name: CONTAINERS.agent, image, imagePullPolicy: 'IfNotPresent', resources, securityContext, workingDir: WORKER_PATHS.workspace,
     command: [prepared.executable, ...prepared.args], env: [...env(prepared.env as Record<string, string>), ...credentials], volumeMounts: mounts(true) };
   const metadata = { labels: labels(spec, job) };

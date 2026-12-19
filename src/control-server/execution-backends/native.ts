@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { withNativeBinaryFirst } from '../../shared/core/native-binary.js';
 import type { Project, Run } from '../types.js';
 import { launchPty, launchStream } from './processes.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, RuntimeCallbacks, RuntimeHandle } from './types.js';
@@ -12,8 +13,9 @@ export class NativeBackend implements ExecutionBackend {
   agentPaths(run: Run, project: Project): AgentPaths {
     return { workspace: project.repositoryPath, input: run.inputDirectory ?? '', skills: run.skillsDirectory ?? '', join };
   }
+  /** The agent's `aiws` is the native binary (withNativeBinaryFirst), which hands the commands it does not own to this CLI. */
   prepare({ invocation, env }: LaunchSpec): PreparedLaunch {
-    return { executable: invocation.executable, args: invocation.args, input: invocation.input, env };
+    return { executable: invocation.executable, args: invocation.args, input: invocation.input, env: withNativeBinaryFirst(env) };
   }
   launch({ project, run }: LaunchSpec, prepared: PreparedLaunch, callbacks: RuntimeCallbacks): RuntimeHandle {
     if (run.terminalMode === 'pty') return launchPty(project, run, prepared.executable, prepared.args, prepared.env, callbacks);

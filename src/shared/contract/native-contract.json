@@ -10,7 +10,9 @@
   "client": {
     "header": "x-aiws-client",
     "requestTimeoutMs": 180000,
-    "tokenRefreshWaitMs": 150000
+    "tokenRefreshWaitMs": 150000,
+    "tokenRefreshPollMs": 1000,
+    "maxErrorText": 2000
   },
   "attachments": {
     "maxImageBytes": 10485760,
@@ -18,14 +20,21 @@
     "maxQuestionImages": 20
   },
   "runs": {
-    "endedStatuses": ["completed", "failed", "cancelled", "interrupted"]
+    "endedStatuses": ["completed", "failed", "cancelled", "interrupted"],
+    "runIdEnv": "AIWS_RUN_ID"
   },
   "controlEndpoint": {
     "defaultControlPort": 4317,
     "defaultUiPort": 4318,
     "serviceLockFile": "service.lock",
     "serviceLockStaleMs": 60000,
-    "tokenFileEnv": "AIWS_CONTROL_TOKEN_FILE"
+    "urlEnv": "AIWS_CONTROL_URL",
+    "tokenEnv": "AIWS_CONTROL_TOKEN",
+    "tokenFileEnv": "AIWS_CONTROL_TOKEN_FILE",
+    "$dataDir": "The local service's data directory, whose service lock names its address: dataEnv, else dataDirEnv, else defaultDataDir under the home folder.",
+    "dataEnv": "AIWS_CONTROL_DATA",
+    "dataDirEnv": "AIWS_CONTROL_DATA_DIR",
+    "defaultDataDir": ".aiws/control"
   },
   "uiServer": {
     "healthPath": "/healthz",
@@ -94,7 +103,14 @@
     "$comment": "Where npm run build puts the binary it builds with cargo (relative to the package folder, src/ in the repository), and the variable that names another binary instead. See src/scripts/build-native.mjs and src/shared/core/native-binary.ts.",
     "directory": "native/bin",
     "name": "aiws",
-    "pathEnv": "AIWS_NATIVE_BIN"
+    "pathEnv": "AIWS_NATIVE_BIN",
+    "$forwardedEnv": "Set by the binary on the TypeScript CLI it hands a command to (one it does not own); the CLI then never hands a command back, so a binary and a CLI built from different sources cannot call each other in a loop.",
+    "forwardedEnv": "AIWS_NATIVE_FORWARDED"
   },
-  "nativeCommands": []
+  "cli": {
+    "$comment": "The options aiws (rootOptions) and aiws control (controlOptions) take before a command, as program.ts and commands/control.ts define them: value options take the next word, flags none. Both sides look through them to find the command (native-commands vectors).",
+    "rootOptions": { "-C": "value", "--cwd": "value", "-v": "flag", "--verbose": "flag" },
+    "controlOptions": { "--url": "value", "--json": "flag" }
+  },
+  "nativeCommands": ["control ask", "control reply", "control session"]
 }

@@ -23,6 +23,12 @@ Part of `aiws` (the commands agents and workers run inside a task) is a native b
 
 The Rust release AIWS uses is named in `rust/rust-toolchain.toml`; rustup downloads it on the first build. Without cargo the build stops with a message that points here, and the previous build (if any) keeps working.
 
+A package made with `npm pack` (see [Development](Development)) carries no binary either: its install script builds it with cargo. npm 11 runs an installed package's scripts only when they are allowed and otherwise warns that the postinstall is not covered by `allowScripts`, so allow it by name:
+
+```bash
+npm install -g --allow-scripts=ai-agent-workspace ./ai-agent-workspace-<version>.tgz
+```
+
 ## Windows
 
 ```powershell
@@ -58,7 +64,7 @@ npm link
 npm run desktop
 ```
 
-`npm run desktop` downloads Electron on first use, compiles the sources and opens the window. `npm link` is not needed to open the window; it puts `aiws` on your `PATH` so that agents can call `aiws control ask` and `aiws control complete`.
+`npm run desktop` downloads Electron on first use, compiles the sources and opens the window. `npm link` is not needed to open the window; it puts `aiws` on your `PATH` for you and for the agents' commands the native binary hands to the TypeScript CLI, such as `aiws control complete`. In a native run the agent's `aiws` is the native binary, which the service puts first on the run's `PATH`.
 
 ## Browser instead of the desktop app
 

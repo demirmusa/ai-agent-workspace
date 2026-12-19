@@ -1,5 +1,5 @@
 //! The constants the Rust binary shares with the TypeScript code: transfer limits, header and variable names, ports,
-//! timeouts and the UI server's tables, plus the package version.
+//! timeouts and the UI server's tables, plus the package version and the TypeScript CLI's entry.
 //!
 //! They are generated at build time from `src/shared/contract/native-contract.json` (the only owner of these values;
 //! TypeScript reads the same file) and `src/package.json`. See `build.rs` for how JSON maps to Rust items, for
@@ -58,6 +58,7 @@ mod tests {
     fn version_is_the_package_version() {
         let package: Value = serde_json::from_str(PACKAGE).expect("package.json is JSON");
         assert_eq!(Some(super::VERSION), package["version"].as_str());
+        assert_eq!(Some(super::CLI_ENTRY), package["bin"]["aiws"].as_str());
     }
 
     #[test]

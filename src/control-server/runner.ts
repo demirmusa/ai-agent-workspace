@@ -1,5 +1,6 @@
 import { homedir, platform } from 'node:os';
 import { resolve } from 'node:path';
+import { CONTROL_TOKEN_ENV, CONTROL_URL_ENV, RUN_ID_ENV } from '../shared/core/control-endpoint.js';
 import type { Project, Run, Task } from './types.js';
 import { ControlError } from './types.js';
 import { effectiveProviderArgs } from './provider-args.js';
@@ -50,10 +51,10 @@ function prepareLaunch(project: Project, task: Task, run: Run, prompt: string, o
   const extraArgs = effectiveProviderArgs(effectiveTask.provider, options.providerArgs, effectiveTask.model, options.readOnly, effectiveTask.reasoningEffort);
   if (provider && extraArgs.length) invocation.args = provider.mergeArgs(invocation.args, extraArgs, context);
   const providerEnv = provider?.runEnv(Boolean(options.readOnly)) ?? {};
-  const env: NodeJS.ProcessEnv = { ...process.env, AIWS_RUN_ID: run.id, AIWS_TASK_ID: task.id,
+  const env: NodeJS.ProcessEnv = { ...process.env, [RUN_ID_ENV]: run.id, AIWS_TASK_ID: task.id,
     AIWS_AGENT_ID: run.executionSnapshot?.agent?.id ?? '', AIWS_SKILLS_DIR: paths.skills,
     AIWS_AGENT_DIRECTORY_FILE: run.inputDirectory ? paths.join(paths.input, 'agents.json') : '',
-    AIWS_CONTROL_URL: options.controlUrl, ...(options.token ? { AIWS_CONTROL_TOKEN: options.token } : {}),
+    [CONTROL_URL_ENV]: options.controlUrl, ...(options.token ? { [CONTROL_TOKEN_ENV]: options.token } : {}),
     ...providerEnv };
   if (run.historyResume && options.providerHome) {
     // Pointing CLAUDE_CONFIG_DIR at the default ~/.claude moves Claude's config file
@@ -73,8 +74,8 @@ function prepareLaunch(project: Project, task: Task, run: Run, prompt: string, o
     Object.assign(env, options.accountEnv);
   }
   if (options.readOnly) {
-    delete env.AIWS_CONTROL_TOKEN; delete env.AIWS_CONTROL_URL;
-    delete env.AIWS_RUN_ID; delete env.AIWS_TASK_ID;
+    delete env[CONTROL_TOKEN_ENV]; delete env[CONTROL_URL_ENV];
+    delete env[RUN_ID_ENV]; delete env.AIWS_TASK_ID;
   }
   const spec: LaunchSpec = { project, task, run, options, invocation, env, credentials, providerEnv, paths };
   return { backend, spec, prepared: backend.prepare(spec) };

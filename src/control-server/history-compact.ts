@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseJsonOrNull } from '../shared/core/json.js';
+import { CONTROL_TOKEN_ENV, CONTROL_URL_ENV, RUN_ID_ENV } from '../shared/core/control-endpoint.js';
 import { aiProviders, DIRECT_PROMPT_LIMIT, type ProviderInvocation } from './ai-providers/index.js';
 import { streamOutputText } from './history-transfer.js';
 import { ControlError, type Task } from './types.js';
@@ -73,7 +74,7 @@ export async function compactConversation(options: CompactOptions): Promise<stri
   const provider = aiProviders.require(options.provider);
   const run = options.runner ?? spawnRunner;
   const env: NodeJS.ProcessEnv = { ...process.env, ...provider.runEnv(true) };
-  for (const name of ['AIWS_CONTROL_TOKEN', 'AIWS_CONTROL_URL', 'AIWS_RUN_ID', 'AIWS_TASK_ID']) delete env[name];
+  for (const name of [CONTROL_TOKEN_ENV, CONTROL_URL_ENV, RUN_ID_ENV, 'AIWS_TASK_ID']) delete env[name];
   const chunks = compactChunks(options.transcript);
   if (!chunks.length) throw new ControlError('The conversation has no history to compact.', 409);
   const folder = await mkdtemp(join(tmpdir(), 'aiws-compact-'));

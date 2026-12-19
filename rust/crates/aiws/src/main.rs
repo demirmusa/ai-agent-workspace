@@ -1,129 +1,138 @@
-//! The native `aiws` command. It takes the same command lines as the TypeScript CLI (`aiws control transfer
-//! download …`), so the Kubernetes Job, the agent prompts and the images keep their commands when one moves here.
+//! The native `aiws` command. It takes the same command lines as the TypeScript CLI (`aiws control ask …`), so the
+//! Kubernetes Job, the agent prompts and the images keep their commands when one moves here.
 //!
 //! The commands it implements are listed in `nativeCommands` of the shared contract
 //! (`src/shared/contract/native-contract.json`) and printed by the hidden `aiws __native-commands`. Every other
-//! command of the tree is planned: it answers that the TypeScript CLI runs it.
+//! command line goes to the TypeScript CLI (`forward.rs`), so `aiws` can be this binary on an agent's `PATH`.
 
+mod dispatch;
+mod forward;
+
+use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
+use aiws_worker::{Ask, Context, Error, Reply, Session};
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
+use std::ffi::OsString;
+use std::io::IsTerminal as _;
 use std::process::ExitCode;
 
+/// The command tree of the native commands. Its global options are those the TypeScript CLI takes before a command
+/// (`cli` of the contract; a test keeps them equal), so the same command lines parse.
 #[derive(Parser)]
 #[command(
     name = "aiws",
     bin_name = "aiws",
     about = "AI Agent Workspace: the commands workers and agents run inside a task run.",
     disable_version_flag = true,
-    disable_help_subcommand = true
+    disable_help_subcommand = true,
+    args_override_self = true
 )]
 struct Cli {
-    /// Output the version number
-    #[arg(short = 'V', long)]
-    version: bool,
+    /// target repository directory (not used by these commands)
+    #[arg(short = 'C', long, global = true, hide = true, value_name = "path", allow_hyphen_values = true)]
+    cwd: Option<String>,
+    /// show diagnostic details (not used by these commands)
+    #[arg(short = 'v', long, global = true, hide = true)]
+    verbose: bool,
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Local-first Kanban, agent runs and the desktop backend.
     Control {
+        /// control server URL (default: AIWS_CONTROL_URL, the running local service, then http://127.0.0.1:4317)
+        #[arg(long, global = true, value_name = "url", allow_hyphen_values = true)]
+        url: Option<String>,
+        /// machine-readable JSON (these commands always print JSON)
+        #[arg(long, global = true, hide = true)]
+        json: bool,
         #[command(subcommand)]
-        command: Option<Control>,
+        command: Control,
     },
-    /// The command paths this binary implements, one per line (nativeCommands of the shared contract).
-    #[command(name = "__native-commands", hide = true)]
-    NativeCommands,
 }
 
-/// The `aiws control` commands that move to this binary; none is implemented yet.
+/// The `aiws control` commands this binary owns.
 #[derive(Subcommand)]
 enum Control {
-    /// Ask the operator from a running agent and wait for its answer.
-    Ask,
-    /// Leave the final answer of the current run.
-    Reply,
-    /// Record the provider session of the current run on its task.
-    Session,
-    /// Explicitly complete the current task run.
-    Complete,
-    /// Move a run's workspace to a remote worker and its result back.
-    Transfer {
-        #[command(subcommand)]
-        command: Option<Transfer>,
-    },
-    /// Start the web UI alone, forwarding the API to a running control service.
-    Ui,
-}
-
-#[derive(Subcommand)]
-enum Transfer {
-    /// Download the run's source, input and skills into empty folders.
-    Download,
-    /// Upload the task branch's new commits as the run's result.
-    Upload,
+    Ask(Ask),
+    Reply(Reply),
+    Session(Session),
 }
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
-        Err(error) => {
-            // Like the TypeScript CLI: help and version are not failures, every other parse error exits with 1.
-            let _ = error.print();
-            return match error.kind() {
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => ExitCode::SUCCESS,
-                _ => ExitCode::FAILURE,
-            };
-        }
-    };
-    if cli.version {
-        println!("{VERSION}");
-        return ExitCode::SUCCESS;
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Matching needs text; an argument that is not valid Unicode cannot be a command word.
+    let text: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if let Some(command) = dispatch::native_command(&text, NATIVE_COMMANDS) {
+        let line = dispatch::clap_args(&text, command);
+        return run(Cli::try_parse_from(std::iter::once("aiws".to_owned()).chain(line)));
     }
-    match cli.command {
-        None => help(&[]),
-        Some(Command::NativeCommands) => {
+    match text.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["__native-commands"] => {
             for command in NATIVE_COMMANDS {
                 println!("{command}");
             }
             ExitCode::SUCCESS
         }
-        Some(Command::Control { command: None }) => help(&["control"]),
-        Some(Command::Control { command: Some(command) }) => match command {
-            Control::Ask => planned("control ask"),
-            Control::Reply => planned("control reply"),
-            Control::Session => planned("control session"),
-            Control::Complete => planned("control complete"),
-            Control::Transfer { command: None } => help(&["control", "transfer"]),
-            Control::Transfer { command: Some(Transfer::Download) } => planned("control transfer download"),
-            Control::Transfer { command: Some(Transfer::Upload) } => planned("control transfer upload"),
-            Control::Ui => planned("control ui"),
+        ["--version"] | ["-V"] => {
+            println!("{VERSION}");
+            ExitCode::SUCCESS
+        }
+        _ => match forward::to_typescript(args) {
+            Ok(never) => match never {},
+            Err(message) => fail(&Error(message)),
         },
     }
 }
 
-/// A command group given without a command: its help on standard error and exit code 1, as the TypeScript CLI does.
-fn help(path: &[&str]) -> ExitCode {
-    let mut command = Cli::command();
-    command.build();
-    let mut command = &mut command;
-    for name in path {
-        command = command.find_subcommand_mut(name).expect("the path names a command of the tree");
+fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
+    let cli = match parsed {
+        Ok(cli) => cli,
+        Err(error) => {
+            // Like the TypeScript CLI: help is not a failure, every other parse error exits with 1.
+            let _ = error.print();
+            return match error.kind() {
+                ErrorKind::DisplayHelp => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            };
+        }
+    };
+    let Command::Control { url, command, .. } = cli.command;
+    let mut stdout = std::io::stdout().lock();
+    let mut context = Context {
+        client: Client::new(control_url(url.as_deref(), &process_vars), &process_vars),
+        vars: &process_vars,
+        out: &mut stdout,
+    };
+    let result = match command {
+        Control::Ask(ask) => ask.run(&mut context),
+        Control::Reply(reply) => reply.run(&mut context),
+        Control::Session(session) => session.run(&mut context),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(&error),
     }
-    eprint!("{}", command.render_help());
-    ExitCode::FAILURE
 }
 
-fn planned(path: &str) -> ExitCode {
-    eprintln!("✗ aiws {path} is not in the native binary yet; the TypeScript CLI runs it.");
+/// The error line of the TypeScript CLI: a red `✗` on a terminal, then the message.
+fn fail(error: &Error) -> ExitCode {
+    let mark = if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        "\x1b[31m✗\x1b[39m"
+    } else {
+        "✗"
+    };
+    eprintln!("{mark} {error}");
     ExitCode::FAILURE
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn the_command_tree_is_valid() {
@@ -131,12 +140,44 @@ mod tests {
     }
 
     #[test]
-    fn every_native_command_is_in_the_tree() {
-        for path in NATIVE_COMMANDS {
-            let mut command = Cli::command();
-            for name in path.split(' ') {
-                command = command.find_subcommand(name).unwrap_or_else(|| panic!("{path} is not a command")).clone();
+    fn every_native_command_is_in_the_tree_and_every_command_is_native() {
+        let mut paths = Vec::new();
+        fn walk(command: &clap::Command, prefix: &str, paths: &mut Vec<String>) {
+            for child in command.get_subcommands() {
+                let path = if prefix.is_empty() {
+                    child.get_name().to_owned()
+                } else {
+                    format!("{prefix} {}", child.get_name())
+                };
+                if child.has_subcommands() { walk(child, &path, paths) } else { paths.push(path) }
             }
         }
+        walk(&Cli::command(), "", &mut paths);
+        assert_eq!(paths, NATIVE_COMMANDS);
+    }
+
+    #[test]
+    fn the_options_before_a_command_are_those_of_the_contract() {
+        let options = |command: &clap::Command| {
+            let mut names = Vec::new();
+            for arg in command.get_arguments().filter(|arg| arg.is_global_set()) {
+                let kind = if arg.get_num_args().is_some_and(|range| range.takes_values()) { "value" } else { "flag" };
+                names.extend(arg.get_short().map(|short| (format!("-{short}"), kind)));
+                names.extend(arg.get_long().map(|long| (format!("--{long}"), kind)));
+            }
+            names.sort();
+            names
+        };
+        let expected = |table: &[(&str, &'static str)]| {
+            let mut names = table.iter().map(|(name, kind)| ((*name).to_owned(), *kind)).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let mut root = Cli::command();
+        root.build();
+        assert_eq!(options(&root), expected(aiws_contract::cli::ROOT_OPTIONS));
+        let control = root.find_subcommand("control").unwrap();
+        let own = options(control).into_iter().filter(|option| !options(&root).contains(option)).collect::<Vec<_>>();
+        assert_eq!(own, expected(aiws_contract::cli::CONTROL_OPTIONS));
     }
 }

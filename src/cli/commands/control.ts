@@ -2,6 +2,7 @@ import type { Command } from 'commander';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL, DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { registerAgentCommands } from './control/agents.js';
 import { registerAuditCommands } from './control/audit.js';
 import { print, request } from './control/client.js';
@@ -31,6 +32,9 @@ export function registerControlCommands(program: Command): void {
   const control = program.command('control').description('Local-first Kanban, agent runs and the desktop backend.');
   control.option('--url <url>', `control server URL (default: AIWS_CONTROL_URL, the running local service, then ${DEFAULT_CONTROL_URL})`)
     .option('--json', 'machine-readable JSON', false);
+  // The binary's commands never reach this tree (cli/index.ts hands them over), so the help names them here.
+  const native = NATIVE_CONTRACT.nativeCommands.filter((path) => path.startsWith('control ')).map((path) => path.slice('control '.length));
+  control.addHelpText('after', `\nCommands of the native aiws binary (aiws control <command> --help shows their options):\n  ${native.join(', ')}`);
   control.command('serve').description('Start the API and web UI; no GitHub account is required. With --no-ui the API alone (aiws control ui serves the UI on its own).')
     .option('--host <host>', 'listen address', process.env.AIWS_CONTROL_HOST ?? '127.0.0.1')
     .option('--port <port>', 'listen port', process.env.AIWS_CONTROL_PORT ?? String(DEFAULT_CONTROL_PORT))

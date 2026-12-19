@@ -11,6 +11,7 @@ import { readZipArchive } from '../../control-server/plugins.js';
 import { startControlServer } from '../../control-server/index.js';
 import { executionBackends, NativeBackend } from '../../control-server/execution-backends/index.js';
 import { createProgram } from '../program.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 const servers: ReturnType<typeof createServer>[] = [];
 const directories: string[] = [];
@@ -140,7 +141,22 @@ describe('Control CLI', () => {
   it('registers a GitHub-independent project/task/run/question command surface', () => {
     const program = createProgram();
     const control = program.commands.find((command) => command.name() === 'control');
-    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'agents', 'skills', 'projects', 'tasks', 'runs', 'questions', 'ask', 'maintenance']));
+    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'agents', 'skills', 'projects', 'tasks', 'runs', 'questions', 'maintenance']));
+  });
+  it('leaves the native binary\'s commands to it and names them in the help of aiws control', () => {
+    const control = createProgram().commands.find((command) => command.name() === 'control')!;
+    const native = NATIVE_CONTRACT.nativeCommands.map((path) => path.split(' '));
+    expect(native.length).toBeGreaterThan(0);
+    for (const [group, name] of native) expect(group === 'control' && control.commands.some((command) => command.name() === name), name).toBe(false);
+    let help = ''; control.configureOutput({ writeOut: (text) => { help += text; } }).outputHelp();
+    expect(help).toContain(`Commands of the native aiws binary (aiws control <command> --help shows their options):\n  ${native.map(([, name]) => name).join(', ')}`);
+  });
+  it('defines the options before a command that the hand-over to the native binary reads through', () => {
+    const program = createProgram(), control = program.commands.find((command) => command.name() === 'control')!;
+    const options = (command: typeof program) => Object.fromEntries(command.options.flatMap((option) => [option.short, option.long].filter((flag): flag is string => Boolean(flag)).map((flag) => [flag, option.required || option.optional ? 'value' : 'flag'])));
+    // Help and version flags stop the search: the TypeScript CLI answers them.
+    expect({ ...options(program), '-V': undefined, '--version': undefined }).toEqual({ ...NATIVE_CONTRACT.cli.rootOptions, '-V': undefined, '--version': undefined });
+    expect(options(control)).toEqual(NATIVE_CONTRACT.cli.controlOptions);
   });
   it('sends JSON and a bearer token and surfaces API failures', async () => {
     const server = createServer((request, response) => {
@@ -322,23 +338,6 @@ describe('Control CLI', () => {
       expect(errors).toContain('Allowed choices are native, docker, kubernetes, cli-test.');
     } finally { executionBackends.unregister('cli-test'); }
     expect(calls).toEqual([{ executionMode: 'docker' }, { executionMode: 'cli-test' }]);
-  });
-  it('rejects an invalid question timeout before making an API mutation', async () => {
-    const request = vi.spyOn(globalThis, 'fetch');
-    await expect(createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', 'ask', 'Question', '--run', 'run_a', '--timeout', '-1'])).rejects.toThrow('--timeout must be positive');
-    expect(request).not.toHaveBeenCalled();
-  });
-  it('marks operator permission requests as approvals through the CLI', async () => {
-    const received: unknown[] = [];
-    const server = createServer((request, response) => {
-      let body = ''; request.on('data', chunk => { body += chunk; });
-      request.on('end', () => { received.push(JSON.parse(body)); response.setHeader('content-type','application/json'); response.end(JSON.stringify({id:'question_permission'})); });
-    });
-    servers.push(server); server.listen(0,'127.0.0.1'); await once(server,'listening');
-    const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
-    vi.spyOn(process.stdout,'write').mockImplementation(()=>true);
-    await createProgram().exitOverride().parseAsync(['node','aiws','control','--url',`http://127.0.0.1:${address.port}`,'ask','Allow operation?','--run','run_permission','--approval','--no-wait']);
-    expect(received).toEqual([{text:'Allow operation?',kind:'approval'}]);
   });
   it('keeps intake draft, search, explicit task save and delete as separate CLI operations', async () => {
     const calls: Array<{ method: string; path: string; body: any }> = [];

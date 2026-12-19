@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { LOOPBACK_HOSTS } from '../control-server/http/request.js';
 import { readJsonFile, writeJsonFileAtomic } from '../shared/core/json.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
+import { CONTROL_URL_ENV } from '../shared/core/control-endpoint.js';
 
 /**
  * The services the desktop app can show (single owner): "This computer" (the app's own local service) and the saved
@@ -91,7 +92,7 @@ function environmentTarget(env: NodeJS.ProcessEnv): ConnectionTarget | undefined
     if (error instanceof ConnectionError && error.code === 'insecure-http') throw new Error('AIWS_CONTROL_URL must use https to send AIWS_CONTROL_TOKEN to another computer.');
     throw new Error('AIWS_CONTROL_URL must be an HTTP(S) URL without embedded credentials.');
   }
-  return { kind: 'remote', source: 'environment', name: 'AIWS_CONTROL_URL', url, ...(token ? { token } : {}) };
+  return { kind: 'remote', source: 'environment', name: CONTROL_URL_ENV, url, ...(token ? { token } : {}) };
 }
 
 const text = (value: unknown, limit: number): string | undefined => typeof value === 'string' && value.trim() && value.trim().length <= limit ? value.trim() : undefined;

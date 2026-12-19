@@ -11,7 +11,9 @@ name = "aiws"
 path = "src/main.rs"
 
 [dependencies]
+aiws-client.workspace = true
 aiws-contract.workspace = true
+aiws-worker.workspace = true
 clap.workspace = true
 
 [dev-dependencies]

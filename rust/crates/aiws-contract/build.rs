@@ -1,5 +1,5 @@
 //! Turns the shared contract (`src/shared/contract/native-contract.json`) and the package version (`src/package.json`)
-//! into Rust constants, so both languages read the same file and no value has a hand-written copy.
+//! into Rust constants (plus the version and the CLI entry of the package), so both languages read the same file and no value has a hand-written copy.
 //!
 //! Both files belong to the npm package. In the repository that is `src/`, next to this workspace (`rust/`); in the
 //! npm package the workspace is staged inside the package (`scripts/prepare-package.mjs`), so its parent is the package.
@@ -38,6 +38,11 @@ fn main() {
         .get("version")
         .and_then(Value::as_str)
         .unwrap_or_else(|| fail(&format!("{} has no version", package_file.display())));
+    // The TypeScript CLI's entry, relative to the package: the binary hands it every command it does not own.
+    let cli_entry = package
+        .pointer("/bin/aiws")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| fail(&format!("{} has no bin.aiws", package_file.display())));
     let contract = read_json(&contract_file);
     let root = contract
         .as_object()
@@ -49,6 +54,9 @@ fn main() {
         .unwrap();
     writeln!(out.code, "/// The package version (`version` of {PACKAGE}).").unwrap();
     writeln!(out.code, "pub const VERSION: &str = {version:?};").unwrap();
+    writeln!(out.code, "/// The TypeScript CLI's entry relative to the package folder (`bin.aiws` of {PACKAGE}).")
+        .unwrap();
+    writeln!(out.code, "pub const CLI_ENTRY: &str = {:?};", cli_entry.trim_start_matches("./")).unwrap();
     out.group(root, &[], "crate", 0);
     out.code.push_str(
         "\n/// Every generated value by its JSON pointer, built from the constants (for the contract test).\n",

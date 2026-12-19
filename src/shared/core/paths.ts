@@ -1,6 +1,9 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { repositoryStateKey } from './names.js';
+import { NATIVE_CONTRACT } from '../contract/native-contract.js';
+
+const CONTROL_ENDPOINT = NATIVE_CONTRACT.controlEndpoint;
 
 export const REPOSITORY_CONFIG_DIRECTORY = '.aiworkspace';
 export const REPOSITORY_CONFIG_FILENAME = 'config.json';
@@ -37,7 +40,7 @@ export function repositoryManifestPath(repositoryRoot: string): string {
 }
 
 /** The control service's data directory (database, settings, logs); `AIWS_CONTROL_DATA_DIR` overrides it. */
-export function defaultControlDataDir(): string { return resolve(process.env.AIWS_CONTROL_DATA_DIR ?? join(homedir(), '.aiws', 'control')); }
+export function defaultControlDataDir(): string { return resolve(process.env[CONTROL_ENDPOINT.dataDirEnv] ?? join(homedir(), ...CONTROL_ENDPOINT.defaultDataDir.split('/'))); }
 
 export function aiwsHomePath(options: AiwsPathOptions = {}): string {
   const configured = (options.env ?? process.env).AIWS_HOME;

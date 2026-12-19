@@ -29,7 +29,7 @@ async function attachRun(command: Command, id: string): Promise<void> {
 const completion = (options: Record<string, any>) => ({ success: !options.failed, ...(options.summary ? { summary: options.summary } : {}), ...(options.reply ? { reply: options.reply } : {}) });
 const requireRun = (options: Record<string, any>): string => { if (!options.run) throw new Error('Use --run or AIWS_RUN_ID.'); return options.run; };
 
-/** Observing and steering runs, plus the commands an agent uses from inside its own run. */
+/** Observing and steering runs, and completing one from inside it. `reply` and `session` are commands of the native binary. */
 export function registerRunCommands(control: Command): void {
   const runs = control.command('runs').description('Observe and control a particular agent run.');
   runs.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}`)));
@@ -58,14 +58,5 @@ export function registerRunCommands(control: Command): void {
       const run = requireRun(options);
       await uploadBeforeCompletion(command, run, options.workspace ?? process.cwd());
       print(await request(command, `/api/runs/${segment(run)}/complete`, 'POST', completion(options)));
-    });
-  control.command('reply <text>').description('Leave the final answer of the current run; a linked GitHub issue receives it as a comment when the run ends.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID)
-    .action(async (text, options, command) => { const run = requireRun(options); print(await request(command, `/api/runs/${segment(run)}/reply`, 'POST', { text })); });
-  control.command('session [sessionId]').description('Record the provider session of the current run on its task, so follow-ups and merge recovery resume it. Detects Claude Code and Codex sessions automatically.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).option('--model <id>', 'model ID the agent is running with')
-    .action(async (sessionId, options, command) => {
-      const run = requireRun(options);
-      const detected = sessionId ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID;
-      if (!detected) throw new Error('No provider session ID was detected. Pass it as an argument: aiws control session <sessionId>.');
-      print(await request(command, `/api/runs/${segment(run)}/session`, 'POST', { sessionId: detected, ...(options.model ? { model: options.model } : {}) }));
     });
 }

@@ -48,7 +48,9 @@ COPY --from=build /app/assets ./assets
 COPY --from=build /app/control-ui ./control-ui
 COPY --from=native /aiws ./native/bin/aiws
 COPY --from=deps /app/node_modules ./node_modules
-RUN chmod +x /app/dist/cli/index.js && ln -s /app/dist/cli/index.js /usr/local/bin/aiws
+# `aiws` is the native binary: workers and agents run its commands without Node.js, and it hands every other command to
+# the TypeScript CLI (node /app/dist/cli/index.js).
+RUN ln -s /app/native/bin/aiws /usr/local/bin/aiws
 ENV NODE_ENV=production AIWS_CONTROL_HOST=0.0.0.0 AIWS_CONTROL_PORT=4317 AIWS_CONTROL_DATA_DIR=/data
 EXPOSE 4317
 VOLUME ["/data"]
@@ -58,7 +60,7 @@ VOLUME ["/data"]
 # cannot write the system file and writes them to its global file in HOME, which still ranks below a repository's own.
 CMD ["sh", "-c", "umask 0002; scope=--system; [ \"$(id -u)\" = 0 ] || scope=--global; [ -z \"$AIWS_GIT_USER_NAME\" ] || git config $scope user.name \"$AIWS_GIT_USER_NAME\"; [ -z \"$AIWS_GIT_USER_EMAIL\" ] || git config $scope user.email \"$AIWS_GIT_USER_EMAIL\"; exec node dist/cli/index.js control serve"]
 
-# Optional sibling workers carry the same task/question CLI as the server.
+# Optional sibling workers carry the same aiws commands as the server.
 FROM server AS worker
 ARG CLAUDE_CODE_VERSION=2.1.227
 ARG CODEX_CLI_VERSION=0.147.0
