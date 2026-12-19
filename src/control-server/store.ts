@@ -16,6 +16,8 @@ import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMiss
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
+import { likeText } from './db/records.js';
+import { AUDIT_CUTOFF_META, TERMINAL_TABLES_SQL } from './db/schema.js';
 import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
@@ -71,11 +73,6 @@ const collectionNames = RECORD_COLLECTIONS;
 // Top-level state values that are neither collections, journal, settings nor computed.
 const listedKeys = new Set<string>([...collectionNames, 'events', 'messages', 'settings', 'systemStatus', 'agentAvailability', 'resolvedProviderSettings']);
 
-/**
- * The audit log (audit-log.ts owns its rules) is append-only: its triggers refuse every update, and every delete of a
- * record that is not older than the retention cutoff `pruneAudit` writes to this meta key first.
- */
-const AUDIT_CUTOFF_META = 'audit-cutoff';
 // auto_vacuum must precede the first table: a new database starts in incremental mode, an older one keeps its mode until its one full VACUUM (see prepareStorage).
 // The WAL is cut back to 64 MB after a checkpoint, so one large write (a VACUUM) does not leave a large file behind.
 const schema = `
@@ -91,8 +88,7 @@ CREATE INDEX IF NOT EXISTS events_task ON events (task_id, seq);
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, task_id TEXT, run_id TEXT, created_at TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_task ON messages (task_id, seq);
-CREATE TABLE IF NOT EXISTS terminal_chunks (run_id TEXT NOT NULL, offset INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, offset)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS terminal_replays (run_id TEXT PRIMARY KEY, offset INTEGER NOT NULL, length INTEGER NOT NULL, encoding TEXT NOT NULL, data BLOB NOT NULL);
+${TERMINAL_TABLES_SQL}
 CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at TEXT NOT NULL, category TEXT NOT NULL, type TEXT NOT NULL, source TEXT NOT NULL, actor_id TEXT, project_id TEXT, team_id TEXT, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
 CREATE INDEX IF NOT EXISTS audit_category ON audit (category, seq);
@@ -151,8 +147,6 @@ export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requ
  */
 export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
 export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
-/** A LIKE pattern that matches `text` literally. */
-const likeText = (text: string): string => text.replace(/[\\%_]/g, (character) => `\\${character}`);
 const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 /** The SQLite database of a control data directory. */

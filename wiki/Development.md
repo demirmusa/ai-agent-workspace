@@ -156,6 +156,30 @@ Pass the records the code changed in place to `changed()`:
 
 A forgotten mark does not lose data. Each save and broadcast also re-serializes a rotating 1/32 of the records, so an unmarked change still goes out after at most 32 saves or broadcasts, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save and broadcast also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`.
 
+### Relational storage layer
+
+`src/control-server/db/` holds the relational schema (version 2) that replaces the JSON documents in `control.db`. The store does not use it yet: it still writes schema version 1. The layer stores no JSON: every field has a typed column or a child table, and the tables are `STRICT`, so other languages read and write them with plain SQL.
+
+| File | Owns |
+|---|---|
+| `mapping.ts` | The mapping language and the codec. A record type is mapped once, in `aggregate<T>({ fields })`; the same definition gives the tables (`tableSql`), the rows (`encodeRecord`) and the record read back (`decodeRecords`). `Fields<T>` makes the compiler check that every field of the interface is mapped with the right type, and as optional or nullable exactly when the interface says so |
+| `codecs/*.ts` | One mapping per record type: projects and workspaces, tasks, runs (project terminals share the `runs` table: no task, a `terminal_kind`), questions, planner messages, schedules, the catalog (agents, skills, workflows), the journals (events, task messages, audit), code host data and service data |
+| `records.ts` | `Records<T>`: reads (all, by key, by an SQL condition) and writes one record at a time. `put` updates the record's row and replaces its child rows; given the digest of the last write, it skips the parts that did not change |
+| `journal.ts` | Events and task messages read a page at a time by their `seq` cursor; the audit log, append-only with retention |
+| `service-tables.ts` | The tables that are not records: `meta`, code host claims, remembered run script parameters (each value sealed on its own) |
+| `schema.ts` | The table list, `createSchema` (one transaction; sets `user_version`) and the connection settings |
+| `repositories.ts` | `openRepositories(db)`: one object with every table's reader and writer |
+
+Rules of the mapping:
+
+- A list or a map is a child table (owner, `position`); a small struct is prefixed columns in its parent's row; a large or rarely read part (a run's execution snapshot, a task's conversation context) is a side table. Child rows go with their owner (`ON DELETE CASCADE`).
+- An absent optional field and `null` stay apart: a nullable field that may also be absent has a `<column>_null` flag, an optional list, map or struct without a required column a `<name>_present` flag.
+- Free-form data (plugin data, the keys an event or an audit record carries) is rows of key, type and value, one level of lists and maps deep. A struct with known keys (`openStruct`) keeps them in typed columns and the rest in such rows.
+- A value the mapping cannot hold (a field it does not know, a wrong type, deeper free-form data) throws `UnstorableValueError` with its path; nothing is dropped. Add the field to the interface and the mapping in the same change.
+- A database created by this layer has a `records` view in place of the version 1 table, so a version that writes JSON records stops instead of running on the new tables.
+
+`settings.json`, `auth.json` and `plugins.json` stay files.
+
 ## Execution backends
 
 Where agents run is an execution backend: one class implementing `ExecutionBackend` (`src/control-server/execution-backends/types.ts`), registered in `ExecutionBackendsService` (`execution-backends/service.ts`). The registry is the only list of execution modes: settings validation, `AIWS_CONTROL_EXECUTION_MODE`, the execution mode list in **Settings → Execution** (`state.executionBackends`) and `aiws control settings set --execution-mode` read it. A backend's `name` is the English name the API and CLI show; its `label` is the Turkish source text that Settings → Execution translates through `AIWSI18n.text`, so a new backend adds its label's English entry to `src/control-ui/translations-en.js`. A run keeps the ID of the backend that started it in `Run.executionMode`. Built in are `native` (`native.ts`: the provider runs on this machine as the service's user), `docker` (`docker.ts`: each provider turn in its own `docker run --rm` worker container) and `kubernetes` (`kubernetes.ts`: each provider turn a Job in a cluster, see [Kubernetes workers](Configuration#kubernetes-workers)). `worker.ts` owns what every worker container gets, its paths and resource limits; Docker and Kubernetes read them from there.

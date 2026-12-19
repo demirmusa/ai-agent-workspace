@@ -1,0 +1,272 @@
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import { AGGREGATES, createSchema } from '../db/schema.js';
+import { openRepositories, type Repositories } from '../db/repositories.js';
+import { assertFreeForm, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
+import { Records, transaction } from '../db/records.js';
+import { runs as runMapping } from '../db/codecs/runs.js';
+import { tasks as taskMapping } from '../db/codecs/tasks.js';
+import { CHANGE_FEED } from '../db/codecs/code-host.js';
+import type { Task } from '../types.js';
+import * as fixtures from './fixtures/db-records.js';
+
+function open(): { db: DatabaseSync; repos: Repositories } {
+  const db = new DatabaseSync(':memory:'); createSchema(db);
+  return { db, repos: openRepositories(db) };
+}
+/** Stores the synthetic records the way a save would: parents first, each collection in its order. */
+function seed(repos: Repositories): void {
+  repos.workspaces.put(fixtures.workspace);
+  repos.generalWorkspace.put(fixtures.generalWorkspace);
+  [fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject].forEach((project, position) => repos.projects.put(project, { position }));
+  [fixtures.agent, fixtures.minimalAgent].forEach((item, position) => repos.agents.put(item, { position }));
+  repos.skills.put(fixtures.skill);
+  [fixtures.workflow, fixtures.globalWorkflow].forEach((item, position) => repos.workflows.put(item, { position }));
+  [fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask].forEach((task, position) => repos.tasks.put(task, { position }));
+  [fixtures.fullRun, fixtures.liveRun].forEach((run, position) => repos.runs.put(run, { position }));
+  repos.terminals.put(fixtures.terminal);
+  [fixtures.question, fixtures.pendingQuestion].forEach((item, position) => repos.questions.put(item, { position }));
+  fixtures.plannerMessages.forEach((item, position) => repos.plannerMessages.put(item, { position }));
+  fixtures.schedules.forEach((item, position) => repos.schedules.put(item, { position }));
+}
+const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+
+describe('relational records', () => {
+  it('read back every record type exactly as written, absent and null kept apart', () => {
+    const { db, repos } = open();
+    transaction(db, () => seed(repos));
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(repos.projects.all()).toEqual([fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject]);
+    expect(repos.generalWorkspace.all()).toEqual([fixtures.generalWorkspace]);
+    expect(repos.workspaces.all()).toEqual([fixtures.workspace]);
+    expect(repos.agents.all()).toEqual([fixtures.agent, fixtures.minimalAgent]);
+    expect(repos.skills.all()).toEqual([fixtures.skill]);
+    expect(repos.workflows.all()).toEqual([fixtures.workflow, fixtures.globalWorkflow]);
+    expect(repos.tasks.all()).toEqual([fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask]);
+    expect(repos.runs.all()).toEqual([fixtures.fullRun, fixtures.liveRun]);
+    expect(repos.terminals.all()).toEqual([fixtures.terminal]);
+    expect(repos.questions.all()).toEqual([fixtures.question, fixtures.pendingQuestion]);
+    expect(repos.plannerMessages.all()).toEqual(fixtures.plannerMessages);
+    expect(repos.schedules.all()).toEqual(fixtures.schedules);
+    // toEqual ignores undefined keys; the key sets must match too.
+    const task = repos.tasks.get('task_min')!;
+    expect(Object.keys(task).sort()).toEqual(Object.keys(fixtures.minimalTask).sort());
+    expect('agentId' in task).toBe(false);
+    expect(repos.tasks.get('task_full')!.agentId).toBeNull();
+    expect(repos.tasks.get('task_empty')).toStrictEqual(fixtures.emptyTask);
+    expect(repos.projects.get('project_full')).toStrictEqual(fixtures.fullProject);
+    expect(repos.runs.get('run_live')).toStrictEqual(fixtures.liveRun);
+    // A project terminal is stored without a task.
+    expect(db.prepare("SELECT task_id, terminal_kind FROM runs WHERE id = 'shell_1'").get()).toEqual({ task_id: null, terminal_kind: 'script' });
+  });
+
+  it('stores keyed service data: code host watch, ignored work items, the change feed, provider catalogs, drafts and claims', () => {
+    const { db, repos } = open();
+    transaction(db, () => {
+      Object.entries(fixtures.codeHostWatch).forEach(([key, value], position) => repos.codeHostWatch.put(value, { key, position }));
+      Object.entries(fixtures.ignoredWorkItems).forEach(([key, numbers], position) => repos.ignoredWorkItems.put({ numbers }, { key, position }));
+      Object.entries(fixtures.providerModels).forEach(([key, value], position) => repos.providerCatalogs.put(value, { key, position }));
+      repos.changeFeed.put({ scopes: { 'github:org': { cursor: null, polledAt: 1_700_000_000_000 }, 'github:user': { cursor: 'etag-1', polledAt: 1 } }, pending: ['project_full'] }, { key: CHANGE_FEED });
+      repos.taskDrafts.put({ projectId: null, title: 'Taslak', description: fixtures.TURKISH, updatedAt: '2026-12-01T09:00:00.000Z' }, { key: '' });
+      repos.taskDrafts.put({ projectId: 'project_full', title: '', description: 'x', updatedAt: '2026-12-01T09:01:00.000Z' }, { key: 'user_1' });
+      repos.claims.replace([{ projectId: 'project_full', repository: 'example/örnek', owner: 'controller-a', checkedAt: '2026-12-01T09:00:00.000Z' }, { projectId: 'project_full', repository: 'old/repo', owner: null, checkedAt: '2026-12-01T08:00:00.000Z', error: 'rate limited' }]);
+    });
+    expect(Object.fromEntries(repos.codeHostWatch.query().map((item) => [item.key, item.value]))).toStrictEqual(fixtures.codeHostWatch);
+    expect(Object.fromEntries(repos.ignoredWorkItems.query().map((item) => [item.key, item.value.numbers]))).toStrictEqual(fixtures.ignoredWorkItems);
+    expect(Object.fromEntries(repos.providerCatalogs.query().map((item) => [item.key, item.value]))).toStrictEqual(fixtures.providerModels);
+    expect(repos.changeFeed.get(CHANGE_FEED)).toStrictEqual({ scopes: { 'github:org': { cursor: null, polledAt: 1_700_000_000_000 }, 'github:user': { cursor: 'etag-1', polledAt: 1 } }, pending: ['project_full'] });
+    expect(repos.taskDrafts.get('')).toStrictEqual({ projectId: null, title: 'Taslak', description: fixtures.TURKISH, updatedAt: '2026-12-01T09:00:00.000Z' });
+    expect(repos.taskDrafts.keys()).toEqual(['', 'user_1']);
+    expect(repos.claims.all()).toEqual([
+      { projectId: 'project_full', repository: 'example/örnek', owner: 'controller-a', checkedAt: '2026-12-01T09:00:00.000Z' },
+      { projectId: 'project_full', repository: 'old/repo', owner: null, checkedAt: '2026-12-01T08:00:00.000Z', error: 'rate limited' },
+    ]);
+  });
+
+  it('keeps run script parameters sealed one value at a time', () => {
+    const { repos, db } = open();
+    const sealer = { seal: (text: string) => `sealed:${Buffer.from(text).toString('base64')}`, open: (sealed: string) => Buffer.from(sealed.slice(7), 'base64').toString() };
+    const history = ['--watch --port 3000', { port: '3000', verbose: true, quiet: false, name: 'Ömer' }, {}];
+    repos.runScriptHistory.write('project_full', 'script_1', history, sealer);
+    expect(repos.runScriptHistory.read('project_full', 'script_1', sealer)).toEqual(history);
+    const stored = JSON.stringify(db.prepare('SELECT * FROM run_script_history_fields').all()) + JSON.stringify(db.prepare('SELECT * FROM run_script_history').all());
+    expect(stored).not.toContain('3000');
+    repos.runScriptHistory.write('project_full', 'script_1', [], sealer);
+    expect(repos.runScriptHistory.read('project_full', 'script_1', sealer)).toEqual([]);
+  });
+
+  it('writes again only the parts of a record that changed since the digest of its last write', () => {
+    const { db, repos } = open();
+    transaction(db, () => seed(repos));
+    const task = structuredClone(fixtures.fullTask);
+    const digest = repos.tasks.put(task);
+    const before = changes(db);
+    expect(repos.tasks.put(task, {}, digest)).toEqual(digest);
+    expect(changes(db)).toBe(before);
+    // One more tag rewrites the tag rows (2 deleted, 3 inserted) and nothing else.
+    task.tags = [...task.tags!, 'yeni'];
+    const next = repos.tasks.put(task, {}, digest);
+    expect(changes(db) - before).toBe(5);
+    expect(next.filter((part, index) => part !== digest[index])).toHaveLength(1);
+    expect(repos.tasks.get(task.id)).toStrictEqual(task);
+    expect(repos.tasks.digestOf(task)).toEqual(next);
+  });
+
+  it('deletes a record with its child rows, and a project with the records it owns', () => {
+    const { db, repos } = open();
+    transaction(db, () => seed(repos));
+    const left = (id: string): number => taskMapping.tables.reduce((sum, table) => sum + (db.prepare(`SELECT COUNT(*) AS n FROM ${table.name} WHERE ${table === taskMapping.root ? 'id' : 'task_id'} = ?`).get(id) as { n: number }).n, 0);
+    expect(left('task_full')).toBeGreaterThan(20);
+    repos.tasks.delete('task_full');
+    expect(left('task_full')).toBe(0);
+    // Its run went with it (foreign key), with the run's snapshot rows; no child row is left without its parent.
+    expect(repos.runs.get('run_full')).toBeUndefined();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM run_snapshot_skills_files WHERE run_id = 'run_full'").get()).toEqual({ n: 0 });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    transaction(db, () => repos.projects.delete('project_full'));
+    expect(repos.tasks.keys()).toEqual(['task_min']);
+    expect(repos.terminals.all()).toEqual([]);
+    expect(repos.schedules.all()).toEqual([]);
+    expect(repos.plannerMessages.all()).toEqual([]);
+    expect(repos.workflows.keys()).toEqual(['workflow_global']);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('pages the journals by seq, deletes a task’s entries and keeps only the newest', () => {
+    const { db, repos } = open();
+    transaction(db, () => { repos.events.append(fixtures.events); repos.messages.append(fixtures.messages); });
+    expect(repos.events.records.all()).toStrictEqual(fixtures.events);
+    expect(repos.messages.records.all()).toStrictEqual(fixtures.messages);
+    const first = repos.events.page({ limit: 3 });
+    expect(first.items.map((event) => event.id)).toEqual(['event_6', 'event_7', 'event_8']);
+    const second = repos.events.page({ limit: 3, before: first.nextCursor! });
+    expect(second.items.map((event) => event.id)).toEqual(['event_3', 'event_4', 'event_5']);
+    expect(repos.events.page({ limit: 10, taskId: 'task_full' }).items.map((event) => event.id)).toEqual(['event_1', 'event_3', 'event_5']);
+    expect(repos.messages.page({ limit: 10, runId: 'run_full' })).toEqual({ items: [fixtures.messages[0]], nextCursor: null });
+    // A known key with another type, and keys no column is for, are kept as free-form rows.
+    expect(db.prepare("SELECT project_id FROM events WHERE id = 'event_5'").get()).toEqual({ project_id: null });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM event_data_fields WHERE event_id = 'event_5'").get()).toEqual({ n: 10 });
+    expect(repos.events.deleteTask('task_full')).toBe(3);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM event_data_fields WHERE event_id = 'event_5'").get()).toEqual({ n: 0 });
+    expect(repos.events.keepNewest(2)).toBe(3);
+    expect(repos.events.records.keys()).toEqual(['event_7', 'event_8']);
+    // An entry written again keeps its place.
+    repos.messages.append([{ ...fixtures.messages[0]!, text: 'düzeltildi' }]);
+    expect(repos.messages.records.all().map((message) => message.text)).toEqual(['düzeltildi', '', 'Başladı']);
+  });
+
+  it('keeps the audit log append-only and filters it', () => {
+    const { db, repos } = open();
+    const seqs = fixtures.auditRecords.map((record) => repos.audit.append(record));
+    expect(seqs).toEqual([1, 2, 3, 4]);
+    expect(repos.audit.query({}, 10)).toStrictEqual(fixtures.auditRecords.map((record, index) => ({ ...record, seq: seqs[index] })).reverse());
+    expect(repos.audit.query({ actor: 'token_1' }, 10).map((record) => record.id)).toEqual(['audit_3']);
+    expect(repos.audit.query({ actor: 'run_full' }, 10).map((record) => record.id)).toEqual(['audit_4']);
+    expect(repos.audit.query({ text: 'İzleme' }, 10).map((record) => record.id)).toEqual(['audit_3']);
+    expect(repos.audit.query({ text: 'görev' }, 10).map((record) => record.id)).toEqual(['audit_2']);
+    expect(repos.audit.query({ type: 'auth', categories: ['auth', 'role'] }, 10).map((record) => record.id)).toEqual(['audit_1']);
+    expect(repos.audit.query({ projectId: 'project_full', before: 3 }, 10).map((record) => record.id)).toEqual(['audit_2']);
+    expect(() => db.exec("UPDATE audit SET message = 'x' WHERE id = 'audit_1'")).toThrow(/cannot be changed/);
+    expect(() => db.exec("UPDATE audit_details SET text_value = 'x'")).toThrow(/cannot be changed/);
+    expect(() => db.exec("DELETE FROM audit_details WHERE audit_id = 'audit_1'")).toThrow(/only by their retention/);
+    expect(() => db.exec("DELETE FROM audit WHERE id = 'audit_1'")).toThrow(/only by their retention/);
+    expect(repos.audit.prune(fixtures.auditRecords[2]!.at)).toBe(2);
+    expect(repos.audit.query({}, 10).map((record) => record.id)).toEqual(['audit_4', 'audit_3']);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_details WHERE audit_id = 'audit_1'").get()).toEqual({ n: 0 });
+  });
+
+  it('refuses values it cannot store instead of dropping them', () => {
+    const { db, repos } = open();
+    transaction(db, () => seed(repos));
+    const task = (change: Record<string, unknown>): Task => ({ ...fixtures.minimalTask, ...change }) as Task;
+    expect(() => repos.tasks.put(task({ github: { issueNumber: 1 } }))).toThrow(/tasks\.github: field has no mapping/);
+    expect(() => repos.tasks.put(task({ priority: 'high' }))).toThrow(/tasks\.priority: expected an integer/);
+    expect(() => repos.tasks.put(task({ priority: 1.5 }))).toThrow(UnstorableValueError);
+    expect(() => repos.tasks.put(task({ title: undefined }))).toThrow(/tasks\.title: required field is missing/);
+    expect(() => repos.tasks.put(task({ tags: null }))).toThrow(/tasks\.tags: field may not be null/);
+    expect(() => repos.tasks.put(task({ pluginData: { p: { deep: { a: { b: 1 } } } } }))).toThrow(/pluginData\.p\.deep\[0\]/);
+    expect(() => assertFreeForm({ ok: [1, 'a', null], map: { a: true }, nested: [[1]] }, 'data')).toThrow(/data\.nested\[0\]/);
+    expect(() => assertFreeForm({ when: new Date(0) }, 'data')).toThrow(UnstorableValueError);
+    expect(() => assertFreeForm({ ok: [1, 'a', null], map: { a: true }, text: 'x' }, 'data')).not.toThrow();
+    // A run's in-memory replay is never stored.
+    const { terminalOutput: _output, ...stored } = { ...fixtures.liveRun, terminalOutput: 'çıktı' };
+    repos.runs.put({ ...fixtures.liveRun, terminalOutput: 'çıktı' });
+    expect(repos.runs.get('run_live')).toStrictEqual(stored);
+  });
+
+  it('keeps text exactly, with control characters and Turkish letters', () => {
+    const { repos } = open();
+    const text = `a\u0000b\u0001\r\n\t${fixtures.TURKISH}\u{1F600}`;
+    repos.messages.append([{ ...fixtures.messages[0]!, text }]);
+    expect(repos.messages.records.all()[0]!.text).toBe(text);
+  });
+
+  it('round-trips random records of every mapping', () => {
+    for (const mapping of AGGREGATES) {
+      const db = new DatabaseSync(':memory:'); createSchema(db);
+      // Random records reference nothing that exists.
+      db.exec('PRAGMA foreign_keys = OFF');
+      const random = seeded(mapping.name.length * 7919);
+      const records = new Records<unknown>(db, mapping as Aggregate<unknown>);
+      const written: Array<{ key: string; value: unknown }> = [];
+      for (let index = 0; index < 60; index++) {
+        const value = sample(mapping.node, random) as Record<string, unknown>;
+        const key = mapping.keyField ? `${mapping.name}_${index}` : `key_${index}`;
+        if (mapping.keyField) value[mapping.keyField] = key;
+        // A project terminal has no task and a task run no terminal kind.
+        if (mapping === runMapping) value.taskId = value.terminalKind === undefined ? 'task_1' : '';
+        records.put(value, { key, position: index });
+        written.push({ key, value });
+        expect(() => encodeRecord(mapping as Aggregate<unknown>, value, { key, position: index })).not.toThrow();
+      }
+      const read = records.query().map(({ key, value }) => { const copy = { ...(value as Record<string, unknown>) }; if (mapping.name === 'audit') delete copy.seq; return { key, value: copy }; });
+      expect(read, mapping.name).toStrictEqual(written);
+    }
+  });
+});
+
+/** A small seeded generator (mulberry32), so a failing sample can be reproduced. */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => { state = (state + 0x6d2b79f5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const WORDS = ['', 'a', 'ışık', 'Ünlü', 'x y', '0', 'null', '{"json":1}', 'line\nnext'];
+function freeForm(random: () => number): Record<string, unknown> {
+  const scalar = (): unknown => [() => WORDS[Math.floor(random() * WORDS.length)], () => Math.round(random() * 1000) / 8 - 50, () => random() < 0.5, () => null][Math.floor(random() * 4)]!();
+  const value: Record<string, unknown> = {};
+  for (let index = Math.floor(random() * 4); index > 0; index--) {
+    const kind = random();
+    value[`k${Math.floor(random() * 100)}`] = kind < 0.6 ? scalar() : kind < 0.8 ? Array.from({ length: Math.floor(random() * 3) }, scalar) : Object.fromEntries(Array.from({ length: Math.floor(random() * 3) }, (_, at) => [`m${at}`, scalar()]));
+  }
+  return value;
+}
+/** A random value that the mapping `node` describes. */
+function sample(node: MappedNode, random: () => number): unknown {
+  if (node.kind === 'seq') return undefined;
+  if (node.optional && random() < 0.3) return undefined;
+  if (node.nullable && random() < 0.3) return null;
+  const count = (): number => Math.floor(random() * 4);
+  switch (node.kind) {
+    case 'scalar':
+      if (node.type === 'text') return WORDS[Math.floor(random() * WORDS.length)]!;
+      if (node.type === 'integer') return Math.floor(random() * 2_000_000) - 1_000_000;
+      if (node.type === 'real') return random() * 1e6 - 5e5;
+      return random() < 0.5;
+    case 'struct': {
+      const value: Record<string, unknown> = node.rest ? freeForm(random) : {};
+      for (const [key] of node.fields) delete value[key];
+      for (const [key, field] of node.fields) { const item = sample(field, random); if (item !== undefined) value[key] = item; }
+      return value;
+    }
+    case 'union': {
+      const variants = [...node.variants], [tag, fields] = variants[Math.floor(random() * variants.length)]!;
+      const value: Record<string, unknown> = { [node.tag]: tag };
+      for (const [key, field] of fields) { const item = sample(field, random); if (item !== undefined) value[key] = item; }
+      return value;
+    }
+    case 'side': return sample(node.inner, random);
+    case 'list': return Array.from({ length: count() }, () => sample(node.table.content!, random));
+    case 'map': return Object.fromEntries(Array.from({ length: count() }, (_, index) => [`${WORDS[index % WORDS.length]}#${index}`, sample(node.table.content!, random)]));
+    case 'attributes': return freeForm(random);
+  }
+}

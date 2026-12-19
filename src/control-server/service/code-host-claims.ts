@@ -49,7 +49,7 @@ export class RepositoryClaimed extends ControlError {
 }
 
 /** A claim as this controller last read it on the host. `owner`: the claiming controller, null when none claims it. */
-interface ClaimRecord { owner: string | null; checkedAt: string; error?: string }
+export interface ClaimRecord { owner: string | null; checkedAt: string; error?: string }
 /** A connected project's claim as clients see it (`ControlState.projectClaims`). */
 export interface ProjectClaimStatus { owner: string | null; own: boolean; checkedAt: string; error?: string }
 export interface CodeHostClaimsView { controller: string; projects: Record<string, ProjectClaimStatus> }

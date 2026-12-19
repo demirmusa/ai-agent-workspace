@@ -30,7 +30,8 @@ const CURSOR_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** The store meta key holding the scope cursors and the projects still to synchronize. */
 const META_KEY = 'code-host-changes';
 
-interface Stored { scopes: Record<string, { cursor: string | null; polledAt: number }>; pending: string[] }
+/** What the feed keeps across restarts (db/codecs/code-host.ts stores it). */
+export interface StoredChangeFeed { scopes: Record<string, { cursor: string | null; polledAt: number }>; pending: string[] }
 interface ScopeState {
   key: string; host: CodeHostProvider; scope: string; projects: string[]; cursor: string | null;
   polling: boolean; nextPoll: number; lastPollAt?: number; failures: number; error?: string | undefined;
@@ -99,13 +100,13 @@ export class CodeHostChangeFeed {
   private readonly pending = new Map<string, number>();
   /** Projects whose last automatic sync failed wait until then. */
   private readonly retryAt = new Map<string, number>();
-  private readonly stored: Stored;
+  private readonly stored: StoredChangeFeed;
   private written = '';
   private automatic = 0;
   private probed = 0;
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostChangeDependencies) {
-    let stored: Partial<Stored> = {};
-    try { stored = JSON.parse(ctx.store.getMeta(META_KEY) ?? '{}') as Partial<Stored>; } catch { /* A damaged record only costs one sync of every project. */ }
+    let stored: Partial<StoredChangeFeed> = {};
+    try { stored = JSON.parse(ctx.store.getMeta(META_KEY) ?? '{}') as Partial<StoredChangeFeed>; } catch { /* A damaged record only costs one sync of every project. */ }
     this.stored = { scopes: stored.scopes && typeof stored.scopes === 'object' ? stored.scopes : {}, pending: Array.isArray(stored.pending) ? stored.pending.filter((id) => typeof id === 'string') : [] };
     for (const projectId of this.stored.pending) this.pending.set(projectId, 0);
   }
