@@ -3499,7 +3499,8 @@ describe('control center renderer with the real local API', () => {
   it('gives every project a swimlane on the all projects board and summarises them on the dashboard page', async () => {
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
     const quiet=server.service.createProject({name:'Quiet workspace',repositoryPath:directory});
-    server.service.createTask({projectId,title:'Needs review',status:'review'});server.service.createTask({projectId,title:'Next up',status:'ready'});
+    // Backlog, not ready: the ready queue would start a ready task on its next tick and add a live run to the counts below.
+    server.service.createTask({projectId,title:'Needs review',status:'review'});server.service.createTask({projectId,title:'Next up',status:'backlog'});
     click('#overview-nav');await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));
     expect(window.document.querySelectorAll('.swimlane-head [data-select-column]')).toHaveLength(6);expect(window.document.querySelectorAll('.overview-stat')).toHaveLength(0);expect(window.document.querySelector('.dashboard-grid')).toBeNull();
     expect(window.document.querySelectorAll('.project-board-group')).toHaveLength(2);expect(window.document.querySelector(`[data-drop-project="${projectId}"][data-drop-status="review"] [data-open-task]`)).not.toBeNull();
@@ -5163,7 +5164,9 @@ describe('control center renderer with the real local API', () => {
     await createProject();click('#create-task');input('#field-title','Interactive terminal fixture');input('#field-agentId',agent.id);element('#field-agentId').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
     submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));const task=server.service.snapshot().tasks[0]!;
-    expect(task.terminalMode).toBeUndefined();await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click(`[data-open-task="${task.id}"]`);server.service.startTask(server.service.snapshot().tasks[0]!.id);
+    expect(task.terminalMode).toBeUndefined();await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
+    // The dialog closes on the POST response; the card comes with the next state broadcast, so it may not be on the board yet.
+    await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);server.service.startTask(server.service.snapshot().tasks[0]!.id);
     await wait(()=>expect(server.service.terminal(server.service.snapshot().runs[0]?.id??'missing').output).toContain('PTY_READY'));
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);expect(element('[data-detail-tab="console"]').getAttribute('aria-selected')).toBe('true');await consoleMounted();expect(element<HTMLElement>('.cv-scroll').hidden).toBe(false);expect(element<HTMLElement>('.cv-native-terminal').hidden).toBe(true);click('[data-detail-tab="terminal"]');
     await wait(()=>expect(element('.cv-terminal-host').textContent).toContain('PTY_READY'));
