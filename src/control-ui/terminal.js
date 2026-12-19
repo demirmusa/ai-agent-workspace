@@ -169,8 +169,11 @@
       ...themeOptions(host),
     }) : null;
     // Theme switches and plugin themes repaint the terminal without touching its contents; the GPU renderer also redraws
-    // the glyphs it cached in the old colors.
-    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(() => { Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); }) : null;
+    // the glyphs it cached in the old colors. A view off the page (a hidden tab, a minimized pane) has no theme tokens to
+    // read, so it takes the new colors when it is shown again.
+    let themeStale = false;
+    const applyTheme = () => { themeStale = !host.isConnected; if (themeStale) return; Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); };
+    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
     themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
     const fit = terminal && window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
     const interactive = () => current.terminalMode === 'pty' && ['running', 'waiting'].includes(current.status);
@@ -200,6 +203,7 @@
     };
     const scheduleSize = (delay = 150) => { clearTimeout(resizeTimer); resizeTimer = setTimeout(sendSize, delay); };
     const resize = () => {
+      if (themeStale) applyTheme();
       if (shown()) flushHeld();
       if (!visible() || replaying) return;
       // A finished run's output was drawn for the PTY's own size; refitting it to the panel garbles the TUI.

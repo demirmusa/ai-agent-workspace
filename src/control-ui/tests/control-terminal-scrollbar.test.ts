@@ -58,6 +58,12 @@ it('gives xterm the scrollbar slider colors of the theme tokens', async () => {
   root.dataset.theme = 'light';
   await vi.waitFor(() => expect(view.terminal.options.theme.scrollbarSliderBackground).toBe('#18181b3d'));
   expect(view.terminal.options.theme).toMatchObject({ scrollbarSliderHoverBackground: '#18181b66', scrollbarSliderActiveBackground: '#18181b80' });
+  // A view off the page during a switch (a hidden tab, a minimized pane) takes the new colors when it is shown again.
+  host.remove(); root.dataset.theme = 'dark';
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(view.terminal.options.theme.scrollbarSliderBackground).toBe('#18181b3d');
+  window.document.body.append(host); view.fitNow();
+  expect(view.terminal.options.theme.scrollbarSliderBackground).toBe('#ffffff3d');
   view.destroy();
 });
 
