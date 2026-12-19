@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { findExecutable } from '../shared/core/command.js';
+import { CONTROL_TOKEN_ENV, CONTROL_URL_ENV } from '../shared/core/control-endpoint.js';
 import { launchPty, type PtyPlacement, type RuntimeHandle } from './execution-backends/index.js';
 import { TerminalScreen } from './terminal-screen.js';
 import { terminalInput, writeTerminalInput } from './terminal-input.js';
@@ -126,7 +127,7 @@ export class ProjectTerminals {
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (key.startsWith('AIWS_') || command.unset?.includes(key)) delete env[key];
     const connection = run.terminalKind === 'agent' || run.terminalKind === 'shell' ? this.connection() : undefined;
-    if (connection) { env.AIWS_CONTROL_URL = connection.url; if (connection.token) env.AIWS_CONTROL_TOKEN = connection.token; }
+    if (connection) { env[CONTROL_URL_ENV] = connection.url; if (connection.token) env[CONTROL_TOKEN_ENV] = connection.token; }
     Object.assign(env, command.env);
     if (login) this.append(run, login.intro);
     /** The process ended by itself with `code`, or with the PTY host (`code` null). */

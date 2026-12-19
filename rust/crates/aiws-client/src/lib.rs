@@ -9,7 +9,7 @@ mod endpoint;
 mod http;
 
 pub use endpoint::{Vars, control_token, control_url, process_vars, replaced_token, service_data_dir};
-pub use http::{Client, Method};
+pub use http::{Body, Client, Method, Reply};
 
 /// A failed command: the message `aiws` prints after `✗`, as the TypeScript CLI words it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
-import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
+import { configuredAgentUrl, CONTROL_DATA_ENV, CONTROL_TOKEN_ENV, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
 import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
@@ -10,7 +10,7 @@ import { ProviderDetector, type ProviderDetectionOptions } from './provider-dete
 import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
 import { PluginManager } from './plugins.js';
 import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '../shared/core/agent-skills.js';
-import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, listen, loggedUrl, proxyTrust, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
+import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, holdBody, listen, loggedUrl, proxyTrust, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
 import { isServicePath, uiAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { DirtyRecords } from './state-changes.js';
@@ -59,12 +59,13 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const agentUrl = configuredAgentUrl();
   const agentHost = agentUrl ? (() => { try { return new URL(agentUrl).hostname.replace(/^\[|\]$/g, ''); } catch { throw new ControlError('AIWS_CONTROL_AGENT_URL is not a valid URL.'); } })() : undefined;
   // With sign-in, the service's own agents and terminals still need a credential: without a configured control token they get one for this process only.
-  const token = options.token ?? process.env.AIWS_CONTROL_TOKEN ?? (signIn ? randomSecret() : undefined);
+  const token = options.token ?? process.env[CONTROL_TOKEN_ENV] ?? (signIn ? randomSecret() : undefined);
   if (!LOOPBACK_HOSTS.includes(host) && !token) throw new ControlError('AIWS_CONTROL_TOKEN or sign-in (AIWS_AUTH_*) is required when listening beyond loopback.');
   // A client connects to a multi-user service with its API token in AIWS_CONTROL_TOKEN; that value is not this service's own token.
   if (ApiTokens.looksLike(token)) throw new ControlError('AIWS_CONTROL_TOKEN holds an API token, with which the CLI and the desktop app connect to a service; a service needs a control token of its own. Unset it or give it another value to start a service.');
+  const dataDir = process.env[CONTROL_DATA_ENV];
   const service = await ControlService.open({ ...options, ...(token ? { token } : {}), teams: Boolean(signIn),
-    ...(options.dataDir ? {} : process.env.AIWS_CONTROL_DATA ? { dataDir: process.env.AIWS_CONTROL_DATA } : {}),
+    ...(options.dataDir ? {} : dataDir ? { dataDir } : {}),
     ...(options.projectsRoot ? {} : process.env.AIWS_CONTROL_PROJECTS_ROOT ? { projectsRoot: process.env.AIWS_CONTROL_PROJECTS_ROOT } : {}),
     ...(options.worktreesRoot ? {} : process.env.AIWS_CONTROL_WORKTREES_ROOT ? { worktreesRoot: process.env.AIWS_CONTROL_WORKTREES_ROOT } : {}),
     transfer: { ...transferLimitsFromEnv(), ...options.transfer } });
@@ -147,6 +148,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     });
   }
   const server = createServer((request, response) => { void handle(request, response).catch((error: unknown) => { if (!(error instanceof ControlError) || error.statusCode >= 500) errorLog.error(error, `${request.method} ${loggedUrl(request.url)}`); sendError(response, error); }); });
+  // A body sent with `Expect: 100-continue` waits until the route reads it (http/request.ts), not until it arrives.
+  server.on('checkContinue', (request: IncomingMessage, response: ServerResponse) => { holdBody(request, response); server.emit('request', request, response); });
   const voiceRelay = new VoiceRelay({ async authorize(request, url) {
     guard.host(request, url); guard.origin(request);
     const principal = authenticate(request, 'GET', url.searchParams.get('token') ?? undefined);

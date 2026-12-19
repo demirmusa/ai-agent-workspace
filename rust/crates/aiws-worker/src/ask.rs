@@ -1,6 +1,6 @@
 //! `aiws control ask`: a question from inside a run, optionally with images, and the wait for its answer.
 
-use crate::{Context, Error, js_string, truthy};
+use crate::{Context, Error, js_number, js_string, truthy};
 use aiws_client::{Method, error_code, segment};
 use aiws_contract::{attachments, runs};
 use base64::Engine as _;
@@ -110,44 +110,4 @@ fn upload_image(context: &Context, path: &Path) -> Result<String, Error> {
         return Err(format!("{shown} is not a PNG, JPEG, GIF or WebP image.").into());
     }
     Ok(format!("![{}]({})", name.replace(['[', ']'], ""), js_string(image.get("url"))))
-}
-
-/// A number as JavaScript's `Number(text)` reads it (NaN when it is none).
-fn js_number(text: &str) -> f64 {
-    let text = text.trim();
-    if text.is_empty() {
-        return 0.0;
-    }
-    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
-        if let Some(digits) = text.strip_prefix(prefix) {
-            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |value| value as f64);
-        }
-    }
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if unsigned == "Infinity" {
-        return if text.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
-    }
-    // Rust also reads `inf` and `NaN`, which JavaScript does not.
-    if !unsigned.starts_with(|char: char| char.is_ascii_digit() || char == '.') {
-        return f64::NAN;
-    }
-    text.parse().unwrap_or(f64::NAN)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::js_number;
-
-    #[test]
-    fn timeouts_read_as_javascript_numbers() {
-        for (text, expected) in
-            [("86400", 86400.0), (" 5 ", 5.0), ("1e3", 1000.0), ("0x10", 16.0), ("+2.5", 2.5), (".5", 0.5), ("", 0.0)]
-        {
-            assert_eq!(js_number(text), expected, "{text}");
-        }
-        for text in ["abc", "inf", "NaN", "1_000", "5s", "0xg"] {
-            assert!(js_number(text).is_nan(), "{text}");
-        }
-        assert_eq!(js_number("-Infinity"), f64::NEG_INFINITY);
-    }
 }

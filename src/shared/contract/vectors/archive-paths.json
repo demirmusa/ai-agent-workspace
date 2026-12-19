@@ -1,0 +1,221 @@
+{
+  "$comment": "Archive entry names and the relative path each becomes, or null when it could leave its folder or Windows cannot create it: archivePath (src/shared/core/zip-archive.ts) and archive_path (rust/crates/aiws-worker/src/archive.rs) both run these cases.",
+  "cases": [
+    {
+      "value": "input/prompt.md",
+      "path": "input/prompt.md"
+    },
+    {
+      "value": "./input/a.txt",
+      "path": "input/a.txt"
+    },
+    {
+      "value": "input\\b.txt",
+      "path": "input/b.txt"
+    },
+    {
+      "value": ".\\a",
+      "path": "a"
+    },
+    {
+      "value": "ünïcödé/ğ ş.md",
+      "path": "ünïcödé/ğ ş.md"
+    },
+    {
+      "value": "skills/review/SKILL.md",
+      "path": "skills/review/SKILL.md"
+    },
+    {
+      "value": "",
+      "path": null
+    },
+    {
+      "value": ".",
+      "path": null
+    },
+    {
+      "value": "./",
+      "path": null
+    },
+    {
+      "value": "././a",
+      "path": null
+    },
+    {
+      "value": "/etc/passwd",
+      "path": null
+    },
+    {
+      "value": "\\etc\\passwd",
+      "path": null
+    },
+    {
+      "value": "C:/x",
+      "path": null
+    },
+    {
+      "value": "C:x",
+      "path": null
+    },
+    {
+      "value": "a/../b",
+      "path": null
+    },
+    {
+      "value": "../x",
+      "path": null
+    },
+    {
+      "value": "a/..",
+      "path": null
+    },
+    {
+      "value": "a/./b",
+      "path": null
+    },
+    {
+      "value": "a//b",
+      "path": null
+    },
+    {
+      "value": "a/",
+      "path": null
+    },
+    {
+      "value": "a\u0000b",
+      "path": null
+    },
+    {
+      "value": "a:b",
+      "path": null
+    },
+    {
+      "value": "a*b",
+      "path": null
+    },
+    {
+      "value": "a?b",
+      "path": null
+    },
+    {
+      "value": "a\"b",
+      "path": null
+    },
+    {
+      "value": "a<b",
+      "path": null
+    },
+    {
+      "value": "a>b",
+      "path": null
+    },
+    {
+      "value": "a|b",
+      "path": null
+    },
+    {
+      "value": "name.",
+      "path": null
+    },
+    {
+      "value": "name ",
+      "path": null
+    },
+    {
+      "value": "a/b. /c",
+      "path": null
+    },
+    {
+      "value": "con",
+      "path": null
+    },
+    {
+      "value": "CON",
+      "path": null
+    },
+    {
+      "value": "con.txt",
+      "path": null
+    },
+    {
+      "value": "Con.tar.gz",
+      "path": null
+    },
+    {
+      "value": "prn.md",
+      "path": null
+    },
+    {
+      "value": "aux",
+      "path": null
+    },
+    {
+      "value": "nul.txt",
+      "path": null
+    },
+    {
+      "value": "a/NUL",
+      "path": null
+    },
+    {
+      "value": "com1",
+      "path": null
+    },
+    {
+      "value": "COM9.x",
+      "path": null
+    },
+    {
+      "value": "lpt0",
+      "path": null
+    },
+    {
+      "value": "Lpt5.log",
+      "path": null
+    },
+    {
+      "value": "com",
+      "path": "com"
+    },
+    {
+      "value": "comx",
+      "path": "comx"
+    },
+    {
+      "value": "com10",
+      "path": "com10"
+    },
+    {
+      "value": "console",
+      "path": "console"
+    },
+    {
+      "value": "connect.txt",
+      "path": "connect.txt"
+    },
+    {
+      "value": "auxiliary",
+      "path": "auxiliary"
+    },
+    {
+      "value": "nul_",
+      "path": "nul_"
+    },
+    {
+      "value": "con\n.txt",
+      "path": "con\n.txt"
+    },
+    {
+      "value": "con.a\nb",
+      "path": "con.a\nb"
+    },
+    {
+      "value": "con.a b",
+      "path": "con.a b"
+    },
+    {
+      "value": "lpt1.\r",
+      "path": "lpt1.\r"
+    }
+  ]
+}

@@ -53,6 +53,8 @@ export function resolveControlUrl(explicit?: string): string {
 export const CONTROL_TOKEN_FILE_ENV = endpoint.tokenFileEnv;
 /** The variables a run's agent gets: where the service is (AIWS_CONTROL_URL), its credential (AIWS_CONTROL_TOKEN) and its run (AIWS_RUN_ID). */
 export const CONTROL_URL_ENV = endpoint.urlEnv, CONTROL_TOKEN_ENV = endpoint.tokenEnv, RUN_ID_ENV = NATIVE_CONTRACT.runs.runIdEnv;
+/** The service's data directory: AIWS_CONTROL_DATA_DIR (the option default of `aiws control serve`), and AIWS_CONTROL_DATA, which a client also reads to find the local service. */
+export const CONTROL_DATA_DIR_ENV = endpoint.dataDirEnv, CONTROL_DATA_ENV = endpoint.dataEnv;
 
 /** The credential `aiws control` sends: AIWS_CONTROL_TOKEN, else the content of the file AIWS_CONTROL_TOKEN_FILE names, read again on every call. */
 export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string | undefined {

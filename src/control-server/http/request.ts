@@ -155,9 +155,22 @@ export function requestPath(url: URL): string {
   try { return decodeURIComponent(url.pathname); } catch { throw new ControlError('Invalid request path.', 400); }
 }
 
+/**
+ * Requests that sent `Expect: 100-continue` (the native binary's uploads do) and wait for leave to send their body. The
+ * server's `checkContinue` handler holds them; a reader gives leave only once it accepts the body, so a refused upload
+ * is answered before any of it is sent, and its client reads that answer instead of a connection closed mid-upload.
+ */
+const heldBodies = new WeakMap<IncomingMessage, ServerResponse>();
+export function holdBody(request: IncomingMessage, response: ServerResponse): void { heldBodies.set(request, response); }
+function releaseBody(request: IncomingMessage): void {
+  const response = heldBodies.get(request);
+  if (response) { heldBodies.delete(request); response.writeContinue(); }
+}
+
 /** The request body as it arrived, at most `maximum` bytes; a larger one is refused (413) without reading the rest. */
 export async function readRawBody(request: IncomingMessage, maximum = DEFAULT_BODY_BYTES): Promise<Buffer> {
   if (Number(request.headers['content-length']) > maximum) throw new ControlError('Request body is too large.', 413);
+  releaseBody(request);
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of request) {
     const buffer = Buffer.from(chunk as Uint8Array); size += buffer.length;
@@ -188,6 +201,7 @@ export async function receiveFile(request: IncomingMessage, response: ServerResp
   const refuse = (error: unknown): never => { response.setHeader('Connection', 'close'); throw error; };
   if (!options.types.includes(type)) refuse(new ControlError(`Use ${options.types.join(' or ')} for this upload.`, 415));
   if (Number(request.headers['content-length']) > options.maximum) refuse(tooLarge());
+  releaseBody(request);
   const chunks = request[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   let size = 0, timer: NodeJS.Timeout | undefined;
   const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new ControlError(`The upload did not finish within ${Math.round(options.timeoutMs / 1000)} seconds.`, 408)), options.timeoutMs); });

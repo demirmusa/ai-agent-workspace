@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,14 +8,13 @@ import { startControlServer, type RunningControlServer } from '../../control-ser
 import { RUN_TOKEN_ROUTES } from '../../control-server/run-tokens.js';
 import type { Run } from '../../control-server/types.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
-import { nativeBinary } from '../../shared/core/native-binary.js';
+import { hasNativeBinary, runNative } from '../../shared/tests/helpers/native.js';
 
 /**
- * The worker commands of the native binary (`aiws control ask`, `reply`, `session`), run as agents run them: against
+ * The worker commands of the native binary (`aiws control ask`, `reply`, `session`, `complete`), run as agents run them: against
  * the real control service with a run token, and against a stand-in that records each request and answers as told.
  * `npm run build` builds the binary; without it (no Rust toolchain) these tests are skipped.
  */
-const binary = nativeBinary();
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const UNREACHABLE = (url: string, reason: string) => `✗ Cannot reach the AIWS control server at ${url} (${reason}). Open the desktop app or run "aiws control serve", or set its address with --url or AIWS_CONTROL_URL.\n`;
 
@@ -29,15 +27,7 @@ afterEach(async () => {
 });
 const folder = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-native-worker-')); roots.push(root); return root; };
 
-/** Runs the binary with only the given variables (plus what finding programs needs) and returns what it printed. */
-function aiws(args: string[], env: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const kept = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|temp|tmp|userprofile|home)$/i.test(key)));
-  const child = spawn(binary, args, { env: { ...kept, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let stdout = '', stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
-  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
-  return new Promise((resolve, reject) => { child.once('error', reject).once('close', (code) => resolve({ code, stdout, stderr })); });
-}
+const aiws = runNative;
 
 interface Seen { method: string; path: string; headers: IncomingHttpHeaders; body: any }
 /** A stand-in control service: records every request and answers with `reply(request, count)`, a status and a body. */
@@ -58,7 +48,7 @@ async function standIn(reply: (seen: Seen, index: number) => [number, unknown]):
   return { url: `http://127.0.0.1:${address.port}`, seen };
 }
 
-describe.skipIf(!existsSync(binary))('native worker commands (needs the binary `npm run build` builds)', () => {
+describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm run build` builds)', () => {
   it('lists the commands the binary owns, as the contract does', async () => {
     const result = await aiws(['__native-commands']);
     expect(result.stdout.trim().split(/\r?\n/)).toEqual(NATIVE_CONTRACT.nativeCommands);
@@ -184,5 +174,24 @@ describe.skipIf(!existsSync(binary))('native worker commands (needs the binary `
     await aiws(['control', 'session', '--url', url], { AIWS_RUN_ID: 'run_a', CODEX_THREAD_ID: 'thread-1', CODEX_SESSION_ID: 'session-1' });
     await aiws(['control', 'session', 'explicit', '--model', '', '--url', url], { AIWS_RUN_ID: 'run_a', CLAUDE_CODE_SESSION_ID: 'claude-1' });
     expect(seen.map((entry) => entry.body)).toEqual([{ sessionId: 'thread-1' }, { sessionId: 'explicit' }]);
+  });
+
+  it('completes the run with its summary and answer, and an operator completes any run by its ID', async () => {
+    const { url, seen } = await standIn((request) => request.path.includes('run_gone') ? [409, { error: 'Run has already ended.' }] : [200, { id: request.path.split('/')[3], status: 'completed' }]);
+    // Outside a downloaded workspace nothing is uploaded first.
+    const plain = folder();
+    expect(await aiws(['control', 'complete', '--summary', 'Değişti ✓', '--reply', 'Bitti.', '--url', url], { AIWS_RUN_ID: 'run_a' }, { cwd: plain }))
+      .toEqual({ code: 0, stdout: '{\n  "id": "run_a",\n  "status": "completed"\n}\n', stderr: '' });
+    await aiws(['control', 'complete', '--failed', '--summary', '', '--run', 'run b', '--workspace', plain, '--url', url]);
+    await aiws(['control', '--url', url, 'runs', 'complete', 'run_c', '--failed', '--reply', 'Nope.']);
+    expect(seen.map((entry) => [entry.method, entry.path, entry.body])).toEqual([
+      ['POST', '/api/runs/run_a/complete', { success: true, summary: 'Değişti ✓', reply: 'Bitti.' }],
+      ['POST', '/api/runs/run%20b/complete', { success: false }],
+      ['POST', '/api/runs/run_c/complete', { success: false, reply: 'Nope.' }],
+    ]);
+    expect(await aiws(['control', 'runs', 'complete', 'run_gone', '--url', url])).toEqual({ code: 1, stdout: '', stderr: '✗ Run has already ended.\n' });
+    expect(await aiws(['control', 'complete', '--url', url], { AIWS_RUN_ID: '' })).toEqual({ code: 1, stdout: '', stderr: '✗ Use --run or AIWS_RUN_ID.\n' });
+    expect((await aiws(['control', 'runs', 'complete', '--url', url])).code).toBe(1);
+    expect(seen).toHaveLength(4);
   });
 });

@@ -10,7 +10,7 @@ mod forward;
 
 use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
-use aiws_worker::{Ask, Context, Error, Reply, Session};
+use aiws_worker::{Ask, Complete, Context, Error, Reply, Runs, Session, Transfer};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -60,6 +60,11 @@ enum Control {
     Ask(Ask),
     Reply(Reply),
     Session(Session),
+    Complete(Complete),
+    #[command(subcommand)]
+    Transfer(Transfer),
+    #[command(subcommand)]
+    Runs(Runs),
 }
 
 fn main() -> ExitCode {
@@ -111,6 +116,9 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Ask(ask) => ask.run(&mut context),
         Control::Reply(reply) => reply.run(&mut context),
         Control::Session(session) => session.run(&mut context),
+        Control::Complete(complete) => complete.run(&mut context),
+        Control::Transfer(transfer) => transfer.run(&mut context),
+        Control::Runs(runs) => runs.run(&mut context),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -141,19 +149,32 @@ mod tests {
 
     #[test]
     fn every_native_command_is_in_the_tree_and_every_command_is_native() {
-        let mut paths = Vec::new();
-        fn walk(command: &clap::Command, prefix: &str, paths: &mut Vec<String>) {
+        // Every command of the tree with its path, and whether it is a leaf.
+        fn walk(command: &clap::Command, prefix: &str, paths: &mut Vec<(String, bool)>) {
             for child in command.get_subcommands() {
                 let path = if prefix.is_empty() {
                     child.get_name().to_owned()
                 } else {
                     format!("{prefix} {}", child.get_name())
                 };
-                if child.has_subcommands() { walk(child, &path, paths) } else { paths.push(path) }
+                paths.push((path.clone(), !child.has_subcommands()));
+                walk(child, &path, paths);
             }
         }
+        let mut paths = Vec::new();
         walk(&Cli::command(), "", &mut paths);
-        assert_eq!(paths, NATIVE_COMMANDS);
+        let owner = |path: &str| {
+            NATIVE_COMMANDS.iter().filter(|native| path == **native || path.starts_with(&format!("{native} "))).count()
+        };
+        // A native command is a whole command or group (`control transfer`), and each leaf lies in exactly one.
+        for native in NATIVE_COMMANDS {
+            assert!(paths.iter().any(|(path, _)| path == native), "{native} is not in the tree");
+        }
+        for (path, leaf) in &paths {
+            assert!(!leaf || owner(path) == 1, "{path} is not one native command");
+        }
+        let order = paths.iter().filter(|(path, _)| NATIVE_COMMANDS.contains(&path.as_str())).map(|(path, _)| path);
+        assert_eq!(order.collect::<Vec<_>>(), NATIVE_COMMANDS);
     }
 
     #[test]

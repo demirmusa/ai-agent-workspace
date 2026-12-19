@@ -6,6 +6,8 @@ import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
  * ZIP archives in and out (stored or deflated entries) and the checked file list of a folder to pack. Plugin packages
  * (control-server/plugin-archive.ts) and the run input remote workers download (control-server/service/run-transfer.ts) use
  * these. Entries are always files: a reader refuses symbolic links, encrypted entries and paths that leave the archive.
+ * The native binary reads the run input with the same rules (rust/crates/aiws-worker/src/archive.rs); the shared vectors
+ * archive-paths.json and zip-archives.json in shared/contract/vectors run against both readers.
  */
 export interface ArchiveLimits { files: number; fileBytes: number; totalBytes: number }
 /** A file of an archive; `executable` keeps the owner's execute bit. */

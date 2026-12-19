@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { LOOPBACK_HOSTS } from '../control-server/http/request.js';
 import { readJsonFile, writeJsonFileAtomic } from '../shared/core/json.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
-import { CONTROL_URL_ENV } from '../shared/core/control-endpoint.js';
+import { CONTROL_TOKEN_ENV, CONTROL_URL_ENV } from '../shared/core/control-endpoint.js';
 
 /**
  * The services the desktop app can show (single owner): "This computer" (the app's own local service) and the saved
@@ -84,9 +84,9 @@ export function connectionUrl(value: unknown, allowInsecureHttp = false): URL {
  * sent over it.
  */
 function environmentTarget(env: NodeJS.ProcessEnv): ConnectionTarget | undefined {
-  const value = env.AIWS_CONTROL_URL?.trim();
+  const value = env[CONTROL_URL_ENV]?.trim();
   if (!value) return undefined;
-  const token = env.AIWS_CONTROL_TOKEN?.trim() || undefined;
+  const token = env[CONTROL_TOKEN_ENV]?.trim() || undefined;
   let url: URL;
   try { url = connectionUrl(value, !token); } catch (error) {
     if (error instanceof ConnectionError && error.code === 'insecure-http') throw new Error('AIWS_CONTROL_URL must use https to send AIWS_CONTROL_TOKEN to another computer.');
@@ -130,13 +130,13 @@ export class DesktopConnections {
   }
 
   /** Whether AIWS_CONTROL_URL overrides the saved connections (the app then runs no local service). */
-  overridden(): boolean { return !!this.env.AIWS_CONTROL_URL?.trim(); }
+  overridden(): boolean { return !!this.env[CONTROL_URL_ENV]?.trim(); }
 
   list(): ConnectionsView {
-    const url = this.env.AIWS_CONTROL_URL?.trim();
+    const url = this.env[CONTROL_URL_ENV]?.trim();
     return {
       active: this.file.active,
-      ...(url ? { environment: { url, hasToken: !!this.env.AIWS_CONTROL_TOKEN?.trim() } } : {}),
+      ...(url ? { environment: { url, hasToken: !!this.env[CONTROL_TOKEN_ENV]?.trim() } } : {}),
       encryption: this.encryptionAvailable(),
       connections: this.file.connections.map(item => ({ id: item.id, name: item.name, url: item.url, hasToken: !!item.token, allowInsecureHttp: !!item.allowInsecureHttp,
         ...(item.certificateFingerprint ? { certificateFingerprint: item.certificateFingerprint } : {}) })),
@@ -212,7 +212,7 @@ export class DesktopConnections {
    * (the same origin), which the user entered here.
    */
   known(url: URL): boolean {
-    return [...this.file.connections.map(item => item.url), ...this.env.AIWS_CONTROL_URL?.trim() ? [this.env.AIWS_CONTROL_URL.trim()] : []].some(saved => sameOrigin(saved, url));
+    return [...this.file.connections.map(item => item.url), ...this.env[CONTROL_URL_ENV]?.trim() ? [this.env[CONTROL_URL_ENV]!.trim()] : []].some(saved => sameOrigin(saved, url));
   }
 
   /** The name to show for an id in native dialogs and the tray. */

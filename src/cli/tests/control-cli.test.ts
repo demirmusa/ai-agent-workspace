@@ -147,9 +147,13 @@ describe('Control CLI', () => {
     const control = createProgram().commands.find((command) => command.name() === 'control')!;
     const native = NATIVE_CONTRACT.nativeCommands.map((path) => path.split(' '));
     expect(native.length).toBeGreaterThan(0);
-    for (const [group, name] of native) expect(group === 'control' && control.commands.some((command) => command.name() === name), name).toBe(false);
+    // The last word of each path is not registered under its parent (`control runs complete` under `runs`).
+    for (const [group, ...path] of native) {
+      const parent = path.slice(0, -1).reduce((command, name) => command?.commands.find((child) => child.name() === name), control as typeof control | undefined);
+      expect(group === 'control' && parent?.commands.some((command) => command.name() === path.at(-1)), path.join(' ')).toBe(false);
+    }
     let help = ''; control.configureOutput({ writeOut: (text) => { help += text; } }).outputHelp();
-    expect(help).toContain(`Commands of the native aiws binary (aiws control <command> --help shows their options):\n  ${native.map(([, name]) => name).join(', ')}`);
+    expect(help).toContain(`Commands of the native aiws binary (aiws control <command> --help shows their options):\n  ${native.map(([, ...path]) => path.join(' ')).join(', ')}`);
   });
   it('defines the options before a command that the hand-over to the native binary reads through', () => {
     const program = createProgram(), control = program.commands.find((command) => command.name() === 'control')!;

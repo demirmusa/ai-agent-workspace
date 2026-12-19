@@ -4,9 +4,25 @@ use crate::endpoint::{Vars, control_token, replaced_token};
 use crate::{Error, error_code};
 use aiws_contract::client;
 use serde_json::Value;
+use std::path::Path;
 use std::time::Duration;
 use ureq::http::{Request, Uri};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// A reply whose body is read as a stream.
+pub type Reply = ureq::http::Response<ureq::Body>;
+
+/// What a request sends.
+pub enum Body<'b> {
+    Empty,
+    /// JSON text.
+    Json(&'b str),
+    /// A file, streamed from disk with its length as the content length.
+    File {
+        path: &'b Path,
+        content_type: &'b str,
+    },
+}
 
 /// The methods the worker commands use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,25 +74,47 @@ impl<'a> Client<'a> {
         &self.base
     }
 
+    /// A client of the same service with another time limit per request (a transfer's `--timeout`).
+    pub fn with_time_limit(&self, timeout: Duration) -> Client<'a> {
+        Self::with_timeout(self.base.clone(), self.vars, timeout)
+    }
+
     /// One JSON request: the reply's JSON (null when empty), or its text when it is not JSON. A reply other than 2xx
-    /// becomes the API's message. A token read from `AIWS_CONTROL_TOKEN_FILE` that is refused is tried again with the
-    /// token the file gets next.
+    /// becomes the API's message.
     pub fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, Error> {
-        let url = self.url(path)?;
         let body = body.map(Value::to_string);
+        let reply = self.open(method, path, body.as_deref().map_or(Body::Empty, Body::Json))?;
+        self.value(reply)
+    }
+
+    /// A reply [`Client::open`] returned, read whole: its JSON (null when empty), or its text when it is not JSON.
+    pub fn value(&self, mut reply: Reply) -> Result<Value, Error> {
+        Ok(parse(&self.text(&mut reply)?))
+    }
+
+    /// One request whose reply is read as a stream: the 2xx reply, or the API's message. A token read from
+    /// `AIWS_CONTROL_TOKEN_FILE` that is refused is tried once more with the token the file gets next; a file body is
+    /// then sent again from its start.
+    pub fn open(&self, method: Method, path: &str, body: Body) -> Result<Reply, Error> {
+        let url = self.url(path)?;
         let mut token = control_token(self.vars)?;
+        let mut refreshed = false;
         loop {
-            let (status, text) = self.send(method, &url, token.as_deref(), body.as_deref())?;
+            let mut reply = self.send(method, &url, token.as_deref(), &body)?;
+            let status = reply.status().as_u16();
             if (200..300).contains(&status) {
-                return Ok(parse(&text));
+                return Ok(reply);
             }
+            // One refresh per request: a service that refuses the next token too is not asked again.
             if status == 401
+                && !refreshed
                 && let Some(next) = token.as_deref().and_then(|previous| replaced_token(previous, self.vars))
             {
+                refreshed = true;
                 token = Some(next);
                 continue;
             }
-            return Err(api_error(status, &text));
+            return Err(api_error(status, &self.text(&mut reply)?));
         }
     }
 
@@ -89,27 +127,46 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn send(&self, method: Method, url: &str, token: Option<&str>, body: Option<&str>) -> Result<(u16, String), Error> {
+    fn send(&self, method: Method, url: &str, token: Option<&str>, body: &Body) -> Result<Reply, Error> {
         let mut request = Request::builder().method(method.as_str()).uri(url).header(client::HEADER, "cli");
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
+        let invalid = |error: ureq::http::Error| Error(error.to_string());
         let result = match body {
-            Some(body) => {
-                let request = request.header("content-type", "application/json").body(body.to_owned());
-                self.agent.run(request.map_err(|error| Error(error.to_string()))?)
+            Body::Empty => self.agent.run(request.body(()).map_err(invalid)?),
+            Body::Json(text) => {
+                let request = request.header("content-type", "application/json").body((*text).to_owned());
+                self.agent.run(request.map_err(invalid)?)
             }
-            None => self.agent.run(request.body(()).map_err(|error| Error(error.to_string()))?),
+            Body::File { path, content_type } => {
+                // Opened for each attempt, so a repeated request sends the whole file; its length is the content length.
+                let file = std::fs::File::open(path)
+                    .map_err(|error| Error(format!("Cannot read {}: {error}", path.display())))?;
+                // The service answers a refused upload (too large, wrong token) before the body is sent, so its answer
+                // is read instead of a connection it closed while the file was still going out.
+                let request = request.header("content-type", *content_type).header("expect", "100-continue");
+                self.agent.run(request.body(file).map_err(invalid)?)
+            }
         };
-        let mut response = result.map_err(|error| self.unreachable(&error))?;
-        let status = response.status().as_u16();
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(u64::MAX)
-            .read_to_vec()
-            .map_err(|error| self.unreachable(&error))?;
-        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+        result.map_err(|error| self.unreachable(&error))
+    }
+
+    /// The whole reply as text.
+    fn text(&self, reply: &mut Reply) -> Result<String, Error> {
+        let bytes =
+            reply.body_mut().with_config().limit(u64::MAX).read_to_vec().map_err(|error| self.unreachable(&error))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A reply body that broke off while it was read (`Reply::into_body().into_reader()`): the connection closed
+    /// before its declared length, or the request's time limit ran out.
+    pub fn broken_off(&self, error: &std::io::Error) -> Error {
+        let reason = match error.kind() {
+            std::io::ErrorKind::TimedOut => "timed out".to_owned(),
+            _ => error_code(error).map_or_else(|| error.to_string(), str::to_owned),
+        };
+        Error(format!("The connection to the AIWS control server at {} broke off ({reason}).", self.base))
     }
 
     fn unreachable(&self, error: &ureq::Error) -> Error {
@@ -215,6 +272,10 @@ mod tests {
                     .iter()
                     .find(|(name, _)| name == "content-length")
                     .map_or(0, |(_, value)| value.parse().unwrap());
+                // Leave to send the body, as the service gives it to an upload it accepts.
+                if headers.iter().any(|(name, value)| name == "expect" && value == "100-continue") {
+                    write!(&stream, "HTTP/1.1 100 Continue\r\n\r\n").unwrap();
+                }
                 let mut content = vec![0; length];
                 reader.read_exact(&mut content).unwrap();
                 sender
@@ -251,6 +312,81 @@ mod tests {
         assert_eq!(header("authorization").as_deref(), Some("Bearer secret"));
         assert_eq!(header("content-type").as_deref(), Some("application/json"));
         assert_eq!(request.body, r#"{"text":"Hi ü"}"#);
+    }
+
+    #[test]
+    fn sends_the_file_to_a_server_that_never_gives_leave() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.trim_end().is_empty() {
+                    break;
+                }
+            }
+            let mut content = vec![0; length];
+            reader.read_exact(&mut content).unwrap();
+            write!(&stream, "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+            content
+        });
+        let upload = std::env::temp_dir().join(format!("aiws-client-leave-{}", std::process::id()));
+        std::fs::write(&upload, "bundle bytes").unwrap();
+        let body = Body::File { path: &upload, content_type: "application/x-git-bundle" };
+        let no_vars = |_: &str| None;
+        let started = std::time::Instant::now();
+        let reply = Client::new(base, &no_vars).open(Method::Post, "/upload", body).unwrap();
+        assert_eq!(reply.status().as_u16(), 200);
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(server.join().unwrap(), b"bundle bytes");
+        let _ = std::fs::remove_file(upload);
+    }
+
+    #[test]
+    fn streams_a_file_and_replaces_a_refused_token_from_the_file_once_per_request() {
+        let folder = std::env::temp_dir().join(format!("aiws-client-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (file, upload) = (folder.join("token"), folder.join("result.bundle"));
+        std::fs::write(&file, "aiws_run_old").unwrap();
+        std::fs::write(&upload, "bundle bytes").unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let vars = move |name: &str| (name == "AIWS_CONTROL_TOKEN_FILE").then(|| path.clone());
+        let refused = r#"{"error":"Unauthorized"}"#;
+        let (base, seen) = serve(vec![(401, refused), (401, refused), (200, "{}")]);
+        let writer = std::thread::spawn({
+            let file = file.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(&file, "aiws_run_new").unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+                std::fs::write(&file, "aiws_run_newer").unwrap();
+            }
+        });
+        let body = Body::File { path: &upload, content_type: "application/x-git-bundle" };
+        let result = Client::new(base, &vars).open(Method::Post, "/api/runs/run_a/workspace/result", body);
+        assert_eq!(result.err(), Some(Error::from("Unauthorized")));
+        for token in ["aiws_run_old", "aiws_run_new"] {
+            let request = seen.recv().unwrap();
+            let header =
+                |name: &str| request.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+            assert_eq!(header("authorization"), Some(format!("Bearer {token}")));
+            assert_eq!(header("content-type").as_deref(), Some("application/x-git-bundle"));
+            assert_eq!(header("content-length").as_deref(), Some("12"));
+            assert_eq!(header("expect").as_deref(), Some("100-continue"));
+            assert_eq!(request.body, "bundle bytes");
+        }
+        writer.join().unwrap();
+        // The third token was not tried.
+        assert!(seen.recv_timeout(Duration::from_millis(1200)).is_err());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

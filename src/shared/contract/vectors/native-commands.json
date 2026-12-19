@@ -1,9 +1,14 @@
 {
   "$comment": "Which command a command line names, for the hand-over between the TypeScript CLI and the native binary: isNativeCommand (src/shared/core/native-binary.ts) and native_command (rust/crates/aiws/src/dispatch.rs) both run these cases. The options before a command are cli.rootOptions and cli.controlOptions of native-contract.json; any other option stops the search, as do help and version flags. command is null when the line names none of commands.",
-  "commands": ["control ask", "control transfer"],
+  "commands": ["control ask", "control transfer", "control runs complete"],
   "cases": [
     { "args": ["control", "ask", "Which branch?", "--approval"], "command": "control ask" },
     { "args": ["control", "transfer", "download", "--workspace", "w"], "command": "control transfer" },
+    { "args": ["control", "runs", "complete", "run_a", "--failed"], "command": "control runs complete" },
+    { "args": ["control", "--url", "u", "runs", "complete"], "command": "control runs complete" },
+    { "args": ["control", "runs", "list"], "command": null },
+    { "args": ["control", "runs"], "command": null },
+    { "args": ["control", "runs", "--help", "complete"], "command": null },
     { "args": ["control", "ask"], "command": "control ask" },
     { "args": ["control", "ask", "--help"], "command": "control ask" },
     { "args": ["control", "ask", "--", "-x"], "command": "control ask" },

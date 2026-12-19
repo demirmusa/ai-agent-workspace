@@ -220,7 +220,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 
 ### Workspace transfer
 
-A worker that shares no disk with the service (a remote execution backend, such as Kubernetes) gets its workspace from these endpoints and returns its result through them. It authenticates with its [run token](Security#run-tokens) and never receives code host credentials; the service commits, pushes and opens the pull request itself. `aiws control transfer download` and `upload` ([CLI Reference](CLI-Reference#commands-agents-call)) wrap them.
+A worker that shares no disk with the service (a remote execution backend, such as Kubernetes) gets its workspace from these endpoints and returns its result through them. It authenticates with its [run token](Security#run-tokens) and never receives code host credentials; the service commits, pushes and opens the pull request itself. `aiws control transfer download` and `upload` of the native binary ([CLI Reference](CLI-Reference#commands-agents-call)) wrap them; the input archive's format is pinned by the shared vectors in `src/shared/contract/vectors/zip-archives.json`, which the service's writer and the binary's reader both run.
 
 | Endpoint | What it does |
 |---|---|
@@ -230,7 +230,7 @@ A worker that shares no disk with the service (a remote execution backend, such 
 
 The result is checked before anything changes: it holds no other ref and no other branch (422), it is a valid bundle of this repository (422), `base` is where the task branch is now (409: download the source again), its commits build on `base` (422; a rewritten branch is refused), and it changes no [protected path](Security#workspace-transfer) (403). The commits are fetched with object checks on and Git hooks off, then the branch moves by fast-forward only. One upload of a run is received at a time (409).
 
-Both bundles are limited to `AIWS_CONTROL_TRANSFER_MAX_MB` (413, default 2048) and must finish within `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` (408, default 900); see [Configuration](Configuration#environment-variables). Uploads go to a file under the run's data folder, never into memory, and the file is removed afterwards.
+Both bundles are limited to `AIWS_CONTROL_TRANSFER_MAX_MB` (413, default 2048) and must finish within `AIWS_CONTROL_TRANSFER_TIMEOUT_SECONDS` (408, default 900); see [Configuration](Configuration#environment-variables). Uploads go to a file under the run's data folder, never into memory, and the file is removed afterwards. A client that sends `Expect: 100-continue` (the native binary does) gets leave to send only once the upload is accepted, so a refused one (an unknown token, a declared length over the limit, a second upload of the run) is answered before its body goes out.
 
 The endpoints work while the run is active. After the run completed or failed, only the result upload still works, and only until the worker's process ends: this lets the worker's finish step upload what came after its completion.
 

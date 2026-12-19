@@ -160,7 +160,7 @@ aiws control tasks update task_ID --status done
 | `runs send <id> <message>` | Queue a follow-up instruction |
 | `runs attach <id>` | Attach to the real PTY; `Ctrl+]` detaches without stopping the agent |
 | `runs terminal <id>` / `input <id> <data>` / `resize <id> <cols> <rows>` | Raw terminal access |
-| `runs complete <id>` | Complete a run explicitly |
+| `runs complete <id>` | Complete a run explicitly (`--summary`, `--reply`, `--failed`); a command of the native binary, like `complete` below |
 
 ## Commands agents call
 
@@ -182,9 +182,9 @@ aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
 ```
 
-`ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment. `ask`, `reply` and `session` are commands of the native `aiws` binary ([Development](Development#native-binary-rust)): their options are the same, and `aiws control <command> --help` shows them.
+`ask` waits up to 86400 seconds by default. `reply` (or `complete --reply`) leaves the final answer; a linked GitHub issue receives it as a comment. `ask`, `reply`, `session`, `complete`, `runs complete` and `transfer` are commands of the native `aiws` binary ([Development](Development#native-binary-rust)): their options are the same, and `aiws control <command> --help` shows them.
 
-`transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths and symbolic links are refused. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
+`transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths, symbolic links and damaged entries are refused, and what the download wrote is removed again; only empty folders are filled. Archives and bundles are streamed through a private temporary folder, which is removed however the command ends. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
 
 ## Agents, skills and workflows
 

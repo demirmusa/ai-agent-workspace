@@ -1,16 +1,24 @@
-//! The commands agents and workers run inside a task run with a run token: `control ask`, `reply` and `session`.
-//! `complete` and `transfer download/upload` (with the run input ZIP reader and the git invocations they need) follow;
-//! each command moves here from `src/cli/commands/control/*.ts` and is then listed in `nativeCommands` of the contract.
+//! The commands agents and workers run inside a task run with a run token: `control ask`, `reply`, `session`,
+//! `complete` (and the operator's `runs complete`, which sends the same completion) and `transfer download/upload`,
+//! with the run input ZIP reader and the Git invocations they need. Each is listed in `nativeCommands` of the contract;
+//! the TypeScript CLI hands them to this binary.
 //!
 //! Every command prints the API's reply as indented JSON on standard output, as the TypeScript CLI does, and returns
 //! an [`Error`] whose message `aiws` prints after `✗`.
 
+mod archive;
 mod ask;
+mod complete;
+mod git;
 mod run;
+mod temp;
+mod transfer;
 
 pub use aiws_client::Error;
 pub use ask::Ask;
+pub use complete::{Complete, Runs};
 pub use run::{Reply, Session};
+pub use transfer::Transfer;
 
 use aiws_client::{Client, Vars};
 use serde_json::Value;
@@ -59,6 +67,28 @@ fn js_string(value: Option<&Value>) -> String {
     }
 }
 
+/// A number as JavaScript's `Number(text)` reads it (NaN when it is none).
+pub(crate) fn js_number(text: &str) -> f64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |value| value as f64);
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    // Rust also reads `inf` and `NaN`, which JavaScript does not.
+    if !unsigned.starts_with(|char: char| char.is_ascii_digit() || char == '.') {
+        return f64::NAN;
+    }
+    text.parse().unwrap_or(f64::NAN)
+}
+
 /// Whether JavaScript counts the value as true.
 fn truthy(value: Option<&Value>) -> bool {
     match value {
@@ -85,5 +115,18 @@ mod tests {
         assert_eq!(js_string(Some(&json!({"a": 1}))), "[object Object]");
         assert!(!truthy(Some(&json!(""))) && !truthy(Some(&json!(0))) && !truthy(None) && !truthy(Some(&json!(null))));
         assert!(truthy(Some(&json!("answered"))) && truthy(Some(&json!(1))) && truthy(Some(&json!({}))));
+    }
+
+    #[test]
+    fn timeouts_read_as_javascript_numbers() {
+        for (text, expected) in
+            [("86400", 86400.0), (" 5 ", 5.0), ("1e3", 1000.0), ("0x10", 16.0), ("+2.5", 2.5), (".5", 0.5), ("", 0.0)]
+        {
+            assert_eq!(js_number(text), expected, "{text}");
+        }
+        for text in ["abc", "inf", "NaN", "1_000", "5s", "0xg"] {
+            assert!(js_number(text).is_nan(), "{text}");
+        }
+        assert_eq!(js_number("-Infinity"), f64::NEG_INFINITY);
     }
 }

@@ -11,7 +11,7 @@ import { MAX_IMAGE_BYTES } from '../../control-server/attachments.js';
 import { CONTROLLER_CONNECT_TIMEOUT_MS } from '../../control-server/http/controller-proxy.js';
 import { FORWARDING_HEADERS, LOOPBACK_HOSTS, PROXY_SECRET_ENV, PROXY_SECRET_HEADER, PROXY_SECRET_MIN_LENGTH, SECURITY_HEADERS } from '../../control-server/http/request.js';
 import { BUNDLE_MANIFEST, BUNDLE_MANIFEST_VERSION, BUNDLE_PAGE, BUNDLE_PREFIX } from '../../control-server/http/ui-bundle.js';
-import { DEFAULT_TRANSFER_TIMEOUT_SECONDS, RESULT_BUNDLE_TYPES, RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS } from '../../control-server/service/run-transfer-protocol.js';
+import { RESULT_BUNDLE_TYPES, RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS } from '../../control-server/service/run-transfer-protocol.js';
 import { CREDENTIAL_CHECK_MS, UI_HEALTH_PATH } from '../../control-server/ui-server.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../version.js';
 
@@ -40,16 +40,16 @@ describe('shared contract with the Rust binary', () => {
     // Objects and lists are the contract's own, not copies of them.
     for (const [owner, value] of [[RUN_INPUT_LIMITS, transfer.runInputLimits], [RUN_INPUT_FOLDERS, transfer.runInputFolders], [RESULT_BUNDLE_TYPES, transfer.resultBundleTypes], [SOURCE_HEADERS, transfer.sourceHeaders],
       [LOOPBACK_HOSTS, http.loopbackHosts], [FORWARDING_HEADERS, http.forwardingHeaders], [SECURITY_HEADERS, http.securityHeaders], [IMAGE_CONTENT_TYPES, assets.imageContentTypes]] as const) expect(owner).toBe(value);
-    expect([DEFAULT_TRANSFER_TIMEOUT_SECONDS, CLIENT_HEADER, MAX_IMAGE_BYTES, DEFAULT_CONTROL_PORT, DEFAULT_UI_PORT, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS, CONTROL_TOKEN_FILE_ENV,
+    expect([CLIENT_HEADER, MAX_IMAGE_BYTES, DEFAULT_CONTROL_PORT, DEFAULT_UI_PORT, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS, CONTROL_TOKEN_FILE_ENV,
       UI_HEALTH_PATH, CREDENTIAL_CHECK_MS, CONTROLLER_CONNECT_TIMEOUT_MS, PROXY_SECRET_HEADER, PROXY_SECRET_ENV, PROXY_SECRET_MIN_LENGTH, BUNDLE_PREFIX, BUNDLE_MANIFEST, BUNDLE_MANIFEST_VERSION, BUNDLE_PAGE])
-      .toEqual([transfer.defaultTimeoutSeconds, contract.client.header, contract.attachments.maxImageBytes, endpoint.defaultControlPort, endpoint.defaultUiPort, endpoint.serviceLockFile, endpoint.serviceLockStaleMs, endpoint.tokenFileEnv,
+      .toEqual([contract.client.header, contract.attachments.maxImageBytes, endpoint.defaultControlPort, endpoint.defaultUiPort, endpoint.serviceLockFile, endpoint.serviceLockStaleMs, endpoint.tokenFileEnv,
         contract.uiServer.healthPath, contract.uiServer.credentialCheckMs, contract.uiServer.controllerConnectTimeoutMs, http.proxySecret.header, http.proxySecret.env, http.proxySecret.minLength, assets.bundlePrefix, assets.bundleManifest, assets.bundleManifestVersion, assets.bundlePage]);
   });
 
   it('is the only place that defines the shared values', () => {
     const files = sources().map((path) => ({ path: relative(src, path).replaceAll('\\', '/'), text: readFileSync(path, 'utf8') }));
     // Every shared constant is defined once, from the contract, with no literal of its own.
-    const names = ['RUN_INPUT_LIMITS', 'RUN_INPUT_FOLDERS', 'RESULT_BUNDLE_TYPES', 'SOURCE_HEADERS', 'DEFAULT_TRANSFER_TIMEOUT_SECONDS', 'REQUEST_TIMEOUT', 'TOKEN_REFRESH_WAIT', 'MAX_ERROR_TEXT', 'MAX_IMAGE_BYTES',
+    const names = ['RUN_INPUT_LIMITS', 'RUN_INPUT_FOLDERS', 'RESULT_BUNDLE_TYPES', 'SOURCE_HEADERS', 'REQUEST_TIMEOUT', 'TOKEN_REFRESH_WAIT', 'MAX_ERROR_TEXT', 'MAX_IMAGE_BYTES',
       'CLIENT_HEADER', 'DEFAULT_CONTROL_PORT', 'DEFAULT_UI_PORT', 'SERVICE_LOCK_FILE', 'SERVICE_LOCK_STALE_MS', 'CONTROL_TOKEN_FILE_ENV', 'UI_HEALTH_PATH', 'CREDENTIAL_CHECK_MS',
       'CONTROLLER_CONNECT_TIMEOUT_MS', 'HOP_BY_HOP', 'LOOPBACK_HOSTS', 'SECURITY_HEADERS', 'FORWARDING_HEADERS', 'PROXY_SECRET_HEADER', 'PROXY_SECRET_ENV', 'PROXY_SECRET_MIN_LENGTH',
       'IMAGE_CONTENT_TYPES', 'CONTENT_TYPES', 'VENDOR', 'MONACO', 'PLUGIN_ASSET', 'COMPRESSIBLE', 'CACHE_LIMITS', 'BUNDLE_PREFIX', 'BUNDLE_MANIFEST', 'BUNDLE_MANIFEST_VERSION', 'BUNDLE_PAGE'];
@@ -65,6 +65,8 @@ describe('shared contract with the Rust binary', () => {
     const distinct = strings(contract).filter((value) => /^(?:x-aiws-|AIWS_)/i.test(value) || value === contract.controlEndpoint.serviceLockFile);
     expect(distinct.length).toBeGreaterThan(4);
     for (const value of distinct) for (const { path, text } of files) expect(text.includes(`'${value}'`) || text.includes(`"${value}"`), `${value} in ${path}`).toBe(false);
+    // Nor as a property name (`process.env.AIWS_RUN_ID`): code reads a variable through its contract name.
+    for (const value of distinct.filter((name) => name.startsWith('AIWS_'))) for (const { path, text } of files) expect(new RegExp(`\\.${value}\\b`).test(text), `${value} in ${path}`).toBe(false);
   });
 });
 
