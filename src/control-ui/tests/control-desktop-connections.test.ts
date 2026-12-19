@@ -63,7 +63,7 @@ describe('desktop connections card', () => {
     expect(chips).toEqual([['Kullanımda', null], ['Anahtar kayıtlı', null], ['Şifresiz HTTP', 'needs']]);
   });
 
-  it('adds a connection in the shared modal: tests it, trusts a self-signed certificate and saves; a refused one shows its text', async () => {
+  it('adds a connection in the shared modal: tests it, trusts a self-signed certificate and saves; a refused one or one without a UI shows its text', async () => {
     const connections = bridge(view({ connections: [] })), window = mount(connections), find = (selector: string) => window.document.querySelector(selector);
     await vi.waitFor(() => expect(find('[data-connection-action=add]')).not.toBeNull());
     find('[data-connection-action=add]').click();
@@ -95,6 +95,11 @@ describe('desktop connections card', () => {
     find('[data-connection-test]').click();
     await vi.waitFor(() => expect(find('#desktop-connection-test-result').textContent).toBe('Test edilmedi.'));
     expect(find('#desktop-connection-test-result').dataset.state).toBeUndefined();
+    // A service without its UI (chart ui.mode=none) is a failure with its own text, not "Connected".
+    connections.test.mockResolvedValueOnce({ ok: false, reason: 'no-ui' });
+    find('[data-connection-test]').click();
+    await vi.waitFor(() => expect(find('#desktop-connection-test-result').dataset.state).toBe('failed'));
+    expect(find('#desktop-connection-test-result').textContent).toContain('arayüzü olmadan');
   });
 
   it('edits a saved connection without ever showing its token, and removes Electron’s IPC prefix from errors', async () => {

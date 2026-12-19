@@ -35,7 +35,7 @@ export function registerControlCommands(program: Command): void {
     .option('--data-dir <path>', 'persistent control data directory', process.env.AIWS_CONTROL_DATA_DIR ?? process.env.AIWS_CONTROL_DATA ?? resolve(homedir(), '.aiws', 'control'))
     .option('--projects-root <path>', 'folder repositories cloned by URL go to (default: AIWS_CONTROL_PROJECTS_ROOT, else projects in the data directory)')
     .option('--worktrees-root <path>', 'folder new task worktrees go to (default: AIWS_CONTROL_WORKTREES_ROOT, else wt in the data directory)')
-    .option('--no-ui', 'serve only the API, sign-in pages and plugin files, not the UI (default: AIWS_CONTROL_UI)')
+    .option('--no-ui', 'serve only the API, sign-in pages and plugin files, not the UI (default: AIWS_CONTROL_UI); the desktop app needs the UI, so connect it to a service with its UI or to the aiws control ui address')
     .action(async (options) => {
       const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.ui === false ? { ui: false } : {}), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);

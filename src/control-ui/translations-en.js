@@ -2573,6 +2573,7 @@ window.AIWSTranslationsEn = {
   "Başka bir bilgisayara bağlantı https kullanmalı. Şifresiz HTTP için izni ayrıca aç.": "A connection to another computer must use https. Turn on the unencrypted HTTP permission separately if you need it.",
   "Başka bir bilgisayara şifresiz HTTP ile bağlanmaya izin ver": "Allow unencrypted HTTP to another computer",
   "Bu adres bir AIWS kontrol servisi değil.": "This address is not an AIWS control service.",
+  "Bu servis arayüzü olmadan çalışıyor (yalnız API, CLI ve otomasyon için). Masaüstü uygulaması arayüzü olan bir servise ya da servisin arayüz sunucusunun adresine bağlanır.": "This service runs without its UI (API only, for the CLI and automation). The desktop app needs a service with its UI, or the address of its UI server.",
   "Bu bilgisayar": "This computer",
   "Bu bilgisayarda güvenli depo yok; anahtar kaydedilemez.": "This computer has no secure storage; a token cannot be saved.",
   "Bu bilgisayardan bağlanılacak bir AIWS kontrol servisi.": "An AIWS control service to connect to from this computer.",

@@ -66,7 +66,7 @@ function desktopConnectionTestMarkup(result){
     const certificate=result.certificate;
     return `${esc(t('Sertifika bu bilgisayarca güvenilir değil (örneğin kendinden imzalı). Yalnız kendi kurduğun bir servise aitse güven.'))}<dl class="desktop-connection-certificate"><dt>${esc(t('Konu'))}</dt><dd>${esc(certificate.subject)}</dd><dt>${esc(t('Veren'))}</dt><dd>${esc(certificate.issuer)}</dd><dt>${esc(t('Parmak izi'))}</dt><dd><code>${esc(certificate.fingerprint)}</code></dd></dl><button type="button" class="button small" data-connection-trust="${esc(certificate.fingerprint)}">${esc(t('Bu sertifikaya güven'))}</button>`;
   }
-  return esc({unreachable:f('Servise ulaşılamadı: {message}',{message:result.message||''}),'not-aiws':t('Bu adres bir AIWS kontrol servisi değil.'),'token-required':t('Servis bir erişim anahtarı istiyor: kontrol anahtarını gir.'),
+  return esc({unreachable:f('Servise ulaşılamadı: {message}',{message:result.message||''}),'not-aiws':t('Bu adres bir AIWS kontrol servisi değil.'),'no-ui':t('Bu servis arayüzü olmadan çalışıyor (yalnız API, CLI ve otomasyon için). Masaüstü uygulaması arayüzü olan bir servise ya da servisin arayüz sunucusunun adresine bağlanır.'),'token-required':t('Servis bir erişim anahtarı istiyor: kontrol anahtarını gir.'),
     'sign-in-required':t('Servis oturum açma istiyor. Uygulama penceresinde oturum açılamaz: tarayıcıda oturum açıp hesap menüsünden kişisel bir API anahtarı oluştur ve buraya gir.'),
     unauthorized:t('Servis bu anahtarı kabul etmedi.'),'http-error':f('Servis beklenmeyen bir yanıt verdi (HTTP {status}).',{status:result.status??''})}[result.reason]||result.reason);
 }

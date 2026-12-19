@@ -100,12 +100,14 @@ The service shows the Jobs and pods of the runs namespace itself: to system admi
 
 ## Connect the desktop app
 
-The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. Add a connection in **Settings → General → Connections** as [Installation](Installation#connect-the-desktop-app-to-another-service) describes; that section also has the rules the app enforces and how `AIWS_CONTROL_URL` takes precedence. The token is your [personal API token](Security#api-tokens) when sign-in is on, otherwise the operator token from the `aiws-control-control-token` Secret. The address:
+The desktop app on your computer can show the service in the cluster; agents keep running as Jobs in the cluster. The app loads the UI from the address it connects to, so it needs a UI: with `ui.mode: separate` connect it to the UI (`svc/<release>-ui`, port 4318, or the Ingress), and with `ui.mode: none` it cannot connect (**Test connection** says the service runs without its UI). Add a connection in **Settings → General → Connections** as [Installation](Installation#connect-the-desktop-app-to-another-service) describes; that section also has the rules the app enforces and how `AIWS_CONTROL_URL` takes precedence. The token is your [personal API token](Security#api-tokens) when sign-in is on, otherwise the operator token from the `aiws-control-control-token` Secret. The address:
 
 - **Port-forward** (minikube, or any cluster without an Ingress): `http://127.0.0.1:14317`, while the command below runs. Plain http is fine here: the traffic stays on this computer and the `kubectl` tunnel.
 
   ```bash
   kubectl --context aiws -n aiws port-forward svc/aiws-control 14317:4317
+  # ui.mode: separate: the UI's Service instead
+  kubectl --context aiws -n aiws port-forward svc/aiws-control-ui 14318:4318
   ```
 
 - **Ingress with TLS:** `https://<ingress.host>`. A self-signed certificate, as in the [minikube recipe](#on-minikube), can be trusted by its fingerprint when you test the connection.
@@ -251,14 +253,16 @@ By default the service serves the UI itself. `ui.mode` chooses otherwise:
 |---|---|
 | `combined` (default) | One pod: the service with its API and UI. |
 | `separate` | The service without its UI (`AIWS_CONTROL_UI=off`), and the UI in a Deployment of its own, `<release>-ui`, that runs `aiws control ui`. |
-| `none` | The service alone, without any UI: the CLI, the desktop app and webhooks use its API. |
+| `none` | The service alone, without any UI: only its API, for the CLI, webhooks and automation. The desktop app shows the service's UI, so it needs `combined` or `separate`. |
 
 In `separate` mode the UI pods serve the UI's files and forward the API, the sign-in pages (`/auth/`), plugin files
 (`/plugins/`) and the voice WebSocket to the service's cluster address. The browser sees one origin, so the operator
 token, API tokens, session cookies, the CSRF token and the event stream work exactly as with the combined service, and
 no CORS is needed. The UI keeps no state and opens no data volume: scale it with `ui.replicas`, restart it or switch it
 off (`ui.mode: none`) while the service and its runs go on. When the service is away, the UI still loads and its API
-calls answer 502 with the service's address until the service is back.
+calls answer 502 with the service's address until the service is back. The UI gives up on a new connection to the
+service after 5 seconds, so a service without pods (whose Service drops the connection attempt) answers 502 promptly;
+open connections, such as the event stream and the voice WebSocket, are not timed.
 
 - **The Ingress points at the UI.** With `ingress.enabled` the UI Ingress sends everything to `<release>-ui`; the
   webhook Ingress stays on the service. `AIWS_CONTROL_PUBLIC_URL` is still the Ingress's address.
