@@ -3,16 +3,17 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { ControlError } from '../types.js';
 import { FORWARDING_HEADERS, PROXY_SECRET_HEADER, sendError, type RequestClient } from './request.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** Headers of one connection only (RFC 9110 7.6.1); they are never passed on. */
-const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+const HOP_BY_HOP = new Set(NATIVE_CONTRACT.http.hopByHopHeaders);
 /**
  * How long a new connection to the controller may take before the request answers 502. A controller that is away can
  * drop the connection attempt instead of refusing it (a Kubernetes Service without endpoints, a vanished pod or node),
  * and the operating system gives up only after about two minutes. Only connecting is timed: an open connection may stay
  * quiet as long as it likes (the event stream, the voice WebSocket, a long API call).
  */
-export const CONTROLLER_CONNECT_TIMEOUT_MS = 5000;
+export const CONTROLLER_CONNECT_TIMEOUT_MS = NATIVE_CONTRACT.uiServer.controllerConnectTimeoutMs;
 
 /**
  * Forwards requests of the UI server (ui-server.ts) to the control service, so the browser sees one origin: the UI's

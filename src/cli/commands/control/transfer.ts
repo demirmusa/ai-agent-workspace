@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { gitAsync, gitQuery, isBranchName } from '../../../control-server/git.js';
-import { RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS, type TransferResult } from '../../../control-server/service/run-transfer-protocol.js';
+import { BUNDLE_CONTENT_TYPE, DEFAULT_TRANSFER_TIMEOUT_SECONDS, RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS, type TransferResult } from '../../../control-server/service/run-transfer-protocol.js';
 import { resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
 import { isPathInside } from '../../../shared/core/paths.js';
 import { archivePath, readZipEntries } from '../../../shared/core/zip-archive.js';
@@ -23,7 +23,6 @@ export interface TransferTarget { url: string; token: string | undefined; runId:
 /** What a download put where: the task branch and the commit the workspace starts from, and the number of input files. */
 export interface DownloadedWorkspace { runId: string; branch: string; commit: string; inputFiles: number }
 
-const DEFAULT_TIMEOUT_SECONDS = 900;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 /** Git configuration of a downloaded workspace: the run, its task branch and the commit the source held. */
 const CONFIG = { run: 'aiws.run', branch: 'aiws.branch', base: 'aiws.base' } as const;
@@ -53,7 +52,7 @@ export async function downloadRunWorkspace(target: TransferTarget, folders: { wo
     const archive = Buffer.from(await (await controlFetch(target.url, target.token, runPath(target, 'input'), {}, target.timeoutMs)).arrayBuffer());
     const entry = (name: string): string => {
       const path = archivePath(name), top = path?.split('/')[0];
-      if (!path || !RUN_INPUT_FOLDERS.includes(top as typeof RUN_INPUT_FOLDERS[number]) || path === top) throw new Error(`The run input has an entry outside its folders: ${name}`);
+      if (!path || !RUN_INPUT_FOLDERS.includes(top ?? '') || path === top) throw new Error(`The run input has an entry outside its folders: ${name}`);
       return path;
     };
     for (const [path, file] of readZipEntries(archive, RUN_INPUT_LIMITS, entry, (message) => { throw new Error(message); })) {
@@ -107,7 +106,7 @@ export async function uploadRunResult(target: TransferTarget, folder: string): P
     await gitAsync(workspace, ['bundle', 'create', '--quiet', bundle, `${base}..refs/heads/${branch}`], target.timeoutMs);
     // A function, so the bundle can be sent again with a replaced token (controlFetch).
     const response = await controlFetch(target.url, target.token, `${runPath(target, 'result')}?base=${base}`, () => ({
-      method: 'POST', body: Readable.toWeb(createReadStream(bundle)) as unknown as BodyInit, duplex: 'half', headers: { 'content-type': 'application/x-git-bundle', 'content-length': String(statSync(bundle).size) },
+      method: 'POST', body: Readable.toWeb(createReadStream(bundle)) as unknown as BodyInit, duplex: 'half', headers: { 'content-type': BUNDLE_CONTENT_TYPE, 'content-length': String(statSync(bundle).size) },
     } as RequestInit), target.timeoutMs);
     const result = await response.json() as TransferResult;
     // The task branch on the service is now at the uploaded commit: a later upload (the finish step after a completion) starts there.
@@ -124,7 +123,7 @@ export async function uploadRunResult(target: TransferTarget, folder: string): P
 export async function uploadBeforeCompletion(command: Command, runId: string, folder: string): Promise<void> {
   const top = gitQuery(resolve(folder), ['rev-parse', '--show-toplevel']);
   if (!top || gitQuery(top, ['config', '--local', '--get', CONFIG.run]) !== runId) return;
-  const result = await uploadRunResult({ url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: resolveControlToken(), runId, timeoutMs: DEFAULT_TIMEOUT_SECONDS * 1000 }, top);
+  const result = await uploadRunResult({ url: resolveControlUrl(command.optsWithGlobals<{ url?: string }>().url), token: resolveControlToken(), runId, timeoutMs: DEFAULT_TRANSFER_TIMEOUT_SECONDS * 1000 }, top);
   process.stderr.write(`Uploaded the result to ${result.branch}: ${result.commits} new commit${result.commits === 1 ? '' : 's'}.\n`);
 }
 
@@ -140,10 +139,10 @@ export function registerTransferCommands(control: Command): void {
   transfer.command('download').description('Download the run\'s source into an empty workspace folder (a clone of its task branch), and its input and skills.')
     .option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).requiredOption('--workspace <dir>', 'empty folder for the source')
     .option('--input <dir>', 'empty folder for the run input: prompt.md, agents.json, images').option('--skills <dir>', 'empty folder for the run\'s skills')
-    .option('--timeout <seconds>', 'longest each download may take', String(DEFAULT_TIMEOUT_SECONDS))
+    .option('--timeout <seconds>', 'longest each download may take', String(DEFAULT_TRANSFER_TIMEOUT_SECONDS))
     .action(async (options, command) => print(await downloadRunWorkspace(target(options, command), { workspace: options.workspace, ...(options.input ? { input: options.input } : {}), ...(options.skills ? { skills: options.skills } : {}) })));
   transfer.command('upload').description('Commit what is left and upload the task branch\'s new commits as the run\'s result.')
     .option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).requiredOption('--workspace <dir>', 'the folder "transfer download" filled')
-    .option('--timeout <seconds>', 'longest the upload may take', String(DEFAULT_TIMEOUT_SECONDS))
+    .option('--timeout <seconds>', 'longest the upload may take', String(DEFAULT_TRANSFER_TIMEOUT_SECONDS))
     .action(async (options, command) => print(await uploadRunResult(target(options, command), options.workspace)));
 }

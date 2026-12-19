@@ -3,14 +3,15 @@ import { WORKER_RESOURCE_FIELDS } from '../../../control-server/execution-backen
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { CLIENT_HEADER, replacedControlToken, resolveControlToken, resolveControlUrl } from '../../../shared/core/control-endpoint.js';
+import { NATIVE_CONTRACT } from '../../../shared/contract/native-contract.js';
 
 /** Longest API error body quoted in a CLI error; a proxy or crash page can be huge. */
 const MAX_ERROR_TEXT = 2_000;
 /** How long a request may take; slow ones (a clone) pass their own. */
-const REQUEST_TIMEOUT = 180_000;
+const REQUEST_TIMEOUT = NATIVE_CONTRACT.client.requestTimeoutMs;
 
 /** How long a worker waits for a new token in AIWS_CONTROL_TOKEN_FILE after its token was refused (replacedControlToken). */
-const TOKEN_REFRESH_WAIT = 150_000;
+const TOKEN_REFRESH_WAIT = NATIVE_CONTRACT.client.tokenRefreshWaitMs;
 
 /**
  * One request to the control API; the token, when set, travels only as a bearer header. `timeout` covers the whole

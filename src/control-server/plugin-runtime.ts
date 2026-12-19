@@ -4,6 +4,7 @@ import { ControlError, type Run, type Task } from './types.js';
 import type { CodeHostProvider } from './code-hosts.js';
 import { PLUGIN_API_VERSION, PLUGIN_LIMITS, fail, type PluginManifest } from './plugin-manifest.js';
 import { matchPath, patternParts } from './http/route-pattern.js';
+import { runEnded } from './service/common.js';
 
 /**
  * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
@@ -172,7 +173,7 @@ export class PluginServerRuntimes {
     for (const run of this.host.runs()) {
       const before = previousRuns.get(run.id);
       if (!before) emit('run.started', { run });
-      else if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run.finished', { run });
+      else if (before !== run.status && runEnded(run)) emit('run.finished', { run });
     }
     emit('state', {});
   }

@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, writeFile, copyFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ControlError } from './types.js';
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 import type { CodeHostImages } from './code-hosts.js';
 import type { AgentPaths } from './execution-backends/types.js';
 
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** The largest image the service downloads from a URL, and that `aiws control ask --image` attaches to a question. */
+export const MAX_IMAGE_BYTES = NATIVE_CONTRACT.attachments.maxImageBytes;
 /** Uploaded files have no product limit; this ceiling only keeps one request from exhausting the server's memory. */
 export const MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 /** The JSON request body of an upload: base64 grows the file by a third, plus room for the other fields. */

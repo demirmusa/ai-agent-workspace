@@ -48,6 +48,16 @@ owner. If there is none, create it and use it instead of copying.
   `app/*` only calls the hooks of this host; do not write plugin-specific branches. When you add or change an
   extension point, update `wiki/Plugins-and-Themes.md` and the references in
   `src/assets/agent-skills/aiws-plugin-development` in the same change.
+- **Rust lives in `rust/`.** The native `aiws` binary is one Cargo workspace at `rust/` (crates under `rust/crates/`)
+  with one binary, `aiws`, whose subcommands take the same command lines as the TypeScript CLI. A command moves whole:
+  when Rust implements it, delete the TypeScript implementation in the same change and list the command in
+  `nativeCommands` of the contract; never keep both. Dependencies are pure Rust (no crate that compiles C: the Windows
+  GNU toolchain and the zig cross builds have no C compiler); TLS uses rustls with the `ring` provider, never `aws-lc`.
+- **Shared constants come from one place.** A value both languages need (a limit, a header or variable name, a port, a
+  timeout, a table) lives only in `src/shared/contract/native-contract.json`. TypeScript reads it through
+  `shared/contract/native-contract.ts`, and the module that owns the concept re-exports it under its own name; Rust
+  reads it through the `aiws-contract` crate, whose build script generates the constants. Never write such a value in
+  TypeScript or Rust code. The version lives only in `src/package.json`.
 - **Do not fix by adding a layer.** When you change a style or a behavior, change the original rule instead of
   appending a new rule at the end of the file that overrides it; delete the old rule that became dead.
 
@@ -58,5 +68,7 @@ or tell the user why.
 
 - Type check: `npm run typecheck` in `src`.
 - Server/CLI tests: `npx vitest run control-server/tests cli/tests shared/tests` and so on.
+- Rust (when `rust/` or `src/shared/contract/` changes): `cargo fmt --all --check`,
+  `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` in `rust`.
 - UI tests (`src/control-ui/tests`) are slow; unless the user asks otherwise, run only the tests related to your
   change with the `-t "<test name>"` filter, not the whole UI suite.

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
 import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
-import { RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer-protocol.js';
+import { BUNDLE_CONTENT_TYPE, RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer-protocol.js';
 import { receiveFile, sendFile } from '../request.js';
 import { route, type Route, type RouteContext } from './context.js';
 
@@ -92,7 +92,7 @@ const runRoutes: Route[] = [
   }),
   route('GET', 'runs/:run/workspace/source', async (c) => {
     const transfer = c.service.runTransfer, bundle = await transfer.source(run(c));
-    try { await sendFile(c.response, bundle.path, bundle.size, { 'Content-Type': 'application/x-git-bundle', [SOURCE_HEADERS.branch]: bundle.branch, [SOURCE_HEADERS.commit]: bundle.commit }, transfer.limits.timeoutMs); }
+    try { await sendFile(c.response, bundle.path, bundle.size, { 'Content-Type': BUNDLE_CONTENT_TYPE, [SOURCE_HEADERS.branch]: bundle.branch, [SOURCE_HEADERS.commit]: bundle.commit }, transfer.limits.timeoutMs); }
     finally { bundle.remove(); }
   }),
   route('POST', 'runs/:run/workspace/result', async (c) => {

@@ -4,17 +4,14 @@ import { BlockList, isIP } from 'node:net';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { ControlError } from '../types.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** HTTP plumbing shared by the control server, its routes and the voice WebSocket: guards, JSON bodies and replies. */
-export const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1'];
+export const LOOPBACK_HOSTS: readonly string[] = NATIVE_CONTRACT.http.loopbackHosts;
 export const DEFAULT_BODY_BYTES = 2 * 1024 * 1024;
 
 /** Every response carries these; the UI loads only its own scripts and is never framed or embedded by another site. */
-export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-  'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-};
+export const SECURITY_HEADERS: Readonly<Record<string, string>> = NATIVE_CONTRACT.http.securityHeaders;
 
 /** Starts listening and returns the server's address for people and clients (127.0.0.1 for a wildcard listen address). */
 export async function listen(server: Server, host: string, port: number): Promise<string> {
@@ -85,7 +82,7 @@ export type RequestGuard = ReturnType<typeof requestGuard>;
 /** Who sent a request: its address, and whether it came straight from this computer (loopback, through no proxy). */
 export interface RequestClient { address: string; local: boolean }
 /** Headers by which a proxy names the client it forwards; a separate UI server replaces them with the client it resolved. */
-export const FORWARDING_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip'] as const;
+export const FORWARDING_HEADERS: readonly string[] = NATIVE_CONTRACT.http.forwardingHeaders;
 /** An address as a socket or an `X-Forwarded-For` hop gives it, without brackets, port or the IPv4-mapped IPv6 prefix. */
 function plainAddress(value: string): string {
   let address = value.trim();
@@ -120,11 +117,11 @@ export function trustedProxies(value: string | undefined): BlockList | undefined
  * `secret` (AIWS_CONTROL_PROXY_SECRET) in PROXY_SECRET_HEADER wherever its pods run.
  */
 export interface ProxyTrust { addresses?: BlockList | undefined; secret?: string | undefined }
-export const PROXY_SECRET_HEADER = 'x-aiws-proxy-secret';
+export const PROXY_SECRET_HEADER = NATIVE_CONTRACT.http.proxySecret.header;
 /** The variable of the shared proxy secret; a service secret, never passed to agents (auth/provider-credentials.ts). */
-export const PROXY_SECRET_ENV = 'AIWS_CONTROL_PROXY_SECRET';
+export const PROXY_SECRET_ENV = NATIVE_CONTRACT.http.proxySecret.env;
 /** The shortest proxy secret the service and the UI server accept: it stands in for an address only the operator controls. */
-export const PROXY_SECRET_MIN_LENGTH = 32;
+export const PROXY_SECRET_MIN_LENGTH = NATIVE_CONTRACT.http.proxySecret.minLength;
 /** The proxy trust of the environment: AIWS_CONTROL_TRUSTED_PROXIES and AIWS_CONTROL_PROXY_SECRET; a short secret is refused. */
 export function proxyTrust(env: NodeJS.ProcessEnv = process.env): ProxyTrust {
   const secret = env[PROXY_SECRET_ENV]?.trim() || undefined;

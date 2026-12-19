@@ -53,7 +53,7 @@ export class RunTransfer {
 
   /** The run's input as a ZIP archive: `input/` (prompt.md, agents.json, images) and `skills/`. Symbolic links are refused. */
   input(runId: string): Buffer {
-    const run = this.activeRun(runId), files = new Map<string, ArchiveFile>(), folders = { input: run.inputDirectory, skills: run.skillsDirectory };
+    const run = this.activeRun(runId), files = new Map<string, ArchiveFile>(), folders: Readonly<Record<string, string | undefined>> = { input: run.inputDirectory, skills: run.skillsDirectory };
     let total = 0;
     for (const prefix of RUN_INPUT_FOLDERS) {
       const folder = folders[prefix];

@@ -4,12 +4,13 @@ import { ControlError } from './types.js';
 import { ControllerProxy } from './http/controller-proxy.js';
 import { LOOPBACK_HOSTS, PROXY_SECRET_ENV, PROXY_SECRET_MIN_LENGTH, SECURITY_HEADERS, listen, proxyTrust, requestClient, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
 import { isServicePath, uiAssets } from './http/static-assets.js';
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 
 export { DEFAULT_UI_PORT };
 /** The UI server's own health: it answers without asking the controller, so a stopped controller does not restart the UI. */
-export const UI_HEALTH_PATH = '/healthz';
+export const UI_HEALTH_PATH = NATIVE_CONTRACT.uiServer.healthPath;
 /** How long a confirmed credential check holds: a controller restarted without a credential is refused within this time. */
-export const CREDENTIAL_CHECK_MS = 5000;
+export const CREDENTIAL_CHECK_MS = NATIVE_CONTRACT.uiServer.credentialCheckMs;
 
 /**
  * `controllerUrl` is the control service the UI talks to (AIWS_UI_CONTROLLER_URL, default http://127.0.0.1:4317);

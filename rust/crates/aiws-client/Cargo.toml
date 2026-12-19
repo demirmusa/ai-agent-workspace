@@ -1,0 +1,10 @@
+[package]
+name = "aiws-client"
+description = "How aiws reaches the control service: URL and token resolution, the HTTP client and its errors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
