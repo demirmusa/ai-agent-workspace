@@ -84,6 +84,35 @@ describe('project agent terminals', () => {
     await waitFor(() => alive(child), (value) => !value, 10000);
   }, 40000);
 
+  it('passes the first console\'s answer to a program\'s terminal question and drops the same answer from other consoles', async () => {
+    const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
+    fixture(root, []);
+    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const project = server.service.createProject({ name: 'Replies', repositoryPath: workspace });
+    const run = await server.service.projectTerminals.create(project, { kind: 'shell' });
+    const output = () => server.service.projectTerminals.terminal(project.id, run.id);
+    // A program asks for the device attributes, as Claude Code does at its start, and prints whatever input it reads.
+    const probe = join(root, 'probe.cjs');
+    writeFileSync(probe, 'process.stdin.setRawMode(true);process.stdout.write("\\x1b[cASKED\\r\\n");process.stdin.on("data",d=>{const s=d.toString();if(s==="q")process.exit(0);process.stdout.write("HEARD"+JSON.stringify(s).replace(/\\\\u001b/g,"ESC")+"\\r\\n");});');
+    const quoted = JSON.stringify(process.execPath.replaceAll('\\', '/')), script = JSON.stringify(probe.replaceAll('\\', '/'));
+    server.service.projectTerminals.input(project.id, run.id, { data: (process.platform === 'win32' ? `& ${quoted} ${script}` : `${quoted} ${script}`) + '\r' });
+    const asked = await waitFor(output, (value) => plain(value.output).includes('ASKED'));
+    // Two windows show the terminal; both answer the question in the output up to the same offset.
+    const answer = { data: '\x1b[?1;2c', reply: asked.end };
+    server.service.projectTerminals.input(project.id, run.id, answer);
+    server.service.projectTerminals.input(project.id, run.id, answer);
+    // A window that was behind answers earlier output; it is not passed on either.
+    server.service.projectTerminals.input(project.id, run.id, { ...answer, reply: asked.end - 1 });
+    // The key goes in only once the program printed what it read: sent at once, it can arrive in the same read.
+    await waitFor(output, (value) => plain(value.output).includes('HEARD"ESC[?1;2c'));
+    server.service.projectTerminals.input(project.id, run.id, { data: 'x' });
+    await waitFor(output, (value) => plain(value.output).includes('HEARD"x"'));
+    expect(plain(output().output).match(/HEARD"[^"]*"/g)).toEqual(['HEARD"ESC[?1;2c"', 'HEARD"x"']);
+    expect(() => server.service.projectTerminals.input(project.id, run.id, { data: 'y', reply: -1 })).toThrow('output offset');
+    server.service.projectTerminals.input(project.id, run.id, { data: 'q' });
+    await server.service.projectTerminals.remove(project.id, run.id);
+  }, 40000);
+
   it('saves images pasted into a project terminal in the project work folder', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     fixture(root, []);
