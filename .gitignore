@@ -11,5 +11,7 @@ coverage/
 /src/examples/
 /src/README.md
 /src/LICENSE
+/src/rust/
+/src/native/
 *.tgz
 /rust/target/

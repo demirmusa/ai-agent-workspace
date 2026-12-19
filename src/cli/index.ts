@@ -4,11 +4,16 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { ConsoleLogger, AiwsError } from '../shared/core/logger.js';
-import { createProgram } from './program.js';
+import { isNativeCommand, runNative } from '../shared/core/native-binary.js';
 
-export { createProgram } from './program.js';
-
-export async function runCli(argv = process.argv): Promise<void> {
+/**
+ * Runs one command line. A command the native binary owns (`nativeCommands` of the contract) goes to it whole, before
+ * the command tree loads; every other command loads the tree (`program.ts`) and runs here.
+ */
+export async function runCli(argv = process.argv, nativeCommands?: readonly string[]): Promise<void> {
+  const args = argv.slice(2);
+  if (isNativeCommand(args, nativeCommands)) await runNative(args);
+  const { createProgram } = await import('./program.js');
   await createProgram().parseAsync(argv);
 }
 

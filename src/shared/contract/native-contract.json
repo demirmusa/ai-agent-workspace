@@ -88,5 +88,11 @@
     "bundlePrefix": "/bundle/",
     "bundleManifest": "manifest.json"
   },
+  "nativeBinary": {
+    "$comment": "Where npm run build puts the binary it builds with cargo (relative to the package folder, src/ in the repository), and the variable that names another binary instead. See src/scripts/build-native.mjs and src/shared/core/native-binary.ts.",
+    "directory": "native/bin",
+    "name": "aiws",
+    "pathEnv": "AIWS_NATIVE_BIN"
+  },
   "nativeCommands": []
 }

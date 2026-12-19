@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { manageAgentSkills, skillTargets } from '../commands/agent-skills.js';
-import { createProgram } from '../index.js';
+import { createProgram } from '../program.js';
 import { syncProjectManagerSkill } from '../../shared/core/agent-skills.js';
 
 const directories: string[] = [];

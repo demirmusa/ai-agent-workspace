@@ -51,8 +51,10 @@ owner. If there is none, create it and use it instead of copying.
 - **Rust lives in `rust/`.** The native `aiws` binary is one Cargo workspace at `rust/` (crates under `rust/crates/`)
   with one binary, `aiws`, whose subcommands take the same command lines as the TypeScript CLI. A command moves whole:
   when Rust implements it, delete the TypeScript implementation in the same change and list the command in
-  `nativeCommands` of the contract; never keep both. Dependencies are pure Rust (no crate that compiles C: the Windows
-  GNU toolchain and the zig cross builds have no C compiler); TLS uses rustls with the `ring` provider, never `aws-lc`.
+  `nativeCommands` of the contract; never keep both. The TypeScript CLI hands such a command whole to the binary,
+  which `npm run build` builds with cargo (`src/scripts/build-native.mjs`, found through `shared/core/native-binary.ts`).
+  On Windows dependencies are pure Rust (the Windows GNU toolchain has no C compiler), so TLS uses `native-tls`
+  (SChannel) there and rustls with the `ring` provider on Linux and macOS; never `aws-lc`.
 - **Shared constants come from one place.** A value both languages need (a limit, a header or variable name, a port, a
   timeout, a table) lives only in `src/shared/contract/native-contract.json`. TypeScript reads it through
   `shared/contract/native-contract.ts`, and the module that owns the concept re-exports it under its own name; Rust

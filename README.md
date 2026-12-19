@@ -35,7 +35,9 @@ own branch and worktree. When a task passes, AIWS merges it into your main branc
 
 ## Quick start
 
-You need [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/), and at least one agent CLI
+You need [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/), the
+[Rust toolchain](https://rustup.rs) (the build compiles a native `aiws` binary; see
+[Installation](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain)), and at least one agent CLI
 installed and signed in (for example [Claude Code](https://code.claude.com/docs) or
 [Codex](https://developers.openai.com/codex/cli)).
 

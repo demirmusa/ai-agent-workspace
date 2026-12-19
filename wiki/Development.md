@@ -27,6 +27,8 @@ src/
     plugin-host/    plugin extension points
   shared/           config, core helpers, git, github (used by CLI and server)
     contract/       native-contract.json: the constants TypeScript and the Rust binary share
+  scripts/          build steps (build-native.mjs: the Rust binary; build-cli.ts, build-ui.ts: the bundles)
+  native/bin/       the Rust binary npm run build puts here (build output, not in Git)
   runtime/          Docker runtime preparation for the Actions runner
   templates/        generated repository integration files
   assets/           shipped runtime, workflows, agent skills, built-in plugins
@@ -41,12 +43,12 @@ Each area keeps its tests in its own `tests` folder. `src/dist` is build output;
 
 ## Build and run
 
-Node.js 22.13 or newer is required.
+Node.js 22.13 or newer and the Rust toolchain ([rustup](https://rustup.rs), see [Native binary (Rust)](#native-binary-rust)) are required.
 
 ```bash
 cd src
 npm install
-npm run build          # clean + tsc + CLI bundle + UI bundle
+npm run build          # native binary (cargo) + clean + tsc + CLI bundle + UI bundle
 npm link               # puts aiws on PATH
 npm run desktop        # build and open the Electron app
 npm run control        # serve the built API + UI on http://127.0.0.1:4317
@@ -87,15 +89,17 @@ The commands workers and agents run inside a task run (`aiws control transfer`, 
 - `crates/aiws-contract`: the shared constants, generated at build time from `src/shared/contract/native-contract.json` and `src/package.json`.
 - `crates/aiws-client`, `crates/aiws-worker`, `crates/aiws-ui`: the control API client, the worker commands and the UI server. They are empty until their commands move.
 
-There are no prebuilt binaries: the binary is built from source with cargo. Building it needs [rustup](https://rustup.rs); `rust/rust-toolchain.toml` names the Rust release (1.100.1) with rustfmt and clippy, and rustup installs it the first time cargo runs in `rust/`. On Windows either host toolchain works: the default MSVC one needs the Visual Studio C++ build tools, the GNU one (`rustup default stable-x86_64-pc-windows-gnu`) needs nothing else, because no crate compiles C code.
+There are no prebuilt binaries: everyone builds the binary from source with cargo, so building AIWS needs [rustup](https://rustup.rs). `rust/rust-toolchain.toml` names the Rust release (1.100.1) with rustfmt and clippy, and rustup installs it the first time cargo runs in `rust/`. On Windows either host toolchain works: the default MSVC one needs the Visual Studio C++ build tools, the GNU one (`rustup default stable-x86_64-pc-windows-gnu`) needs nothing else, because no crate compiles C code there.
+
+`npm run build` starts with `scripts/build-native.mjs`, which runs `cargo build --release --locked -p aiws` in `rust/` and copies the binary to `src/native/bin/aiws(.exe)` (not in Git). It runs before `clean`, so when it fails the previous build stays usable. Without cargo it stops with the Rust toolchain requirement and a link to [Installation](Installation#rust-toolchain); it also finds cargo in rustup's folder (`CARGO_HOME`, else `~/.cargo/bin`) when a terminal opened before rustup was installed lacks it on `PATH`. When the binary is running (on Windows an agent's `aiws` cannot be overwritten then), the old file is renamed aside and removed by a later build. `AIWS_NATIVE_BIN=<path>` makes the build skip cargo and the CLI run that binary instead.
 
 ```bash
 cd rust
-cargo build --release   # target/release/aiws(.exe)
+cargo build --release   # target/release/aiws(.exe); npm run build does this and copies it
 cargo test
 ```
 
-The binary implements no command yet; `npm run build` does not build it, and the TypeScript CLI still runs every command. `nativeCommands` in the contract lists the commands the binary owns once they move; a command moves whole, and its TypeScript implementation is deleted in the same change.
+**Hand-over.** `nativeCommands` in the contract lists the command paths the binary owns (such as `control ask`). `cli/index.ts` compares the leading words of the command line with that list before it loads the command tree; on a match it runs the binary (`shared/core/native-binary.ts`, which also owns where the binary is) with the whole command line and the same standard streams, passes on SIGINT, SIGTERM and SIGHUP (on Windows a console Ctrl+C reaches the binary itself), and ends with the binary's exit code or signal. The TypeScript CLI owns nothing of such a command: a command moves whole, its TypeScript implementation is deleted in the same change, and options before the command (`aiws -v control ask`) are not looked through. Any other command starts no process. The list is empty until the first command moves.
 
 **Shared constants.** A value both sides need (the run input limits, header and variable names, ports, timeouts, the UI server's tables) is written only in `src/shared/contract/native-contract.json`. TypeScript reads it through `shared/contract/native-contract.ts`; the module that owns the concept re-exports it under its usual name (`RUN_INPUT_LIMITS` in `run-transfer-protocol.ts`, `CLIENT_HEADER` in `control-endpoint.ts`, `SECURITY_HEADERS` in `http/request.ts`). Rust gets one constant per value: `transfer.runInputLimits.files` becomes `aiws_contract::transfer::run_input_limits::FILES`, and an object whose keys are not names (`http.securityHeaders`) becomes a slice of pairs. `shared/tests/native-contract.test.ts` fails when a TypeScript file defines one of these values itself, and the `aiws-contract` tests fail when the constants differ from the file.
 
@@ -122,6 +126,8 @@ The UI tests run the separate files. To run the same tests against the productio
 npm run build
 AIWS_UI_TEST_BUNDLE=dist/ui-bundle npx vitest run control-ui/tests/control-ui.test.ts -t "<test name>"
 ```
+
+`shared/tests/native-binary.test.ts` builds the binary as `npm run build` does and runs the CLI entry with a contract that lists commands, so it checks the hand-over end to end. Without cargo it skips those tests and says so in their name; everything else runs without the Rust toolchain.
 
 The Rust workspace has its own checks; run them in `rust/` when you change it or the contract:
 
@@ -358,7 +364,7 @@ npm pack --dry-run
 npm pack
 ```
 
-`prepack` copies the root `README.md`, `LICENSE` and `examples/` into `src`, builds (which writes the UI bundle into `dist/ui-bundle`, part of the package) and runs the tests; `postpack` removes the copies.
+`prepack` copies the root `README.md`, `LICENSE`, `examples/` and the Rust sources (`rust/` without `target`) into `src`, builds (which writes the UI bundle into `dist/ui-bundle`, part of the package) and runs the tests; `postpack` removes the copies. The package carries no binary: its `postinstall` (`scripts/build-native.mjs --postinstall`) builds it from the staged `rust/` with cargo on the installing machine, fails without the Rust toolchain, and removes the `target` folder afterwards. In the repository the same script does nothing on install; `npm run build` builds the binary there. The contract's build script finds `package.json` and the contract in both layouts: `src/` next to `rust/` in the repository, the parent of `rust/` in the package.
 
 Docker images are built from the repository root:
 
@@ -366,7 +372,7 @@ Docker images are built from the repository root:
 docker compose -f src/control-server/docker/compose.control.yaml --profile build build
 ```
 
-The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the production dependencies, with the native `node-pty`, are installed per target platform. A multi-platform build therefore emulates only that step:
+The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the production dependencies, with the native `node-pty`, are installed per target platform. The Rust binary is built by cargo in the `native` stage (`rust:<release>-bookworm`, the release of `rust/rust-toolchain.toml`) for the target platform and copied to `/app/native/bin/aiws`; the package's build skips it there (`AIWS_NATIVE_BIN`). A multi-platform build therefore emulates those two steps:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/control-server/docker/Dockerfile.control .
