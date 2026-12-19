@@ -2603,5 +2603,21 @@ window.AIWSTranslationsEn = {
   "Yeni bağlantı": "New connection",
   "Çok kullanıcılı serviste kişisel API anahtarın, tek kullanıcılı serviste kontrol anahtarı. Bu bilgisayarın güvenli deposunda şifreli saklanır, yalnız bu adrese gönderilir ve sayfaya hiç verilmez. Adres başka bir sunucuya değişirse anahtar silinir.": "Your personal API token on a multi-user service, the control token on a single-user one. It is stored encrypted in this computer's secure storage, sent only to this address and never given to the page. If the address changes to another server, the token is removed.",
   "Şifresiz HTTP": "Unencrypted HTTP",
-  "Test ediliyor…": "Testing…"
+  "Test ediliyor…": "Testing…",
+  "Çalışma alanı değiştir": "Switch workspace",
+  "Çalışma alanı: {name}": "Workspace: {name}",
+  "Yeni çalışma alanı": "New workspace",
+  "Yeniden adlandır": "Rename",
+  "Çalışma alanını sil": "Delete workspace",
+  "Çalışma alanını yeniden adlandır": "Rename workspace",
+  "Çalışma alanı adı": "Workspace name",
+  "Örn. İş, Kişisel": "e.g. Work, Personal",
+  "Çalışma alanı oluştur": "Create workspace",
+  "Çalışma alanı silinsin mi?": "Delete workspace?",
+  "Çalışma alanına taşı": "Move to workspace",
+  "{name} silinir ve projeleri {fallback} çalışma alanına taşınır. Projeler ve görevleri silinmez.": "{name} is deleted and its projects move to the {fallback} workspace. The projects and their tasks are kept.",
+  "{project}, {workspace} çalışma alanına taşındı": "{project} moved to the {workspace} workspace",
+  "{name} çalışma alanında henüz proje yok.": "The {name} workspace has no projects yet.",
+  "Yeni bir proje oluştur ya da başka bir çalışma alanındaki projeyi sağ tıklayıp buraya taşı.": "Create a project, or right-click a project in another workspace and move it here.",
+  "Her çalışma alanı kendi projelerini listeler; projeleri sağ tıklayıp başka bir çalışma alanına taşıyabilirsin.": "Each workspace lists its own projects; right-click a project to move it to another workspace."
 };

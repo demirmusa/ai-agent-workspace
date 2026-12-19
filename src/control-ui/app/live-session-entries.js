@@ -5,13 +5,13 @@ function sessionStatus(run){return activeRun(run)?{className:run.status==='runni
 const sessionGroups=[{state:'needs',label:'Seni bekliyor',dot:'needs'},{state:'running',label:'Çalışıyor',dot:'running'},{state:'idle',label:'Boşta',dot:''},{state:'other',label:'Duraklatılan ve durumu bilinmeyen',dot:''}];
 function sessionEntries(){
   const t=globalThis.AIWSI18n.text,questions=activeInputRequests();
-  const runs=sessionRuns().map(run=>{
+  const runs=workspaceSessionRuns().map(run=>{
     const item=state.tasks.find(task=>task.id===run.taskId),project=state.projects.find(value=>value.id===item?.projectId),question=questions.find(value=>value.runId===run.id);
     const group=question||run.status==='waiting'?'needs':run.status==='paused'?'other':'running';
     return {key:run.id,run,item,project,question,group,provider:run.provider,title:consoleTitle(run),place:project?.name||'',agent:runAgentName(run),
       tone:group==='other'?'idle':group,label:question?t(question.kind==='approval'?'Onay bekliyor':'Soru soruyor'):statuses[run.status]};
   });
-  const external=externalSessions().map(item=>{
+  const external=workspaceExternalSessions().map(item=>{
     // An external session idle at its prompt is not blocked; only a provider-reported wait (a dialog) needs the user.
     const group=item.activity==='working'?'running':item.activity==='waiting'?'needs':item.activity==='idle'?'idle':'other';
     return {key:`external:${item.id}`,external:item,group,provider:item.provider,title:item.title||t('Adsız oturum'),place:item.projectName||item.cwd.split(/[\\/]/).filter(Boolean).at(-1)||item.cwd,agent:providers[item.provider],
@@ -21,7 +21,7 @@ function sessionEntries(){
 }
 const sessionMatches=(entry,value)=>!value||[entry.title,entry.place,entry.agent].some(text=>String(text||'').toLocaleLowerCase().includes(value));
 // The latest ended run of each task that finished in the last day.
-function recentSessionRuns(){const since=Date.now()-864e5,seen=new Set();return state.runs.filter(run=>!activeRun(run)&&run.finishedAt&&Date.parse(run.finishedAt)>=since).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)).filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,8);}
+function recentSessionRuns(){const since=Date.now()-864e5,seen=new Set(),shown=openWorkspaceFilter();return state.runs.filter(run=>!activeRun(run)&&shown(state.tasks.find(task=>task.id===run.taskId)?.projectId)&&run.finishedAt&&Date.parse(run.finishedAt)>=since).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)).filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,8);}
 function sessionCard(entry,open){
   const t=globalThis.AIWSI18n,run=entry.run,external=entry.external,arrow=window.AIWSUI.icon('arrow-right');
   const body=entry.question?`<p class="session-card-question">${window.AIWSUI.icon('clock')}<span>${esc(entry.question.text)}</span></p>`:external?`<p class="session-card-activity is-path" title="${esc(external.cwd)}">${esc(external.cwd)}</p>`:`<p class="session-card-activity">${esc(entry.item?activity(entry.item):statuses[run.status])}</p>`;
@@ -50,3 +50,5 @@ function sessionOverviewHtml(entry,entries,open){
   return stats+notices+groups+recentHtml+empty;
 }
 function sessionRuns(){return state.runs.filter(activeRun).sort((a,b)=>b.startedAt.localeCompare(a.startedAt));}
+/** The active runs of the open workspace's projects (app/workspaces.js), which the All projects screen lists. */
+function workspaceSessionRuns(){const shown=openWorkspaceFilter();return sessionRuns().filter(run=>shown(state.tasks.find(task=>task.id===run.taskId)?.projectId));}

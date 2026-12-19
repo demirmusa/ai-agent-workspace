@@ -328,7 +328,7 @@ describe('control center renderer with the real local API', () => {
     expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(["Dosya Gezgini'nde göster",'Yeni dosya…','Yolu kopyala','Göreli yolu kopyala']);
     window.document.body.dispatchEvent(new window.Event('pointerdown',{bubbles:true}) as unknown as Event);
     element(`[data-project="${project.id}"]`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
-    expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(["Dosya Gezgini'nde göster",'Arşive taşı','Proje yolunu kopyala']);
+    expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(["Dosya Gezgini'nde göster",'Arşive taşı','Çalışma alanına taşı…','Proje yolunu kopyala']);
     window.document.body.dispatchEvent(new window.Event('pointerdown',{bubbles:true}) as unknown as Event);
     await expect(window.eval(`api('/projects/${project.id}/files?path=..')`)).rejects.toThrow(/inside the project/);
     click('[data-files-collapse]');expect(window.document.querySelector('[data-file-path="src/nested"]')).toBeNull();
@@ -3220,6 +3220,54 @@ describe('control center renderer with the real local API', () => {
     element(`[data-project="${first.id}"]`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
     [...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(button=>button.textContent==='Arşive taşı')!.click();
     expect(window.document.querySelector(`#project-archive-list [data-project="${first.id}"]`)).not.toBeNull();
+  });
+
+  it('shows the open workspace in the sidebar and All projects, switches and moves projects, and remembers the workspace per window', async () => {
+    await createProject();const work=server.service.snapshot().projects[0]!;const folder=join(directory,'personal-blog');await mkdir(folder);
+    const blog=server.service.createProject({name:'Personal blog',repositoryPath:folder}),personal=server.service.workspaces.create({name:'Kişisel'});
+    server.service.workspaces.moveProjects(personal.id,{projectIds:[blog.id]});
+    server.service.createTask({projectId:work.id,title:'Work task'});server.service.createTask({projectId:blog.id,title:'Blog task'});
+    const sidebarProjects=()=>[...window.document.querySelectorAll('#project-list [data-project]')].map(item=>item.getAttribute('data-project'));
+    const menuLabels=()=>[...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.querySelector('.file-context-menu-label')?.textContent);
+    const menuItem=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(button=>button.querySelector('.file-context-menu-label')?.textContent===label)!;
+    const step=(key:string)=>window.document.body.dispatchEvent(new window.KeyboardEvent('keydown',{key,ctrlKey:true,altKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(sidebarProjects()).toEqual([work.id]));expect(element('#workspace-switcher').textContent).toBe('Varsayılan');
+    // All projects shows the open workspace's projects and tasks only.
+    click('#overview-nav');await wait(()=>expect(element('#board').textContent).toContain('Work task'));
+    expect(window.document.querySelectorAll('[data-lane]')).toHaveLength(1);expect(element('#board').textContent).not.toContain('Blog task');
+    // The switcher lists the workspaces with their project counts and opens one; the choice is kept for the window and the device.
+    click('#workspace-switcher');expect(menuLabels()).toEqual(['Varsayılan','Kişisel','Yeni çalışma alanı…','Yeniden adlandır…']);
+    expect(window.document.querySelector('.file-context-menu [aria-checked="true"]')?.textContent).toBe('Varsayılan1');
+    menuItem('Kişisel').click();
+    await wait(()=>expect(sidebarProjects()).toEqual([blog.id]));expect(element('#workspace-switcher').textContent).toBe('Kişisel');
+    expect(element('[data-lane]').getAttribute('data-lane')).toBe(blog.id);expect(element('#board').textContent).toContain('Blog task');expect(element('#board').textContent).not.toContain('Work task');
+    // Live sessions list the open workspace's sessions and those outside every project.
+    window.eval(`liveSessions.items=[{provider:'codex',sessionId:'a',projectId:'${work.id}'},{provider:'codex',sessionId:'b',projectId:'${blog.id}'},{provider:'codex',sessionId:'c',projectId:null}]`);
+    expect(window.eval('workspaceExternalSessions().map(item=>item.sessionId)')).toEqual(['b','c']);window.eval('liveSessions.items=[]');
+    expect(window.sessionStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));expect(window.localStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));
+    // Ctrl+Alt+arrows step through the workspaces, wrapping around.
+    step('ArrowRight');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Varsayılan'));expect(sidebarProjects()).toEqual([work.id]);
+    step('ArrowLeft');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));
+    // After a reload the remembered workspace wins over the project another window opened last on this device.
+    await remountRenderer({'aiws.workspace':JSON.stringify(personal.id),'aiws.project':work.id});
+    await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));expect(sidebarProjects()).toEqual([blog.id]);expect(element('#breadcrumb-project').textContent).toBe('Personal blog');
+    // A project moved to another workspace leaves the list like a window sent to another desktop.
+    element(`[data-project="${blog.id}"]`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
+    [...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(button=>button.textContent==='Çalışma alanına taşı…')!.click();
+    expect(menuLabels()).toEqual(['Varsayılan','Kişisel','Yeni çalışma alanı…']);expect(menuItem('Kişisel').disabled).toBe(true);
+    menuItem('Varsayılan').click();
+    await wait(()=>expect(server.service.project(blog.id).workspaceId).toBeUndefined());
+    await wait(()=>expect(element('#board').textContent).toContain('Kişisel çalışma alanında henüz proje yok.'));expect(sidebarProjects()).toEqual([]);
+    // Deleting a workspace returns its projects to the default one; nothing is lost.
+    server.service.workspaces.moveProjects(personal.id,{projectIds:[blog.id]});await wait(()=>expect(sidebarProjects()).toEqual([blog.id]));
+    click('#workspace-switcher');menuItem('Çalışma alanını sil…').click();await confirmDialog();
+    await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Varsayılan'));
+    expect(server.service.workspaces.list().map(item=>item.id)).not.toContain(personal.id);expect(sidebarProjects()).toEqual([work.id,blog.id]);
+    // A new workspace made from the switcher opens at once, empty.
+    click('#workspace-switcher');menuItem('Yeni çalışma alanı…').click();await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(true));
+    input('#field-workspace-name','İş');submit('#modal form');
+    await wait(()=>expect(element('#workspace-switcher').textContent).toBe('İş'));expect(sidebarProjects()).toEqual([]);
+    expect(server.service.workspaces.list().map(item=>item.name)).toEqual(['Default','İş']);
   });
 
   it('links blockers only with Ctrl+drag and moves status only with a plain drag', async () => {

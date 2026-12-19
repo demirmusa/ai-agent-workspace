@@ -126,11 +126,11 @@ Click a card to open the detail panel on the right (about 45% of the window, res
 
 ## All projects
 
-**All projects** in the sidebar has three tabs:
+**All projects** in the sidebar shows the projects of the open [workspace](Core-Concepts#workspaces) and has three tabs:
 
 - **Board** shows every project's columns under one fixed header; each project is a collapsible row.
-- **Live sessions** lists all running sessions as cards, including Codex and Claude Code sessions started outside AIWS on the same machine (read-only).
-- **Terminal** shows the project terminals and task sessions you pick from the **+** menu, from all projects in one workspace.
+- **Live sessions** lists the running sessions as cards, including Codex and Claude Code sessions started outside AIWS on the same machine (read-only). A session in a folder that is no project is shown in every workspace.
+- **Terminal** shows the project terminals and task sessions you pick from the **+** menu, from all projects of the workspace in one view. A terminal of another workspace keeps running and comes back when its workspace opens.
 
 ## Dashboard
 

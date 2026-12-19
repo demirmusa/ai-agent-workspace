@@ -26,7 +26,7 @@ function renderPageChrome(current){
     count.textContent=projectTabSummary(tab,current);
   }
   // The tab bar takes the room of the summary here.
-  if(activeScreen==='overview'){setPageHeader(t('Tüm projeler'));create.hidden=!state.projects.length||overviewTab()!=='board';}
+  if(activeScreen==='overview'){setPageHeader(t('Tüm projeler'));create.hidden=!workspaceProjects().length||overviewTab()!=='board';}
   if(activeScreen==='dashboard'){setPageHeader(t('Dashboard'),t('Tüm projelerden toplanan iş, agent ve kullanım verileri.'));create.hidden=true;count.textContent='';}
   if(activeScreen==='workers'){setPageHeader(t('Workerlar'),t('Çalışan görevlerin Job’ları, pod’ları ve küme olayları.'));create.hidden=true;count.textContent=workersSummary();}
   if(activeScreen==='workflows')setPageHeader(t('İş akışları'),t('Agentları sırayla çalıştır; geliştirme, inceleme ve dağıtımı tek akışta birleştir.'));
