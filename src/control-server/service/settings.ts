@@ -1,7 +1,7 @@
 import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
 import { validateWorkerImage, validateWorkerImages, validateWorkerResources } from '../execution-backends/worker.js';
-import { validateAutoModeProviders, validateCustomProviders, validateDisabledProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
+import { addedWithCustomProviders, validateAutoModeProviders, validateAddedProviders, validateCustomProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
 import { validateModelAutoMerge } from '../provider-settings.js';
 import { CHANGE_DETECTION_MODES, ControlError, DEFAULT_CHANGE_DETECTION, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
 import { jsonObject } from '../validation.js';
@@ -35,12 +35,12 @@ export class SettingsManager {
     if (settings.taskMergeMode !== undefined && !isTaskMergeMode(settings.taskMergeMode)) throw new ControlError('Invalid taskMergeMode.');
     if (settings.reviewSlot !== undefined && !isReviewSlotMode(settings.reviewSlot)) throw new ControlError('reviewSlot must be keep or release.');
     const providerArgs = validateProviderArgs(value.providerArgs, current.providerArgs);
-    const disabledProviders = validateDisabledProviders(settings.disabledProviders ?? []);
     const autoModeProviders = validateAutoModeProviders(settings.autoModeProviders ?? []);
     const customProviders = validateCustomProviders(settings.customProviders ?? []);
+    const addedProviders = validateAddedProviders(addedWithCustomProviders(value.addedProviders, current, customProviders), customProviders);
     const modelPreferences = validateModelPreferences(value, current);
     const modelAutoMerge = validateModelAutoMerge(settings.modelAutoMerge ?? {});
-    if (disabledProviders.includes(settings.defaultProvider)) throw new ControlError(`The default provider ${settings.defaultProvider} cannot be disabled. Choose another default provider first.`);
+    if (!addedProviders.includes(settings.defaultProvider)) throw new ControlError(`The default provider ${settings.defaultProvider} cannot be removed. Add it, or choose another default provider first.`);
     if (typeof settings.agentTrigger !== 'string' || !/^\S{2,40}$/.test(settings.agentTrigger)) throw new ControlError('agentTrigger must be 2 to 40 characters without spaces, for example /ai.');
     if (typeof settings.systemPrompt !== 'string' || settings.systemPrompt.length > 100_000) throw new ControlError('systemPrompt must be text of at most 100000 characters.');
     if (!aiProviders.has(settings.voiceProvider) || !aiProviders.require(settings.voiceProvider).voice) throw new ControlError(`Invalid voiceProvider. Choose ${aiProviders.list().filter((provider) => provider.voice).map((provider) => provider.id).join(', ')}.`);
@@ -51,7 +51,7 @@ export class SettingsManager {
     const repositoryDiscovery = value.repositoryDiscovery === undefined ? current.repositoryDiscovery : validateRepositoryDiscovery(value.repositoryDiscovery);
     if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
     else if (settings.systemEnabled) this.drainingTasks.clear();
-    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, disabledProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays, ...(settings.controllerClaims ? { controllerClaims: true } : {}), ...(repositoryDiscovery ? { repositoryDiscovery } : {}) };
+    this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, addedProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays, ...(settings.controllerClaims ? { controllerClaims: true } : {}), ...(repositoryDiscovery ? { repositoryDiscovery } : {}) };
     this.refreshInheritedProviders();
     this.ctx.changed(); return structuredClone(this.ctx.state.settings);
   }

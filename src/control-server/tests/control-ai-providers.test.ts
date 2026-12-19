@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AIProvider, AIProvidersService, aiProviders, CodexProvider, type LaunchContext, type ModelContext, type ModelListing, type ProviderInvocation } from '../ai-providers/index.js';
-import { emptyProviderArgs, providerExecutionInfo, validateAutoModeProviders, validateDisabledProviders, validateProviderArgs, withAutoMode } from '../provider-args.js';
+import { emptyProviderArgs, providerExecutionInfo, validateAddedProviders, validateAutoModeProviders, validateProviderArgs, withAutoMode } from '../provider-args.js';
 import { ProviderDetector } from '../provider-detection.js';
 import { ProviderModels } from '../provider-models.js';
 import { providerInvocation } from '../runner.js';
@@ -90,7 +90,8 @@ describe('AI provider registry', () => {
     expect(() => validateProviderArgs({ unknown: [] })).toThrow('codex, claude, opencode, agy and copilot');
     expect(() => validateProviderArgs({ copilot: ['--session-id', 'x'] })).toThrow('managed by the application');
     expect(validateAutoModeProviders(['copilot', 'copilot'])).toEqual(['copilot']);
-    expect(() => validateDisabledProviders(aiProviders.ids())).toThrow('at least one');
+    expect(() => validateAddedProviders([])).toThrow('at least one');
+    expect(validateAddedProviders(['copilot', 'codex', 'copilot'])).toEqual(['codex', 'copilot']);
     expect(withAutoMode(emptyProviderArgs(), ['copilot', 'claude'])).toMatchObject({ copilot: ['--allow-all'], claude: ['--permission-mode', 'auto'] });
     expect(withAutoMode({ ...emptyProviderArgs(), copilot: ['--yolo'] }, ['copilot']).copilot).toEqual(['--yolo']);
     expect(providerExecutionInfo('copilot', { ...emptyProviderArgs(), copilot: ['--model', 'gpt-5.5', '--reasoning-effort', 'high'] })).toEqual({ model: 'gpt-5.5', modelSource: 'configured', reasoningEffort: 'high' });

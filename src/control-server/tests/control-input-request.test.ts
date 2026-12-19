@@ -95,6 +95,25 @@ describe('AI input requests', () => {
     expect(service.snapshot().questions.every(item=>item.status!=='pending')).toBe(true);
     expect(service.run(run.id).status).toBe('running');
   });
+  it('passes a console\'s answer to the agent\'s terminal question once and does not count it as the user typing', async () => {
+    root = mkdtempSync(join(tmpdir(),'aiws-input-')); service = await ControlService.open({dataDir:join(root,'data')});
+    const project = service.createProject({name:'Input',repositoryPath:root});
+    const task = service.createTask({projectId:project.id,title:'Replies',terminalMode:'pty'});
+    const run = service.startTask(task.id);
+    runtime.callbacks!.output('terminal','\x1b[c\x1b]11;?\x1b\\');
+    const question = service.ask(run.id,{text:'Which env?'});
+    const end = service.terminal(run.id).end, before = service.run(run.id).lastActivityAt;
+    // Every window that shows the run answers; the agent reads the first answer and would read the next one as typed text.
+    const answer = '\x1b[?1;2c\x1b]11;rgb:1616/1515/1818\x1b\\';
+    service.input(run.id,{data:answer,reply:end});
+    service.input(run.id,{data:answer,reply:end});
+    expect(runtime.input.mock.calls).toEqual([[answer]]);
+    expect(service.run(run.id).lastActivityAt).toBe(before);
+    // An answer is not the user's Escape either: the agent's question stays open.
+    service.input(run.id,{data:'\u001b',reply:end+1});
+    expect(service.snapshot().questions.find(item=>item.id===question.id)!.status).toBe('pending');
+    expect(() => service.input(run.id,{data:'x',reply:'end'})).toThrow('output offset');
+  });
   it('clears an agent question when the user sends a new instruction to a stream run', async () => {
     root = mkdtempSync(join(tmpdir(),'aiws-input-')); service = await ControlService.open({dataDir:join(root,'data')});
     const project = service.createProject({name:'Input',repositoryPath:root});

@@ -212,7 +212,7 @@ export class ProjectManager {
       }
       const { id: _id, createdAt: _created, updatedAt: _updated, worker: _worker, ...fixed } = previous, worker = validateProjectWorker(input.worker, previous.worker);
       const name = text(input.name, 'name', 200, previous.name).trim(); if (!name) throw new ControlError('Project name is required.');
-      return { ...fixed, ...(worker ? { worker } : {}), providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
+      return { ...fixed, ...(worker ? { worker } : {}), providerSettings: input.providerSettings === undefined ? previous.providerSettings : validateProjectProviderSettings(input.providerSettings, settings, previous.providerSettings), name, description: text(input.description, 'description', 100_000, previous.description), systemPrompt: text(input.systemPrompt, 'systemPrompt', 100_000, previous.systemPrompt ?? ''), labels: input.labels === undefined ? previous.labels ?? [] : validateLabels(input.labels) };
     }
     const name = text(input.name, 'name', 200, previous?.name).trim();
     if (!name) throw new ControlError('Project name is required.');

@@ -10,6 +10,7 @@ import type { AgentDefinition, SkillDefinition, Task, Run } from '../types.js';
 import { prepareRuntime } from '../runner.js';
 import { materializeRunSkills } from '../catalog.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const servers: RunningControlServer[] = []; const services: ControlService[] = []; const roots: string[] = [];
 function temp(): string { const path = mkdtempSync(join(tmpdir(), 'aiws-catalog-test-')); roots.push(path); return path; }
@@ -20,7 +21,7 @@ async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeo
 }
 async function setup(): Promise<{ root: string; workspace: string; server: RunningControlServer; request: (path: string, method?: string, input?: unknown) => Promise<Response> }> {
   const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'catalog-test-secret' }); servers.push(server);
+  const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), token: 'catalog-test-secret' }); servers.push(server);
   return { root, workspace, server, request: async (path, method = 'GET', input) => fetch(`${server.url}/api/${path}`, { method,
     headers: { Authorization: 'Bearer catalog-test-secret', 'Content-Type': 'application/json' }, ...(input === undefined ? {} : { body: JSON.stringify(input) }) }) };
 }
@@ -34,7 +35,7 @@ describe('reusable agent profiles and skill library', () => {
   it('migrates an existing schemaVersion 1 store without changing legacy tasks', async () => {
     const root = temp(); const state = emptyControlState() as unknown as Record<string, unknown>; delete state.agents; delete state.skills;
     writeFileSync(join(root, 'state.json'), JSON.stringify(state));
-    const service = await ControlService.open({ dataDir: root }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(root) }); services.push(service);
     expect(service.snapshot().agents).toEqual([]); expect(service.snapshot().skills).toEqual([]);
     const project = service.createProject({ name: 'Old project', repositoryPath: root });
     const task = service.createTask({ projectId: project.id, title: 'Legacy task' });
