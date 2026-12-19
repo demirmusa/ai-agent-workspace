@@ -33,6 +33,25 @@ To try the run pipeline without any provider account, use a custom command:
 aiws control tasks create project_ID "Local smoke" --provider command --executable node --args '["-e","console.log(process.env.AIWS_TASK_ID)"]'
 ```
 
+## Adding providers
+
+**Settings → Providers** lists only the providers you added. **Add provider** opens a menu of the built-in providers that are not added yet; **Remove** on a card takes a provider away again. The change is saved with **Save**, like the other settings.
+
+A provider that is not added:
+
+- is not offered in the provider picker of a task (create and edit), an agent profile, a schedule or a handoff, and agent profiles that use it are not offered for tasks, schedules or workflow stages;
+- does not appear in the [usage and quota indicator](#usage-and-quota-indicator) or its dialog, and its quota is not looked up;
+- is refused by the server for a new task provider, a new or changed agent profile provider and a handoff. Work that already uses it keeps it: an existing task or profile still shows its provider, marked *not added*, and runs that started keep running.
+
+The default provider is always added and cannot be removed; choose another default first. A project can add its own set under project settings → Providers; its default provider always counts as added there. Custom providers are added on the **Custom providers** tab and turned on or off there.
+
+A fresh install adds every built-in provider. An installation from before added providers keeps every provider that was turned on as added, so nothing disappears after the update; the ones that were turned off are not added.
+
+```powershell
+aiws control settings set --add-provider claude,copilot
+aiws control settings set --remove-provider agy
+```
+
 ## Default provider
 
 **Settings → Default provider** stores one choice for all projects. A fresh install uses Codex.
@@ -111,7 +130,7 @@ Notes:
 
 ## Usage and quota indicator
 
-The status bar at the bottom right shows the remaining short-term and weekly quota percentages for your providers and the time until they reset. Click it for the account, data source, usage bars and reset dates; **Refresh** checks again.
+The status bar at the bottom right shows the remaining short-term and weekly quota percentages for your [added providers](#adding-providers) and the time until they reset. Click it for the account, data source, usage bars and reset dates; **Refresh** checks again.
 
 - Data comes from the operating-system account running the control center: recent Codex rollout records under `CODEX_HOME` or `~/.codex`, and Claude's `usage-cache.json` under `CLAUDE_CONFIG_DIR` or `~/.claude`.
 - Local records are scanned every 10 seconds. For Codex, the 10 most recently changed rollouts of today and yesterday count, and the newest `rate_limits` event in the last 2 MB of each wins. The service remembers each rollout's newest event in memory: an unchanged rollout is not read again, a grown one is read only from where the last read ended, and a rollout that shrank or was rewritten is read again. When data is stale and you open the details, the existing CLI OAuth login is used for an API fallback, limited to one request per two minutes.

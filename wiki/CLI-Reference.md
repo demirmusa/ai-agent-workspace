@@ -191,6 +191,7 @@ Details: [Schedules and General Workspace](Schedules-and-General-Workspace).
 ```bash
 aiws control settings show
 aiws control settings set --max-concurrent 3 --default-provider claude
+aiws control settings set --add-provider claude,copilot --remove-provider agy   # added providers; the default cannot be removed
 aiws control settings set --task-merge-mode pull-request   # or branch
 aiws control settings set --review-slot release   # tasks waiting in review free their slot; default keep
 aiws control settings set --execution-mode docker --docker-image aiws-control-worker:local
