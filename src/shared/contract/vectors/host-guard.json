@@ -1,0 +1,18 @@
+{
+  "$comment": "Whether a server listening at listen accepts a request for host (the Host header, absent when null) or, for an absolute request target, authority. On loopback only the loopback names, the listen address and allowedHosts (AIWS_CONTROL_ALLOWED_HOSTS, comma-separated) are accepted (DNS rebinding); beyond loopback every name. requestGuard().host (src/control-server/http/request.ts) and HostGuard (rust/crates/aiws-ui/src/request.rs) both run these cases.",
+  "cases": [
+    { "listen": "127.0.0.1", "host": "127.0.0.1:4318", "allowed": true },
+    { "listen": "127.0.0.1", "host": "localhost:4318", "allowed": true },
+    { "listen": "127.0.0.1", "host": "LOCALHOST", "allowed": true },
+    { "listen": "127.0.0.1", "host": "[::1]:4318", "allowed": true },
+    { "listen": "127.0.0.1", "host": null, "allowed": true },
+    { "listen": "127.0.0.1", "host": "evil.example", "allowed": false },
+    { "listen": "127.0.0.1", "host": "evil.example:4318", "allowed": false },
+    { "listen": "127.0.0.1", "host": "127.0.0.1", "authority": "evil.example", "allowed": false },
+    { "listen": "127.0.0.1", "host": "box.lan:4318", "allowedHosts": "other, box.lan", "allowed": true },
+    { "listen": "localhost", "host": "127.0.0.1", "allowed": true },
+    { "listen": "::1", "host": "[::1]", "allowed": true },
+    { "listen": "0.0.0.0", "host": "evil.example", "allowed": true },
+    { "listen": "192.168.1.5", "host": "anything.example", "allowed": true }
+  ]
+}

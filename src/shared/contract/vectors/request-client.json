@@ -1,0 +1,19 @@
+{
+  "$comment": "The client of a request from peer with headers, behind the reverse proxies trustedProxies (AIWS_CONTROL_TRUSTED_PROXIES): the right-most X-Forwarded-For hop that is not a trusted proxy when the peer is one, else the peer; addresses lose brackets, ports and the IPv4-mapped prefix. requestClient and trustedProxies (src/control-server/http/request.ts) and client_address and TrustedProxies (rust/crates/aiws-ui/src/request.rs) both run these cases; invalidTrustedProxies are refused.",
+  "cases": [
+    { "peer": "::ffff:127.0.0.1", "headers": { "x-forwarded-for": "203.0.113.5" }, "address": "127.0.0.1" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "203.0.113.5" }, "address": "203.0.113.5" },
+    { "trustedProxies": "127.0.0.1, 10.0.0.0/8", "peer": "::ffff:127.0.0.1", "headers": { "x-forwarded-for": "198.51.100.1, 10.1.2.3" }, "address": "198.51.100.1" },
+    { "trustedProxies": "10.0.0.0/8 127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "10.0.0.1, 10.0.0.2" }, "address": "10.0.0.1" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "[2001:db8::1]:443" }, "address": "2001:db8::1" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "203.0.113.7:8080" }, "address": "203.0.113.7" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "::FFFF:203.0.113.8" }, "address": "203.0.113.8" },
+    { "trustedProxies": "::1", "peer": "::1", "headers": { "x-forwarded-for": "203.0.113.9" }, "address": "203.0.113.9" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": {}, "address": "127.0.0.1" },
+    { "trustedProxies": "127.0.0.1", "peer": "127.0.0.1", "headers": { "x-forwarded-for": ["198.51.100.2", "203.0.113.10"] }, "address": "203.0.113.10" },
+    { "trustedProxies": "127.0.0.0/8", "peer": "127.0.0.5", "headers": { "x-forwarded-for": "203.0.113.11" }, "address": "203.0.113.11" },
+    { "trustedProxies": "10.0.0.0/8", "peer": "127.0.0.1", "headers": { "x-forwarded-for": "203.0.113.12" }, "address": "127.0.0.1" },
+    { "trustedProxies": "2001:db8::/32", "peer": "2001:db8:1::5", "headers": { "x-forwarded-for": "198.51.100.3" }, "address": "198.51.100.3" }
+  ],
+  "invalidTrustedProxies": ["300.1.1.1", "10.0.0.0/33", "10.0.0.0/8/1", "host.example", "10.0.0.0/", "::1/129"]
+}

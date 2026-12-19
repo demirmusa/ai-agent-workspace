@@ -6,5 +6,36 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+aiws-client.workspace = true
+aiws-contract.workspace = true
+base64.workspace = true
+bytes = "1"
+clap.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "=0.1.20", default-features = false, features = ["tokio", "http1", "client-legacy"] }
+regex-lite = "0.1"
+serde_json.workspace = true
+sha1_smol = "1"
+sha2 = { version = "0.10", default-features = false }
+tokio = { version = "~1.47", default-features = false, features = ["rt", "net", "time", "io-util", "signal", "sync", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+hyper-tls = "0.6"
+# The Windows bindings of tokio's I/O: later releases (and tokio 1.48+, hyper-util 0.1.21+) use windows-sys 0.61, which
+# links Windows functions as raw-dylib and needs dlltool.exe on PATH for the GNU toolchain (see schannel in
+# aiws-client); these link through windows-targets' import libraries and build on a GNU host with nothing else
+# installed. tokio 1.47 is a long-term support release.
+mio = "=1.0.4"
+socket2 = "=0.6.0"
+
+[target.'cfg(not(windows))'.dependencies]
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+rustls.workspace = true
+rustls-platform-verifier = "0.7"
+
 [lints]
 workspace = true

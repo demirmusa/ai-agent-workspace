@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { dirname, extname, resolve } from 'node:path';
+import { extname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
@@ -12,17 +13,22 @@ import { ControlError } from '../types.js';
 import { BUNDLE_PAGE, BUNDLE_PREFIX, UiBundle, stampPage, stampedUrls } from './ui-bundle.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
-/** Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
+/**
+ * Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload
+ * costs only 304 replies. The separate UI server (`aiws control ui`, rust/crates/aiws-ui) serves the same files by the
+ * same tables of the contract.
+ */
 const assets = NATIVE_CONTRACT.staticAssets;
 const CONTENT_TYPES: Readonly<Record<string, string>> = { ...assets.contentTypes, ...IMAGE_CONTENT_TYPES };
 const VENDOR: Readonly<Record<string, string>> = assets.vendor;
-/** Monaco loads its own modules, workers and stylesheet by name, so its whole browser build (the package's `min` folder) is served under one prefix. */
+/** Monaco loads its own modules, workers and stylesheet by name, so its whole browser build (`monaco.root`) is served under one prefix. */
 const MONACO = assets.monaco;
 /** Plugin files: /plugins/<id>/<version stamp>/<path>; the stamp only changes the URL so updated modules are not served from cache. */
 const PLUGIN_ASSET = new RegExp(assets.pluginAssetPattern);
 /**
  * Paths the control service answers itself, also when it serves no UI: its API (WebSockets included), its sign-in pages
- * and the files of installed plugins. A separate UI server (ui-server.ts) forwards exactly these to it.
+ * and the files of installed plugins. A separate UI server (`aiws control ui`) forwards exactly these to it.
+ * `shared/contract/vectors/service-paths.json` holds the cases both run.
  */
 export function isServicePath(path: string): boolean {
   return assets.servicePathPrefixes.some((prefix) => path.startsWith(prefix)) || PLUGIN_ASSET.test(path);
@@ -30,6 +36,17 @@ export function isServicePath(path: string): boolean {
 const COMPRESSIBLE = new Set(assets.compressible);
 const CACHE_LIMITS = assets.cacheLimits;
 const gzipAsync = promisify(gzip);
+const notFound = (): ControlError => new ControlError('UI asset not found. Build/install the control center assets.', 404);
+const moduleLookup = createRequire(import.meta.url).resolve;
+
+/**
+ * A file of a vendor package (`vendor` and `monaco.root` of the contract, paths below `node_modules`): in the first
+ * `node_modules` folder up from here that has it, as Node.js looks up packages; the UI server looks it up the same way
+ * from its package. Undefined when no folder has it.
+ */
+function moduleFile(relative: string): string | undefined {
+  return (moduleLookup.paths(relative) ?? []).map((folder) => resolve(folder, relative)).find((file) => existsSync(file));
+}
 
 /** `bytes` reserves room for the gzip copy made on first compressed request. */
 interface CachedAsset { tag: string; body: Buffer; gzip?: Buffer; bytes: number }
@@ -38,7 +55,6 @@ export class StaticAssets {
   private readonly cache = new Map<string, CachedAsset>();
   private cachedBytes = 0;
   private readonly vendor = new Map<string, string>();
-  private readonly require = createRequire(import.meta.url);
   private readonly bundle: UiBundle | undefined;
 
   /**
@@ -53,9 +69,9 @@ export class StaticAssets {
   /** The file served for a page URL (also how the build finds the vendor files and icons the page names). */
   async file(path: string): Promise<string> {
     const vendor = VENDOR[path];
-    if (vendor) { let file = this.vendor.get(path); if (!file) { file = this.require.resolve(vendor); this.vendor.set(path, file); } return file; }
+    if (vendor) return this.vendorFile(path, vendor);
     if (path.startsWith(MONACO.prefix)) {
-      let root = this.vendor.get(MONACO.prefix); if (!root) { root = resolve(dirname(this.require.resolve(MONACO.entry)), '..'); this.vendor.set(MONACO.prefix, root); }
+      const root = this.vendorFile(MONACO.prefix, MONACO.root);
       const file = resolve(root, path.slice(MONACO.prefix.length));
       if (!isPathInside(root, file)) throw new ControlError('Invalid asset path.', 403);
       return file;
@@ -65,6 +81,17 @@ export class StaticAssets {
     if (this.bundle && path.startsWith(BUNDLE_PREFIX)) return this.bundle.file(path);
     const file = resolve(this.root, path === '/' ? BUNDLE_PAGE : path.slice(1));
     if (!isPathInside(this.root, file)) throw new ControlError('Invalid asset path.', 403);
+    return file;
+  }
+
+  /** A vendor file, looked up once it is found; one that is not installed is not found (404). */
+  private vendorFile(url: string, relative: string): string {
+    let file = this.vendor.get(url);
+    if (!file) {
+      file = moduleFile(relative);
+      if (!file) throw notFound();
+      this.vendor.set(url, file);
+    }
     return file;
   }
 
@@ -79,7 +106,7 @@ export class StaticAssets {
     if (method !== 'GET' && method !== 'HEAD') throw new ControlError('Method not allowed.', 405);
     const page = path === '/' || path === `/${BUNDLE_PAGE}`, built = page ? await this.bundle?.page() : undefined;
     const file = built ?? await this.file(page ? `/${BUNDLE_PAGE}` : path), info = await stat(file).catch(() => undefined);
-    if (!info?.isFile()) throw new ControlError('UI asset not found. Build/install the control center assets.', 404);
+    if (!info?.isFile()) throw notFound();
     const pageBody = built ? await readFile(built) : page ? await this.stampedPage(file) : undefined;
     const extension = extname(file).toLowerCase(), size = pageBody?.length ?? info.size;
     const compress = COMPRESSIBLE.has(extension) && size >= CACHE_LIMITS.compressMin && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
@@ -112,7 +139,7 @@ export class StaticAssets {
     if (cached?.tag === tag) { this.cache.delete(file); this.cache.set(file, cached); return cached; }
     if (cached) this.forget(file, cached);
     let body: Buffer;
-    try { body = await readFile(file); } catch { throw new ControlError('UI asset not found. Build/install the control center assets.', 404); }
+    try { body = await readFile(file); } catch { throw notFound(); }
     const asset: CachedAsset = { tag, body, bytes: body.length * 2 };
     if (size > CACHE_LIMITS.fileBytes) return asset;
     this.cache.set(file, asset); this.cachedBytes += asset.bytes;
@@ -123,12 +150,12 @@ export class StaticAssets {
 }
 
 /**
- * The UI's files as the control service and the separate UI server (ui-server.ts) serve them: `staticDir` (default: the
- * package's control-ui) with its production bundle `uiBundleDir` (default: the package's dist/ui-bundle unless
- * `staticDir` names other files; AIWS_UI_BUNDLE=off serves the individual files even when a current bundle exists).
+ * The UI's files as the control service serves them: `staticDir` (default: the package's control-ui) with its production
+ * bundle `uiBundleDir` (default: the package's dist/ui-bundle unless `staticDir` names other files; `bundleEnv` of the
+ * contract set to off serves the individual files even when a current bundle exists).
  */
 export async function uiAssets(options: { staticDir?: string | undefined; uiBundleDir?: string | undefined }, pluginAsset: (id: string, path: string) => Promise<string>): Promise<StaticAssets> {
-  const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
+  const bundleDir = process.env[assets.bundleEnv] === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
   return new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), pluginAsset, bundleDir && resolve(bundleDir));
 }
 

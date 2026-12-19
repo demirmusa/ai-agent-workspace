@@ -1,27 +1,54 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
-import { CREDENTIAL_CHECK_MS, startUiServer, UI_HEALTH_PATH, type RunningUiServer } from '../ui-server.js';
 import { uiFromEnv, type RunningControlServer } from '../server.js';
+import { nativeBinary } from '../../shared/core/native-binary.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { PROXY_SECRET_ENV, PROXY_SECRET_HEADER, SECURITY_HEADERS } from '../http/request.js';
 import { SERVICE_SECRET_ENV } from '../auth/provider-credentials.js';
-import { isServicePath } from '../http/static-assets.js';
 import { TOKEN_ATTEMPT_LIMIT } from '../auth/token-attempts.js';
 import { CSRF_HEADER } from '../auth/authentication.js';
 import { MASTER, oidcOptions, openStream, signedIn, signInTestKit } from './helpers/sign-in.js';
 
-// The UI on its own (ui-server.ts) in front of a service without its UI (AIWS_CONTROL_UI=off): one origin for the browser,
-// the controller's checks unchanged, and the client the UI server resolved counted by the controller.
+// The UI on its own (`aiws control ui`, the native binary's rust/crates/aiws-ui) in front of a service without its UI
+// (AIWS_CONTROL_UI=off): one origin for the browser, the controller's checks unchanged, and the client the UI server
+// resolved counted by the controller. The controller side is the real TypeScript service. `npm run build` builds the
+// binary; without it (no Rust toolchain) the UI server's tests are skipped.
 const { provider, boot, start, temporary } = signInTestKit();
 const SECRET = 'ui-proxy-secret-for-tests-0123456789abcdef';
+const UI_HEALTH_PATH = NATIVE_CONTRACT.uiServer.healthPath;
+const binary = nativeBinary();
+/** A UI server process: its address, its controller's origin and the warnings it printed at start. */
+interface RunningUiServer { url: string; controller: string; warnings: string[]; close(): Promise<void> }
 const uis: RunningUiServer[] = [], upstreams: Server[] = [];
 afterEach(async () => {
   await Promise.all(uis.splice(0).map((ui) => ui.close()));
   await Promise.all(upstreams.splice(0).map((server) => { server.closeAllConnections(); return new Promise<void>((done) => server.close(() => done())); }));
 });
-async function ui(controllerUrl: string, options: { proxySecret?: string; host?: string; connectTimeoutMs?: number } = {}): Promise<RunningUiServer> {
-  const running = await startUiServer({ host: options.host ?? '127.0.0.1', port: 0, controllerUrl, ...(options.proxySecret ? { proxySecret: options.proxySecret } : {}), ...(options.connectTimeoutMs ? { connectTimeoutMs: options.connectTimeoutMs } : {}) });
+/** Runs `aiws control ui` with these arguments and the test's environment; resolves when it listens, rejects with its error when it ends first. */
+function runUi(args: string[], env: Record<string, string> = {}): Promise<RunningUiServer> {
+  const child: ChildProcess = spawn(binary, ['control', 'ui', ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const exited = once(child, 'exit');
+  return new Promise((resolve, reject) => {
+    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      const started = /^AI Agent Workspace UI: (\S+) \(controller: (\S+)\)$/m.exec(stdout);
+      if (!started) return;
+      // The warnings are written before the address line; give their pipe a moment.
+      setTimeout(() => resolve({ url: started[1]!, controller: started[2]!, warnings: [...stderr.matchAll(/^Warning: (.*)$/gm)].map((match) => match[1]!.trim()),
+        close: async () => { if (child.exitCode === null) { child.kill(); await exited; } } }), 50);
+    });
+    void exited.then(([code]) => reject(new Error(stderr.replace(/^✗ /, '').trim() || `aiws control ui ended with ${String(code)}`)));
+  });
+}
+async function ui(controllerUrl: string, options: { proxySecret?: string; host?: string; connectTimeoutMs?: number; credentialCheckMs?: number } = {}): Promise<RunningUiServer> {
+  const running = await runUi(['--port', '0', '--controller', controllerUrl, '--host', options.host ?? '127.0.0.1', ...(options.connectTimeoutMs ? ['--connect-timeout-ms', String(options.connectTimeoutMs)] : []),
+    ...(options.credentialCheckMs ? ['--credential-check-ms', String(options.credentialCheckMs)] : [])], options.proxySecret ? { [PROXY_SECRET_ENV]: options.proxySecret } : {});
   uis.push(running); return running;
 }
 /** A stand-in controller that answers each request with what it received, and echoes WebSocket messages. */
@@ -79,13 +106,9 @@ describe('a service without its UI', () => {
     expect(() => uiFromEnv('no')).toThrow('AIWS_CONTROL_UI must be on or off');
     vi.stubEnv('AIWS_CONTROL_UI', 'off'); expect(uiFromEnv()).toBe(false);
   });
-  it('forwards exactly the service paths', () => {
-    for (const path of ['/api/state', '/api/voice', '/auth/login/oidc', '/plugins/github/1a2b/ui.js']) expect(isServicePath(path), path).toBe(true);
-    for (const path of ['/', '/index.html', '/app/main.js', '/vendor/xterm.js', '/bundle/app.js', '/plugins', '/plugins/x', '/apix', '/healthz']) expect(isServicePath(path), path).toBe(false);
-  });
 });
 
-describe('the UI server', () => {
+describe.skipIf(!existsSync(binary))('the UI server (needs the binary `npm run build` builds)', () => {
   it('serves the UI itself and its own health without the controller, and a clear 502 for the API while the controller is down', async () => {
     const running = await ui(await closedPort());
     const page = await fetch(`${running.url}/`);
@@ -257,19 +280,41 @@ describe('the UI server', () => {
     const controller = createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(request.url === '/api/auth/config' ? { mode } : { ok: true })); });
     controller.listen(0, '127.0.0.1'); await once(controller, 'listening'); upstreams.push(controller);
     const address = controller.address(); if (!address || typeof address === 'string') throw new Error('No test server');
-    const open = await ui(`http://127.0.0.1:${address.port}`, { host: '0.0.0.0', proxySecret: SECRET });
+    // The answer holds for credentialCheckMs of the contract; a hidden option shortens it here.
+    const open = await ui(`http://127.0.0.1:${address.port}`, { host: '0.0.0.0', proxySecret: SECRET, credentialCheckMs: 300 });
     expect((await fetch(`${open.url}/api/state`)).status).toBe(200);
-    // Restarted without a credential: refused as soon as the last answer is older than CREDENTIAL_CHECK_MS; the UI itself stays up.
+    // Restarted without a credential: refused as soon as the last answer is older than that; the UI itself stays up.
     mode = 'none';
-    const later = Date.now() + CREDENTIAL_CHECK_MS + 1; vi.spyOn(Date, 'now').mockReturnValue(later);
+    await new Promise((resolve) => setTimeout(resolve, 400));
     const refused = await fetch(`${open.url}/api/state`);
     expect(refused.status).toBe(503); expect(await refused.json()).toMatchObject({ error: expect.stringMatching(/without a credential/) });
     expect((await fetch(`${open.url}/`)).status).toBe(200);
     mode = 'token';
     expect((await fetch(`${open.url}/api/state`)).status).toBe(200);
-    vi.restoreAllMocks();
   });
   it('refuses a controller URL that is not an http origin', async () => {
-    for (const url of ['ftp://controller', 'http://controller/api', 'http://user:pass@controller', 'not a url']) await expect(startUiServer({ port: 0, controllerUrl: url })).rejects.toThrow(/controller URL/);
+    for (const url of ['ftp://controller', 'http://controller/api', 'http://user:pass@controller', 'not a url']) await expect(runUi(['--controller', url])).rejects.toThrow(/controller URL/);
+  });
+  it('takes its listen address, port and controller from the environment', async () => {
+    const upstream = await echoController(), port = new URL(await closedPort()).port;
+    const running = await runUi([], { AIWS_UI_CONTROLLER_URL: upstream.url, AIWS_UI_HOST: '127.0.0.1', AIWS_UI_PORT: port });
+    uis.push(running);
+    expect([running.url, running.controller]).toEqual([`http://127.0.0.1:${port}`, upstream.url]);
+    await expect(runUi(['--port', 'x'])).rejects.toThrow('Invalid UI server port.');
+    await expect(runUi(['--host', '127.0.0.1', '--port', port])).rejects.toThrow(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`);
+  });
+  it('serves the files of the UI with validators, and refuses other methods and paths outside it', async () => {
+    const running = await ui(await closedPort());
+    const page = await fetch(`${running.url}/`);
+    expect(page.headers.get('cache-control')).toBe('no-cache');
+    expect(page.headers.get('etag')).toMatch(/^W\/"p[\w-]{16}(-gz)?"$/);
+    expect((await fetch(`${running.url}/`, { headers: { 'if-none-match': page.headers.get('etag')! } })).status).toBe(304);
+    const script = await fetch(`${running.url}/vendor/xterm.js?v=1`);
+    expect([script.status, script.headers.get('content-type'), script.headers.get('cache-control'), script.headers.get('content-encoding')]).toEqual([200, 'text/javascript; charset=utf-8', 'public, max-age=31536000, immutable', 'gzip']);
+    expect((await fetch(`${running.url}/vendor/monaco/vs/loader.js`)).status).toBe(200);
+    expect((await fetch(`${running.url}/`, { method: 'POST' })).status).toBe(405);
+    for (const path of ['/missing.js', '/bundle/missing.js']) expect((await fetch(`${running.url}${path}`)).status, path).toBe(404);
+    expect(await statusOf(`${running.url}/a%2F..%2F..%2Fpackage.json`, {})).toBe(403);
+    expect(await statusOf(`${running.url}/%ff`, {})).toBe(400);
   });
 });

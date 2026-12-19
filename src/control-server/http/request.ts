@@ -12,6 +12,10 @@ export const DEFAULT_BODY_BYTES = 2 * 1024 * 1024;
 
 /** Every response carries these; the UI loads only its own scripts and is never framed or embedded by another site. */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = NATIVE_CONTRACT.http.securityHeaders;
+/** More host names a service on loopback answers to (comma-separated), beyond its own. */
+export const ALLOWED_HOSTS_ENV = NATIVE_CONTRACT.http.allowedHostsEnv;
+/** The reverse proxies whose `X-Forwarded-For` names the client (addresses and CIDR ranges, comma-separated). */
+export const TRUSTED_PROXIES_ENV = NATIVE_CONTRACT.http.trustedProxiesEnv;
 
 /** Starts listening and returns the server's address for people and clients (127.0.0.1 for a wildcard listen address). */
 export async function listen(server: Server, host: string, port: number): Promise<string> {
@@ -61,9 +65,10 @@ export function loggedUrl(url: string | undefined): string {
  * fetch is refused even for reads. `knownHosts` are host names of addresses the operator configured for the service:
  * the public URL people sign in at (behind a proxy) and the agent URL Docker workers call (host.docker.internal).
  * A request that carries `proxySecret` was forwarded by the separate UI server, which checked the Host itself (its own
- * guard): its Host is the name people open the UI at, so it is not compared with this service's names.
+ * guard): its Host is the name people open the UI at, so it is not compared with this service's names. The UI server
+ * guards its Host the same way (`shared/contract/vectors/host-guard.json` holds the cases both run).
  */
-export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', knownHosts: Array<string | undefined> = [], proxySecret?: string) {
+export function requestGuard(listenHost: string, extraHosts = process.env[ALLOWED_HOSTS_ENV] ?? '', knownHosts: Array<string | undefined> = [], proxySecret?: string) {
   const loopback = LOOPBACK_HOSTS.includes(listenHost);
   const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...knownHosts.filter((value): value is string => Boolean(value))]);
   return {
@@ -96,8 +101,8 @@ const inList = (list: BlockList, address: string): boolean => { const family = i
 const isLoopback = (address: string): boolean => /^127\.\d+\.\d+\.\d+$/.test(address) || address === '::1';
 
 /**
- * The reverse proxies (`AIWS_CONTROL_TRUSTED_PROXIES`: IP addresses and CIDR ranges, comma-separated) whose
- * `X-Forwarded-For` names the client; undefined when none is configured.
+ * The reverse proxies (`TRUSTED_PROXIES_ENV`: IP addresses and CIDR ranges, comma-separated) whose `X-Forwarded-For`
+ * names the client; undefined when none is configured.
  */
 export function trustedProxies(value: string | undefined): BlockList | undefined {
   const entries = (value ?? '').split(/[,\s]+/).filter(Boolean);
@@ -105,7 +110,7 @@ export function trustedProxies(value: string | undefined): BlockList | undefined
   const list = new BlockList();
   for (const entry of entries) {
     const [address = '', bits, extra] = entry.split('/'), family = isIP(address), prefix = bits === undefined ? undefined : Number(bits);
-    if (!family || extra !== undefined || (prefix !== undefined && !(/^\d+$/.test(bits!) && prefix <= (family === 4 ? 32 : 128)))) throw new ControlError(`AIWS_CONTROL_TRUSTED_PROXIES has an entry that is not an IP address or a CIDR range: ${entry}`);
+    if (!family || extra !== undefined || (prefix !== undefined && !(/^\d+$/.test(bits!) && prefix <= (family === 4 ? 32 : 128)))) throw new ControlError(`${TRUSTED_PROXIES_ENV} has an entry that is not an IP address or a CIDR range: ${entry}`);
     if (prefix === undefined) list.addAddress(address, family === 4 ? 'ipv4' : 'ipv6'); else list.addSubnet(address, prefix, family === 4 ? 'ipv4' : 'ipv6');
   }
   return list;
@@ -113,7 +118,7 @@ export function trustedProxies(value: string | undefined): BlockList | undefined
 
 /**
  * Who may name the client of a request in `X-Forwarded-For`: reverse proxies by their address (`addresses`, from
- * AIWS_CONTROL_TRUSTED_PROXIES) and the separate UI server (ui-server.ts), which proves itself with the shared secret
+ * TRUSTED_PROXIES_ENV) and the separate UI server (`aiws control ui`), which proves itself with the shared secret
  * `secret` (AIWS_CONTROL_PROXY_SECRET) in PROXY_SECRET_HEADER wherever its pods run.
  */
 export interface ProxyTrust { addresses?: BlockList | undefined; secret?: string | undefined }
@@ -122,11 +127,11 @@ export const PROXY_SECRET_HEADER = NATIVE_CONTRACT.http.proxySecret.header;
 export const PROXY_SECRET_ENV = NATIVE_CONTRACT.http.proxySecret.env;
 /** The shortest proxy secret the service and the UI server accept: it stands in for an address only the operator controls. */
 export const PROXY_SECRET_MIN_LENGTH = NATIVE_CONTRACT.http.proxySecret.minLength;
-/** The proxy trust of the environment: AIWS_CONTROL_TRUSTED_PROXIES and AIWS_CONTROL_PROXY_SECRET; a short secret is refused. */
+/** The proxy trust of the environment: TRUSTED_PROXIES_ENV and PROXY_SECRET_ENV; a short secret is refused. */
 export function proxyTrust(env: NodeJS.ProcessEnv = process.env): ProxyTrust {
   const secret = env[PROXY_SECRET_ENV]?.trim() || undefined;
   if (secret && secret.length < PROXY_SECRET_MIN_LENGTH) throw new ControlError(`${PROXY_SECRET_ENV} must be at least ${PROXY_SECRET_MIN_LENGTH} characters long.`);
-  return { addresses: trustedProxies(env.AIWS_CONTROL_TRUSTED_PROXIES), secret };
+  return { addresses: trustedProxies(env[TRUSTED_PROXIES_ENV]), secret };
 }
 
 /** Whether a request carries the shared proxy secret, so the separate UI server forwarded it. */
@@ -139,6 +144,8 @@ export function fromUiServer(request: IncomingMessage, secret: string | undefine
  * The client of a request. Behind a trusted proxy it is the right-most `X-Forwarded-For` hop that is not a trusted proxy
  * itself (a client cannot forge that hop: its proxy appends it); otherwise the socket's peer. Only a loopback peer whose
  * request carries no forwarding header is local, so a proxy on the same computer does not make its clients local.
+ * The separate UI server resolves its clients the same way (`shared/contract/vectors/request-client.json` holds the
+ * cases both run).
  */
 export function requestClient(request: IncomingMessage, trust: ProxyTrust = {}): RequestClient {
   const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown';
@@ -150,7 +157,10 @@ export function requestClient(request: IncomingMessage, trust: ProxyTrust = {}):
   return { address: peer, local: isLoopback(peer) && FORWARDING_HEADERS.every((name) => request.headers[name] === undefined) };
 }
 
-/** The request URL; a malformed percent-encoding is a client error, not a server failure. */
+/**
+ * The request URL; a malformed percent-encoding is a client error, not a server failure. The UI server reads paths the
+ * same way (`shared/contract/vectors/request-path.json`).
+ */
 export function requestPath(url: URL): string {
   try { return decodeURIComponent(url.pathname); } catch { throw new ControlError('Invalid request path.', 400); }
 }
