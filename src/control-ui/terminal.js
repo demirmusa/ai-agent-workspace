@@ -155,7 +155,7 @@
     host.append(element);
     let current = run, replay = '', revision = 0, destroyed = false, frame = null, fitTimer = null, resizeTimer = null;
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
-    let inputQueue = Promise.resolve(), typed = '', typedQueued = false, lastSent = '';
+    let inputQueue = Promise.resolve(), outgoing = [], sending = false, lastSent = '';
     // Input latency (see `latency`): the last keydown, and the keys sent since the last live output.
     let keyDown = null, keys = [];
     // A terminal is shown while no ancestor is [hidden] (no layout read) and the resize observer last saw it with a size.
@@ -225,34 +225,44 @@
     // HTTP requests can complete out of order. Keep keystrokes and escape
     // sequences in the order in which they were produced. Keys typed while a
     // request is in flight go out together in the next one instead of one round trip each.
-    const send = data => {
+    // `reply` marks xterm's answers to the output that ended at that offset (see parse); they go in requests of their own.
+    const send = (data, reply) => {
       if (!interactive() || destroyed) return;
-      if (sizeOwners.get(current.id) !== api) claimSize();
-      lastSent = data;
-      typed += data;
-      if (typedQueued) return;
-      typedQueued = true;
+      if (reply === undefined) { if (sizeOwners.get(current.id) !== api) claimSize(); lastSent = data; }
+      const last = outgoing.at(-1);
+      if (last && reply === undefined && last.reply === undefined) last.data += data;
+      // A terminal answers a query in a few dozen characters; output asking thousands at once loses the rest of the answers.
+      else outgoing.push({ data: reply === undefined ? data : data.slice(0, INPUT_BATCH), reply });
+      if (sending) return;
+      sending = true;
       inputQueue = inputQueue.then(async () => {
-        while (typed && !destroyed && interactive()) {
-          const next = typed.slice(0, INPUT_BATCH); typed = typed.slice(next.length);
-          await onInput(next);
+        while (outgoing.length && !destroyed && interactive()) {
+          const item = outgoing[0], next = item.data.slice(0, INPUT_BATCH);
+          item.data = item.data.slice(next.length);
+          if (!item.data) outgoing.shift();
+          await (item.reply === undefined ? onInput(next) : onInput(next, item.reply));
         }
-      }).catch(error => onError(error)).finally(() => { typed = ''; typedQueued = false; });
+      }).catch(error => onError(error)).finally(() => { outgoing = []; sending = false; });
     };
-    // xterm answers the queries in the output it parses (device attributes `ESC[c`, cursor position `ESC[6n`, colors...)
-    // through onData, in the same call that parses the output and then runs the write's callback; typed input comes from a
-    // DOM event, with no write callback after it. So what onData gives waits for the end of the call: a write's callback
-    // settles what its output answered, and only answers to live output reach the PTY. A replayed query was asked long
-    // ago (by a program that may be gone), and the shell would read its answer as typed text. Whatever no callback
-    // settled is the user's input; it goes out when the call ends, or before the next output is written.
+    // xterm answers the queries in the output it parses (device attributes `ESC[c`, cursor position `ESC[6n`, modes
+    // `ESC[?2004$p`, colors `ESC]11;?`...) through onData, in the same call that parses the output and then runs the
+    // write's callback; typed input comes from a DOM event, with no write callback after it. So what onData gives waits
+    // for the end of the call: a write's callback settles what its output answered, and whatever no callback settled is
+    // the user's input, which goes out when the call ends, or before the next output is written.
+    // Only output parsed as it arrives is answered, marked with the offset where that output ended: the service passes
+    // the first answer for it to the PTY and drops the same answer from the program's other consoles (terminal-input.ts).
+    // Output parsed later (a replay, live output held while the console was hidden, or output a page in the background
+    // parsed with the browser's slowed timers) asked long ago, by a program that may be gone or has stopped waiting, and
+    // the program would read the answer as typed text: `[?1;2c`, `]11;rgb:…`.
     let unsettled = '';
-    const settle = replayed => { const data = unsettled; unsettled = ''; if (data && !replayed) send(data); };
+    const settle = reply => { const data = unsettled; unsettled = ''; if (data && reply !== null) send(data, reply); };
     const fromXterm = data => {
       if (keyDown !== null) { if (latency.recording) keys.push(keyDown); keyDown = null; }
-      if (!unsettled) queueMicrotask(() => settle(false));
+      if (!unsettled) queueMicrotask(() => settle());
       unsettled += data;
     };
-    const parse = (data, replayed, done) => { settle(false); terminal.write(data, () => { settle(replayed); done?.(); }); };
+    // `reply` is the offset where live output ends, or null for output whose queries must stay unanswered.
+    const parse = (data, reply, done) => { settle(); terminal.write(data, () => { settle(host.ownerDocument.hidden ? null : reply); done?.(); }); };
     const focus = event => { if (event.button === 0 && interactive()) { claimSize(); terminal?.focus(); } };
     host.addEventListener('pointerdown', focus);
     // A pasted image is not typed into the PTY: it is uploaded and its local path is typed instead,
@@ -317,15 +327,16 @@
     // each scroll and, at zero width, re-measures every glyph with a forced layout of the whole page. The held work
     // runs in order once the terminal is shown again (its next size report, write or update); past HELD_LIMIT characters a
     // reload replaces it.
+    // A held operation runs late (`late` is true): the queries in its output are not answered (see parse).
     const flushHeld = () => {
       if (!held.length && !heldReload) return;
       const pending = held; held = []; heldSize = 0;
       if (heldReload) { heldReload = false; reload(); return; }
-      for (const operation of pending) if (!destroyed) operation();
+      for (const operation of pending) if (!destroyed) operation(true);
     };
     const xterm = (operation, size = 0) => {
       if (destroyed) return;
-      if (shown()) { flushHeld(); return operation(); }
+      if (shown()) { flushHeld(); return operation(false); }
       if (heldReload) return;
       heldSize += size;
       if (load && heldSize > HELD_LIMIT) { held = []; heldSize = 0; heldReload = true; return; }
@@ -356,13 +367,14 @@
       const piece = item.data.slice(0, WRITE_PIECE); item.data = item.data.slice(WRITE_PIECE);
       if (!item.data) pieces.shift();
       feeding = true;
-      parse(piece, item.replayed, () => { if (!item.data) item.written?.(); nextTask(feed); });
+      // A piece's answers belong to the output up to its end.
+      parse(piece, item.reply === null ? null : item.reply - item.data.length, () => { if (!item.data) item.written?.(); nextTask(feed); });
     };
-    // `replayed` output was stored earlier (a replay); xterm's answers to the queries in it never reach the PTY (see parse).
-    const write = (data, written, replayed = false) => {
+    // `reply` is the offset where live output ends, or null for a replay: xterm's answers to it never reach the PTY (see parse).
+    const write = (data, written, reply) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, replayed, written); else { pieces.push({ data, written, replayed }); if (!feeding) feed(); } }, data.length);
+      if (terminal) xterm(late => { const at = late ? null : reply; if (!feeding && data.length <= WRITE_PIECE) parse(data, at, written); else { pieces.push({ data, written, reply: at }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -373,9 +385,9 @@
       const done = () => { if (replayId === token || destroyed) replaying = false; if (!destroyed) resize(); };
       const run = (index, from) => {
         if (destroyed || replayId !== token) return done();
-        if (index >= steps.length) { parse(output.slice(from), true, done); return; }
+        if (index >= steps.length) { parse(output.slice(from), null, done); return; }
         const step = steps[index], at = step.offset - start;
-        parse(output.slice(from, at), true, () => {
+        parse(output.slice(from, at), null, () => {
           if (destroyed || replayId !== token) return done();
           try { terminal.resize(step.cols, step.rows); } catch { /* Keep the current size. */ }
           run(index + 1, at);
@@ -391,10 +403,10 @@
       if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
       if (terminal && recorded && !interactive() && resizes?.length > 1 && output) { replayWithSizes(output, position - output.length, resizes); return; }
-      write(output, undefined, true); if (!terminal) renderFallback();
+      write(output, undefined, null); if (!terminal) renderFallback();
     };
-    // Live output; the first after typed keys answers them for the latency measurement.
-    const writeLive = data => write(data, keys.length ? latency.answer(current.id, keys.splice(0)) : undefined);
+    // Live output, which ends where the stream stands now; the first after typed keys answers them for the latency measurement.
+    const writeLive = data => write(data, keys.length ? latency.answer(current.id, keys.splice(0)) : undefined, position);
     const receive = (offset, data) => {
       if (destroyed || !data) return;
       if (!Number.isFinite(offset)) { position += data.length; writeLive(data); return; }
@@ -431,9 +443,9 @@
     };
     const api = {
       // resize() is batched to the next frame and throttled while a layout is animating.
-      element, terminal, fit, runId: run.id, update, write, resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
+      element, terminal, fit, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
-      typeText(text) { settle(false); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
+      typeText(text) { settle(); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
       lastInput: () => unsettled || lastSent,
       scrollToBottom() { terminal?.scrollToBottom(); },
       /** Clears the console and the PTY's screen together, so the program goes on drawing from the top. */

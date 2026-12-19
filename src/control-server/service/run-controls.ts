@@ -1,6 +1,7 @@
 import { executionBackends } from '../execution-backends/index.js';
 import { ControlError, terminalSize, type Question, type Run } from '../types.js';
 import { jsonObject } from '../validation.js';
+import { terminalInput, writeTerminalInput } from '../terminal-input.js';
 import { accumulateTime, now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
 import type { StateBroadcaster } from './broadcaster.js';
@@ -143,11 +144,13 @@ export class RunControls {
     const run = this.ctx.run(runId), output = this.ctx.store.terminalOutput(run);
     return { mode: run.terminalMode ?? 'pty', output, end: run.terminalLength ?? output.length, ...terminalSize(run), resizes: run.terminalResizes ?? [], interactive: run.terminalMode === 'pty' && this.ctx.handles.has(runId) && !runEnded(run) };
   }
-  input(runId: string, input: unknown): void {
-    const run = this.ctx.run(runId); const data = text(jsonObject(input).data, 'data', 65536);
+  input(runId: string, value: unknown): void {
+    const run = this.ctx.run(runId), input = terminalInput(value), { data } = input;
     const handle = this.ctx.handles.get(runId);
     if (run.terminalMode !== 'pty' || runEnded(run) || run.status === 'paused' || !handle?.input) throw new ControlError('Run does not have an active interactive terminal.', 409);
-    handle.input(data); run.lastActivityAt = now();
+    // A console's answers to the program's terminal questions are not typing (see terminal-input.ts).
+    if (!writeTerminalInput(handle, input) || input.reply !== undefined) return;
+    run.lastActivityAt = now();
     // Typing changes the run, a dialog's selected option and a usage wait without publishing them; the next save and broadcast take them along.
     this.ctx.store.changes.mark({ tasks: [run.taskId] });
     // Native prompts are answered in their own TUI, preserving provider-specific choices.

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { findExecutable } from '../shared/core/command.js';
 import { launchPty, type PtyPlacement, type RuntimeHandle } from './execution-backends/index.js';
 import { TerminalScreen } from './terminal-screen.js';
+import { terminalInput, writeTerminalInput } from './terminal-input.js';
 import { effectiveProviderArgs, emptyProviderArgs, withAutoMode } from './provider-args.js';
 import { aiProviders, isAccountId, type ProviderAccountLogin } from './ai-providers/index.js';
 import { ControlError, terminalSize, type ControlSettings, type Project, type ProjectTerminal, type ProviderArgs, type Run } from './types.js';
@@ -312,11 +313,9 @@ export class ProjectTerminals {
     return this.summary(run);
   }
   input(projectId: string, id: string, value: unknown): void {
-    const data = (value as { data?: unknown } | null)?.data;
-    if (typeof data !== 'string' || data.length > 65536) throw new ControlError('Terminal input must be text (maximum 65536 characters).');
-    const entry = this.get(projectId, id);
+    const input = terminalInput(value), entry = this.get(projectId, id);
     if (entry.run.status !== 'running') throw new ControlError('Terminal has exited.', 409);
-    entry.handle?.input?.(data);
+    if (entry.handle) writeTerminalInput(entry.handle, input);
   }
   /** The user cleared the console: the PTY clears its screen too, so the shell keeps drawing from the top. */
   clear(projectId: string, id: string): void {

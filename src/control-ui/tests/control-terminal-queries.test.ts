@@ -3,9 +3,12 @@ import headless from '@xterm/headless';
 import { Window } from 'happy-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
-// Programs ask the terminal questions in their output (device attributes `ESC[c`, cursor position `ESC[6n`, ...) and
-// xterm answers them through onData. A replay holds such questions too: answered again after a reload, the answer
-// (`ESC[?1;2c`) reached the shell as typed text. Only answers to live output may reach the PTY; typed input always does.
+// Programs ask the terminal questions in their output (device attributes `ESC[c`, cursor position `ESC[6n`, modes,
+// colors) and xterm answers them through onData. An answer that comes when the program no longer waits for it is read as
+// typed text, and the shell or the agent's prompt shows `[?1;2c]11;rgb:1616/1515/1818\`. Only output parsed as it arrives
+// is answered, and each answer names the offset where that output ended, so the service passes on only the first answer
+// of the program's consoles; replayed output, output held while the console was hidden and output parsed while the page
+// was in the background are not answered. Typed input always goes out, without an offset.
 const windows: Window[] = [];
 afterEach(async () => { for (const window of windows.splice(0)) { await window.happyDOM.abort(); await window.happyDOM.close(); } });
 
@@ -24,18 +27,20 @@ async function mount(snapshot: { output: string; end: number }) {
   Object.assign(window, { Terminal, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} });
   window.eval(await readFile(new URL('../terminal.js', import.meta.url), 'utf8'));
   const host = window.document.createElement('div'); window.document.body.append(host);
-  const onInput = vi.fn(async (_data: string) => {});
+  const onInput = vi.fn(async (_data: string, _reply?: number) => {});
   const view = (window as any).AIWSTerminal.create(host, { run: { id: 'query-test', terminalMode: 'pty', status: 'running' }, onInput, onResize: vi.fn(), load: async () => snapshot });
   const sent = () => onInput.mock.calls.map(call => call[0]).join('');
+  /** Each input request: its data and, for answers, the output offset they answer. */
+  const requests = () => onInput.mock.calls.map(([data, reply]) => [data, reply]);
   /** Resolves once xterm has parsed everything written so far. */
   const parsed = () => new Promise<void>(resolve => view.terminal.write('', resolve));
   const text = () => { const buffer = view.terminal.buffer.active; return Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)?.translateToString(true)).join('\n'); };
-  return { view, sent, parsed, text, type: (data: string) => view.terminal.input(data, true) };
+  return { view, host, sent, requests, parsed, text, type: (data: string) => view.terminal.input(data, true) };
 }
 
 it('does not send the answers to queries in replayed output to the PTY, but answers live queries', async () => {
   const output = `PS C:\\> ${DA}${DSR}\x1b]10;?\x07claude${DA}\r\nPS C:\\> `;
-  const { view, sent, parsed } = await mount({ output, end: output.length });
+  const { view, sent, requests, parsed } = await mount({ output, end: output.length });
   await vi.waitFor(() => expect(view.terminal.buffer.active.getLine(1)?.translateToString(true)).toBe('PS C:\\> '));
   await parsed(); await Promise.resolve();
   expect(sent()).toBe('');
@@ -45,6 +50,7 @@ it('does not send the answers to queries in replayed output to the PTY, but answ
   await vi.waitFor(() => expect(sent()).toBe(DA_ANSWER));
   view.receive(output.length + DA.length, DSR);
   await vi.waitFor(() => expect(sent()).toBe(`${DA_ANSWER}\x1b[2;9R`));
+  expect(requests()).toEqual([[DA_ANSWER, output.length + DA.length], ['\x1b[2;9R', output.length + DA.length + DSR.length]]);
   view.destroy();
 });
 
@@ -69,5 +75,55 @@ it('drops the answers of a replay that follows output written in the same task, 
   view.write(`old ${DA}`, undefined, true);
   await parsed(); await Promise.resolve();
   expect(sent()).toBe(DA_ANSWER);
+  view.destroy();
+});
+
+it('does not answer the queries in live output held while the console was hidden', async () => {
+  const { view, host, sent, requests, parsed, text } = await mount({ output: 'PS C:\\> ', end: 8 });
+  await vi.waitFor(() => expect(text()).toContain('PS C:\\>'));
+  // The console is in a hidden tab while a program starts and asks; the program stops waiting for an answer.
+  host.hidden = true;
+  view.receive(8, `${DA}\x1b[?2004$p\x1b]11;?\x1b\\claude`);
+  await parsed(); await Promise.resolve();
+  expect(text()).not.toContain('claude');
+  // Shown again, the console draws what it held, and the program does not get late answers as typed text.
+  host.hidden = false; view.fitNow();
+  await vi.waitFor(() => expect(text()).toContain('claude'));
+  await parsed(); await Promise.resolve();
+  expect(sent()).toBe('');
+  // Shown, it answers again.
+  const end = 8 + `${DA}\x1b[?2004$p\x1b]11;?\x1b\\claude`.length;
+  view.receive(end, `\x1b[?2004$p${DA}`);
+  await vi.waitFor(() => expect(requests()).toEqual([[`\x1b[?2004;2$y${DA_ANSWER}`, end + DA.length + 9]]));
+  view.destroy();
+});
+
+it('sends typed keys apart from the answers, and answers a live flood per piece with the offset where the piece ends', async () => {
+  const { view, requests, parsed, type } = await mount({ output: '', end: 0 });
+  await parsed();
+  type('l');
+  // Longer than one piece (32768 characters): a question at its start and one at its end.
+  const flood = `${DA}${'x'.repeat(40_000)}${DA}`;
+  view.receive(0, flood);
+  type('s');
+  await vi.waitFor(() => expect(requests()).toHaveLength(4));
+  expect(requests()).toEqual([['l', undefined], [DA_ANSWER, 32768], ['s', undefined], [DA_ANSWER, flood.length]]);
+  view.destroy();
+});
+
+it('does not answer the queries in live output parsed while the page is in the background', async () => {
+  const { view, host, sent, requests, parsed, text } = await mount({ output: 'PS C:\\> ', end: 8 });
+  await vi.waitFor(() => expect(text()).toContain('PS C:\\>'));
+  // Another browser tab or a minimized window: the browser slows the page's timers, so xterm parses the output late.
+  let hidden = true;
+  Object.defineProperty(host.ownerDocument, 'hidden', { configurable: true, get: () => hidden });
+  view.receive(8, `${DA}\x1b]11;?\x1b\\`);
+  await parsed(); await Promise.resolve();
+  expect(sent()).toBe('');
+  // In front again, it answers.
+  hidden = false;
+  const end = 8 + `${DA}\x1b]11;?\x1b\\`.length;
+  view.receive(end, DA);
+  await vi.waitFor(() => expect(requests()).toEqual([[DA_ANSWER, end + DA.length]]));
   view.destroy();
 });

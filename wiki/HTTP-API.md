@@ -206,7 +206,7 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events, the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
 | `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
 | `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |
-| `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input, size |
+| `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input `{ "data": "..." }`, size. A console sends its answers to the program's terminal questions as `{ "data", "reply": <offset> }`, where `reply` is the output offset after the output it answered; only the first answer for that output reaches the PTY. Project terminal `/input` takes the same body |
 | `/api/runs/:id/pause`, `/resume`, `/stop`, `/interrupt` | POST | Process control |
 | `/api/runs/:id/command` | POST | Follow-up instruction `{ "message": "..." }` |
 | `/api/runs/:id/questions` | POST | Agent question `{ "text": "..." }` |
