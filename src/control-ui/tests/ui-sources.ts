@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Script, type Context } from 'node:vm';
-import { BUNDLE_MANIFEST, BUNDLE_PREFIX, assetHash, pageAssets, type AssetKind, type BundleManifest } from '../../control-server/http/ui-bundle.js';
+import { BUNDLE_MANIFEST, BUNDLE_PREFIX, assetHash, type AssetKind, type BundleManifest } from '../../control-server/http/ui-bundle.js';
+import { pageAssets } from '../../scripts/ui-bundle.js';
 
 // The interface's own scripts and stylesheets, in the order index.html loads them. Tests read them from here
 // so splitting a file only changes index.html.
@@ -11,7 +12,7 @@ async function indexHtml(): Promise<string> {
   return readFile(new URL('index.html', root), 'utf8');
 }
 
-/** The files the production bundle holds: the server's own reading of the page (control-server/http/ui-bundle.ts). */
+/** The files the production bundle holds: the build's own reading of the page (scripts/ui-bundle.ts). */
 function localPaths(html: string, kind: AssetKind): string[] {
   return pageAssets(html).filter(asset => asset.kind === kind && asset.local).map(asset => asset.url!.slice(1));
 }

@@ -9,7 +9,7 @@ import { packageResource } from '../../shared/core/assets.js';
 import { isPathInside } from '../../shared/core/paths.js';
 import { IMAGE_CONTENT_TYPES } from '../../shared/core/media-types.js';
 import { ControlError } from '../types.js';
-import { BUNDLE_PREFIX, UiBundle } from './ui-bundle.js';
+import { BUNDLE_PAGE, BUNDLE_PREFIX, UiBundle } from './ui-bundle.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
@@ -43,7 +43,8 @@ export class StaticAssets {
 
   /**
    * `pluginAsset` maps an installed plugin's id and relative path to its file. `bundleDirectory` holds the production
-   * bundle (`dist/ui-bundle`); without it, or while it is out of date, the page names the individual files.
+   * bundle (`dist/ui-bundle`) with its built page; without it, or while it is out of date, the source page is served,
+   * which names the individual files.
    */
   constructor(private readonly root: string, private readonly pluginAsset: (id: string, path: string) => Promise<string>, bundleDirectory?: string) {
     this.bundle = bundleDirectory ? new UiBundle(bundleDirectory, (url) => this.file(url)) : undefined;
@@ -61,7 +62,7 @@ export class StaticAssets {
     const plugin = PLUGIN_ASSET.exec(path);
     if (plugin) return this.pluginAsset(plugin[1]!, plugin[2]!);
     if (this.bundle && path.startsWith(BUNDLE_PREFIX)) return this.bundle.file(path);
-    const file = resolve(this.root, path === '/' ? 'index.html' : path.slice(1));
+    const file = resolve(this.root, path === '/' ? BUNDLE_PAGE : path.slice(1));
     if (!isPathInside(this.root, file)) throw new ControlError('Invalid asset path.', 403);
     return file;
   }
@@ -74,10 +75,10 @@ export class StaticAssets {
   async serve(request: IncomingMessage, response: ServerResponse, path: string, versioned = false): Promise<void> {
     const method = request.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') throw new ControlError('Method not allowed.', 405);
-    const file = await this.file(path);
+    const page = path === '/' || path === `/${BUNDLE_PAGE}`, file = page ? await this.bundle?.page() ?? await this.file(`/${BUNDLE_PAGE}`) : await this.file(path);
     const info = await stat(file).catch(() => undefined);
     if (!info?.isFile()) throw new ControlError('UI asset not found. Build/install the control center assets.', 404);
-    const page = path === '/' || path === '/index.html', pageBody = page ? await this.stampedPage(file) : undefined;
+    const pageBody = page ? await this.stampedPage(file) : undefined;
     const extension = extname(file).toLowerCase(), size = pageBody?.length ?? info.size;
     const compress = COMPRESSIBLE.has(extension) && size >= CACHE_LIMITS.compressMin && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
     // The page follows the files it stamps, so only its content validates it.
@@ -93,9 +94,9 @@ export class StaticAssets {
     response.writeHead(200, headers); response.end(method === 'HEAD' ? undefined : body);
   }
 
-  /** The page, naming the bundle when it is current, with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
+  /** The page (the built one or the source one) with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
   private async stampedPage(file: string): Promise<Buffer> {
-    const source = (await readFile(file)).toString('utf8'), html = this.bundle ? await this.bundle.page(source) : source, pattern = /\b(src|href)="(\/(?!\/)[^"?#]+\.(?:js|css|svg))"/g;
+    const html = (await readFile(file)).toString('utf8'), pattern = /\b(src|href)="(\/(?!\/)[^"?#]+\.(?:js|css|svg))"/g;
     const urls = [...new Set([...html.matchAll(pattern)].map((match) => match[2]!))];
     const stamps = new Map(await Promise.all(urls.map(async (url): Promise<[string, string]> => {
       const info = await this.file(url).then((path) => stat(path)).catch(() => undefined);

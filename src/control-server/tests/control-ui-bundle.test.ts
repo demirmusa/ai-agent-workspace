@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import { bundleGroups, bundledPage, pageAssets } from '../http/ui-bundle.js';
-import { buildUiBundle } from '../../scripts/ui-bundle.js';
+import { buildUiBundle, bundleGroups, bundledPage, pageAssets } from '../../scripts/ui-bundle.js';
 
 const realUi = fileURLToPath(new URL('../../control-ui/', import.meta.url));
 const roots: string[] = [], servers: RunningControlServer[] = [];
@@ -72,7 +71,9 @@ describe('UI production bundle', () => {
     const ui = smallUi(), out = join(temp(), 'bundle');
     const manifest = await buildUiBundle(ui, out);
     expect(manifest.bundles.map((bundle) => bundle.url)).toEqual(['/bundle/ui.css', '/bundle/ui.js']);
-    expect(Object.keys(manifest.hashes)).toEqual(['/styles.css', '/styles/b.css', '/one.js', '/two.js', '/app/main.js']);
+    expect(Object.keys(manifest.hashes)).toEqual(['/index.html', '/styles.css', '/styles/b.css', '/one.js', '/two.js', '/app/main.js']);
+    // The build writes the page naming the bundles, so a server only checks the hashes and serves it.
+    expect(readFileSync(join(out, 'index.html'), 'utf8')).toBe(bundledPage(PAGE, bundleGroups(PAGE)));
     const code = readFileSync(join(out, 'ui.js'), 'utf8');
     expect(code.startsWith('"use strict";\n')).toBe(true);
     expect(code).not.toContain('A top-level helper');
@@ -109,6 +110,11 @@ describe('UI production bundle', () => {
     expect(urls(await page(server))).toEqual(['/styles.css', '/styles/b.css', '/vendor/lib.css', '/vendor/lib.js', '/one.js', '/two.js', '/app/main.js']);
     writeFileSync(join(ui, 'two.js'), original); utimesSync(join(ui, 'two.js'), new Date(), new Date(Date.now() + 5000));
     expect(urls(await page(server))).toContain('/bundle/ui.js');
+    // Any edit of the page itself, too: the built page is a copy of the old one.
+    writeFileSync(join(ui, 'index.html'), PAGE.replace('<p>page</p>', '<p>edited</p>'));
+    const edited = await page(server);
+    expect(edited).toContain('<p>edited</p>');
+    expect(urls(edited)).toContain('/app/main.js');
     // A file added to the page is not in the bundle, so the page names the separate files until the next build.
     writeFileSync(join(ui, 'three.js'), "'use strict';\n");
     writeFileSync(join(ui, 'index.html'), PAGE.replace('<script src="/app/main.js" defer></script>', '<script src="/three.js" defer></script>\n  <script src="/app/main.js" defer></script>'));

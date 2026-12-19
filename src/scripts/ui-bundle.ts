@@ -1,14 +1,81 @@
 /**
- * Builds the control UI's production bundle (see `control-server/http/ui-bundle.ts`): every run of local scripts and
- * stylesheets that `index.html` names becomes one minified file, in exactly the page's order, with a source map that
- * leads back to the original files. Scripts stay classic scripts: they are minified one by one and joined, never turned
- * into modules, so their top-level declarations keep sharing one global scope.
+ * Builds the control UI's production bundle (see `control-server/http/ui-bundle.ts` for how a server serves it): every run
+ * of local scripts and stylesheets that `index.html` names becomes one minified file, in exactly the page's order, with a
+ * source map that leads back to the original files, and the page is rewritten to name them. Scripts stay classic
+ * scripts: they are minified one by one and joined, never turned into modules, so their top-level declarations keep
+ * sharing one global scope. This file is the only reader of the page's tags; servers only check the manifest's hashes.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { transform } from 'esbuild';
 import { isPathInside } from '../shared/core/paths.js';
-import { BUNDLE_MANIFEST, BUNDLE_PREFIX, assetHash, bundleGroups, type BundleGroup, type BundleManifest } from '../control-server/http/ui-bundle.js';
+import { BUNDLE_MANIFEST, BUNDLE_MANIFEST_VERSION, BUNDLE_PAGE, BUNDLE_PREFIX, assetHash, type AssetKind, type BundleManifest } from '../control-server/http/ui-bundle.js';
+
+/** A script or stylesheet tag of the page, in document order. `local` ones are bundled: classic scripts and stylesheets of the UI itself. */
+export interface PageAsset { kind: AssetKind; url: string | undefined; local: boolean; tag: string; start: number; end: number }
+/** Consecutive local files of one kind with the same tag attributes, served as the bundle file `url`. */
+export interface BundleGroup { kind: AssetKind; url: string; sources: string[]; assets: PageAsset[] }
+
+// Comments are matched only so that a tag inside one is skipped. Inline scripts and styles count as tags without a URL.
+const TAGS = /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<link\b[^>]*>/gi;
+const attribute = (tag: string, name: string): string | undefined => new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag.slice(0, tag.indexOf('>') + 1))?.[1];
+
+/** Vendor libraries (`/vendor/`) and other origins are never bundled; neither are module scripts, which have scopes of their own. */
+export function isLocalAsset(url: string): boolean {
+  return url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/vendor/') && !url.startsWith(BUNDLE_PREFIX);
+}
+
+/** Every script and stylesheet tag of the page, in document order. */
+export function pageAssets(html: string): PageAsset[] {
+  const assets: PageAsset[] = [];
+  for (const match of html.matchAll(TAGS)) {
+    const tag = match[0], start = match.index, end = start + tag.length, name = /^<(\w+)/.exec(tag)?.[1]?.toLowerCase();
+    if (name === 'script') {
+      const url = attribute(tag, 'src'), type = attribute(tag, 'type');
+      assets.push({ kind: 'script', url, local: Boolean(url && isLocalAsset(url) && (!type || /^(text|application)\/javascript$/i.test(type))), tag, start, end });
+    } else if (name === 'style') assets.push({ kind: 'style', url: undefined, local: false, tag, start, end });
+    else if (name === 'link' && attribute(tag, 'rel')?.toLowerCase() === 'stylesheet') {
+      const url = attribute(tag, 'href');
+      assets.push({ kind: 'style', url, local: Boolean(url && isLocalAsset(url) && !attribute(tag, 'media')), tag, start, end });
+    }
+  }
+  return assets;
+}
+
+/**
+ * The bundles of the page: each run of local files of one kind becomes one file, placed where the run's first tag was.
+ * Any other tag of the same kind (a vendor library, an inline style) ends the run, so the load order and the cascade stay
+ * exactly as `index.html` gives them. The first script bundle is `/bundle/ui.js`, the next `/bundle/ui-2.js`.
+ */
+export function bundleGroups(html: string): BundleGroup[] {
+  const groups: BundleGroup[] = [], open = new Map<AssetKind, { group: BundleGroup; signature: string }>(), counts = new Map<AssetKind, number>();
+  for (const asset of pageAssets(html)) {
+    if (!asset.local || !asset.url) { open.delete(asset.kind); continue; }
+    const signature = asset.tag.replace(asset.url, ''), current = open.get(asset.kind);
+    if (current?.signature === signature) { current.group.sources.push(asset.url); current.group.assets.push(asset); continue; }
+    const count = (counts.get(asset.kind) ?? 0) + 1; counts.set(asset.kind, count);
+    const group: BundleGroup = { kind: asset.kind, url: `${BUNDLE_PREFIX}ui${count > 1 ? `-${count}` : ''}.${asset.kind === 'script' ? 'js' : 'css'}`, sources: [asset.url], assets: [asset] };
+    groups.push(group); open.set(asset.kind, { group, signature });
+  }
+  return groups;
+}
+
+/** The page naming the bundles: each group's first tag points at its bundle, the group's other tags (and their lines) are gone. */
+export function bundledPage(html: string, groups: BundleGroup[]): string {
+  const edits = groups.flatMap((group) => group.assets.map((asset, index) => ({ asset, replacement: index ? '' : asset.tag.replace(asset.url!, group.url) })))
+    .sort((left, right) => left.asset.start - right.asset.start);
+  let page = '', position = 0;
+  for (const { asset, replacement } of edits) {
+    let start = asset.start, end = asset.end;
+    if (!replacement) {
+      // A removed tag alone on its line takes the line with it.
+      const lineStart = html.lastIndexOf('\n', start - 1) + 1, newline = /^\r?\n/.exec(html.slice(end));
+      if (/^[ \t]*$/.test(html.slice(lineStart, start)) && newline) { start = Math.max(lineStart, position); end += newline[0].length; }
+    }
+    page += html.slice(position, start) + replacement; position = end;
+  }
+  return page + html.slice(position);
+}
 
 /** One file of a bundle: its minified code and the source map of that code. */
 interface Section { code: string; map: unknown }
@@ -41,9 +108,14 @@ async function bundle(ui: string, group: BundleGroup, hashes: Record<string, str
   return { code, map: JSON.stringify({ version: 3, file: name, sections: offsets }) };
 }
 
-/** Writes the bundles of `ui/index.html` and their manifest into `out`, replacing what was there. */
+/**
+ * Writes the bundles of `ui/index.html`, the page naming them and their manifest into `out`, replacing what was there. The
+ * manifest hashes the source page first, then every bundled file, so a server can tell from it alone whether the built
+ * page still stands for the source files.
+ */
 export async function buildUiBundle(ui: string, out: string): Promise<BundleManifest> {
-  const groups = bundleGroups(await readFile(join(ui, 'index.html'), 'utf8')), hashes: Record<string, string> = {};
+  const source = await readFile(join(ui, BUNDLE_PAGE)), html = source.toString('utf8'), groups = bundleGroups(html);
+  const hashes: Record<string, string> = { [`/${BUNDLE_PAGE}`]: assetHash(source) };
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   for (const group of groups) {
@@ -51,7 +123,8 @@ export async function buildUiBundle(ui: string, out: string): Promise<BundleMani
     await writeFile(join(out, name), code);
     await writeFile(join(out, `${name}.map`), map);
   }
-  const manifest: BundleManifest = { version: 1, bundles: groups.map(({ kind, url, sources }) => ({ kind, url, sources })), hashes };
+  await writeFile(join(out, BUNDLE_PAGE), bundledPage(html, groups));
+  const manifest: BundleManifest = { version: BUNDLE_MANIFEST_VERSION, bundles: groups.map(({ kind, url, sources }) => ({ kind, url, sources })), hashes };
   await writeFile(join(out, BUNDLE_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
