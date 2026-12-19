@@ -86,7 +86,9 @@
     },
     "monaco": { "prefix": "/vendor/monaco/", "entry": "monaco-editor" },
     "bundlePrefix": "/bundle/",
-    "bundleManifest": "manifest.json"
+    "bundleManifest": "manifest.json",
+    "bundleManifestVersion": 2,
+    "bundlePage": "index.html"
   },
   "nativeBinary": {
     "$comment": "Where npm run build puts the binary it builds with cargo (relative to the package folder, src/ in the repository), and the variable that names another binary instead. See src/scripts/build-native.mjs and src/shared/core/native-binary.ts.",
