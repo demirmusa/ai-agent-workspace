@@ -11,7 +11,10 @@ import { githubPlugin } from './github/index.js';
 export interface BuiltInPlugin {
   /** The id of the bundled plugin (assets/plugins/<folder>/plugin.json). */
   id: string;
-  /** Moves data older AIWS versions kept in fields of this plugin's own into the provider-neutral ones; true when anything changed. */
+  /**
+   * Moves data older AIWS versions kept in fields of this plugin's own into the provider-neutral ones; true when
+   * anything changed. The store runs it once, on data written before the relational schema (`ControlStoreOptions.upgrade`).
+   */
   migrate?(state: ControlState): boolean;
   /** The code host this plugin provides. */
   codeHost?(): CodeHostProvider;

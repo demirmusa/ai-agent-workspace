@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { retryAtOf, type CodeHostProvider, type CodeHosts } from '../code-hosts.js';
 import { ControlError, type Project } from '../types.js';
+import { CONTROLLER_META, type StoredClaim } from '../db/service-tables.js';
 import type { ControlStore } from '../store.js';
 import { jsonObject } from '../validation.js';
 import { now } from './common.js';
@@ -12,10 +13,6 @@ export const CONTROLLER_ID_ENV = 'AIWS_CONTROLLER_ID';
 const CONTROLLER_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}$/;
 /** The environment variable that turns repository claims on or off (`on`/`off`) at every start, over the `controllerClaims` setting. */
 export const CONTROLLER_CLAIMS_ENV = 'AIWS_CONTROLLER_CLAIMS';
-/** Store meta keys: the generated controller id, and the claims last seen per project and repository. */
-const CONTROLLER_META = 'controller-id';
-const META_KEY = 'code-host-claims';
-
 /**
  * This service's controller id: AIWS_CONTROLLER_ID when set (a Kubernetes release sets it), else an id generated the
  * first time and kept in the data folder, so it survives restarts and upgrades. A copy of the data folder carries the
@@ -81,9 +78,8 @@ export class RepositoryClaims {
     this.controller = controllerId(ctx.store, env);
     const configured = controllerClaimsFromEnv(env);
     if (configured !== undefined) ctx.state.settings.controllerClaims = configured;
-    let stored: unknown = {};
-    try { stored = JSON.parse(ctx.store.getMeta(META_KEY) ?? '{}'); } catch { /* A damaged record is read again from the host at the next sync. */ }
-    this.records = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, ClaimRecord> : {};
+    this.records = Object.fromEntries((ctx.store.read((tables) => tables.claims.all()) ?? []).map(({ projectId, repository, ...record }) => [key(projectId, repository), record]));
+    this.written = JSON.stringify(this.records);
   }
 
   /** Whether this controller records and respects repository claims (the `controllerClaims` setting); off by default. */
@@ -220,6 +216,9 @@ export class RepositoryClaims {
   private save(): void {
     for (const id of Object.keys(this.records)) if (!this.ctx.state.projects.some((project) => id.startsWith(`${project.id}\n`))) delete this.records[id];
     const json = JSON.stringify(this.records);
-    if (json !== this.written) { this.ctx.store.setMeta(META_KEY, json); this.written = json; }
+    if (json === this.written) return;
+    const claims = Object.entries(this.records).map(([id, record]): StoredClaim => { const split = id.indexOf('\n'); return { projectId: id.slice(0, split), repository: id.slice(split + 1), ...record }; });
+    this.ctx.store.update((tables) => tables.claims.replace(claims));
+    this.written = json;
   }
 }

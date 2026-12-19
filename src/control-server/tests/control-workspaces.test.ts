@@ -105,8 +105,9 @@ describe('workspaces', () => {
     // An older version kept no workspaces; a project may still name one that is gone.
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(join(dataDir, CONTROL_DATABASE_FILE));
-    expect(db.prepare('DELETE FROM meta WHERE key = ?').run('state.workspaces').changes).toBe(1);
+    const removed = db.prepare('DELETE FROM workspaces').run().changes;
     db.close();
+    expect(removed).toBe(2);
 
     const upgraded = await ControlService.open({ dataDir }); services.push(upgraded);
     const [created] = upgraded.workspaces.list();

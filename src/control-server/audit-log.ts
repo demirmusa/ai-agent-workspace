@@ -7,7 +7,7 @@ import { newId } from './service/common.js';
 
 /**
  * The audit log: the one writer of who did what, when and from where. Records are appended to their own table of the
- * control database (store.ts: `audit`), never to the state or the event journal, so they are not broadcast and cost the
+ * control database (db/journal.ts: `audit`), never to the state or the event journal, so they are not broadcast and cost the
  * state stream nothing. The table refuses updates, and deletes only what the retention setting (`auditRetentionDays`)
  * lets go (SQLite triggers). Everything goes through the journal's redaction, so tokens, keys and the secrets the
  * service knows never reach a record. System administrators read it (GET /api/audit, `aiws control audit`, the audit
@@ -45,8 +45,6 @@ export interface AuditInput {
   teamId?: string;
   data?: Record<string, unknown>;
 }
-/** The row the store appends: the indexed columns and the record as JSON. */
-export interface AuditRow { id: string; at: string; category: string; type: string; source: string; actorId: string | null; projectId: string | null; teamId: string | null; data: string }
 /** Filters of a query; every one is optional. `before` is the `seq` of the last record of the previous page. */
 export interface AuditFilter {
   categories?: AuditCategory[]; sources?: AuditSource[]; type?: string; actor?: string; projectId?: string; teamId?: string;
@@ -54,8 +52,10 @@ export interface AuditFilter {
 }
 /** What the audit log needs of the database (ControlStore). */
 export interface AuditStorage {
-  appendAudit(row: AuditRow): void;
-  readAudit(filter: AuditFilter, limit: number): Array<{ seq: number; data: string }>;
+  /** Appends a record and returns its `seq`. */
+  appendAudit(record: Omit<AuditRecord, 'seq'>): number;
+  /** The newest records that match, newest first. */
+  readAudit(filter: AuditFilter, limit: number): AuditRecord[];
   /** Deletes the records older than `before` (an ISO time). */
   pruneAudit(before: string): number;
 }
@@ -125,9 +125,9 @@ export class AuditLog {
         actor: this.deps.redact(actor), message: this.deps.redact(input.message).slice(0, 4000),
         ...(input.projectId ? { projectId: input.projectId } : {}), ...(teamId ? { teamId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), ...(data ? { data } : {}),
       };
-      this.storage.appendAudit({ id: record.id, at, category: record.category, type: record.type, source: record.source, actorId: actor.userId ?? actor.tokenId ?? actor.runId ?? null, projectId: record.projectId ?? null, teamId: teamId ?? null, data: JSON.stringify(record) });
+      const seq = this.storage.appendAudit(record);
       this.pruneIfDue();
-      return { ...record, seq: 0 };
+      return { ...record, seq };
     } catch (error) {
       process.emitWarning(`AIWS audit record ${input.type} could not be written: ${(error as Error).message}`);
       return undefined;
@@ -142,13 +142,13 @@ export class AuditLog {
   query(filter: AuditFilter, limit = 100): { items: AuditRecord[]; nextCursor?: string } {
     this.pruneIfDue();
     const size = Math.min(Math.max(1, Math.trunc(limit) || 100), AUDIT_PAGE_LIMIT);
-    const rows = this.storage.readAudit(filter, size + 1), items = rows.slice(0, size).map(parse);
+    const rows = this.storage.readAudit(filter, size + 1), items = rows.slice(0, size);
     return { items, ...(rows.length > size ? { nextCursor: String(items.at(-1)!.seq) } : {}) };
   }
   /** Every record that matches, newest first, up to AUDIT_EXPORT_LIMIT: as JSON, or as CSV for spreadsheets. */
   export(filter: AuditFilter, format: 'json' | 'csv'): string {
     this.pruneIfDue();
-    const items = this.storage.readAudit(filter, AUDIT_EXPORT_LIMIT).map(parse);
+    const items = this.storage.readAudit(filter, AUDIT_EXPORT_LIMIT);
     return format === 'json' ? JSON.stringify(items, null, 2) : auditCsv(items);
   }
   /** Deletes the records older than the retention setting; at most once an hour unless `force`. */
@@ -160,8 +160,6 @@ export class AuditLog {
   }
   private pruneIfDue(): void { try { this.prune(); } catch (error) { process.emitWarning(`AIWS audit retention could not be applied: ${(error as Error).message}`); } }
 }
-
-function parse(row: { seq: number; data: string }): AuditRecord { return { ...JSON.parse(row.data) as AuditRecord, seq: row.seq }; }
 
 const CSV_COLUMNS = ['at', 'category', 'type', 'source', 'actor', 'userId', 'tokenId', 'runId', 'projectId', 'teamId', 'taskId', 'message', 'data'] as const;
 /** A CSV cell; a value a spreadsheet would run as a formula is prefixed with an apostrophe. */

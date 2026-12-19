@@ -4,25 +4,58 @@
  */
 import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
-import { decodeRecords, encodeRecord, groupRows, type Aggregate, type Encoded, type Row, type RowGroups, type SqlValue, type TablePlan } from './mapping.js';
+import { blankRow, decodeRecord, encodeRecord, type Aggregate, type Encoded, type Row, type SqlValue, type TablePlan } from './mapping.js';
 
 /**
- * What a record's rows were when they were last written: one digest of its root row and one of each child table
- * subtree. Passed back to `put`, it skips the rows that did not change.
+ * What a record's rows were when they were last written: a 64-bit digest of its root row and one of each child table
+ * subtree, DIGEST_PART characters each in one string. Passed back to `put`, it skips the rows that did not change. The
+ * store keeps one per record instead of a copy of the record.
  */
-export type RecordDigest = readonly string[];
-export interface StoredRecord<T> { key: string; /** Its `position`, or its `seq` in a journal. */ order: number; value: T }
+export type RecordDigest = string;
+const DIGEST_PART = 8, EMPTY_PART = '\u0000'.repeat(DIGEST_PART);
+/** Part `index` of a digest: the root row (0) or a child table subtree (1, 2, …). */
+const digestPart = (digest: RecordDigest, index: number): string => digest.slice(index * DIGEST_PART, (index + 1) * DIGEST_PART);
+export interface StoredRecord<T> {
+  key: string; /** Its `position`, or its `seq` in a journal. */ order: number; value: T;
+  /** The digest of its rows as stored (`query` with `digests`). */
+  digest?: RecordDigest;
+}
 export interface RecordQuery { where?: string; params?: SqlValue[]; descending?: boolean; limit?: number }
 
-/** Child rows are read for at most this many parent keys per statement (SQLite's parameter limit is far above). */
-const KEYS_PER_QUERY = 500;
-
+/** Hashes a table's rows: each as the JSON array of its column values, which tells a number from a string and null. */
 function rowsDigest(hash: ReturnType<typeof createHash>, table: TablePlan, rows: readonly Row[]): void {
-  for (const row of rows) for (const column of table.columns) {
-    const value = row[column.name] ?? null;
-    hash.update(value === null ? '\u0000z' : typeof value === 'number' ? `\u0000n${value}` : `\u0000s${value.length}:${value}`);
+  const { columns } = table, values: SqlValue[] = new Array<SqlValue>(columns.length);
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    for (let column = 0; column < columns.length; column++) values[column] = row[columns[column]!.name] ?? null;
+    hash.update(JSON.stringify(values));
   }
   hash.update('\u0001');
+}
+
+/**
+ * A table's rows in a query's order, one at a time, with the row it is at. node:sqlite gives them as arrays (from Node
+ * 22.16), each filled into a `blankRow`: its own row object of a wide table is a dictionary several times the size.
+ */
+class RowCursor {
+  current: Row | undefined;
+  private readonly rows: Iterator<unknown>;
+  private readonly names: string[];
+  constructor(readonly table: TablePlan, statement: StatementSync, params: readonly SqlValue[]) {
+    this.names = table.columns.map((column) => column.name);
+    if ('setReturnArrays' in statement) statement.setReturnArrays(true);
+    this.rows = statement.iterate(...(params as SQLInputValue[]));
+    this.next();
+  }
+  next(): void {
+    const step = this.rows.next();
+    if (step.done) { this.current = undefined; return; }
+    if (!Array.isArray(step.value)) { this.current = step.value as Row; return; }
+    const row = blankRow(this.table), values = step.value as SqlValue[], names = this.names;
+    for (let index = 0; index < names.length; index++) row[names[index]!] = values[index]!;
+    this.current = row;
+  }
+  close(): void { (this.rows as { return?(): unknown }).return?.(); }
 }
 
 export class Records<T> {
@@ -30,10 +63,19 @@ export class Records<T> {
   /** The tables of each child subtree of the root, parents first. */
   private readonly subtrees: TablePlan[][];
   private readonly owner: string;
+  /** The fields that hold the id of a row of another table (a foreign key), with that table. */
+  private readonly referenceFields: Array<{ field: string; table: string }>;
   /** `filter` limits the records to rows of the root table it matches, for record types that share a table. */
   constructor(private readonly db: DatabaseSync, readonly aggregate: Aggregate<T>, private readonly filter?: string) {
     this.owner = aggregate.root.childKey[0]!.child;
     this.subtrees = aggregate.root.children.map((child) => aggregate.tables.filter((table) => { for (let item: TablePlan | undefined = table; item; item = item.parent) if (item === child) return true; return false; }));
+    const { node, root } = aggregate, references = new Map(root.columns.filter((column) => column.references).map((column) => [column.name, column.references!]));
+    this.referenceFields = node.kind === 'struct' ? node.fields.flatMap(([field, item]) => item.kind === 'scalar' && references.has(item.column) ? [{ field, table: references.get(item.column)! }] : []) : [];
+  }
+  /** The rows of other tables a record references (its foreign keys): it can be stored only while they exist. */
+  parents(value: T): Array<{ table: string; key: string }> {
+    const record = value as Record<string, unknown>;
+    return this.referenceFields.flatMap(({ field, table }) => typeof record[field] === 'string' && record[field] ? [{ table, key: record[field] }] : []);
   }
   private statement(sql: string): StatementSync {
     let statement = this.statements.get(sql);
@@ -41,6 +83,10 @@ export class Records<T> {
     return statement;
   }
   private rows(sql: string, params: readonly SqlValue[] = []): Row[] { return this.statement(sql).all(...(params as SQLInputValue[])) as Row[]; }
+  /** The rows of `table` that `clauses` (its WHERE and ORDER BY) select, as a cursor. */
+  private cursor(table: TablePlan, clauses: string, params: readonly SqlValue[]): RowCursor {
+    return new RowCursor(table, this.statement(`SELECT ${table.columns.map((column) => column.name).join(', ')} FROM ${table.name}${clauses}`), params);
+  }
 
   /** Every record in collection order. */
   all(): T[] { return this.query().map((item) => item.value); }
@@ -49,28 +95,43 @@ export class Records<T> {
     const { root, keyColumn } = this.aggregate;
     return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''} ORDER BY ${root.orderBy.join(', ')}`).map((row) => row.key as string);
   }
-  /** Records whose root row matches `where` (SQL on the root table's columns), in collection order or the reverse. */
-  query(query: RecordQuery = {}): Array<StoredRecord<T>> {
+  /**
+   * Records whose root row matches `where` (SQL on the root table's columns), in collection order or the reverse; with
+   * `digests`, each with the digest of its stored rows. The root rows and each child table are read in key order, one
+   * row at a time, and walked side by side: a record is decoded from its own rows only, and no table is held in memory.
+   */
+  query(query: RecordQuery = {}, options: { digests?: boolean } = {}): Array<StoredRecord<T>> {
     const { root, keyColumn, tables, order } = this.aggregate;
     const conditions = [query.where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
-    const roots = this.rows(`SELECT * FROM ${root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY ${root.orderBy.map((column) => `${column}${query.descending ? ' DESC' : ''}`).join(', ')}${query.limit !== undefined ? ` LIMIT ${Math.max(0, Math.trunc(query.limit))}` : ''}`, query.params);
-    if (!roots.length) return [];
-    const groups: RowGroups = new Map();
-    // Every record's child rows at once: a whole table when every record is read, else by the records' keys.
-    const everything = !conditions.length;
-    const keys = roots.map((row) => row[keyColumn] as string);
-    for (const table of tables) {
-      if (table === root) continue;
-      const orderBy = ` ORDER BY ${table.orderBy.join(', ')}`;
-      if (everything) { groupRows(table, this.rows(`SELECT * FROM ${table.name}${orderBy}`), groups); continue; }
-      const rows: Row[] = [];
-      for (let start = 0; start < keys.length; start += KEYS_PER_QUERY) {
-        const chunk = keys.slice(start, start + KEYS_PER_QUERY);
-        rows.push(...this.rows(`SELECT * FROM ${table.name} WHERE ${this.owner} IN (${chunk.map(() => '?').join(', ')})${orderBy}`, chunk));
+    const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '', params = query.params ?? [];
+    // The keys of the records read: those that match, or the first `limit` of them in collection order.
+    const selected = query.limit !== undefined
+      ? `SELECT ${keyColumn} FROM ${root.name}${where} ORDER BY ${root.orderBy.map((column) => `${column}${query.descending ? ' DESC' : ''}`).join(', ')} LIMIT ${Math.max(0, Math.trunc(query.limit))}`
+      : where ? `SELECT ${keyColumn} FROM ${root.name}${where}` : undefined;
+    const roots = this.cursor(root, `${selected ? ` WHERE ${keyColumn} IN (${selected})` : ''} ORDER BY ${keyColumn}`, selected ? params : []);
+    const cursors = tables.filter((table) => table !== root).map((table) => this.cursor(table, `${selected ? ` WHERE ${this.owner} IN (${selected})` : ''} ORDER BY ${table.orderBy.join(', ')}`, selected ? params : []));
+    const records: Array<StoredRecord<T>> = [];
+    try {
+      for (; roots.current; roots.next()) {
+        const row = roots.current, key = row[keyColumn] as string, children = new Map<TablePlan, Row[]>();
+        // Every child table is in owner order, as the root rows are in key order: this record's rows are next in each.
+        for (let index = 0; index < cursors.length; index++) {
+          const cursor = cursors[index]!, rows: Row[] = [];
+          for (; cursor.current && cursor.current[this.owner] === key; cursor.next()) rows.push(cursor.current);
+          if (rows.length) children.set(cursor.table, rows);
+        }
+        const visited: Encoded | undefined = options.digests ? new Map() : undefined;
+        const record: StoredRecord<T> = { key, order: row[order] as number, value: decodeRecord(this.aggregate, row, children, visited) };
+        if (visited) record.digest = this.digest(visited);
+        records.push(record);
       }
-      groupRows(table, rows, groups);
+      const left = cursors.find((cursor) => cursor.current);
+      if (left) throw new Error(`${left.table.name} has rows of ${String(left.current![this.owner])}, which ${root.name} does not have in key order.`);
+    } finally {
+      roots.close();
+      for (const cursor of cursors) cursor.close();
     }
-    return decodeRecords(this.aggregate, roots, groups).map((item, index) => ({ ...item, order: roots[index]![order] as number }));
+    return records.sort(query.descending ? (a, b) => b.order - a.order : (a, b) => a.order - b.order);
   }
 
   /**
@@ -82,9 +143,9 @@ export class Records<T> {
     const encoded = encodeRecord(this.aggregate, value, options);
     const { root, keyColumn } = this.aggregate, rootRow = encoded.get(root)![0]!, key = rootRow[keyColumn] as string;
     const digest = this.digest(encoded);
-    if (previous?.[0] !== digest[0]) this.upsertRoot(rootRow);
+    if (previous === undefined || digestPart(previous, 0) !== digestPart(digest, 0)) this.upsertRoot(rootRow);
     this.subtrees.forEach((tables, index) => {
-      if (previous && previous[index + 1] === digest[index + 1]) return;
+      if (previous !== undefined && digestPart(previous, index + 1) === digestPart(digest, index + 1)) return;
       for (const table of [...tables].reverse()) this.statement(`DELETE FROM ${table.name} WHERE ${this.owner} = ?`).run(key);
       for (const table of tables) for (const row of encoded.get(table) ?? []) this.insert(table, row);
     });
@@ -93,9 +154,17 @@ export class Records<T> {
   /** The digest `put` would return for a record, without writing it. */
   digestOf(value: T, options: { key?: string; position?: number } = {}): RecordDigest { return this.digest(encodeRecord(this.aggregate, value, options)); }
   private digest(encoded: Encoded): RecordDigest {
-    const { root } = this.aggregate;
-    const one = (tables: TablePlan[]): string => { const hash = createHash('sha1'); for (const table of tables) rowsDigest(hash, table, encoded.get(table) ?? []); return hash.digest('base64'); };
-    return [one([root]), ...this.subtrees.map(one)];
+    const one = (tables: TablePlan[]): string => {
+      if (tables.every((table) => !encoded.get(table)?.length)) return EMPTY_PART;
+      const hash = createHash('sha1'); for (const table of tables) rowsDigest(hash, table, encoded.get(table) ?? []);
+      return hash.digest().toString('latin1', 0, DIGEST_PART);
+    };
+    return one([this.aggregate.root]) + this.subtrees.map(one).join('');
+  }
+  /** Moves a stored record to another place in its collection (`position`). */
+  move(key: string, position: number): void {
+    const { root, keyColumn } = this.aggregate;
+    this.statement(`UPDATE ${root.name} SET position = ? WHERE ${keyColumn} = ?`).run(position, key);
   }
   /** Deletes a record and its child rows (its own tables only; a foreign key cascades to records that belong to it). */
   delete(key: string): void {

@@ -1,5 +1,6 @@
 import { retryAtOf, type CodeHostChange, type CodeHostProvider, type CodeHostRateBudget, type CodeHosts } from '../code-hosts.js';
 import { DEFAULT_CHANGE_DETECTION, type ChangeDetectionMode, type ControlSettings, type Project } from '../types.js';
+import { CHANGE_FEED } from '../db/codecs/code-host.js';
 import { now } from './common.js';
 import type { ControlContext } from './context.js';
 
@@ -28,7 +29,6 @@ const MAX_WAIT_MS = 60 * 60_000;
 /** Cursors of scopes not polled for this long are dropped; the next poll then synchronizes every project of the scope once. */
 const CURSOR_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** The store meta key holding the scope cursors and the projects still to synchronize. */
-const META_KEY = 'code-host-changes';
 
 /** What the feed keeps across restarts (db/codecs/code-host.ts stores it). */
 export interface StoredChangeFeed { scopes: Record<string, { cursor: string | null; polledAt: number }>; pending: string[] }
@@ -105,9 +105,8 @@ export class CodeHostChangeFeed {
   private automatic = 0;
   private probed = 0;
   constructor(private readonly ctx: ControlContext, private readonly hosts: CodeHosts, private readonly deps: CodeHostChangeDependencies) {
-    let stored: Partial<StoredChangeFeed> = {};
-    try { stored = JSON.parse(ctx.store.getMeta(META_KEY) ?? '{}') as Partial<StoredChangeFeed>; } catch { /* A damaged record only costs one sync of every project. */ }
-    this.stored = { scopes: stored.scopes && typeof stored.scopes === 'object' ? stored.scopes : {}, pending: Array.isArray(stored.pending) ? stored.pending.filter((id) => typeof id === 'string') : [] };
+    this.stored = ctx.store.read((tables) => tables.changeFeed.get(CHANGE_FEED)) ?? { scopes: {}, pending: [] };
+    this.written = JSON.stringify(this.stored);
     for (const projectId of this.stored.pending) this.pending.set(projectId, 0);
   }
 
@@ -270,6 +269,6 @@ export class CodeHostChangeFeed {
     for (const projectId of this.pending.keys()) if (!this.ctx.state.projects.some((project) => project.id === projectId)) this.pending.delete(projectId);
     this.stored.pending = [...this.pending.keys()];
     const json = JSON.stringify(this.stored);
-    if (json !== this.written) { this.ctx.store.setMeta(META_KEY, json); this.written = json; }
+    if (json !== this.written) { const stored = this.stored; this.ctx.store.update((tables) => tables.changeFeed.put(stored, { key: CHANGE_FEED })); this.written = json; }
   }
 }

@@ -31,7 +31,7 @@ export const projects = aggregate<Project>({
       pidsLimit: integer().optional(), timeoutMinutes: integer().optional(),
     }).optional(),
     providerSettings: providerSettings.optional(),
-    // The host's own fields (a GitHub board, an Azure area path) are free-form rows the code host plugin owns.
+    // The host's own fields (a GitHub board, an Azure area path), any JSON values the code host plugin owns, are a value tree.
     connection: openStruct<{ host: string; repository: string }>({ host: text(), repository: text() }).nullable().inTable('project_connections', 'project_connection'),
     labels: list(struct<ProjectLabel>({ name: text(), color: text(), description: text() })).optional(),
     milestones: list(struct<ProjectMilestone>({

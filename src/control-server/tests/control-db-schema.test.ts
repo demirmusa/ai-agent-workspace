@@ -1,14 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { AGGREGATES, createSchema, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
 import { aggregate, integer, list, struct, text, union } from '../db/mapping.js';
-import { CONTROL_DATABASE_FILE, ControlStore } from '../store.js';
 
-const directories: string[] = [];
-afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 const fresh = (): DatabaseSync => { const db = new DatabaseSync(':memory:'); createSchema(db); return db; };
 
 describe('relational schema', () => {
@@ -34,13 +28,6 @@ describe('relational schema', () => {
       for (const column of columns) expect(['TEXT', 'INTEGER', 'REAL']).toContain(column.type);
       expect(() => db.prepare(`SELECT * FROM ${table.name}`).all()).not.toThrow();
     }
-  });
-
-  it('makes a version before the relational schema refuse the database', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'aiws-db-schema-')); directories.push(directory);
-    const db = new DatabaseSync(join(directory, CONTROL_DATABASE_FILE)); createSchema(db); db.close();
-    // This version's store still writes JSON records; it must stop rather than run on the new tables.
-    expect(() => new ControlStore(directory)).toThrow(/views may not be indexed/);
   });
 
   it('checks a mapping against its interface when it compiles', () => {

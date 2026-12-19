@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ControlService } from '../service.js';
+import { CHANGE_FEED } from '../db/codecs/code-host.js';
 import { ControlGitHub, githubCodeHost } from '../../plugins/github/index.js';
 import { FakeGitHubApi, type FakeBoard, type FakeIssue } from './helpers/fake-github-api.js';
 import { removeTempRoot } from './helpers/temp-root.js';
@@ -167,9 +168,9 @@ describe('GitHub organization polling', () => {
     expect(first.fake.requests.slice(before).filter((request) => request.path.endsWith('/milestones?state=all&per_page=100&page=1'))).toHaveLength(1);
     for (const end = time + 2 * MINUTE; time <= end; time += 5 * SECOND) await second.at(time);
     expect(tasksOf(second.service, project.id)).toHaveLength(1);
-    const stored = second.service.store.getMeta('code-host-changes')!;
-    expect(JSON.parse(stored).scopes['github\nacme']).toBeTruthy();
-    expect(stored).not.toContain(TOKEN);
+    const stored = second.service.store.read((tables) => tables.changeFeed.get(CHANGE_FEED))!;
+    expect(stored.scopes['github\nacme']).toBeTruthy();
+    expect(JSON.stringify(stored)).not.toContain(TOKEN);
     expect(readFileSync(join(dataDir, 'control.db')).includes(TOKEN)).toBe(false);
   }, 60_000);
 

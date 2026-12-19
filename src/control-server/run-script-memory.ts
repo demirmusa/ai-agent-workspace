@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { SecretBox } from '../shared/core/secret-box.js';
 import { ControlError } from './types.js';
+import type { Sealer } from './db/service-tables.js';
 import type { ControlStore } from './store.js';
 
 const MAX_HISTORY = 5, MAX_BYTES = 100_000;
@@ -9,28 +10,33 @@ const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 /** One remembered set of parameters: the argument line, or the values of named parameters. */
 export type RunScriptEntry = string | Record<string, string | boolean>;
 
+/** Seals and opens remembered parameters with the key of a control data directory; every value is sealed on its own. */
+export function runScriptSealer(directory: string): Sealer {
+  const box = SecretBox.fromKeyFile(join(directory, 'run-script-args.key'));
+  return { seal: (text) => box.seal(text), open: (sealed) => box.open(sealed) };
+}
+
 /** Last run-script parameters per script, encrypted (AES-256-GCM) in the control database so they survive restarts and browser changes. */
 export class RunScriptMemory {
-  private readonly box: SecretBox;
-  constructor(private readonly store: ControlStore) { this.box = SecretBox.fromKeyFile(join(store.directory, 'run-script-args.key')); }
+  private readonly sealer: Sealer;
+  constructor(private readonly store: ControlStore) { this.sealer = runScriptSealer(store.directory); }
 
   history(projectId: string, scriptId: string): RunScriptEntry[] {
-    const stored = this.store.getMeta(this.metaKey(projectId, scriptId));
-    if (!stored) return [];
-    try { return this.clean(JSON.parse(this.box.open(stored))); } catch { return []; }
+    this.check(projectId, scriptId);
+    try { return this.clean(this.store.read((tables) => tables.runScriptHistory.read(projectId, scriptId, this.sealer)) ?? []); } catch { return []; }
   }
 
   save(projectId: string, scriptId: string, history: unknown): RunScriptEntry[] {
     const entries = this.clean(history);
     if (JSON.stringify(entries).length > MAX_BYTES) throw new ControlError('Script parameters are too large.');
-    if (entries.length) this.store.setMeta(this.metaKey(projectId, scriptId), this.box.seal(JSON.stringify(entries)));
-    else this.store.deleteMeta(this.metaKey(projectId, scriptId));
+    this.check(projectId, scriptId);
+    // An empty history removes the script's entries.
+    this.store.update((tables) => tables.runScriptHistory.write(projectId, scriptId, entries, this.sealer));
     return entries;
   }
 
-  private metaKey(projectId: string, scriptId: string): string {
+  private check(projectId: string, scriptId: string): void {
     if (!ID.test(projectId) || !ID.test(scriptId)) throw new ControlError('Invalid run script.', 404);
-    return `run-script-args.${projectId}.${scriptId}`;
   }
 
   private clean(value: unknown): RunScriptEntry[] {

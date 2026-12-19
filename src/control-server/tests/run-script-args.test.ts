@@ -82,16 +82,16 @@ describe('run script memory', () => {
   });
   it('keeps encrypted parameters in the database across restarts', async () => {
     const { mkdtempSync, readFileSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
-    const { ControlStore } = await import('../store.js'), { RunScriptMemory } = await import('../run-script-memory.js');
+    const { ControlStore } = await import('../store.js'), { RunScriptMemory, runScriptSealer } = await import('../run-script-memory.js');
     const directory = mkdtempSync(join(tmpdir(), 'aiws-args-'));
     let store = new ControlStore(directory);
     new RunScriptMemory(store).save('p', 's', ['-Token hunter2', { Ip: '1.2.3.4', Force: true }]);
-    expect(store.getMeta('run-script-args.p.s')).not.toContain('hunter2');
+    expect(store.read((tables) => tables.runScriptHistory.read('p', 's', runScriptSealer(directory)))).toHaveLength(2);
     store.close(); store = new ControlStore(directory);
     expect(new RunScriptMemory(store).history('p', 's')).toEqual(['-Token hunter2', { Ip: '1.2.3.4', Force: true }]);
     expect(readFileSync(join(directory, 'control.db')).includes('hunter2')).toBe(false);
     new RunScriptMemory(store).save('p', 's', []);
-    expect(store.getMeta('run-script-args.p.s')).toBeUndefined();
+    expect(store.read((tables) => tables.runScriptHistory.read('p', 's', runScriptSealer(directory)))).toEqual([]);
     store.close();
   });
 });

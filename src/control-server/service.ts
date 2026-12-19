@@ -177,9 +177,9 @@ export class ControlService extends EventEmitter {
   private connected = false;
   constructor(options: ControlServiceOptions = {}) {
     super();
-    this.store = new ControlStore(options.dataDir, this.metrics.recorder);
+    this.store = new ControlStore(options.dataDir, this.metrics.recorder, { upgrade: (state) => { for (const plugin of BUILT_IN_PLUGINS) plugin.migrate?.(state); } });
     this.teams = options.teams === true;
-    for (const plugin of BUILT_IN_PLUGINS) { plugin.migrate?.(this.store.state); const host = plugin.codeHost?.(); if (host) this.codeHosts.register(plugin.id, host); }
+    for (const plugin of BUILT_IN_PLUGINS) { const host = plugin.codeHost?.(); if (host) this.codeHosts.register(plugin.id, host); }
     this.runScriptMemory = new RunScriptMemory(this.store); this.taskDraft = new TaskDraftMemory(this.store);
     const store = this.store;
     // Agents reach the service at AIWS_CONTROL_AGENT_URL when it is set (a Docker worker cannot use the service's loopback address).

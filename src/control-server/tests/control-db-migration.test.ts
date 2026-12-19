@@ -1,0 +1,219 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { BUILT_IN_PLUGINS } from '../../plugins/index.js';
+import { ControlStore, storageMaintenance } from '../store.js';
+import { RunScriptMemory, runScriptSealer } from '../run-script-memory.js';
+import { TaskDraftMemory } from '../task-draft.js';
+import { CHANGE_FEED } from '../db/codecs/code-host.js';
+import { SCHEMA_VERSION } from '../db/schema.js';
+import type { ControlState, Project, Task } from '../types.js';
+import * as fixtures from './fixtures/db-records.js';
+import { V1_SCHEMA_SQL, writeV1Database, type V1Data } from './fixtures/db-v1.js';
+
+const roots: string[] = [], stores: ControlStore[] = [];
+const freeDiskBytes = storageMaintenance.freeDiskBytes;
+afterEach(() => {
+  storageMaintenance.freeDiskBytes = freeDiskBytes;
+  for (const store of stores.splice(0)) store.close();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const directory = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-migrate-')); roots.push(root); return root; };
+/** Opens the store the way the service does: with the built-in plugins' upgrade of legacy fields. */
+const open = (root: string): ControlStore => {
+  const store = new ControlStore(root, undefined, { upgrade: (state) => { for (const plugin of BUILT_IN_PLUGINS) plugin.migrate?.(state); } });
+  stores.push(store); return store;
+};
+const close = (store: ControlStore): void => { store.close(); stores.splice(stores.indexOf(store), 1); };
+const inspect = <T>(path: string, read: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(path, { readOnly: true }); try { return read(db); } finally { db.close(); } };
+const version = (path: string): number => inspect(path, (db) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+/** Every row of every table, for checking that a failed upgrade changed nothing. */
+const dump = (path: string): string => inspect(path, (db) => JSON.stringify((db.prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>)
+  .map(({ name }) => [name, db.prepare("SELECT type FROM sqlite_schema WHERE name = ?").get(name), (db.prepare("SELECT type FROM sqlite_schema WHERE name = ?").get(name) as { type: string }).type === 'table' ? db.prepare(`SELECT * FROM "${name}"`).all() : null])));
+const errors = (root: string): string => { const path = join(root, 'logs', 'errors.log'); return existsSync(path) ? readFileSync(path, 'utf8') : ''; };
+
+/** A legacy project as older versions stored it: a `github` link, no `connection`, no labels. */
+const { connection: _connection, ...unconnected } = fixtures.minimalProject;
+const legacyProject = { ...unconnected, id: 'project_legacy', github: { owner: 'octo', repository: 'octo/örnek', number: 3 },
+  // A provider override of that time: the providers it turned off, and switches on its custom providers.
+  providerSettings: { disabledProviders: ['claude', 'agy'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [], enabled: true }, { id: 'p-off', name: 'Off', executable: 'off', args: [], enabled: false }] } } as unknown as Project;
+/** A legacy task: its issue under `github`, its comment instructions under `githubInstructions`, tags its project adopts as labels. */
+const legacyTask = { ...fixtures.minimalTask, id: 'task_legacy', projectId: 'project_legacy', tags: ['hata'], github: { issueNumber: 7, issueUrl: 'https://example.test/i/7', issueId: 'I_7' }, githubInstructions: ['Düzelt'],
+  // Plugin data of any depth, as older versions accepted it.
+  pluginData: { 'aiws.example': { criteria: [{ text: 'Tests pass', done: false }], board: { columns: [{ id: 'c', cards: [[1, { deep: [null, -2.5, 2 ** 53 - 1] }]] }] } }, 'acme.keep': { on: true, list: [1, 'a'], empty: {}, none: [] } } } as unknown as Task;
+/** Journal and audit entries whose data is nested, or not an object at all. */
+const deepEvents = [
+  { ...fixtures.events[0]!, id: 'event_deep', data: { projectId: 'project_full', result: { steps: [{ name: 'ölç', ok: true, times: [1.5, -3] }], meta: {} } } },
+  { ...fixtures.events[0]!, id: 'event_list', data: [['a'], { b: null }] },
+];
+const deepAudit = { ...fixtures.auditRecords[0]!, id: 'audit_deep', data: { request: { headers: [{ name: 'x', values: ['1', '2'] }] }, changes: [{ field: 'name', from: null, to: { text: 'Yeni' } }] } };
+
+/** A version 1 database with every record type, legacy fields and every meta value older versions wrote. */
+function legacyData(root: string): V1Data {
+  const sealer = runScriptSealer(root);
+  return {
+    records: {
+      projects: [fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject, legacyProject],
+      tasks: [fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask, legacyTask],
+      // A run whose task was deleted is left out with a note.
+      runs: [fixtures.fullRun, fixtures.liveRun, { ...fixtures.liveRun, id: 'run_orphan', taskId: 'task_gone' }],
+      terminals: [fixtures.terminal],
+      questions: [fixtures.question, fixtures.pendingQuestion],
+      agents: [fixtures.agent, fixtures.minimalAgent], skills: [fixtures.skill], workflows: [fixtures.workflow, fixtures.globalWorkflow],
+      plannerMessages: fixtures.plannerMessages, schedules: fixtures.schedules,
+    } as unknown as V1Data['records'],
+    meta: {
+      'state.schemaVersion': '1',
+      'state.generalWorkspace': JSON.stringify(fixtures.generalWorkspace),
+      'state.workspaces': JSON.stringify([fixtures.workspace]),
+      'state.githubWatch': JSON.stringify(fixtures.codeHostWatch),
+      'state.ignoredGitHubIssues': JSON.stringify(fixtures.ignoredWorkItems),
+      'state.providerModels': JSON.stringify(fixtures.providerModels),
+      'controller-id': 'controller-a',
+      'audit-cutoff': '2026-01-01T00:00:00.000Z',
+      'replay-backup': JSON.stringify({ at: '2026-12-19T14:16:00.000Z', file: 'control.db.pre-compaction' }),
+      'code-host-changes': JSON.stringify({ scopes: { 'github:octo': { cursor: 'etag-1', polledAt: 1_700_000_000_000 }, 'github:org': { cursor: null, polledAt: 5 } }, pending: ['project_full'] }),
+      'code-host-claims': JSON.stringify({ 'project_full\nexample/örnek': { owner: 'controller-a', checkedAt: '2026-12-01T09:00:00.000Z' }, 'project_full\nold/repo': { owner: null, checkedAt: '2026-12-01T08:00:00.000Z', error: 'rate limited' } }),
+      'task-draft': JSON.stringify({ projectId: null, title: 'Taslak', description: fixtures.TURKISH, updatedAt: '2026-12-01T09:00:00.000Z' }),
+      'task-draft:user_1': JSON.stringify({ projectId: 'project_full', title: 'B', description: '', updatedAt: '2026-12-01T09:01:00.000Z' }),
+      'run-script-args.project_full.script_1': sealer.seal(JSON.stringify(['--watch', { port: '8080', verbose: true }])),
+    },
+    events: [...fixtures.events, ...deepEvents], messages: fixtures.messages,
+    audit: [...fixtures.auditRecords, deepAudit].map((record, index) => ({ ...record, seq: 10 + index })),
+    chunks: { run_full: 'replay of run_full', shell_1: 'shell output' },
+  };
+}
+
+describe('upgrade of a version 1 database', () => {
+  it('backs up, migrates normalized records and every meta value, and does it only once', () => {
+    const root = directory();
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ githubTrigger: '/bot', disabledProviders: ['claude'], maxConcurrent: 2 }));
+    const v1 = writeV1Database(root, legacyData(root)), before = dump(v1);
+    let store = open(root);
+
+    // The backup is the database as it was, and settings.json as it was.
+    expect(dump(join(root, 'control.db.pre-v2'))).toBe(before);
+    expect(JSON.parse(readFileSync(join(root, 'settings.json.pre-v2'), 'utf8'))).toMatchObject({ githubTrigger: '/bot' });
+    expect(version(store.path)).toBe(SCHEMA_VERSION);
+    expect(errors(root)).toContain(join(root, 'control.db.pre-v2'));
+    expect(errors(root)).toMatch(/Upgraded the control database .*Left out because their project, task or run no longer exists: runs run_orphan\./);
+
+    const state = store.state;
+    expect(state.projects.map((project) => project.id)).toEqual(['project_full', 'project_azure', 'project_min', 'project_legacy']);
+    // The legacy fields went through the same normalization the older version applied when it loaded them.
+    const legacy = state.projects.find((project) => project.id === 'project_legacy')!;
+    expect(legacy.connection).toEqual({ host: 'github', owner: 'octo', repository: 'octo/örnek', number: 3 });
+    expect(legacy.labels?.map((label) => label.name)).toEqual(['hata']);
+    expect(legacy).toMatchObject({ useWorktree: false, mainBranch: 'main' });
+    expect(legacy.providerSettings).toEqual({ addedProviders: ['codex', 'opencode', 'copilot', 'p-on'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [] }, { id: 'p-off', name: 'Off', executable: 'off', args: [] }] });
+    expect(state.tasks.find((task) => task.id === 'task_legacy')).toMatchObject({ workItem: { number: 7, url: 'https://example.test/i/7', remoteId: 'I_7' }, remoteInstructions: ['Düzelt'] });
+    expect(state.tasks.find((task) => task.id === 'task_legacy')).not.toHaveProperty('github');
+    // Nothing is left out: plugin data, event data and audit details of any depth read back as they were written.
+    expect(JSON.stringify(state.tasks.find((task) => task.id === 'task_legacy')!.pluginData)).toBe(JSON.stringify(legacyTask.pluginData));
+    expect(state.codeHostWatch).toEqual(fixtures.codeHostWatch);
+    expect(state.ignoredWorkItems).toEqual(fixtures.ignoredWorkItems);
+    expect(state.settings).toMatchObject({ agentTrigger: '/bot', maxConcurrent: 2 });
+    expect(JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8'))).not.toHaveProperty('githubTrigger');
+    // Records without legacy fields read back exactly as they were.
+    expect(state.tasks.find((task) => task.id === 'task_full')).toStrictEqual(fixtures.fullTask);
+    expect(state.runs.map((run) => run.id)).toEqual(['run_full', 'run_live']);
+    expect(state.runs[0]).toStrictEqual(fixtures.fullRun);
+    expect(state.terminals).toEqual([fixtures.terminal]);
+    expect(state.questions).toEqual([fixtures.question, fixtures.pendingQuestion]);
+    expect(state.schedules).toEqual(fixtures.schedules);
+    expect(state.plannerMessages).toEqual(fixtures.plannerMessages);
+    expect(state.generalWorkspace).toEqual(fixtures.generalWorkspace);
+    expect(state.workspaces).toEqual([fixtures.workspace]);
+    expect(state.providerModels).toEqual(fixtures.providerModels);
+    expect(state.events).toStrictEqual([...fixtures.events, ...deepEvents]);
+    expect(state.messages).toEqual(fixtures.messages);
+    expect(store.readAudit({}, 10)).toEqual([...fixtures.auditRecords, deepAudit].map((record, index) => ({ ...record, seq: 10 + index })).reverse());
+    expect(JSON.stringify(store.readAudit({}, 1)[0]!.data)).toBe(JSON.stringify(deepAudit.data));
+    expect(store.terminalOutput(state.runs[0]!)).toBe('replay of run_full');
+
+    // The meta values went into their tables.
+    expect(store.getMeta('controller-id')).toBe('controller-a');
+    expect(store.getMeta('replay-backup-file')).toBe('control.db.pre-compaction');
+    expect(store.read((tables) => tables.changeFeed.get(CHANGE_FEED))).toEqual({ scopes: { 'github:octo': { cursor: 'etag-1', polledAt: 1_700_000_000_000 }, 'github:org': { cursor: null, polledAt: 5 } }, pending: ['project_full'] });
+    expect(store.read((tables) => tables.claims.all())).toEqual([
+      { projectId: 'project_full', repository: 'example/örnek', owner: 'controller-a', checkedAt: '2026-12-01T09:00:00.000Z' },
+      { projectId: 'project_full', repository: 'old/repo', owner: null, checkedAt: '2026-12-01T08:00:00.000Z', error: 'rate limited' },
+    ]);
+    expect(new TaskDraftMemory(store).get()).toMatchObject({ title: 'Taslak', description: fixtures.TURKISH });
+    expect(new TaskDraftMemory(store).get('user_1')).toMatchObject({ projectId: 'project_full', title: 'B' });
+    expect(new RunScriptMemory(store).history('project_full', 'script_1')).toEqual(['--watch', { port: '8080', verbose: true }]);
+    inspect(store.path, (db) => {
+      expect(db.prepare('SELECT key FROM meta ORDER BY key').all().map((row) => (row as { key: string }).key)).toEqual(['audit-cutoff', 'controller-id', 'replay-backup-at', 'replay-backup-file', 'schema-migrated-at']);
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'v1_%'").all()).toEqual([]);
+      expect(db.prepare("SELECT type FROM sqlite_schema WHERE name = 'records'").get()).toEqual({ type: 'view' });
+      // No table holds JSON: the run script parameters are sealed one value at a time.
+      expect(JSON.stringify(db.prepare('SELECT * FROM run_script_history_fields').all())).not.toContain('8080');
+    });
+
+    // A second start finds the new schema and upgrades nothing.
+    const snapshot: ControlState = structuredClone(store.state), backup = statSync(join(root, 'control.db.pre-v2')).mtimeMs, log = errors(root);
+    close(store); store = open(root);
+    expect(errors(root)).toBe(log);
+    expect(statSync(join(root, 'control.db.pre-v2')).mtimeMs).toBe(backup);
+    expect({ ...store.state, settings: undefined }).toEqual({ ...snapshot, settings: undefined });
+  });
+
+  it('leaves the version 1 database untouched when a record cannot be converted', () => {
+    const root = directory(), data = legacyData(root);
+    data.records.tasks!.push({ ...fixtures.minimalTask, id: 'task_bad', priority: 'high' } as unknown as Task & { id: string });
+    const v1 = writeV1Database(root, data), before = dump(v1);
+    expect(() => open(root)).toThrow(/stays as it was.*tasks\.priority: expected an integer/s);
+    // The transaction rolled back the renamed tables, the new schema and every row written before the failure.
+    expect(dump(v1)).toBe(before);
+    expect(version(v1)).toBe(0);
+    expect(existsSync(join(root, 'control.db.pre-v2'))).toBe(true);
+    expect(errors(root)).toContain('stays as it was');
+    // Fixed, the next start upgrades it.
+    const db = new DatabaseSync(v1); db.prepare("DELETE FROM records WHERE id = 'task_bad'").run(); db.close();
+    expect(open(root).state.tasks).toHaveLength(4);
+    expect(version(v1)).toBe(SCHEMA_VERSION);
+  });
+
+  it.each([
+    ['a damaged journal row', "UPDATE events SET data = '{broken' WHERE id = 'event_2'", /event event_2 is damaged/],
+    ['a journal entry the tables cannot hold', "UPDATE messages SET data = json_set(data, '$.text', 5) WHERE seq = 1", /message \S+: messages\.text: expected text/],
+    ['a meta value no version wrote', "INSERT INTO meta (key, value) VALUES ('mystery', 'x')", /meta value mystery: no version of AIWS wrote this value/],
+  ])('fails as a whole, and changes nothing, on %s', (_case, change, message) => {
+    const root = directory(), v1 = writeV1Database(root, legacyData(root));
+    const db = new DatabaseSync(v1); db.exec(change); db.close();
+    const before = dump(v1);
+    expect(() => open(root)).toThrow(message);
+    expect(errors(root)).toMatch(message);
+    expect(dump(v1)).toBe(before);
+    expect(version(v1)).toBe(0);
+  });
+
+  it('refuses to start, and changes nothing, without the backup', () => {
+    const root = directory(), v1 = writeV1Database(root, legacyData(root)), before = dump(v1);
+    storageMaintenance.freeDiskBytes = () => 10 * 1024 * 1024;
+    expect(() => open(root)).toThrow(/needs about .* of free disk space .* Nothing was changed/);
+    expect(dump(v1)).toBe(before);
+    expect(existsSync(join(root, 'control.db.pre-v2'))).toBe(false);
+
+    // A copy that cannot be written stops the upgrade too.
+    storageMaintenance.freeDiskBytes = freeDiskBytes;
+    mkdirSync(join(root, 'control.db.pre-v2.tmp', 'blocked'), { recursive: true });
+    expect(() => open(root)).toThrow(/Backing up control\.db .* failed.*Nothing was changed/s);
+    expect(dump(v1)).toBe(before);
+    expect(version(v1)).toBe(0);
+  });
+
+  it('makes a version before the relational schema refuse the upgraded database', () => {
+    const root = directory();
+    writeV1Database(root, legacyData(root));
+    const store = open(root), path = store.path;
+    close(store);
+    const db = new DatabaseSync(path);
+    try { expect(() => db.exec(V1_SCHEMA_SQL)).toThrow(/views may not be indexed/); } finally { db.close(); }
+    // Nothing of the old schema was created.
+    expect(version(path)).toBe(SCHEMA_VERSION);
+    expect(inspect(path, (db) => db.prepare("SELECT type FROM sqlite_schema WHERE name = 'records'").get())).toEqual({ type: 'view' });
+  });
+});

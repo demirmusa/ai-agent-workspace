@@ -5,12 +5,13 @@
  */
 import type { AuditActor, AuditRecord } from '../../audit-log.js';
 import type { ControlEvent, RunTrigger, TaskMessage } from '../../types.js';
-import { aggregate, attributes, openStruct, sequence, struct, text } from '../mapping.js';
+import { aggregate, freeForm, openStruct, sequence, struct, text } from '../mapping.js';
 import { runTrigger } from './shared.js';
 
 /**
  * The event data keys that get their own typed columns, so the journal can be queried by them (a project's sync
- * events, a question's events). Any other key, or one whose value has another type, is kept as a free-form row.
+ * events, a question's events). Any other key, a known key whose value has another type, and data that is not an object
+ * are kept in the value tree `event_data_fields`.
  */
 export interface EventData {
   projectId?: string; url?: string; sha?: string; questionId?: string; requestId?: string; scheduleId?: string; occurrence?: string;
@@ -49,7 +50,7 @@ export const audit = aggregate<AuditRecord>({
     id: text(), seq: sequence(), at: text(), category: text(), type: text(), source: text(),
     actor: struct<AuditActor>({ kind: text(), name: text(), userId: text().optional(), tokenId: text().optional(), runId: text().optional() }),
     message: text(), projectId: text().optional(), teamId: text().optional(), taskId: text().optional(),
-    data: attributes().optional().segment('details'),
+    data: freeForm().optional().segment('details'),
   },
   indexes: [
     { name: 'audit_at', columns: ['at'] },
