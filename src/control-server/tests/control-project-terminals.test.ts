@@ -103,6 +103,8 @@ describe('project agent terminals', () => {
     server.service.projectTerminals.input(project.id, run.id, answer);
     // A window that was behind answers earlier output; it is not passed on either.
     server.service.projectTerminals.input(project.id, run.id, { ...answer, reply: asked.end - 1 });
+    // The key goes in only once the program printed what it read: sent at once, it can arrive in the same read.
+    await waitFor(output, (value) => plain(value.output).includes('HEARD"ESC[?1;2c'));
     server.service.projectTerminals.input(project.id, run.id, { data: 'x' });
     await waitFor(output, (value) => plain(value.output).includes('HEARD"x"'));
     expect(plain(output().output).match(/HEARD"[^"]*"/g)).toEqual(['HEARD"ESC[?1;2c"', 'HEARD"x"']);

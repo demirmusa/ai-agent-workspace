@@ -18,6 +18,9 @@
   // meanwhile. A flood (a large `cat`) is therefore handed over in pieces of this size, one per task, which parse in
   // a few milliseconds each; smaller output goes straight in. See "Terminal input latency" in wiki/Development.md.
   const WRITE_PIECE = 32768;
+  // A console answers the queries in output it parses within this time of the output arriving (see parse). Programs wait
+  // about a second or two for an answer (crossterm's cursor position: 2 s); a later answer is read as typed text.
+  const ANSWER_WITHIN_MS = 1000;
   // The next task, without the 4 ms that nested timers wait.
   const nextTask = (() => {
     const Channel = window.MessageChannel || globalThis.MessageChannel;
@@ -251,9 +254,10 @@
     // the user's input, which goes out when the call ends, or before the next output is written.
     // Only output parsed as it arrives is answered, marked with the offset where that output ended: the service passes
     // the first answer for it to the PTY and drops the same answer from the program's other consoles (terminal-input.ts).
-    // Output parsed later (a replay, live output held while the console was hidden, or output a page in the background
-    // parsed with the browser's slowed timers) asked long ago, by a program that may be gone or has stopped waiting, and
-    // the program would read the answer as typed text: `[?1;2c`, `]11;rgb:…`.
+    // Output parsed later than ANSWER_WITHIN_MS after it arrived (live output held while the console was hidden, a page in
+    // the background whose timers the browser slowed down, a long flood) and a replay asked long ago, by a program that
+    // may be gone or has stopped waiting, and the program would read the answer as typed text: `[?1;2c`, `]11;rgb:…`. A
+    // page in the background that still parses in time answers: it may be the only console of the terminal.
     let unsettled = '';
     const settle = reply => { const data = unsettled; unsettled = ''; if (data && reply !== null) send(data, reply); };
     const fromXterm = data => {
@@ -261,8 +265,9 @@
       if (!unsettled) queueMicrotask(() => settle());
       unsettled += data;
     };
-    // `reply` is the offset where live output ends, or null for output whose queries must stay unanswered.
-    const parse = (data, reply, done) => { settle(); terminal.write(data, () => { settle(host.ownerDocument.hidden ? null : reply); done?.(); }); };
+    // `reply` is the offset where live output ends, or null for output whose queries must stay unanswered; `arrived` is
+    // when the live output arrived.
+    const parse = (data, reply, done, arrived) => { settle(); terminal.write(data, () => { settle(reply !== null && performance.now() - arrived <= ANSWER_WITHIN_MS ? reply : null); done?.(); }); };
     const focus = event => { if (event.button === 0 && interactive()) { claimSize(); terminal?.focus(); } };
     host.addEventListener('pointerdown', focus);
     // A pasted image is not typed into the PTY: it is uploaded and its local path is typed instead,
@@ -327,16 +332,15 @@
     // each scroll and, at zero width, re-measures every glyph with a forced layout of the whole page. The held work
     // runs in order once the terminal is shown again (its next size report, write or update); past HELD_LIMIT characters a
     // reload replaces it.
-    // A held operation runs late (`late` is true): the queries in its output are not answered (see parse).
     const flushHeld = () => {
       if (!held.length && !heldReload) return;
       const pending = held; held = []; heldSize = 0;
       if (heldReload) { heldReload = false; reload(); return; }
-      for (const operation of pending) if (!destroyed) operation(true);
+      for (const operation of pending) if (!destroyed) operation();
     };
     const xterm = (operation, size = 0) => {
       if (destroyed) return;
-      if (shown()) { flushHeld(); return operation(false); }
+      if (shown()) { flushHeld(); return operation(); }
       if (heldReload) return;
       heldSize += size;
       if (load && heldSize > HELD_LIMIT) { held = []; heldSize = 0; heldReload = true; return; }
@@ -368,13 +372,14 @@
       if (!item.data) pieces.shift();
       feeding = true;
       // A piece's answers belong to the output up to its end.
-      parse(piece, item.reply === null ? null : item.reply - item.data.length, () => { if (!item.data) item.written?.(); nextTask(feed); });
+      parse(piece, item.reply === null ? null : item.reply - item.data.length, () => { if (!item.data) item.written?.(); nextTask(feed); }, item.arrived);
     };
     // `reply` is the offset where live output ends, or null for a replay: xterm's answers to it never reach the PTY (see parse).
     const write = (data, written, reply) => {
       if (destroyed || !data) return;
       revision++;
-      if (terminal) xterm(late => { const at = late ? null : reply; if (!feeding && data.length <= WRITE_PIECE) parse(data, at, written); else { pieces.push({ data, written, reply: at }); if (!feeding) feed(); } }, data.length);
+      const arrived = performance.now();
+      if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, reply, written, arrived); else { pieces.push({ data, written, reply, arrived }); if (!feeding) feed(); } }, data.length);
       else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
@@ -443,6 +448,7 @@
     };
     const api = {
       // resize() is batched to the next frame and throttled while a layout is animating.
+      // Output written from outside ends where the stream stands now; replayed output (`replayed`) is never answered.
       element, terminal, fit, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
       typeText(text) { settle(); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
