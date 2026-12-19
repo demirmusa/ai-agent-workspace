@@ -122,6 +122,11 @@ export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
 export const CHANGE_DETECTION_MODES = ['polling', 'webhook', 'both'] as const;
 export type ChangeDetectionMode = typeof CHANGE_DETECTION_MODES[number];
 export const DEFAULT_CHANGE_DETECTION: ChangeDetectionMode = 'polling';
+/**
+ * A workspace groups projects the way virtual desktops group windows (work, personal): the sidebar lists the projects
+ * of the open workspace only. The default workspace holds every project that names no other and cannot be deleted.
+ */
+export interface ProjectWorkspace { id: string; name: string; createdAt: string; updatedAt: string; default?: true }
 export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
@@ -160,6 +165,8 @@ export interface Project {
   general?: true;
   /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
   teamId?: string;
+  /** The workspace the sidebar lists the project in (service/workspaces.ts); absent means the default workspace. */
+  workspaceId?: string;
   /** The project's worker image and resources (execution-backends/worker.ts); a field it leaves out comes from the global settings. */
   worker?: ProjectWorkerSettings;
 }
@@ -417,6 +424,8 @@ export interface ControlState {
   schedules: TaskSchedule[];
   /** The general workspace; kept apart from `projects` because it is no user project. */
   generalWorkspace?: Project;
+  /** The workspaces projects are grouped in, the default one first (service/workspaces.ts). */
+  workspaces?: ProjectWorkspace[];
   agentAvailability?: Record<string, { available: boolean; runId: string | null; status: string }>;
   /** Models last read from each provider, refreshed on request from the settings page. */
   providerModels?: Partial<Record<DefaultProvider, ProviderModelCatalog>>;

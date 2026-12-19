@@ -12,13 +12,14 @@
     restore?.focus?.();
   }
   function outside(event) { if (menu && !menu.element.contains(event.target)) closeMenu(); }
-  /** Shows a small context menu at a viewport point; each item is { label, run, disabled? }, and the string '-' draws a separator. */
+  /** Shows a small context menu at a viewport point; each item is { label, run, disabled?, checked?, hint? }, and the string '-' draws a
+   * separator. Items with `checked` (true or false) are one choice among them, marked when true; `hint` is quiet text at the right. */
   function showMenu(x, y, items, restore) {
     closeMenu();
     const element = document.createElement('div');
     element.className = 'file-context-menu popup-menu'; element.setAttribute('role', 'menu');
     element.innerHTML = items.map((item, index) => item === '-' ? '<div class="file-context-menu-separator" role="separator"></div>'
-      : `<button type="button" role="menuitem" tabindex="-1" data-menu-index="${index}"${item.disabled ? ' disabled' : ''}>${esc(item.label)}</button>`).join('');
+      : `<button type="button" role="${item.checked === undefined ? 'menuitem' : 'menuitemradio'}"${item.checked === undefined ? '' : ` aria-checked="${Boolean(item.checked)}"`} tabindex="-1" data-menu-index="${index}"${item.disabled ? ' disabled' : ''}><span class="file-context-menu-label">${esc(item.label)}</span>${item.hint === undefined ? '' : `<span class="file-context-menu-hint">${esc(item.hint)}</span>`}</button>`).join('');
     // Inside an open dialog the rest of the page is inert, so the menu joins the dialog.
     (restore?.closest?.('dialog[open]') || document.body).append(element);
     const width = element.offsetWidth, height = element.offsetHeight;
@@ -31,7 +32,7 @@
     });
     element.addEventListener('keydown', event => {
       if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); closeMenu(); return; }
-      menuNavigate(event, element);
+      menuNavigate(event, element, [...element.querySelectorAll('[data-menu-index]:not(:disabled)')]);
     });
     document.addEventListener('pointerdown', outside, true); window.addEventListener('blur', closeMenu); window.addEventListener('resize', closeMenu);
     document.addEventListener('scroll', closeMenu, true);

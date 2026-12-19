@@ -4,7 +4,7 @@ This page takes you from a freshly installed app to a finished, merged task in a
 
 A project is a folder on your machine that agents work in, usually a Git repository.
 
-1. In the sidebar, click **+** next to **Workspace** (**New project**).
+1. In the sidebar, click **+** next to the workspace name (**New project**). The project is created in the open [workspace](Core-Concepts#workspaces).
 2. Pick the project folder. The desktop app opens your system's folder picker; in the browser you choose from the folders the server can reach. On a server with no folder to pick, choose **Clone from URL** instead and give a repository URL: the service clones it ([Clone from a URL](Core-Concepts#clone-from-a-url)).
 3. Give it a name and save.
 

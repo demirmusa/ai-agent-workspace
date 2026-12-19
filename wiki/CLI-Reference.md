@@ -50,9 +50,9 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 
 | Command | Purpose |
 |---|---|
-| `projects list` / `show <id>` | List or read projects |
-| `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`) |
-| `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
+| `projects list` / `show <id>` | List or read projects; `list --workspace <workspace>` lists one [workspace](#workspaces) |
+| `projects create <name> --path <dir>` | Register an existing folder (`--description`, `--default-branch`, `--workspace <workspace>`) |
+| `projects create <name> --clone <url>` | The service clones an HTTPS repository URL into its projects root with the code host's credentials, then registers it (`--folder <name>`, `--description`, `--default-branch`, `--workspace <workspace>`). See [Clone from a URL](Core-Concepts#clone-from-a-url) |
 | `projects onboard [repositories...]` | Bulk onboarding: add many repositories of a code host as projects at once (`owner/name` or HTTPS URLs; `--all`, `--match 'acme/*'`). Defaults: `--defaults-file <json>`, `--max-concurrent`, `--auto-start-work-items`, `--auto-start-label`, `--worker-*`; `--connect`, `--team <team>`, `--concurrency <1-8>`, `--host`, `--wait`. Repositories that already are projects are skipped. See [Add many repositories at once](Core-Concepts#add-many-repositories-at-once) |
 | `projects onboarding [job]` | Onboarding jobs and discovery, or one job with each repository's outcome; `--cancel` stops a job |
 | `projects discover` | Scan the discovery code host now for repositories with a `.aiws.yml` or the topic (`--wait`) |
@@ -81,6 +81,24 @@ aiws control projects connect project_ID --create-repository --repository-name m
 ```
 
 See [GitHub Integration](GitHub-Integration) for the connection options (`--repository`, `--owner`, `--owner-type`, `--status-field`, `--statuses`, `--create-project`, `--project-title`, `--public`).
+
+## Workspaces
+
+[Workspaces](Core-Concepts#workspaces) group projects like virtual desktops; the sidebar shows the open workspace's projects. `<workspace>` is an id or a name (without regard to case). Changing workspaces needs a system administrator.
+
+| Command | Purpose |
+|---|---|
+| `workspaces list` | The workspaces, the default one first, with the IDs of their projects |
+| `workspaces create <name>` | Create a workspace |
+| `workspaces rename <workspace> <name>` | Rename a workspace, the default one too |
+| `workspaces delete <workspace>` | Delete a workspace; its projects move to the default workspace. The default workspace cannot be deleted |
+| `workspaces move <workspace> <projectIds>` | Move projects (comma-separated IDs) to a workspace |
+
+```bash
+aiws control workspaces create Personal
+aiws control workspaces move Personal project_ID1,project_ID2
+aiws control projects list --workspace personal
+```
 
 ## Tasks
 

@@ -1,5 +1,6 @@
 'use strict';
-// The Dashboard page: totals, charts and analysis of the data gathered from every project, computed in the browser from the state.
+// The Dashboard page: totals, charts and analysis of the data gathered from the open workspace's projects (app/workspaces.js), computed
+// in the browser from the state.
 const dashboardRanges=[7,14,30];
 let dashboardDays=(()=>{try{const saved=Number(localStorage.getItem('aiws.dashboard-range'));return dashboardRanges.includes(saved)?saved:14;}catch{return 14;}})();
 const dashboardWeek=7*864e5,dashboardLiveLimit=8,dashboardAgentLimit=6;
@@ -7,11 +8,19 @@ const dashboardWeek=7*864e5,dashboardLiveLimit=8,dashboardAgentLimit=6;
 const runOutcome=run=>activeRun(run)?'running':run.status==='completed'?'done':run.status==='failed'?'failed':'other';
 const successRate=(done,failed)=>done+failed?tokenPercent(done/(done+failed)*100):'—';
 const dashboardCost=usage=>usage?.costUsd==null?'—':usageCost(usage);
-/** Run and task totals behind the dashboard, rebuilt once per received state and day. */
-function dashboardStats(){
-  const t=globalThis.AIWSI18n.text,open=state.tasks.filter(item=>!item.archivedAt&&!item.sessionContinuation),count=states=>open.filter(item=>states.includes(item.status)).length;
-  const since=Date.now()-864e5,live=state.runs.filter(activeRun),recent=runsUsage(state.runs.filter(run=>new Date(run.startedAt).getTime()>=since));
-  const questions=activeInputRequests().length,failed=count(['failed']),done=state.tasks.filter(item=>item.status==='done'&&new Date(item.updatedAt).getTime()>=since).length;
+/**
+ * The part of the state the dashboard reads: the open workspace's projects, their tasks (the general workspace's too, as it is in
+ * every workspace), those tasks' runs and the pending requests of those runs.
+ */
+function dashboardScope(){
+  const shown=openWorkspaceFilter(),tasks=state.tasks.filter(item=>shown(item.projectId)),taskIds=new Set(tasks.map(item=>item.id)),runs=state.runs.filter(run=>taskIds.has(run.taskId)),runIds=new Set(runs.map(run=>run.id));
+  return {projects:workspaceProjects(),tasks,runs,questions:activeInputRequests().filter(item=>runIds.has(item.runId))};
+}
+/** Run and task totals behind the dashboard. */
+function dashboardStats(scope){
+  const t=globalThis.AIWSI18n.text,open=scope.tasks.filter(item=>!item.archivedAt&&!item.sessionContinuation),count=states=>open.filter(item=>states.includes(item.status)).length;
+  const since=Date.now()-864e5,live=scope.runs.filter(activeRun),recent=runsUsage(scope.runs.filter(run=>new Date(run.startedAt).getTime()>=since));
+  const questions=scope.questions.length,failed=count(['failed']),done=scope.tasks.filter(item=>item.status==='done'&&new Date(item.updatedAt).getTime()>=since).length;
   const usage=recent?usageText(recent):t('kullanım yok');
   const tile=(dot,label,value,detail,alert=false)=>statTile(dot,label,value,detail,{alert});
   return `<section class="overview-stats" aria-label="${esc(t('Genel durum'))}">${[
@@ -22,14 +31,15 @@ function dashboardStats(){
     tile('done',t('Son 24 saat'),done,globalThis.AIWSI18n.template`tamamlandı · ${usage}`)
   ].join('')}</section>`;
 }
-function dashboardMetrics(){
+/** The period's metrics of the scope, rebuilt once per received state, day, period and workspace. */
+function dashboardMetrics(scope){
   const today=new Date();today.setHours(0,0,0,0);
-  return derived('dashboardMetrics',`${stateVersion}:${today.getTime()}:${dashboardDays}`,()=>{
+  return derived('dashboardMetrics',`${stateVersion}:${today.getTime()}:${dashboardDays}:${scope.projects.map(item=>item.id).join()}`,()=>{
     const days=Array.from({length:dashboardDays},(_,index)=>{const start=new Date(today);start.setDate(today.getDate()-(dashboardDays-1-index));return {start:start.getTime(),done:0,failed:0,running:0,other:0,total:0,runs:[]};});
     const previousStart=new Date(today);previousStart.setDate(today.getDate()-2*dashboardDays+1);const previousRuns=[];
-    const weekStart=Date.now()-dashboardWeek,projectOf=new Map(state.tasks.map(task=>[task.id,task.projectId])),agents=new Map(),projects=new Map(),chartRuns=[];
+    const weekStart=Date.now()-dashboardWeek,projectOf=new Map(scope.tasks.map(task=>[task.id,task.projectId])),agents=new Map(),projects=new Map(),chartRuns=[];
     const projectEntry=id=>{if(!projects.has(id))projects.set(id,{runs:[],live:0,open:0,running:0,review:0,done:0});return projects.get(id);};
-    for(const run of state.runs){
+    for(const run of scope.runs){
       const started=Date.parse(run.startedAt),live=activeRun(run),entry=projectOf.has(run.taskId)?projectEntry(projectOf.get(run.taskId)):null;
       if(live&&entry)entry.live++;
       if(!Number.isFinite(started))continue;
@@ -41,7 +51,7 @@ function dashboardMetrics(){
       const agent=agents.get(name),outcome=runOutcome(run);agent.runs.push(run);if(outcome==='done')agent.done++;if(outcome==='failed')agent.failed++;if(live)agent.live++;
       if(entry&&started>=weekStart)entry.runs.push(run);
     }
-    for(const task of state.tasks){
+    for(const task of scope.tasks){
       if(task.archivedAt||task.sessionContinuation)continue;const entry=projectEntry(task.projectId);
       if(task.status==='done'){if(Date.parse(task.updatedAt)>=weekStart)entry.done++;continue;}
       if(task.status==='cancelled')continue;
@@ -70,9 +80,9 @@ function dashboardActivity(metrics){
   return dashboardPanel('dashboard-activity',t.text('Agent etkinliği'),t.text('Seçili dönem'),`<div class="dashboard-summary">${summary}</div>${chart}`);
 }
 // Who works on what: every live run, the ones waiting for the user first.
-function dashboardLive(){
-  const t=globalThis.AIWSI18n,questions=activeInputRequests(),waiting=run=>questions.some(item=>item.runId===run.id)||run.status==='waiting';
-  const live=state.runs.filter(activeRun).sort((a,b)=>waiting(b)-waiting(a)||b.startedAt.localeCompare(a.startedAt));
+function dashboardLive(scope){
+  const t=globalThis.AIWSI18n,questions=scope.questions,waiting=run=>questions.some(item=>item.runId===run.id)||run.status==='waiting';
+  const live=scope.runs.filter(activeRun).sort((a,b)=>waiting(b)-waiting(a)||b.startedAt.localeCompare(a.startedAt));
   const rows=live.slice(0,dashboardLiveLimit).map(run=>{
     const item=state.tasks.find(task=>task.id===run.taskId),place=state.projects.find(value=>value.id===item?.projectId)?.name,question=questions.find(value=>value.runId===run.id);
     const pill=question?window.AIWSUI.statusPill('needs',t.text(question.kind==='approval'?'Onay bekliyor':'Soru soruyor')):window.AIWSUI.statusPill(run.status,statuses[run.status]||run.status);
@@ -89,13 +99,13 @@ function dashboardAgents(metrics){
   const body=rows?`<ol class="dashboard-agents">${rows}</ol>`:`<p class="dashboard-empty">${t.text('Son yedi günde çalışan agent yok.')}</p>`;
   return dashboardPanel('dashboard-agent-panel',t.text('Agentlar'),t.text('Son 7 gün · token ve maliyet'),body);
 }
-function dashboardProjects(metrics){
+function dashboardProjects(metrics,scope){
   const t=globalThis.AIWSI18n,empty={runs:[],live:0,open:0,running:0,review:0,done:0};
-  const items=state.projects.map(item=>({item,stats:metrics.projects.get(item.id)||empty,latest:projectLatest(item.id)})).sort((a,b)=>b.stats.live-a.stats.live||b.latest.localeCompare(a.latest));
+  const items=scope.projects.map(item=>({item,stats:metrics.projects.get(item.id)||empty,latest:projectLatest(item.id)})).sort((a,b)=>b.stats.live-a.stats.live||b.latest.localeCompare(a.latest));
   const number=(value,tone='')=>`<td class="is-number${value&&tone?` is-${tone}`:''}">${value||'<span class="dashboard-zero">0</span>'}</td>`;
   const rows=items.map(({item,stats,latest})=>{const usage=runsUsage(stats.runs);return `<tr><th scope="row"><button class="project-group-link" data-project="${esc(item.id)}">${projectBadge(item)}<span class="project-group-name"><strong>${esc(item.name)}</strong><small>${esc(item.repositoryPath)}</small></span></button></th>${number(stats.live,'running')}${number(stats.open)}${number(stats.review,'review')}${number(stats.done,'done')}${number(stats.runs.length)}<td class="is-number">${esc(usage?tokenCount(usage.totalTokens):'0')}<small>${esc(dashboardCost(usage))}</small></td><td class="dashboard-latest">${latest?esc(relative(latest)):'—'}</td><td class="dashboard-row-action"><button type="button" class="button small ghost" data-overview-new-task="${esc(item.id)}" title="${esc(t.text('Yeni görev'))}" aria-label="${esc(item.name)} · ${esc(t.text('Yeni görev'))}">+</button></td></tr>`;}).join('');
   const head=[t.text('Proje'),t.text('Canlı agent'),t.text('Açık görev'),t.text('İnceleme'),t.text('Biten · 7g'),t.text('Çalışma · 7g'),t.text('Token · 7g'),t.text('Son etkinlik')].map((label,index)=>`<th scope="col"${index?' class="is-number"':''}>${label}</th>`).join('');
-  return dashboardPanel('dashboard-projects',t.text('Projeler'),t.template`${state.projects.length} proje`,`<div class="dashboard-table-scroll"><table class="dashboard-table"><thead><tr>${head}<th scope="col"><span class="sr-only">${t.text('İşlemler')}</span></th></tr></thead><tbody>${rows}</tbody></table></div>`);
+  return dashboardPanel('dashboard-projects',t.text('Projeler'),t.template`${scope.projects.length} proje`,`<div class="dashboard-table-scroll"><table class="dashboard-table"><thead><tr>${head}<th scope="col"><span class="sr-only">${t.text('İşlemler')}</span></th></tr></thead><tbody>${rows}</tbody></table></div>`);
 }
 function dashboardTokens(metrics){
   const t=globalThis.AIWSI18n,usage=metrics.days.map(day=>({day,usage:runsUsage(day.runs)})),max=Math.max(1,...usage.map(item=>item.usage?.totalTokens||0));
@@ -104,8 +114,8 @@ function dashboardTokens(metrics){
   return dashboardPanel('dashboard-tokens',t.text('Token kullanımı'),t.text('Seçili dönem'),`<div class="dashboard-chart is-usage" role="img" aria-label="${esc(t.text('Token kullanımı'))}">${bars}</div>`);
 }
 // Plain facts read from the period's runs and the open tasks; a row is left out when the data does not support it.
-function dashboardInsights(metrics){
-  const t=globalThis.AIWSI18n,rows=[],runs=metrics.chartRuns,projectOf=new Map(state.tasks.map(task=>[task.id,task.projectId])),nameOf=id=>state.projects.find(item=>item.id===id)?.name;
+function dashboardInsights(metrics,scope){
+  const t=globalThis.AIWSI18n,rows=[],runs=metrics.chartRuns,projectOf=new Map(scope.tasks.map(task=>[task.id,task.projectId])),nameOf=id=>state.projects.find(item=>item.id===id)?.name;
   const top=map=>[...map].sort((a,b)=>b[1]-a[1])[0];
   const busiest=metrics.days.reduce((best,day)=>day.total>best.total?day:best,metrics.days[0]);
   if(busiest.total)rows.push([t.text('En yoğun gün'),dateTime(busiest.start,{day:'numeric',month:'short',weekday:'short'}),t.template`${busiest.total} çalışma`]);
@@ -117,7 +127,7 @@ function dashboardInsights(metrics){
   const active=top(byProject);if(active)rows.push([t.text('En çok çalışan proje'),nameOf(active[0]),t.template`${active[1]} çalışma`]);
   const costly=top(tokens);if(costly?.[1])rows.push([t.text('En çok token kullanan proje'),nameOf(costly[0]),tokenCount(costly[1])]);
   const failing=top(failures);if(failing)rows.push([t.text('En çok hata veren agent'),failing[0],t.template`${failing[1]} başarısız`]);
-  const waiting=state.tasks.filter(task=>task.status==='review'&&!task.archivedAt&&!task.sessionContinuation).sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt))[0];
+  const waiting=scope.tasks.filter(task=>task.status==='review'&&!task.archivedAt&&!task.sessionContinuation).sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt))[0];
   if(waiting)rows.push([t.text('En uzun süredir incelemede'),window.AIWSUI.taskTitle(waiting),relative(waiting.updatedAt),waiting.id]);
   const body=rows.length?`<dl class="dashboard-insights">${rows.map(([label,value,detail,taskId])=>`<div><dt>${esc(label)}</dt><dd>${taskId?`<button type="button" class="dashboard-insight-link" data-open-task="${esc(taskId)}">${esc(value)}</button>`:`<strong>${esc(value)}</strong>`}${detail?`<small>${esc(detail)}</small>`:''}</dd></div>`).join('')}</dl>`:`<p class="dashboard-empty">${t.text('Analiz için yeterli veri yok.')}</p>`;
   return dashboardPanel('dashboard-insight-panel',t.text('Öne çıkanlar'),t.text('Seçili dönem'),body);
@@ -131,8 +141,8 @@ function dashboardHeatmap(metrics){
   return dashboardPanel('dashboard-heat-panel',t.text('Yoğunluk haritası'),t.text('Gün ve saate göre agent çalışmaları'),`<div class="dashboard-heat" role="img" aria-label="${esc(t.text('Gün ve saate göre agent çalışmaları'))}">${rows}<span></span>${hours}</div>`);
 }
 // Open and finished tasks by board column, then runs and tokens by provider.
-function dashboardDistribution(metrics){
-  const t=globalThis.AIWSI18n,items=state.tasks.filter(task=>!task.archivedAt&&!task.sessionContinuation);
+function dashboardDistribution(metrics,scope){
+  const t=globalThis.AIWSI18n,items=scope.tasks.filter(task=>!task.archivedAt&&!task.sessionContinuation);
   const counts=columns.map(column=>({column,count:items.filter(task=>column.statuses.includes(task.status)).length})),max=Math.max(1,...counts.map(item=>item.count));
   const tasks=items.length?`<ul class="dashboard-bars">${counts.map(({column,count})=>`<li><span class="dashboard-bars-label"><span class="column-dot ${column.id}"></span>${esc(column.name)}</span><span class="dashboard-agent-meter"><span style="width:${count/max*100}%"></span></span><strong>${count}</strong></li>`).join('')}</ul>`:`<p class="dashboard-empty">${t.text('Henüz görev yok.')}</p>`;
   const byProvider=new Map();for(const run of metrics.chartRuns){if(!byProvider.has(run.provider))byProvider.set(run.provider,[]);byProvider.get(run.provider).push(run);}
@@ -141,8 +151,8 @@ function dashboardDistribution(metrics){
   return dashboardPanel('dashboard-distribution',t.text('Görev dağılımı'),'',tasks+(rows?`<h3 class="dashboard-subhead">${t.text('Sağlayıcılar')}</h3><ul class="dashboard-bars">${rows}</ul>`:''));
 }
 function renderDashboard(){
-  const board=$('#board'),metrics=dashboardMetrics();board.className='board dashboard-board';
-  setHtml(board,`<div class="dashboard-page">${dashboardStats()}<div class="dashboard-toolbar">${dashboardRangeControl()}</div><div class="dashboard-grid">${dashboardActivity(metrics)}${dashboardLive()}${dashboardTokens(metrics)}${dashboardInsights(metrics)}${dashboardHeatmap(metrics)}${dashboardDistribution(metrics)}${dashboardProjects(metrics)}${dashboardAgents(metrics)}</div></div>`);
+  const board=$('#board'),scope=dashboardScope(),metrics=dashboardMetrics(scope);board.className='board dashboard-board';
+  setHtml(board,`<div class="dashboard-page">${dashboardStats(scope)}<div class="dashboard-toolbar">${dashboardRangeControl()}</div><div class="dashboard-grid">${dashboardActivity(metrics)}${dashboardLive(scope)}${dashboardTokens(metrics)}${dashboardInsights(metrics,scope)}${dashboardHeatmap(metrics)}${dashboardDistribution(metrics,scope)}${dashboardProjects(metrics,scope)}${dashboardAgents(metrics)}</div></div>`);
 }
 document.addEventListener('click',event=>{
   if(event.target.closest('button[data-dashboard-sessions]')){switchScreen('sessions');return;}
