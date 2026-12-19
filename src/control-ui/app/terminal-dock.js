@@ -26,6 +26,9 @@ function placeTerminalDock(){
     if(shown)for(const runId of splitLayout.ids(tree))entry.views.get(runId)?.view?.resize();
   }
 }
+// A smaller window can leave a side wider than its share: the sides are clamped again, once a frame, while the window resizes.
+let terminalDockFrame=0;
+window.addEventListener('resize',()=>{if(!terminalDockFrame)terminalDockFrame=requestAnimationFrame(()=>{terminalDockFrame=0;placeTerminalDock();});});
 // On every render: draws the docked terminals of the open project, or hides the slots.
 function syncTerminalDock(){const id=terminalDockProject();if(id&&terminalDockShown(id)&&!terminalVisible(id))updateShell(id);else placeTerminalDock();}
 

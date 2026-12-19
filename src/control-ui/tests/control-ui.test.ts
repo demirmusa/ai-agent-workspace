@@ -4924,6 +4924,11 @@ describe('control center renderer with the real local API', () => {
     const edge=element('#dock-right .dock-resizer');expect(edge.getAttribute('role')).toBe('separator');
     edge.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}) as unknown as Event);
     expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('444px');expect(saved().size.right).toBe(444);
+    // A smaller window clamps the side to its share at once, and keeps the saved size for a larger window.
+    element('#dock-frame').getBoundingClientRect=box(0,0,600,700);window.dispatchEvent(new window.Event('resize') as unknown as Event);
+    await wait(()=>expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('360px'));expect(saved().size.right).toBe(444);
+    element('#dock-frame').getBoundingClientRect=box(0,0,1600,900);window.dispatchEvent(new window.Event('resize') as unknown as Event);
+    await wait(()=>expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('444px'));
     // Shortcuts reach a docked terminal outside the Terminal tab: Ctrl+PageDown moves the focus to the next terminal.
     element(`#dock-left [data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'PageDown',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
     await wait(()=>expect(element(`[data-terminal-title="${second}"]`).getAttribute('aria-current')).toBe('true'));

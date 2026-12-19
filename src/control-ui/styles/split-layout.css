@@ -1,10 +1,10 @@
 /* Split layouts (ui/split-layout.js): panes in rows and columns with dividers between them, shared by the terminal areas and the
-   editor groups. Each owner gives its dividers their resting colour; hovering, focusing or dragging one shows the accent. The drop
+   editor groups. Each owner gives its dividers their resting colour by setting --split-resizer-color on its container; hovering, focusing or dragging one shows the accent. The drop
    preview follows a dragged pane over the whole window. */
 .split{display:flex;min-width:0;min-height:0}
 .split-row{flex-direction:row}
 .split-column{flex-direction:column}
-.split-resizer{flex:none;position:relative;z-index:1;touch-action:none;outline:none}
+.split-resizer{flex:none;position:relative;z-index:1;touch-action:none;outline:none;background:var(--split-resizer-color,transparent)}
 .split-row>.split-resizer{width:3px;cursor:col-resize}
 .split-column>.split-resizer{height:3px;cursor:row-resize}
 .split>.split-resizer:is(:hover,:focus-visible),.split.resizing>.split-resizer{background:var(--accent)}

@@ -4,7 +4,7 @@
 .board.project-editor-board,#board-toolbar[hidden]~.workspace-scroll>.board.project-editor-board{padding:0}
 .file-editor{display:flex;flex:1 1 auto;flex-direction:column;width:100%;height:max(340px,100cqh);min-width:0;background:var(--ground)}
 .file-editor>*{flex:1 1 auto;min-height:0}
-.file-editor .split-resizer{background:var(--line)}
+.file-editor{--split-resizer-color:var(--line)}
 .file-editor-group{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .file-editor-bar{display:flex;flex:none;align-items:center;gap:8px;min-height:36px;padding:0 10px 0 0;border-bottom:1px solid var(--line);background:var(--sidebar)}
 .file-editor-tabs{display:flex;flex:1 1 auto;min-width:0;align-self:stretch;overflow-x:auto;scrollbar-width:none}

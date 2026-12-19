@@ -60,7 +60,7 @@
 .terminal-stage{position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);flex:1;min-height:0}
 .terminal-grid{grid-area:1/1;display:flex;min-width:0;min-height:0}
 .terminal-grid>*{flex:1 1 0}
-.terminal-grid .split-resizer{background:var(--terminal-line)}
+.terminal-grid{--split-resizer-color:var(--terminal-line)}
 .terminal-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .terminal-pane-head{display:flex;align-items:center;gap:4px;min-height:28px;padding:0 4px 0 6px;font-size:11.5px;color:var(--terminal-muted);background:var(--terminal-head);border-bottom:1px solid var(--terminal-hover);user-select:none;touch-action:none}
 .terminal-stage.movable .terminal-pane-head{cursor:grab}
