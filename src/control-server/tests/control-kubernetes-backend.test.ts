@@ -2,10 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CoreV1Event, V1Job, V1OwnerReference, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { ControlService } from '../service.js';
 import { executionBackends, KubernetesBackend, kubernetesSettingsFromEnv, KUBERNETES_LABELS, type KubernetesClient } from '../execution-backends/index.js';
-import { connectKubernetes, type LogSink } from '../execution-backends/kubernetes-client.js';
+import { connectKubernetes, type CoreV1Event, type LogSink, type V1Job, type V1OwnerReference, type V1Pod, type V1Secret } from '../execution-backends/kubernetes-client.js';
 import { ExecutionBackendsService, RUN_WORKER_WARNING } from '../execution-backends/service.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -36,10 +35,10 @@ class FakeCluster implements KubernetesClient {
   }
   async deleteSecret(name: string) { this.secrets.delete(name); this.deleted.push(`secret/${name}`); }
   async createJob(job: V1Job) {
-    const name = job.metadata!.name!, created = { ...structuredClone(job), metadata: { ...job.metadata, uid: `uid-${++this.uid}`, creationTimestamp: new Date(this.clock) } };
+    const name = job.metadata!.name!, created = { ...structuredClone(job), metadata: { ...job.metadata, uid: `uid-${++this.uid}`, creationTimestamp: new Date(this.clock).toISOString() } };
     this.jobs.set(name, created);
     const pod = `${name}-x1y2z`;
-    this.pods.set(pod, { metadata: { name: pod, labels: { ...job.spec!.template.metadata!.labels }, creationTimestamp: new Date(this.clock) },
+    this.pods.set(pod, { metadata: { name: pod, labels: { ...job.spec!.template.metadata!.labels }, creationTimestamp: new Date(this.clock).toISOString() },
       status: { phase: 'Pending', initContainerStatuses: [{ name: 'download', state: { running: {} } } as never] } });
     this.logs.set(pod, []);
     return structuredClone(created);
@@ -98,11 +97,11 @@ function leftover(runId: string, created?: string): string {
   const name = `aiws-${runId.replace('_', '-')}-abc123`;
   const labels = { [KUBERNETES_LABELS.managedBy]: 'ai-agent-workspace', [KUBERNETES_LABELS.component]: 'worker', [KUBERNETES_LABELS.run]: runId, [KUBERNETES_LABELS.task]: 'task_gone', [KUBERNETES_LABELS.project]: 'project_gone', [KUBERNETES_LABELS.job]: name };
   void cluster.createJob({ metadata: { name, labels }, spec: { template: { metadata: { labels }, spec: { containers: [] } } } });
-  if (created) cluster.jobs.get(name)!.metadata!.creationTimestamp = new Date(created);
+  if (created) cluster.jobs.get(name)!.metadata!.creationTimestamp = new Date(created).toISOString();
   return name;
 }
 const event = (kind: string, name: string, type: string, reason: string, message: string, at: string, count = 1): CoreV1Event =>
-  ({ metadata: { name: `${name}.${reason}` }, involvedObject: { kind, name }, type, reason, message, count, lastTimestamp: new Date(at) });
+  ({ metadata: { name: `${name}.${reason}` }, involvedObject: { kind, name }, type, reason, message, count, lastTimestamp: new Date(at).toISOString() });
 const matches = (labels: Record<string, string>, selector: string): boolean => selector.split(',').every((term) => { const [key, value] = term.split('='); return labels[key!] === value; });
 
 const roots: string[] = [], services: ControlService[] = [];

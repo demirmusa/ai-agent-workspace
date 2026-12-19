@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { CoreV1Event, V1Container, V1ContainerStatus, V1EnvVar, V1Job, V1Pod, V1Secret } from '@kubernetes/client-node';
 import { CONTROL_TOKEN_FILE_ENV } from '../../shared/core/control-endpoint.js';
 import { ControlError, type Run } from '../types.js';
-import { connectKubernetes, type KubernetesClient, type KubernetesConnection } from './kubernetes-client.js';
+import { connectKubernetes, type CoreV1Event, type KubernetesClient, type KubernetesConnection, type V1Container, type V1ContainerStatus, type V1EnvVar, type V1Job, type V1Pod, type V1Secret } from './kubernetes-client.js';
 import type { AgentPaths, ExecutionBackend, ExecutionCapabilities, LaunchSpec, PreparedLaunch, ReattachSpec, RuntimeCallbacks, RuntimeHandle, WorkerContainer, WorkerEvent, WorkerState, WorkerWorkload, WorkloadsSnapshot } from './types.js';
 import { WORKER_PATHS, WORKER_USER, workerAgentPaths } from './worker.js';
 
@@ -85,8 +84,10 @@ function logPosition(run: Run, job: string): string | undefined {
 }
 const runSelector = (run: Pick<Run, 'id'>): string => `${KUBERNETES_LABELS.run}=${labelValue(run.id)}`;
 const jobSelector = (job: string): string => `${KUBERNETES_LABELS.job}=${job}`;
-const newest = <T extends { metadata?: { creationTimestamp?: Date | string } }>(items: T[]): T | undefined =>
-  [...items].sort((a, b) => Date.parse(String(b.metadata?.creationTimestamp ?? 0)) - Date.parse(String(a.metadata?.creationTimestamp ?? 0)))[0];
+const newest = <T extends { metadata?: { creationTimestamp?: string } }>(items: T[]): T | undefined => {
+  const created = (item: T): number => Date.parse(item.metadata?.creationTimestamp ?? '') || 0;
+  return [...items].sort((a, b) => created(b) - created(a))[0];
+};
 
 /**
  * Runs each provider turn as a Kubernetes Job of one pod in the configured namespace. The pod shares no disk with the
@@ -264,7 +265,7 @@ export function jobManifest(spec: LaunchSpec, prepared: PreparedLaunch, job: str
   };
 }
 
-const iso = (value: Date | string | undefined): string | undefined => {
+const iso = (value: string | undefined): string | undefined => {
   const time = value === undefined ? NaN : new Date(value).getTime();
   return Number.isNaN(time) ? undefined : new Date(time).toISOString();
 };
