@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NATIVE_CONTRACT } from '../contract/native-contract.js';
 import { isNativeCommand, nativeBinary, withNativeBinaryFirst } from '../core/native-binary.js';
 import { PACKAGE_ROOT, PACKAGE_VERSION } from '../version.js';
-import { buildNativeBinary, findCargo, NATIVE_BINARY, withRustflag } from '../../scripts/build-native.mjs';
+import { buildNativeBinary, findCargo, linkOrCopy, llvmToolsError, NATIVE_BINARY, withRustflag } from '../../scripts/build-native.mjs';
 
 const src = fileURLToPath(new URL('../../', import.meta.url));
 const { pathEnv } = NATIVE_CONTRACT.nativeBinary;
@@ -74,6 +74,43 @@ describe('npm run build and the npm package build the binary with cargo', () => 
     // A path with a space survives only in CARGO_ENCODED_RUSTFLAGS.
     const spaced = '-Cdlltool=C:\\Users\\A B\\llvm-dlltool.exe';
     expect(withRustflag({ [target]: '-Cdebuginfo=1' }, host, spaced)).toEqual({ CARGO_ENCODED_RUSTFLAGS: `-Cdebuginfo=1\x1f${spaced}` });
+  });
+
+  it('says why llvm-tools could not be installed: no rustup, or no network', () => {
+    const missing = llvmToolsError('1.90-x86_64-pc-windows-gnu', { error: Object.assign(new Error('spawnSync rustup ENOENT'), { code: 'ENOENT' }) });
+    expect(missing).toContain('rustup was not found on PATH');
+    expect(missing).toContain('https://rustup.rs');
+    const failed = llvmToolsError('1.90-x86_64-pc-windows-gnu', { status: 1 });
+    expect(failed).toContain('rustup could not install llvm-tools for 1.90-x86_64-pc-windows-gnu (exit code 1)');
+    expect(failed).toContain('needs a network connection');
+    for (const message of [missing, failed]) {
+      expect(message).toContain('`-Cdlltool=<path>`');
+      expect(message).toContain('/wiki/Development#windows-gnu-host');
+    }
+  });
+
+  it('links the dlltool into place through a temporary name and leaves a matching one alone', () => {
+    const folder = mkdtempSync(join(src, 'node_modules', '.aiws-dlltool-'));
+    try {
+      const source = join(folder, 'llvm-ar.exe'), target = join(folder, 'target', 'llvm-dlltool.exe');
+      writeFileSync(source, 'one');
+      linkOrCopy(source, target);
+      expect(readFileSync(target, 'utf8')).toBe('one');
+      expect(readdirSync(dirname(target))).toEqual(['llvm-dlltool.exe']);
+      // A copy with the source's size and modification time counts as current and is not read or replaced.
+      rmSync(target);
+      writeFileSync(target, 'two');
+      utimesSync(target, statSync(source).atime, statSync(source).mtime);
+      linkOrCopy(source, target);
+      expect(readFileSync(target, 'utf8')).toBe('two');
+      // A changed source replaces it.
+      utimesSync(target, new Date(2000, 0, 1), new Date(2000, 0, 1));
+      linkOrCopy(source, target);
+      expect(readFileSync(target, 'utf8')).toBe('one');
+      expect(readdirSync(dirname(target))).toEqual(['llvm-dlltool.exe']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it('fails with the Rust toolchain requirement when cargo is missing', () => {

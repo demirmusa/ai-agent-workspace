@@ -11,11 +11,11 @@
  * - `--print-env` builds nothing and prints, as `NAME=value` lines, the variables cargo needs on this host (see
  *   `cargoEnv`), so CI (`>> $GITHUB_ENV`) and contributors' own `cargo test` and `cargo clippy` use the same setup.
  *
- * It runs before tsc, so it is plain JavaScript. The tests import `buildNativeBinary`, `findCargo` and `withRustflag`
- * from here.
+ * It runs before tsc, so it is plain JavaScript. The tests import `buildNativeBinary`, `findCargo`, `withRustflag`,
+ * `llvmToolsError` and `linkOrCopy` from here.
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,7 @@ const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const contract = JSON.parse(readFileSync(join(packageRoot, 'shared/contract/native-contract.json'), 'utf8')).nativeBinary;
 const exe = process.platform === 'win32' ? '.exe' : '';
 const TOOLCHAIN_HELP = 'https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain';
+const GNU_HOST_HELP = 'https://github.com/demirmusa/ai-agent-workspace/wiki/Development#windows-gnu-host';
 
 /** Where the build puts the binary: the path `nativeBinary()` resolves without `AIWS_NATIVE_BIN`. */
 export const NATIVE_BINARY = join(packageRoot, ...contract.directory.split('/'), contract.name + exe);
@@ -73,7 +74,8 @@ function cargoProcess(workspace) {
  * ship. rustup's llvm-tools component has llvm-ar, which acts as llvm-dlltool when its file is named so; it is
  * installed for the toolchain in use, linked (else copied) as `llvm-dlltool.exe` into the target folder and named by
  * `-Cdlltool`. It works with the linker of `rust/.cargo/config.toml`, rust-lld; GNU ld places the imports of two
- * crates wrongly and the program crashes before main.
+ * crates wrongly and the program crashes before main. When the rustflags cargo reads already name another dlltool
+ * (`-Cdlltool=<path>`, a contributor's own), nothing is set up.
  */
 function cargoEnv(workspace, env = process.env) {
   const rustc = (...args) => {
@@ -83,6 +85,9 @@ function cargoEnv(workspace, env = process.env) {
   };
   const host = /^host: (\S+)$/m.exec(rustc('-vV'))?.[1];
   if (!host?.endsWith('-windows-gnu')) return {};
+  const dlltool = join(resolve(workspace, env.CARGO_TARGET_DIR || 'target'), 'llvm-dlltool.exe');
+  const named = rustflags(env, host).flags.find((flag) => flag.startsWith('-Cdlltool='));
+  if (named && named !== `-Cdlltool=${dlltool}`) return {};
   const sysroot = rustc('--print', 'sysroot');
   const llvmAr = join(sysroot, 'lib', 'rustlib', host, 'bin', 'llvm-ar.exe');
   if (!existsSync(llvmAr)) {
@@ -90,11 +95,32 @@ function cargoEnv(workspace, env = process.env) {
     console.error(`Native aiws binary: installing rustup's llvm-tools component for ${toolchain} (about 97 MB to download, 790 MB on disk): `
       + 'on the Windows GNU host it provides the dlltool that Windows libraries link with. Remove it with `rustup component remove llvm-tools`.');
     const added = spawnSync('rustup', ['component', 'add', 'llvm-tools', '--toolchain', toolchain], { cwd: workspace, env, stdio: ['ignore', 2, 2] });
-    if (added.status !== 0 || !existsSync(llvmAr)) throw new Error(`rustup could not install llvm-tools for ${toolchain}. See ${TOOLCHAIN_HELP}`);
+    if (added.status !== 0 || !existsSync(llvmAr)) throw new Error(llvmToolsError(toolchain, added));
   }
-  const dlltool = join(resolve(workspace, env.CARGO_TARGET_DIR || 'target'), 'llvm-dlltool.exe');
   linkOrCopy(llvmAr, dlltool);
   return withRustflag(env, host, `-Cdlltool=${dlltool}`);
+}
+
+/**
+ * Why rustup's llvm-tools component could not be installed, from the `spawnSync` result of `rustup component add`:
+ * rustup is missing (cargo installed without it), or the install failed, usually for lack of a network connection.
+ */
+export function llvmToolsError(toolchain, result) {
+  const own = 'Instead, a raw-dylib-capable dlltool of your own can be named with `-Cdlltool=<path>` in the rustflags cargo reads; '
+    + `see ${GNU_HOST_HELP}`;
+  if (result.error?.code === 'ENOENT') {
+    return `The Windows GNU host needs rustup's llvm-tools component for ${toolchain}, and rustup was not found on PATH `
+      + `(cargo seems to be installed without it). Install Rust with rustup (https://rustup.rs) and build again. ${own}`;
+  }
+  const reason = result.error ? `: ${result.error.message}` : result.status ? ` (exit code ${result.status})` : '';
+  return `rustup could not install llvm-tools for ${toolchain}${reason}. The first build on a Windows GNU host downloads it, `
+    + `so it needs a network connection; check the connection and build again. ${own}`;
+}
+
+/** The rustflags variable cargo reads (the first of CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS and the host's that is set) and its flags. */
+function rustflags(env, host) {
+  const key = ['CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS'].find((name) => env[name] !== undefined) ?? `CARGO_TARGET_${host.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+  return { key, flags: (env[key] ?? '').split(key === 'CARGO_ENCODED_RUSTFLAGS' ? '\x1f' : /\s+/).filter(Boolean) };
 }
 
 /**
@@ -103,24 +129,46 @@ function cargoEnv(workspace, env = process.env) {
  * separated by 0x1f), as the other two split on whitespace.
  */
 export function withRustflag(env, host, flag) {
-  const key = ['CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS'].find((name) => env[name] !== undefined) ?? `CARGO_TARGET_${host.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
-  const flags = (env[key] ?? '').split(key === 'CARGO_ENCODED_RUSTFLAGS' ? '\x1f' : /\s+/).filter((item) => item && item !== flag);
+  const { key, flags: current } = rustflags(env, host);
+  const flags = current.filter((item) => item !== flag);
   if (key === 'CARGO_ENCODED_RUSTFLAGS' || /\s/.test(flag)) return { CARGO_ENCODED_RUSTFLAGS: [...flags, flag].join('\x1f') };
   return { [key]: [...flags, flag].join(' ') };
 }
 
-/** Makes `target` the same file as `source`: a hard link, or a copy across drives; replaced when the source changed. */
-function linkOrCopy(source, target) {
-  if (existsSync(target)) {
-    const [from, to] = [statSync(source, { bigint: true }), statSync(target, { bigint: true })];
-    if ((from.ino === to.ino && from.dev === to.dev) || (from.size === to.size && readFileSync(source).equals(readFileSync(target)))) return;
-    rmSync(target, { force: true });
-  }
+/**
+ * Makes `target` the same file as `source`: a hard link, or a copy across drives (with the source's modification time).
+ * A target that is the same file, or has the source's size and modification time, is left alone, so a build after the
+ * first reads neither file. Otherwise the new file is made under a temporary name next to it and renamed into place,
+ * so concurrent builds never see a half-written file; when the rename fails (a concurrent build won, or rustc holds
+ * the old file open) and the target now matches, that is fine.
+ */
+export function linkOrCopy(source, target) {
+  const from = statSync(source, { bigint: true });
+  // A copy's time is set through seconds as a float, so it can be off by a fraction of a millisecond.
+  const sameTime = (a, b) => (a > b ? a - b : b - a) < 2000000n;
+  const current = () => {
+    try {
+      const to = statSync(target, { bigint: true });
+      return (to.ino !== 0n && to.ino === from.ino && to.dev === from.dev) || (to.size === from.size && sameTime(to.mtimeNs, from.mtimeNs));
+    } catch {
+      return false;
+    }
+  };
+  if (current()) return;
   mkdirSync(dirname(target), { recursive: true });
+  const next = `${target}.new-${process.pid}`;
+  rmSync(next, { force: true });
   try {
-    linkSync(source, target);
+    linkSync(source, next);
   } catch {
-    copyFileSync(source, target);
+    copyFileSync(source, next);
+    utimesSync(next, from.atime, from.mtime);
+  }
+  try {
+    renameSync(next, target);
+  } catch (error) {
+    rmSync(next, { force: true });
+    if (!current()) throw error;
   }
 }
 
