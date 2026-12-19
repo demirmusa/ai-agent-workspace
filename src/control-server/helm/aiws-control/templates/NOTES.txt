@@ -2,7 +2,8 @@ AI Agent Workspace ({{ .Values.mode }}{{ if eq .Values.mode "per-team" }}, team 
 Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
 
 {{- if eq .Values.ui.mode "none" }}
-The service runs without a UI (ui.mode=none). Reach its API with the CLI or the desktop app at:
+The service runs without a UI (ui.mode=none): only its API, for the CLI and automation. The desktop app needs
+ui.mode=combined or separate. Reach the API at:
 {{- else }}
 Open the UI{{ if eq .Values.ui.mode "separate" }} (its own Deployment {{ include "aiws.uiFullname" . }}, which forwards the API to the service){{ end }}:
 {{- end }}

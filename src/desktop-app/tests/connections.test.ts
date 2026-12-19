@@ -194,7 +194,7 @@ describe('desktop connection session', () => {
     expect(untouched.webRequest.onBeforeSendHeaders).not.toHaveBeenCalled(); expect(untouched.setCertificateVerifyProc).not.toHaveBeenCalled();
   });
 
-  it('tests a service: AIWS or not, token accepted, sign-in needs a personal token, and a rejected certificate with its fingerprint', async () => {
+  it('tests a service: AIWS or not, with its UI or not, token accepted, sign-in needs a personal token, and a rejected certificate with its fingerprint', async () => {
     const answers = (routes: Record<string, { status: number; body?: unknown } | Error>) => {
       const ses: any = { setCertificateVerifyProc: vi.fn(), fetch: vi.fn(async (url: string, options: any) => {
         ses.requests.push({ url, authorization: options.headers.Authorization, redirect: options.redirect });
@@ -206,22 +206,25 @@ describe('desktop connection session', () => {
       return ses;
     };
     const run = (ses: any, probe: Record<string, unknown>) => testConnection({ url: new URL('https://minikube.test'), ...probe } as any, () => ses);
-    const health = { status: 200, body: { ok: true, service: 'aiws-control' } };
+    const health = { status: 200, body: { ok: true, service: 'aiws-control' } }, page = { status: 200 };
 
-    const token = answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'token' } }, '/api/task-draft': { status: 401 } });
+    const token = answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'token' } }, '/api/task-draft': { status: 401 } });
     await expect(run(token, { token: 'wrong' })).resolves.toEqual({ ok: false, reason: 'unauthorized' });
     expect(token.requests.map((item: any) => [item.url, item.authorization, item.redirect])).toEqual([
-      ['https://minikube.test/api/health', 'Bearer wrong', 'manual'], ['https://minikube.test/api/auth/session', 'Bearer wrong', 'manual'], ['https://minikube.test/api/task-draft', 'Bearer wrong', 'manual']]);
-    await expect(run(answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'token' } } }), {})).resolves.toEqual({ ok: false, reason: 'token-required' });
-    await expect(run(answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'token' } }, '/api/task-draft': { status: 200 } }), { token: 'right' })).resolves.toEqual({ ok: true, mode: 'token' });
-    await expect(run(answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'sign-in', user: { name: 'Ada' } } } }), { token: 'aiws_pat_ada' })).resolves.toEqual({ ok: true, mode: 'sign-in', user: 'Ada' });
-    await expect(run(answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'sign-in', user: null } } }), {})).resolves.toEqual({ ok: false, reason: 'sign-in-required' });
+      ['https://minikube.test/api/health', 'Bearer wrong', 'manual'], ['https://minikube.test/', 'Bearer wrong', 'manual'], ['https://minikube.test/api/auth/session', 'Bearer wrong', 'manual'], ['https://minikube.test/api/task-draft', 'Bearer wrong', 'manual']]);
+    await expect(run(answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'token' } } }), {})).resolves.toEqual({ ok: false, reason: 'token-required' });
+    await expect(run(answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'token' } }, '/api/task-draft': { status: 200 } }), { token: 'right' })).resolves.toEqual({ ok: true, mode: 'token' });
+    await expect(run(answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'sign-in', user: { name: 'Ada' } } } }), { token: 'aiws_pat_ada' })).resolves.toEqual({ ok: true, mode: 'sign-in', user: 'Ada' });
+    await expect(run(answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'sign-in', user: null } } }), {})).resolves.toEqual({ ok: false, reason: 'sign-in-required' });
     await expect(run(answers({ '/api/health': { status: 200, body: '<html>' } }), {})).resolves.toEqual({ ok: false, reason: 'not-aiws', status: 200 });
+    // A service without its UI (AIWS_CONTROL_UI=off, chart ui.mode=none) answers its API but not the page the windows load.
+    await expect(run(answers({ '/api/health': health, '/': { status: 404, body: { error: 'This service runs without its UI' } }, '/api/auth/session': { status: 200, body: { mode: 'local' } } }), {})).resolves.toEqual({ ok: false, reason: 'no-ui' });
+    await expect(run(answers({ '/api/health': health, '/': { status: 500 } }), {})).resolves.toEqual({ ok: false, reason: 'http-error', status: 500 });
     await expect(run(answers({}), {})).resolves.toMatchObject({ ok: false, reason: 'unreachable', message: 'net::ERR_CONNECTION_REFUSED' });
     await expect(run(answers({ '/api/health': new Error('net::ERR_CERT_AUTHORITY_INVALID') }), {})).resolves.toEqual({ ok: false, reason: 'certificate',
       certificate: { fingerprint: certificate.fingerprint, subject: 'minikube', issuer: 'minikubeCA', validUntil: new Date(1_900_000_000_000).toISOString() } });
     // A trusted fingerprint is accepted by the test's own verifier.
-    const pinned = answers({ '/api/health': health, '/api/auth/session': { status: 200, body: { mode: 'local' } } });
+    const pinned = answers({ '/api/health': health, '/': page, '/api/auth/session': { status: 200, body: { mode: 'local' } } });
     await expect(run(pinned, { certificateFingerprint: certificate.fingerprint })).resolves.toEqual({ ok: true, mode: 'local' });
     expect(verify(pinned.setCertificateVerifyProc.mock.calls[0][0], {})).toBe(0);
     expect(pinned.setCertificateVerifyProc).toHaveBeenLastCalledWith(null);

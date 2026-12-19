@@ -42,7 +42,7 @@ function pinnedCertificate(hostname: string, fingerprint: string | undefined, re
   };
 }
 
-export type ConnectionTestFailure = 'unreachable' | 'certificate' | 'not-aiws' | 'token-required' | 'sign-in-required' | 'unauthorized' | 'http-error';
+export type ConnectionTestFailure = 'unreachable' | 'certificate' | 'not-aiws' | 'no-ui' | 'token-required' | 'sign-in-required' | 'unauthorized' | 'http-error';
 export type ConnectionTestResult =
   | { ok: true; mode: string; user?: string }
   | { ok: false; reason: ConnectionTestFailure; status?: number; message?: string; certificate?: { fingerprint: string; subject: string; issuer: string; validUntil: string } };
@@ -51,9 +51,10 @@ const TEST_TIMEOUT_MS = 10_000;
 let tests = 0;
 
 /**
- * Tests a service before it is saved or used: that it answers, is an AIWS control service, and accepts the token. Each
- * test runs in its own in-memory session, so it neither uses nor caches the windows' cookies and certificates. A
- * certificate Chromium rejects is returned with its fingerprint, so the user can choose to trust it.
+ * Tests a service before it is saved or used: that it answers, is an AIWS control service, serves the page the windows
+ * load (a service without its UI, AIWS_CONTROL_UI=off or the chart's ui.mode=none, answers only its API), and accepts
+ * the token. Each test runs in its own in-memory session, so it neither uses nor caches the windows' cookies and
+ * certificates. A certificate Chromium rejects is returned with its fingerprint, so the user can choose to trust it.
  */
 export async function testConnection(probe: ConnectionProbe, fromPartition: (partition: string, options: { cache: boolean }) => Session = (partition, options) => electronSession.fromPartition(partition, options)): Promise<ConnectionTestResult> {
   const session = fromPartition(`aiws-connection-test-${++tests}`, { cache: false });
@@ -71,6 +72,10 @@ export async function testConnection(probe: ConnectionProbe, fromPartition: (par
       return { ok: false, reason: 'unreachable', message: error instanceof Error ? error.message : String(error) };
     }
     if (health.status !== 200 || health.body?.service !== 'aiws-control') return { ok: false, reason: 'not-aiws', status: health.status };
+    // The windows load the service's own page; it is public, so no token is needed to see whether it is there.
+    const page = await get('');
+    if (page.status === 404) return { ok: false, reason: 'no-ui' };
+    if (page.status !== 200) return { ok: false, reason: 'http-error', status: page.status };
     const signIn = await get('api/auth/session');
     if (signIn.status !== 200 || typeof signIn.body?.mode !== 'string') return { ok: false, reason: 'http-error', status: signIn.status };
     const mode: string = signIn.body.mode;

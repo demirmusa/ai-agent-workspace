@@ -105,7 +105,8 @@ service:
 #   separate  the UI runs in a Deployment of its own (`aiws control ui`): it serves the UI's files and forwards the API,
 #             sign-in pages, plugin files and WebSockets to the service, which serves no UI. The UI Ingress then points
 #             at it; scale, restart or remove it without touching the service.
-#   none      no UI at all: the service serves only its API (CLI, desktop app, webhooks).
+#   none      no UI at all: the service serves only its API (CLI, webhooks, automation). The desktop app shows the
+#             service's UI, so it needs combined or separate (connected to the UI's address).
 ui:
   mode: combined
   # UI pods in separate mode; they keep no state.
