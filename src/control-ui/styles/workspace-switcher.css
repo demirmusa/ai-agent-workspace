@@ -1,0 +1,5 @@
+/* The workspace switcher: the sidebar's project header names the open workspace and opens the workspace menu (app/workspaces.js). It keeps the quiet header look and shows a pill only under the pointer or focus. */
+.workspace-switcher{display:inline-flex;flex:0 1 auto;align-items:center;gap:4px;min-width:0;height:22px;margin-left:-6px;padding:0 6px;border:0;border-radius:var(--radius-sm);background:transparent;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out)}
+.workspace-switcher:hover,.workspace-switcher:focus-visible{background:var(--surface-hover);color:var(--ink-strong)}
+.workspace-switcher-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-switcher-chevron{display:grid;flex:none;place-items:center;font-size:10px}

@@ -20,7 +20,8 @@ function applyState(data,delta,{deferRender=false}={}) {
   dropRemovedTaskConsoles();
   // Run clocks count on from the moment their reported active time arrived; finished or removed runs are forgotten.
   if('runs' in data){runClockReceivedAt.clear();for(const run of state.runs)runClockReceivedAt.set(run.id,stateReceivedAt);}
-  if (!state.projects.some(item => item.id === projectId) && !isGeneralProject(projectId)) projectId = state.projects[0]?.id || null;
+  // A project that went away gives its place to the first project of the open workspace (app/workspaces.js); an empty workspace keeps none open.
+  if (!state.projects.some(item => item.id === projectId) && !isGeneralProject(projectId)) projectId = workspaceProjects()[0]?.id || null;
   window.AIWSPlugins?.stateChanged();
   if(deferRender)scheduleRender();else render();
   resolveFirstState();

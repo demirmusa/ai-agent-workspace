@@ -10,6 +10,8 @@ import { ControlService } from '../service.js';
 import type { RunningControlServer } from '../server.js';
 import { MASTER, call, ok, oidcOptions, signInTestKit, signedIn } from './helpers/sign-in.js';
 import type { Project, Run, Task } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
+import { aiProviders } from '../ai-providers/index.js';
 
 const { temporary, provider, boot, start, stop } = signInTestKit();
 
@@ -62,7 +64,7 @@ async function teams() {
   vi.stubEnv('GEMINI_API_KEY', ''); vi.stubEnv('GOOGLE_API_KEY', ''); vi.stubEnv('COPILOT_GITHUB_TOKEN', ''); vi.stubEnv('OPENCODE_API_KEY', '');
   const idp = await provider(), { server, data } = await boot(oidcOptions(idp), MASTER);
   backend = new CapturingBackend(); executionBackends.register(backend);
-  server.service.updateSettings({ executionMode: 'test-credentials' });
+  server.service.updateSettings({ executionMode: 'test-credentials', addedProviders: aiProviders.ids() });
   const alpha = await ok(call(server, 'token', '/teams', 'POST', { name: 'Alpha' })), beta = await ok(call(server, 'token', '/teams', 'POST', { name: 'Beta' }));
   const projects = { alpha: project(server, 'alpha'), beta: project(server, 'beta'), shared: project(server, 'shared') };
   await ok(call(server, 'token', `/teams/${alpha.id}/projects/${projects.alpha}`, 'PUT', {}));
@@ -230,7 +232,7 @@ describe('team provider credentials', () => {
 
   it('refuses a provider turn of a service with teams until their credentials are loaded', async () => {
     const root = temporary(), folder = join(root, 'repo'); mkdirSync(folder);
-    const service = await ControlService.open({ dataDir: join(root, 'data'), teams: true, history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } });
+    const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')), teams: true, history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } });
     try {
       backend = new CapturingBackend(); executionBackends.register(backend); service.updateSettings({ executionMode: 'test-credentials' });
       const projectId = service.createProject({ name: 'early', repositoryPath: folder }).id;

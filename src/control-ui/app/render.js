@@ -3,7 +3,8 @@
 function renderScreen(current){
   if(['agents','skills'].includes(activeScreen)){$('#run-control').hidden=true;renderLibrary();return;}
   renderRunControl(current);
-  if(current||activeScreen==='settings'||window.AIWSPlugins?.isPage(activeScreen))renderBoard();
+  // Screens other than a project board need a project only while the service has none: an empty workspace (app/workspaces.js) keeps them.
+  if(current||activeScreen==='settings'||activeScreen!=='board'&&state.projects.length||window.AIWSPlugins?.isPage(activeScreen))renderBoard();
   else{if($('#board').className!=='board')$('#board').className='board';setHtml($('#board'),welcomeHtml());}
   renderDetail();
 }
@@ -20,6 +21,8 @@ function render() {
   const navFrom=sidebarNavFrom();renderingShell=true;
   try{
     renderSystemControl();
+    // The open workspace (app/workspaces.js) may change the open project, so it settles before anything reads the project.
+    syncWorkspaceWithProject();
     syncGitProject();
     const current=project();
     for(const item of state.projects)prefetchProjectShells(item.id);

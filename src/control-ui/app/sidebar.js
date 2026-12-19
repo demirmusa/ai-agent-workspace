@@ -1,6 +1,6 @@
 'use strict';
-// The sidebar: workspace views, the project list with open task counts and its archive, the library entries, collapsing, and the accent mark
-// that glides to the active entry.
+// The sidebar: workspace views, the open workspace's project list (app/workspaces.js) with open task counts and its archive, the library
+// entries, collapsing, and the accent mark that glides to the active entry.
 function openTaskCounts(){const counts=new Map();for(const t of state.tasks)if(!t.archivedAt&&!t.sessionContinuation&&!['done','cancelled'].includes(t.status))counts.set(t.projectId,(counts.get(t.projectId)||0)+1);return counts;}
 function generalWorkspaceNavHtml(general,active,count){
   return `<button class="nav-item general-workspace-item ${active?'active':''}" id="workspace-nav" title="${esc(globalThis.AIWSI18n.text('Projelerden bağımsız, zamanlanmış ve tekrarlanan işler'))}" ${active?'aria-current="page"':''}><span class="project-icon" aria-hidden="true">${window.AIWSUI.icon('clock')}</span><span class="project-name">${esc(globalThis.AIWSI18n.text('Genel çalışma alanı'))}</span><span id="workspace-count" class="nav-count">${count}</span></button>`;
@@ -15,10 +15,11 @@ function projectNavHtml(item,active,count){
   return `<button class="nav-item ${active?'active':''}" data-project="${esc(item.id)}" draggable="true" ${active?'aria-current="page"':''}><span class="project-icon" aria-hidden="true">${esc(item.name.slice(0,2).toUpperCase())}</span><span class="project-name">${esc(item.name)}</span>${projectStatusDotsHtml(item.id)}<span class="nav-count">${count}</span></button>`;
 }
 function renderSidebar(){
+  renderWorkspaceSwitcher();
   const current=project(),counts=openTaskCounts(),general=state.generalWorkspace;
   // A project is the active entry only on its own board; other screens mark their own entry.
   const onBoard=activeScreen==='board',generalItem=general?generalWorkspaceNavHtml(general,onBoard&&Boolean(current?.general),counts.get(general.id)||0):'';
-  const listed=[],archived=[];for(const item of state.projects)(isProjectArchived(item.id)?archived:listed).push(projectNavHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0));
+  const listed=[],archived=[];for(const item of workspaceProjects())(isProjectArchived(item.id)?archived:listed).push(projectNavHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0));
   setHtml($('#project-list'),generalItem+listed.join('')+projectArchiveHtml(archived));
   // The Workers entry shows only where its screen can; a screen that went away (access, execution mode, a 409) falls back to the dashboard.
   const workers=workersScreenAvailable();$('#workers-nav').hidden=!workers;if(!workers&&activeScreen==='workers')activeScreen='dashboard';
@@ -47,4 +48,5 @@ document.addEventListener('contextmenu',event=>{const item=event.target.closest?
   showMenu(event.clientX,event.clientY,[...(window.aiwsDesktop?.openProjectWindow?[{label:t.text('Yeni pencerede aç'),run:()=>window.aiwsDesktop.openProjectWindow(id).catch(()=>{})}]:[]),
     {label:revealLabel(),run:()=>api(`/projects/${encodeURIComponent(id)}/files/open`,'POST',{path:'',action:'reveal'}).catch(error=>toast(error.message))},
     {label:t.text(isProjectArchived(id)?'Arşivden çıkar':'Arşive taşı'),run:()=>{setProjectArchived(id,!isProjectArchived(id));renderSidebar();}},
+    ...(canAdministerService()?[{label:`${t.text('Çalışma alanına taşı')}…`,run:()=>projectWorkspaceMenu(id,event.clientX,event.clientY,item)}]:[]),
     ...(path?[{label:t.text('Proje yolunu kopyala'),run:async()=>toast(await copyText(path)?t.text('Yol kopyalandı'):t.text('Kopyalanamadı'))}]:[])],item);});

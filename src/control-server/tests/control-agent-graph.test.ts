@@ -6,11 +6,12 @@ import { randomUUID } from 'node:crypto';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { seedCodexAgentFamily, historyJsonl } from './helpers/agent-history-fixture.js';
 import type { Run } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
 const servers: RunningControlServer[] = [], roots: string[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-graph-')); roots.push(root); const workspace = join(root, 'workspace'), worktree = join(root, 'worktree'), codexHome = join(root, 'codex'), claudeHome = join(root, 'claude');
   for (const path of [workspace, worktree, codexHome, claudeHome]) mkdirSync(path);
-  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'graph-test', history: { codexHome, claudeHome } }); servers.push(server);
+  const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), token: 'graph-test', history: { codexHome, claudeHome } }); servers.push(server);
   const project = server.service.createProject({ name: 'Graph', repositoryPath: workspace });
   const request = (path: string) => fetch(`${server.url}/api/${path}`, { headers: { authorization: 'Bearer graph-test' } });
   return { root, workspace, worktree, codexHome, claudeHome, server, project, request };

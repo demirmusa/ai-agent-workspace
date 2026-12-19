@@ -48,17 +48,17 @@ function allTerminalTitles(items){
 }
 // A new terminal opens in the focused pane's project, then the open project.
 function allTerminalTarget(){
-  const entry=sessionTerminals(),known=id=>state.projects.some(item=>item.id===id)?id:null;
-  return known(terminalItemProject(entry.items.find(item=>item.id===entry.selected)))||known(projectId)||state.projects[0]?.id||null;
+  const entry=sessionTerminals(),projects=workspaceProjects(),known=id=>projects.some(item=>item.id===id)?id:null;
+  return known(terminalItemProject(entry.items.find(item=>item.id===entry.selected)))||known(projectId)||projects[0]?.id||null;
 }
 function allTerminalMenuHtml(){
   const target=allTerminalTarget(),t=globalThis.AIWSI18n.text;if(!target)return `<p class="terminal-menu-empty">${esc(t('Başlamak için ilk projeni oluştur.'))}</p>`;
-  const projects=new Set(state.projects.map(item=>item.id)),runs=sessionRuns().filter(run=>projects.has(state.tasks.find(task=>task.id===run.taskId)?.projectId));
+  const projects=new Set(workspaceProjects().map(item=>item.id)),runs=sessionRuns().filter(run=>projects.has(state.tasks.find(task=>task.id===run.taskId)?.projectId));
   return terminalMenuHtml(terminalSessionItems(runs,sessionTerminals().open,true),projectTerminalItems());
 }
-// Every project's terminals; the ones not shown here are offered so the user can bring them back.
+// The terminals of the open workspace's projects; the ones not shown here are offered so the user can bring them back.
 function projectTerminalItems(){
-  const t=globalThis.AIWSI18n.text,shown=sessionTerminals().shown,items=state.projects.flatMap(project=>(projectShells.get(project.id)?.items||[]).filter(item=>!item.taskId));
+  const t=globalThis.AIWSI18n.text,shown=sessionTerminals().shown,items=workspaceProjects().flatMap(project=>(projectShells.get(project.id)?.items||[]).filter(item=>!item.taskId));
   if(!items.length)return `<p class="terminal-menu-empty">${esc(t('Projelerde açık terminal yok.'))}</p>`;
   const titles=allTerminalTitles(items);
   return items.map(item=>{const title=titles.get(item.id),status=terminalStatus(item);return `<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="terminal:${esc(item.id)}" aria-current="${shown.includes(item.id)}" title="${esc(title)}">${terminalIcon(item.terminalKind==='agent'||item.terminalKind==='login'?item.provider:'command')}<span><strong>${esc(title)}</strong><small>${esc(status.label)}</small></span></button>`;}).join('');
@@ -85,10 +85,11 @@ async function openAllProjectTerminal(spec,placement=null){
 function updateSessionTerminals(){
   const entry=sessionTerminals(),element=entry.element,before=JSON.stringify(entry.open),t=globalThis.AIWSI18n;
   entry.open=entry.open.filter(id=>state.runs.some(run=>run.id===id));if(JSON.stringify(entry.open)!==before)saveSessionTerminals(entry);
-  const shells=state.projects.map(item=>projectShells.get(item.id));
+  // Only the open workspace's terminals show (app/workspaces.js); the others stay in the saved lists for when their workspace opens.
+  const shells=workspaceProjects().map(item=>projectShells.get(item.id)),inWorkspace=openWorkspaceFilter();
   // A shown terminal is forgotten once its project has loaded without it.
   const shownBefore=entry.shown.length;entry.shown=entry.shown.filter(id=>terminalOwnerId(id)||state.projects.some(item=>{const shell=projectShells.get(item.id);return !shell||!shell.loaded;}));if(entry.shown.length!==shownBefore)saveShownTerminals(entry);
-  entry.items=[...shells.flatMap(shell=>shell?.items.filter(item=>!item.taskId&&entry.shown.includes(item.id))||[]),...entry.open.map(id=>state.runs.find(run=>run.id===id))];
+  entry.items=[...shells.flatMap(shell=>shell?.items.filter(item=>!item.taskId&&entry.shown.includes(item.id))||[]),...entry.open.map(id=>state.runs.find(run=>run.id===id)).filter(run=>inWorkspace(terminalItemProject(run)))];
   for(const runId of [...entry.views.keys()])if(!entry.items.some(item=>item.id===runId)){const items=entry.items;forgetTerminalPane(entry,runId);entry.items=items;}
   // A saved layout also names terminals still loading; it is applied once every project has answered.
   entry.loaded=shells.every(shell=>shell&&(shell.loaded||shell.error));
@@ -96,7 +97,7 @@ function updateSessionTerminals(){
   const selected=entry.items.find(item=>item.id===entry.selected),project=state.projects.find(item=>item.id===terminalItemProject(selected));
   const path=selected?.workspacePath||project?.repositoryPath||'',pathElement=element.querySelector('[data-shell-path]');pathElement.textContent=path;pathElement.title=path;
   element.querySelector('[data-shell-status]').textContent=selected?[project?.name,(selected.taskId?sessionStatus(selected):terminalStatus(selected)).label].filter(Boolean).join(' · '):'';
-  element.querySelector('[data-shell-close]').hidden=!entry.items.length;element.querySelector('[data-terminal-menu]').disabled=!state.projects.length;
+  element.querySelector('[data-shell-close]').hidden=!entry.items.length;element.querySelector('[data-terminal-menu]').disabled=!workspaceProjects().length;
   syncTerminalQuick(entry);
   syncTerminalMenu(entry,allTerminalMenuHtml);
   const empty=element.querySelector('[data-terminal-empty]'),showEmpty=!entry.items.length&&entry.loaded;empty.hidden=!showEmpty;

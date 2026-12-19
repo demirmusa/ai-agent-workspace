@@ -11,6 +11,7 @@ import { ProcessSupervisor } from '../process-supervisor.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { RESTART_CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { RunLauncher } from '../service/run-launcher.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = []; const services: ControlService[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-control-test-')); roots.push(root); return root; }
@@ -30,7 +31,7 @@ afterEach(async () => {
 describe('local control center', () => {
   it('removes deleted tasks from dependent tasks and persists the remaining dependencies', async () => {
     const root = temp(); const dataDir = join(root, 'data');
-    const service = await ControlService.open({ dataDir }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(service);
     const project = service.createProject({ name: 'Dependencies', repositoryPath: workspace(root) });
     const deleted = service.createTask({ projectId: project.id, title: 'Delete me' });
     const retained = service.createTask({ projectId: project.id, title: 'Keep me' });
@@ -41,7 +42,7 @@ describe('local control center', () => {
     expect(service.task(first.id).dependsOn).toEqual([retained.id]);
     expect(service.task(second.id).dependsOn).toEqual([]);
     await service.close(); services.splice(services.indexOf(service), 1);
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.task(first.id).dependsOn).toEqual([retained.id]);
     expect(restored.task(second.id).dependsOn).toEqual([]);
     expect(restored.snapshot().tasks.some((task) => task.id === deleted.id)).toBe(false);
@@ -49,7 +50,7 @@ describe('local control center', () => {
 
   it('attaches project files dropped on a card and hands them to the agent as context', async () => {
     const root = temp();
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const service = server.service;
     const project = service.createProject({ name: 'Files', repositoryPath: workspace(root) });
     const task = service.createTask({ projectId: project.id, title: 'Use files', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
@@ -67,7 +68,7 @@ describe('local control center', () => {
   });
   it('archives atomically through the API, persists status, and keeps archived ready tasks out of the queue', async () => {
     const root=temp();const dataDir=join(root,'data');
-    const server=await startControlServer({host:'127.0.0.1',port:0,dataDir});servers.push(server);
+    const server=await startControlServer({host:'127.0.0.1',port:0,dataDir: everyProvider(dataDir)});servers.push(server);
     const service=server.service;service.updateSettings({systemEnabled:false});
     const project=service.createProject({name:'Archive',repositoryPath:workspace(root)});
     const done=service.createTask({projectId:project.id,title:'Done',status:'done'});
@@ -91,7 +92,7 @@ describe('local control center', () => {
   });
   it('restarts failed tasks through the API, preserves old runs and rejects duplicate restarts', async () => {
     const root = temp();
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const service = server.service;
     const project = service.createProject({ name: 'Retry', repositoryPath: workspace(root) });
     // The command is locked once the task leaves ready, so it fails on the first run and keeps running on the retry.
@@ -112,7 +113,7 @@ describe('local control center', () => {
   });
 
   it.each(['failed', 'interrupted', 'cancelled'] as const)('explicitly restarts %s Codex runs without a saved provider session', async status => {
-    const root = temp(); const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const root = temp(); const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
     const project = service.createProject({ name: 'Provider retry', repositoryPath: workspace(root) });
     const task = service.createTask({ projectId: project.id, title: 'Terminal failed', provider: 'codex', terminalMode: 'pty' });
     const previous: Run = { id: 'run_previous', taskId: task.id, provider: 'codex', status, executionMode: 'native', terminalMode: 'pty', terminalOutput: 'Terminal startup failed', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), exitCode: 1, pendingCommands: [], continuation: 0 };
@@ -127,7 +128,7 @@ describe('local control center', () => {
   });
 
   it('retries the failed workflow stage and restores its state when restart is blocked', async () => {
-    const root = temp(); const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const root = temp(); const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
     const project = service.createProject({ name: 'Workflow retry', repositoryPath: workspace(root) });
     const command = { executable: process.execPath, args: ['-e', 'process.exit(0)'] };
     const agent = service.catalog.createAgent({ name: 'Worker', provider: 'command', command });
@@ -149,7 +150,7 @@ describe('local control center', () => {
 
   it('persists projects/tasks, validates dependencies and excludes a second service owner', async () => {
     const root = temp(); const dataDir = join(root, 'data'); const path = workspace(root);
-    const service = await ControlService.open({ dataDir }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(service);
     const project = service.createProject({ name: 'Local', repositoryPath: path });
     const first = service.createTask({ projectId: project.id, title: 'First' });
     const second = service.createTask({ projectId: project.id, title: 'Second', dependsOn: [first.id] });
@@ -159,7 +160,7 @@ describe('local control center', () => {
     expect(() => new ControlStore(dataDir)).toThrow(/already in use/);
     service.updateTask(first.id, { status: 'done' });
     await service.close(); services.splice(services.indexOf(service), 1);
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.snapshot().tasks).toHaveLength(2);
     expect(restored.task(first.id).status).toBe('done');
     expect(restored.project(project.id).connection).toBeNull();
@@ -167,7 +168,7 @@ describe('local control center', () => {
 
   it('resumes a task interrupted by a restart in its provider session and tells the agent what happened', async () => {
     const root = temp(); const dataDir = join(root, 'data'); const path = workspace(root);
-    const service = await ControlService.open({ dataDir });
+    const service = await ControlService.open({ dataDir: everyProvider(dataDir) });
     const project = service.createProject({ name: 'Restart', repositoryPath: path });
     const task = service.createTask({ projectId: project.id, title: 'Interrupted', provider: 'claude', terminalMode: 'pty' });
     const sessionId = '0c6a5f4e-1b2d-4c3e-9f8a-7b6c5d4e3f21', at = new Date().toISOString();
@@ -176,7 +177,7 @@ describe('local control center', () => {
     service.store.close();
     // The provider process itself is not started here; what matters is the run it would start with.
     const launched: Run[] = []; vi.spyOn(RunLauncher.prototype, 'launch').mockImplementation((item: Run) => { launched.push(item); });
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.run(run.id).status).toBe('interrupted');
     const resumed = await waitFor(() => restored.task(task.id), (item) => item.status === 'running' && item.currentRunId !== run.id);
     // The agent continues the same conversation with the restart notice as its instruction, which the chat shows as a system message.
@@ -189,14 +190,14 @@ describe('local control center', () => {
 
   it('leaves an interrupted run without a provider session for the user to restart', async () => {
     const root = temp(); const dataDir = join(root, 'data'); const path = workspace(root);
-    const service = await ControlService.open({ dataDir });
+    const service = await ControlService.open({ dataDir: everyProvider(dataDir) });
     const project = service.createProject({ name: 'Restart', repositoryPath: path });
     const task = service.createTask({ projectId: project.id, title: 'Interrupted' });
     const run: Run = { id: 'run_interrupted', taskId: task.id, status: 'running', provider: 'codex', executionMode: 'native', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, pendingCommands: [], continuation: 0 };
     service.store.state.runs.push(run); service.task(task.id).status = 'running'; service.task(task.id).currentRunId = run.id; service.store.save();
     // Emulate a dead service lock release without its normal graceful shutdown path.
     service.store.close();
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     expect(restored.run(run.id).status).toBe('interrupted'); expect(restored.task(task.id).status).toBe('failed');
     expect(restored.snapshot().events.some((event) => event.type === 'interrupted')).toBe(true);
     await service.close();
@@ -204,7 +205,7 @@ describe('local control center', () => {
 
   it('authenticates HTTP and SSE, enforces origin rules and publishes persistent state changes', async () => {
     const root = temp(); const path = workspace(root);
-    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), token: 'test-control-secret' }); servers.push(server);
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: everyProvider(join(root, 'data')), token: 'test-control-secret' }); servers.push(server);
     expect((await fetch(`${server.url}/api/state`)).status).toBe(401);
     const headers = { Authorization: 'Bearer test-control-secret', 'Content-Type': 'application/json' };
     expect((await fetch(`${server.url}/api/projects`, { method: 'POST', headers: { ...headers, Origin: 'https://evil.example' }, body: '{}' })).status).toBe(403);
@@ -223,7 +224,7 @@ describe('local control center', () => {
   it('streams real child output, applies queued instructions automatically, and reports failures', async () => {
     const root = temp(); const path = workspace(root); const script = join(path, 'worker.cjs');
     writeFileSync(script, `const fs=require('node:fs'); const p='count'; const n=fs.existsSync(p)?Number(fs.readFileSync(p)):0; fs.writeFileSync(p,String(n+1)); let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{console.log('turn-'+n);if(n)console.log(input.includes('ADD SECOND RESULT')?'instruction-delivered':'missing');setTimeout(()=>process.exit(0),n?20:600)});`);
-    const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
     const project = service.createProject({ name: 'Runtime', repositoryPath: path });
     const task = service.createTask({ projectId: project.id, title: 'Run command', provider: 'command', command: { executable: process.execPath, args: [script] }, terminalMode: 'stream' });
     const run = service.startTask(task.id);
@@ -241,7 +242,7 @@ describe('local control center', () => {
 
   it('routes questions and answers to the requesting live child without releasing another run', async () => {
     const root = temp();
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'child-test-token' }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), token: 'child-test-token' }); servers.push(server);
     const script = join(root, 'ask.cjs');
     writeFileSync(script, `(async()=>{const base=process.env.AIWS_CONTROL_URL;const headers={'Authorization':'Bearer '+process.env.AIWS_CONTROL_TOKEN,'Content-Type':'application/json'};const q=await fetch(base+'/api/runs/'+process.env.AIWS_RUN_ID+'/questions',{method:'POST',headers,body:JSON.stringify({text:'Choose a value'})}).then(r=>r.json());console.log('question-created');for(;;){const current=await fetch(base+'/api/questions/'+q.id,{headers}).then(r=>r.json());if(current.status==='answered'){console.log('received:'+current.answer);break}await new Promise(r=>setTimeout(r,50))}})().catch(e=>{console.error(e);process.exit(1)});`);
     const create = (name: string): Run => {
@@ -261,7 +262,7 @@ describe('local control center', () => {
 
   it('pauses, resumes and stops a real process tree with explicit platform semantics', async () => {
     const root = temp(); const path = workspace(root);
-    const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
     const project = service.createProject({ name: 'Controls', repositoryPath: path });
     const task = service.createTask({ projectId: project.id, title: 'Long task', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("ready");setInterval(()=>console.log("tick"),150)'] }, terminalMode: 'stream' });
     const run = service.startTask(task.id);
@@ -303,7 +304,7 @@ describe('local control center', () => {
 
   it('deletes the linked GitHub issue with the task only when asked, and keeps the task when GitHub refuses', async () => {
     const root = temp();
-    const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
     service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
     const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const local = service.createTask({ projectId: project.id, title: 'Local only' });
@@ -321,7 +322,7 @@ describe('local control center', () => {
 
   it('keeps deleted GitHub tasks hidden across sync and restart without deleting remote issues', async () => {
     const root = temp(); const dataDir = join(root, 'data');
-    const service = await ControlService.open({ dataDir }); services.push(service);
+    const service = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(service);
     service.updateSettings({ autoSyncSeconds: 0 }); service.pluginEnabled = () => true;
     const project = service.createProject({ name: 'Connected', repositoryPath: workspace(root), connection: { host: 'github', repository: 'owner/repo', owner: 'owner', number: 1 } });
     const task = service.createTask({ projectId: project.id, title: 'Remote issue' });
@@ -332,7 +333,7 @@ describe('local control center', () => {
     await service.sync(project.id); expect(service.snapshot().tasks).toHaveLength(0);
     expect(sync.mock.calls[0]?.[1]).toHaveLength(0);
     await service.close(); services.splice(services.indexOf(service), 1);
-    const restored = await ControlService.open({ dataDir }); services.push(restored);
+    const restored = await ControlService.open({ dataDir: everyProvider(dataDir) }); services.push(restored);
     restored.pluginEnabled = () => true; await restored.sync(project.id); expect(restored.snapshot().tasks).toHaveLength(0);
     restored.updateProject(project.id, { connection: null });
     expect(restored.snapshot().ignoredWorkItems?.[project.id]).toBeUndefined();

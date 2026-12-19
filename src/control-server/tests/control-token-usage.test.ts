@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { startControlServer } from '../server.js';
 import { TokenUsageMonitor, usageTimestamp, usageWindow } from '../token-usage.js';
 import { codexRolloutLimits } from '../ai-providers/codex.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 describe('token usage monitor', () => {
   let home: string;
@@ -182,7 +183,7 @@ describe('token usage monitor', () => {
   it('serves authenticated usage, refreshes Claude via OAuth and never returns credentials', async () => {
     await json(join(home,'.claude','.credentials.json'),{claudeAiOauth:{accessToken:'PRIVATE_OAUTH'}});
     const request=vi.fn().mockResolvedValue(new Response(JSON.stringify({five_hour:{utilization:12,resets_at:stamp(3600000)},seven_day:{utilization:48,resets_at:stamp(86400000)}})));
-    const server=await startControlServer({port:0,dataDir:join(home,'control'),token:'CONTROL_SECRET',tokenUsage:{home,codexDir:join(home,'.codex'),claudeDir:join(home,'.claude'),now:()=>now,fetch:request as typeof fetch}});
+    const server=await startControlServer({port:0,dataDir:everyProvider(join(home,'control')),token:'CONTROL_SECRET',tokenUsage:{home,codexDir:join(home,'.codex'),claudeDir:join(home,'.claude'),now:()=>now,fetch:request as typeof fetch}});
     try {
       expect((await fetch(`${server.url}/api/token-usage`)).status).toBe(401);
       const headers={Authorization:'Bearer CONTROL_SECRET'};
@@ -192,6 +193,26 @@ describe('token usage monitor', () => {
       expect(request.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/api/oauth/usage');
       expect(request.mock.calls[0]?.[1].headers).toMatchObject({Authorization:'Bearer PRIVATE_OAUTH','anthropic-beta':'oauth-2025-04-20'});
       expect(JSON.stringify(body)).not.toMatch(/PRIVATE_OAUTH|CONTROL_SECRET/);
+    } finally {await server.close();}
+  });
+  it('lists only the added providers and never looks up the others', async () => {
+    await json(join(home,'.claude','.credentials.json'),{claudeAiOauth:{accessToken:'PRIVATE_OAUTH'}});
+    const request=vi.fn().mockResolvedValue(new Response(JSON.stringify({five_hour:{utilization:12,resets_at:stamp(3600000)},seven_day:{utilization:48,resets_at:stamp(86400000)}})));
+    const server=await startControlServer({port:0,dataDir:join(home,'control'),token:'CONTROL_SECRET',tokenUsage:{home,codexDir:join(home,'.codex'),claudeDir:join(home,'.claude'),now:()=>now,fetch:request as typeof fetch}});
+    try {
+      const headers={Authorization:'Bearer CONTROL_SECRET'},keys=async (query='')=>((await (await fetch(`${server.url}/api/token-usage${query}`,{headers})).json()) as {providers:Array<{key:string}>}).providers.map(item=>item.key);
+      // A new installation shows only its default provider.
+      expect(await keys()).toEqual(['codex']);
+      server.service.updateSettings({addedProviders:['codex','claude','opencode','agy','copilot']});
+      expect(await keys()).toEqual(['codex','claude','agy','copilot']);
+      server.service.updateSettings({addedProviders:['codex','copilot']});
+      expect(await keys()).toEqual(['codex','copilot']);
+      expect(await keys('?refresh=force')).toEqual(['codex','copilot']);
+      expect(await keys('?refresh=force&provider=claude')).toEqual([]);
+      expect(request).not.toHaveBeenCalled();
+      server.service.updateSettings({addedProviders:['codex','claude']});
+      expect(await keys('?refresh=force&provider=claude')).toEqual(['claude']);
+      expect(request).toHaveBeenCalledTimes(1);
     } finally {await server.close();}
   });
   it('honors HTTP 429 Retry-After without replacing cached data', async () => {

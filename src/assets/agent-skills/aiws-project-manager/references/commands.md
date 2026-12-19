@@ -5,9 +5,9 @@ All examples use IDs returned by the server. Substitute actual IDs; angle bracke
 ## Projects across repositories
 
 ```text
-aiws control projects list
+aiws control projects list [--workspace <workspace>]
 aiws control projects show <project-id>
-aiws control projects create "Project name" --path /absolute/backend/repository
+aiws control projects create "Project name" --path /absolute/backend/repository [--workspace <workspace>]
 aiws control projects create "Project name" --clone https://host/owner/repository.git [--folder name]
 aiws control code-hosts repositories [host]
 aiws control projects onboard owner/api owner/web [--host github] [--match 'owner/*'] [--max-concurrent 2] [--connect] [--team <team>] --wait
@@ -23,9 +23,14 @@ aiws control projects branches <project-id>
 aiws control projects draft <project-id> "Prepare a task to fix the login error"
 aiws control projects plan <project-id> "Plan the requested change" --draft
 aiws control projects organize <project-id>
+aiws control workspaces list
+aiws control workspaces create Personal
+aiws control workspaces move <workspace> <project-id>[,<project-id>...]
+aiws control workspaces rename <workspace> <name>
+aiws control workspaces delete <workspace>   # its projects move to the default workspace
 ```
 
-`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `--auto-start-work-items true` makes new work items that people with write access open on the code host Ready without the trigger word; `--auto-start-label <label>` limits it to that label (`none` for every new one). `projects create --clone` makes the server clone an HTTPS repository URL into its projects root with the code host's credentials (never put a token in the URL); `code-hosts repositories` lists the repositories a code host can reach with their clone URLs. `projects onboard` adds many repositories of a code host as projects in one job (system administrators): each is cloned the same way, gets the given defaults, which its own `.aiws.yml` may only narrow (lower limits, auto-start off; merge settings in it are ignored), and a repository that already is a project is skipped, so repeating it is safe; `projects onboarding <job>` shows each repository's outcome. `projects discover` runs opt-in discovery now (`settings set --discovery <host>` turns it on). `projects delete` removes project data; inspect its effects before use.
+`projects plan` without `--draft` saves the planned tasks. `projects organize` starts an AI organizer (no board task) that orders backlog tasks against the ready queue, records dependencies and priorities and moves actionable backlog tasks to Ready; `--cancel` stops it. `projects connect`, `disconnect`, `sync`, and `detect` manage optional code host connections (GitHub through its plugin; `--host <id>` picks another code host). `--auto-start-work-items true` makes new work items that people with write access open on the code host Ready without the trigger word; `--auto-start-label <label>` limits it to that label (`none` for every new one). `projects create --clone` makes the server clone an HTTPS repository URL into its projects root with the code host's credentials (never put a token in the URL); `code-hosts repositories` lists the repositories a code host can reach with their clone URLs. `projects onboard` adds many repositories of a code host as projects in one job (system administrators): each is cloned the same way, gets the given defaults, which its own `.aiws.yml` may only narrow (lower limits, auto-start off; merge settings in it are ignored), and a repository that already is a project is skipped, so repeating it is safe; `projects onboarding <job>` shows each repository's outcome. `projects discover` runs opt-in discovery now (`settings set --discovery <host>` turns it on). `projects delete` removes project data; inspect its effects before use. Workspaces (`workspaces`, id or name) group projects like virtual desktops, for example work and personal; the interface lists the open workspace's projects. Every project is in one workspace, the default one unless moved; changing workspaces needs a system administrator. They are not the general workspace (`aiws control workspace`).
 
 ## Tasks and execution
 

@@ -1,5 +1,6 @@
 'use strict';
-// The All projects board: the project board's status columns, with a swimlane per project under one pinned column header.
+// The All projects board: the project board's status columns, with a swimlane per project of the open workspace (app/workspaces.js) under
+// one pinned column header.
 const overviewColor=id=>[...String(id)].reduce((sum,char)=>sum+char.charCodeAt(0),0)%5+1;
 const projectBadge=item=>`<span class="project-icon" data-color="${overviewColor(item.id)}" aria-hidden="true">${esc(item.name.slice(0,2).toUpperCase())}</span>`;
 // The latest task update of each project, rebuilt once per received state.
@@ -24,10 +25,12 @@ function overviewLane(item,items){
   return `<section class="project-board-group${collapsed?' is-collapsed':''}" data-lane="${esc(item.id)}"><header class="swimlane-row"><div class="swimlane-row-inner">${toggle}<button class="project-group-link" data-project="${esc(item.id)}" title="${esc(item.repositoryPath)}">${projectBadge(item)}<span class="project-group-name"><strong>${esc(item.name)}</strong></span></button><div class="project-group-meta">${meta}</div></div></header>${collapsed?'':`<div class="project-status-grid">${columns.map(column=>overviewCell(item,column,items)).join('')}</div>`}</section>`;
 }
 function renderOverview(visible){
-  const t=globalThis.AIWSI18n.text;if(!state.projects.length)return t('<div class="empty-search">Başlamak için ilk projeni oluştur.</div>');
+  const t=globalThis.AIWSI18n.text,projects=workspaceProjects();
+  if(!state.projects.length)return t('<div class="empty-search">Başlamak için ilk projeni oluştur.</div>');
+  if(!projects.length)return `<div class="empty-search">${esc(globalThis.AIWSI18n.format('{name} çalışma alanında henüz proje yok.',{name:workspaceName(currentWorkspace())}))}</div>`;
   // Every project keeps its lane; a filter or the archive narrows the board to the projects with matching tasks.
   const narrowed=Boolean(query||providerFilter)||archiveView;
-  const lanes=state.projects.map(item=>[item,visible.filter(task=>task.projectId===item.id)]).filter(([,items])=>!narrowed||items.length).map(([item,items])=>overviewLane(item,items)).join('');
+  const lanes=projects.map(item=>[item,visible.filter(task=>task.projectId===item.id)]).filter(([,items])=>!narrowed||items.length).map(([item,items])=>overviewLane(item,items)).join('');
   if(!lanes)return `<div class="empty-search">${esc(t(query||providerFilter?'Filtreye uyan görev yok.':'Arşivde görev yok.'))}</div>`;
   return `<div class="swimlane-board"><div class="swimlane-head">${columns.map(column=>overviewColumnHead(column,visible)).join('')}</div>${lanes}</div>`;
 }

@@ -4,6 +4,9 @@
 // The minute poll reads local data only. Remote checks run per provider in parallel, so each card updates as soon as its provider
 // answers: opening the dialog asks the server for a throttled check (at most every five minutes), Yenile for a forced one.
 let tokenUsageData = null, tokenUsageError = '', tokenUsageLocal = null;
+/** The added providers the usage data was read for: the server lists only those, so a change in settings reads it again. */
+let tokenUsageAdded = null;
+const tokenAddedKey = () => String(state.settings?.addedProviders || '');
 /** Provider ID → its running remote check ({force, again}) and the time its last remote check answered. */
 const tokenUsageChecks = new Map(), tokenUsageCheckedAt = new Map();
 const tokenUI = window.AIWSUI;
@@ -18,7 +21,7 @@ function tokenMergeProvider(list, id, cards) {
 /** Reads the local usage data; concurrent callers share one request. */
 function loadTokenUsage() {
   return tokenUsageLocal ??= (async () => {
-    const startedAt = Date.now();
+    const startedAt = Date.now(); tokenUsageAdded = tokenAddedKey();
     try {
       const data = await api('/token-usage');
       // A remote answer that arrived while this read ran is newer than what it returned for that provider.
@@ -51,6 +54,7 @@ async function checkTokenUsage(force = false) {
 /** A provider's remote check state for its refresh button: running, just answered or idle. */
 function tokenCheckState(id) { return tokenUsageChecks.has(id) ? 'busy' : Date.now()-(tokenUsageCheckedAt.get(id)??0)<2500 ? 'done' : ''; }
 function renderTokenUsage() {
+  if (tokenUsageAdded !== null && tokenUsageAdded !== tokenAddedKey() && !tokenUsageLocal) { void loadTokenUsage(); return; }
   renderTokenFooter();
   const host = $('#token-usage-detail'); if (host && $('#modal')?.open) patchTokenUsage(host,tokenUsageData?.providers||[]);
 }

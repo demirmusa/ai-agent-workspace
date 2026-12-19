@@ -7,6 +7,7 @@ AI Agent Workspace (AIWS) is a local control center: you describe work as tasks 
 | Concept | What it is |
 |---|---|
 | **Project** | A folder on the machine that runs the control service, usually a Git repository: an existing folder, or a repository the service clones from a URL ([Clone from a URL](#clone-from-a-url)). It has its own board, terminals, schedules, sessions and settings. |
+| **Workspace** | A group of projects, such as *Work* and *Personal*, like a virtual desktop. The sidebar and **All projects** show the projects of the open workspace only. See [Workspaces](#workspaces). |
 | **General workspace** | A built-in project that is not tied to a folder you choose, to Git or to GitHub. Use it for research, reports and reminders. See [Schedules and General Workspace](Schedules-and-General-Workspace). |
 | **Task** | One card on the board: a title, a Markdown description and optional settings (agent, provider, model, tags, priority, dependencies). |
 | **Run** | One real execution of a task: a provider CLI process (or Docker container) with its own output, events and questions. A task can have many runs. |
@@ -16,6 +17,20 @@ AI Agent Workspace (AIWS) is a local control center: you describe work as tasks 
 | **Schedule** | A rule that creates a Ready task at given times (once, at intervals, daily, weekly, monthly or cron). |
 
 Agents, skills and workflows are covered in [Agents, Skills and Workflows](Agents-Skills-and-Workflows).
+
+## Workspaces
+
+Workspaces separate groups of projects the way virtual desktops separate windows: for example *Work* for your job's repositories and *Personal* for side projects. Every project is in exactly one workspace.
+
+- **Switch.** The name above the project list in the sidebar is the open workspace. Click it to pick another one (the number next to each name is its project count), or press **Ctrl+Alt+→** / **Ctrl+Alt+←** to step to the next or previous workspace. Some Windows graphics drivers use Ctrl+Alt+arrows to rotate the screen and take the keys before the app sees them; turn that hotkey off in the driver's settings, or use the menu.
+- **What it filters.** The sidebar's project list, every **All projects** tab (Board, Live sessions, Terminal) and the **Dashboard** show the open workspace's projects only. The **General workspace** is in every workspace. The notifications still cover every project, so a question from an agent in another workspace is never missed. Opening a project from a notification or a link opens its workspace too.
+- **Create, rename, delete.** The same menu has **New workspace…**, **Rename…** and **Delete workspace…**. A new project is created in the open workspace.
+- **Move a project.** Right-click a project in the sidebar and choose **Move to workspace…**, then the target workspace (or **New workspace…**). The project leaves the list like a window sent to another desktop; its tasks, terminals and settings are not touched. The toast offers **Undo**.
+- **The default workspace** holds every project that is in no other workspace. It cannot be deleted, but it can be renamed. Deleting another workspace moves its projects back to the default workspace; no project or task is lost. After an upgrade from a version without workspaces, all existing projects are in the default workspace.
+- **Remembered per window.** Which workspace is open is a choice of the browser window or app window, not of the service: a reload keeps it, and a new window or a restart opens the workspace chosen last on this device. Two windows can show two different workspaces.
+- **Who can change them.** The list of workspaces and each project's workspace belong to the service and are the same for everyone, like the project order. Everyone signed in can switch workspaces and sees only the projects their teams allow; creating, renaming and deleting workspaces and moving projects is for system administrators (on a single-user service, that is you).
+
+The CLI has the same operations (`aiws control workspaces`, see [CLI Reference](CLI-Reference#workspaces)); they are not the **General workspace** (`aiws control workspace`).
 
 ## Task statuses and board columns
 
