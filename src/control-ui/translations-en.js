@@ -2623,5 +2623,20 @@ window.AIWSTranslationsEn = {
   "Yeni bir terminal aç ya da kenardaki bir terminali başlığından tutup buraya sürükle.": "Open a new terminal, or drag a docked terminal here by its header.",
   "Editör grubu {number}": "Editor group {number}",
   "Sağa böl": "Split right",
-  "Aşağı böl": "Split down"
+  "Aşağı böl": "Split down",
+  "Küçültülmüş terminaller": "Minimized terminals",
+  "Tam görünümdeki terminal": "Terminal in full view",
+  "Seçili terminali tam görünümde göster veya yerleşime dön": "Show the focused terminal in full view or go back to the layout",
+  "{title} terminalini geri aç · {status}": "Restore {title} · {status}",
+  "Küçült · Terminal çalışmaya devam eder": "Minimize · The terminal keeps running",
+  "{title} terminalini küçült": "Minimize {title}",
+  "Tam görünümden çık · Başlığa çift tıkla veya Ctrl+Shift+Enter": "Exit full view · Double-click the header or press Ctrl+Shift+Enter",
+  "Tam görünüm · Yalnız bu terminali göster; başlığa çift tıkla veya Ctrl+Shift+Enter": "Full view · Show only this terminal; double-click the header or press Ctrl+Shift+Enter",
+  "{title} · Tam görünüm": "{title} · Full view",
+  "Yeniden adlandır": "Rename",
+  "Geri aç": "Restore",
+  "Tam görünüm": "Full view",
+  "Tam görünümden çık": "Exit full view",
+  "Terminaller küçültüldü": "The terminals are minimized",
+  "Geri açmak için alttaki bir terminale tıkla ya da yeni bir terminal aç. Küçültülen terminaller çalışmaya devam eder.": "Click a terminal below to restore it, or open a new terminal. Minimized terminals keep running."
 };

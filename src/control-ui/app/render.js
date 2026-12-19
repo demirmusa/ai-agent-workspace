@@ -27,7 +27,7 @@ function render() {
     renderSidebar();
     renderRunStatus();
     renderScreen(current);
-    syncTerminalDock();
+    syncTerminalDock();placeTerminalZoom();
     renderNotifications();
     syncTaskPanelShell();
     updateSessionCounts();

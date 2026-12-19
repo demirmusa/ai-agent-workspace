@@ -1,5 +1,6 @@
 /* Project terminals: a toolbar with the focused terminal's folder and status, then a stage where every terminal is a pane in a resizable
-   split layout (styles/split-layout.css). Terminals docked to the window's sides use the same stage and panes (styles/terminal-dock.css). */
+   split layout (styles/split-layout.css), with a tray of minimized terminals under it. Terminals docked to the window's sides and the
+   terminal in full view use the same stage and panes (styles/terminal-dock.css). */
 /* Terminal hosts inside panels, the xterm instance and its plain-text fallback, and the terminal shortcuts button. */
 .terminal-host{flex:1;min-height:200px;overflow:hidden;background:var(--terminal);padding:10px}
 .terminal-instance{height:100%;width:100%;min-height:min(180px,100%)}
@@ -57,7 +58,7 @@
 .terminal-shortcuts-pop dt{white-space:nowrap}
 .terminal-shortcuts-pop dd{margin:0;color:var(--muted)}
 .terminal-shortcuts-pop kbd{font:11px var(--font-mono)}
-.terminal-stage{position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);flex:1;min-height:0}
+.terminal-stage{position:relative;display:grid;grid-template:minmax(0,1fr) auto/minmax(0,1fr);flex:1;min-height:0}
 .terminal-grid{grid-area:1/1;display:flex;min-width:0;min-height:0}
 .terminal-grid>*{flex:1 1 0}
 .terminal-grid{--split-resizer-color:var(--terminal-line)}
@@ -74,6 +75,17 @@
 .terminal-pane-title:focus-visible,.terminal-pane-close:focus-visible,.terminal-new>button:focus-visible,.terminal-quick>button:focus-visible,.terminal-menu-item:focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
 .split-dragging .terminal-host{pointer-events:none}
 .terminal-pane.drag-source{opacity:.45}
+/* The tray: a chip per minimized terminal of the area; a click restores it. A left or right dock side whose terminals are all
+   minimized collapses to a column of icons. */
+.terminal-tray{grid-area:2/1;display:flex;flex-wrap:wrap;gap:4px;min-width:0;padding:4px 8px;border-top:1px solid var(--terminal-line);background:var(--terminal-bar)}
+.terminal-tray[hidden]{display:none}
+.terminal-chip{display:flex;align-items:center;gap:6px;min-width:0;max-width:220px;height:24px;padding:0 8px 0 4px;border:1px solid var(--terminal-line);border-radius:4px;background:var(--terminal-head);color:var(--terminal-text);font-size:12px;white-space:nowrap;cursor:pointer}
+.terminal-chip:hover{background:var(--terminal-head-active);color:var(--terminal-cursor);border-color:var(--terminal-hover)}
+.terminal-chip:focus-visible{outline:1px solid var(--focus);outline-offset:-1px}
+.terminal-chip-title{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.terminal-dock-stage.tray-only:is([data-terminal-dock=left],[data-terminal-dock=right]) .terminal-tray{grid-area:1/1/-1/-1;flex-direction:column;flex-wrap:nowrap;align-content:flex-start;padding:6px 4px;border-top:0}
+.terminal-dock-stage.tray-only:is([data-terminal-dock=left],[data-terminal-dock=right]) .terminal-chip{justify-content:center;height:28px;padding:0 5px}
+.terminal-dock-stage.tray-only:is([data-terminal-dock=left],[data-terminal-dock=right]) .terminal-chip-title{display:none}
 .project-shell-host{flex:1;min-height:0;padding:8px 4px 4px 12px;overflow:hidden}
 .project-shell-host .terminal-instance{width:100%;height:100%}
 .terminal-instance{position:relative}

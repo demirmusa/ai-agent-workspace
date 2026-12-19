@@ -1,8 +1,8 @@
 'use strict';
 // The window's terminal dock: terminals of the open project docked on the left, right or bottom of the window, around
 // whatever the project shows in the middle. terminal-layout.js decides which terminal is in which area; this file puts the
-// project's dock stages into the page's dock slots and sizes them, shows the drop guides while a pane is dragged, and owns the
-// pane menu that moves a terminal between the stage and the dock sides.
+// project's dock stages into the page's dock slots and sizes them, shows the drop guides while a pane is dragged, and gives the
+// pane menu (terminal-pane-view.js) the items that move a terminal between the stage and the dock sides.
 /** The project whose dock is on screen: the open project's own screens, not All projects or the library. */
 function terminalDockProject(){return activeScreen==='board'&&project()?projectId:null;}
 function terminalDockEntry(){const id=terminalDockProject();return id?projectShells.get(id)||null:null;}
@@ -13,16 +13,17 @@ function terminalDockSize(side,size){
   const frame=$('#dock-frame').getBoundingClientRect(),length=side==='bottom'?frame.height:frame.width,minimum=side==='bottom'?120:220;
   return Math.round(Math.max(minimum,Math.min(size,Math.max(minimum,length*.6))));
 }
-// Puts the open project's dock stages into the slots; a slot without terminals is hidden. Terminals refit when a side appears or changes size.
+// Puts the open project's dock stages into the slots; a slot without terminals is hidden, and a side whose terminals are all
+// minimized collapses to its tray. Terminals refit when a side appears or changes size.
 function placeTerminalDock(){
   const entry=terminalDockEntry();
   for(const side of terminalDockSides){
-    const slot=$(`#dock-${side}`),body=slot.querySelector('.dock-body'),stage=entry?.stages[side],tree=entry?.dock[side];
-    const shown=Boolean(tree)&&splitLayout.ids(tree).every(runId=>entry.views.has(runId)),size=shown?`${terminalDockSize(side,entry.dock.size[side])}px`:'';
+    const slot=$(`#dock-${side}`),body=slot.querySelector('.dock-body'),stage=entry?.stages[side],tree=entry?.dock[side],ids=splitLayout.ids(tree);
+    const shown=Boolean(tree)&&ids.every(runId=>entry.views.has(runId)),collapsed=shown&&ids.every(runId=>entry.minimized.includes(runId)),size=shown&&!collapsed?`${terminalDockSize(side,entry.dock.size[side])}px`:'';
     if(shown&&stage.parentElement!==body)body.replaceChildren(stage);else if(!shown&&body.firstElementChild)body.replaceChildren();
-    const changed=slot.hidden===shown||slot.style.getPropertyValue('--dock-size')!==size;slot.hidden=!shown;
+    const changed=slot.hidden===shown||slot.style.getPropertyValue('--dock-size')!==size;slot.hidden=!shown;slot.classList.toggle('collapsed',collapsed);
     if(!changed)continue;
-    if(shown)slot.style.setProperty('--dock-size',size);else slot.style.removeProperty('--dock-size');
+    if(size)slot.style.setProperty('--dock-size',size);else slot.style.removeProperty('--dock-size');
     if(shown)for(const runId of splitLayout.ids(tree))entry.views.get(runId)?.view?.resize();
   }
 }
@@ -32,21 +33,21 @@ window.addEventListener('resize',()=>{if(!terminalDockFrame)terminalDockFrame=re
 // On every render: draws the docked terminals of the open project, or hides the slots.
 function syncTerminalDock(){const id=terminalDockProject();if(id&&terminalDockShown(id)&&!terminalVisible(id))updateShell(id);else placeTerminalDock();}
 
-// The pane menu: the keyboard and mouse alternative to dragging a pane onto a guide.
-function openTerminalPaneMenu(entry,runId,x,y,restore){
-  const area=terminalArea(entry,runId),t=globalThis.AIWSI18n.text;if(!area||!entry.dock)return;
+// The pane menu's dock items: the keyboard and mouse alternative to dragging a pane onto a guide.
+function terminalDockMenuItems(entry,runId){
+  const area=terminalArea(entry,runId),t=globalThis.AIWSI18n.text;if(!area||!entry.dock)return [];
   const move=target=>()=>{
     if(!placeTerminal(entry,runId,target))return;
     if(target==='center'&&!terminalVisible(terminalDockProject()))toast(t('Terminal, Terminal sekmesine geri alındı.'));
     selectTerminal(entry,runId,{focus:target!=='center'});
   };
-  window.AIWSFiles.showMenu(x,y,[
+  return [
     {label:t('Sola yerleştir'),disabled:area==='left',run:move('left')},
     {label:t('Sağa yerleştir'),disabled:area==='right',run:move('right')},
     {label:t('Alta yerleştir'),disabled:area==='bottom',run:move('bottom')},
     '-',
     {label:t('Terminal sekmesine geri al'),disabled:area==='center',run:move('center')},
-  ],restore);
+  ];
 }
 
 // Drop guides: while a pane of a docking workspace is dragged, the window shows where it can dock, Visual Studio style.
