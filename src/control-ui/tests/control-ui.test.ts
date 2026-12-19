@@ -308,6 +308,24 @@ describe('control center renderer with the real local API', () => {
     menu('c.txt');choose('Tümünü kapat');await wait(()=>expect(element('#modal-title').textContent).toBe('Değişiklikler kaydedilmedi'));
     click('#close-modal');await wait(()=>expect(openTabs()).toEqual(['b.txt']));expect(await readFile(join(directory,'b.txt'),'utf8')).toBe('b.txt');
   });
+  it('keeps split layout trees normalized when panes are inserted, removed, swapped and parsed', () => {
+    const layout=(code:string)=>window.eval(`(()=>{const {insert,remove,swap,parse,grid,ids}=AIWSUI.splitLayout;return ${code};})()`);
+    expect(layout(`insert(null,'a',null,'right')`)).toEqual({id:'a'});
+    expect(layout(`insert({id:'a'},'b','a','left')`)).toEqual({dir:'row',children:[{id:'b'},{id:'a'}],sizes:[.5,.5]});
+    // A pane put beside one in a split of the same direction shares that pane's space; along the whole tree it gets an equal share.
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c','b','right')`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'},{id:'c'}],sizes:[.5,.25,.25]});
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c',null,'bottom')`)).toEqual({dir:'column',children:[{dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},{id:'c'}],sizes:[.5,.5]});
+    expect(layout(`insert({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'c','a','top')`)).toEqual({dir:'row',children:[{dir:'column',children:[{id:'c'},{id:'a'}],sizes:[.5,.5]},{id:'b'}],sizes:[.5,.5]});
+    // Removing a pane unwraps its split and gives its space back.
+    expect(layout(`remove({dir:'row',children:[{dir:'column',children:[{id:'c'},{id:'a'}],sizes:[.5,.5]},{id:'b'}],sizes:[.6,.4]},'c')`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.6,.4]});
+    expect(layout(`remove({dir:'row',children:[{id:'a'},{id:'b'},{id:'c'}],sizes:[.5,.25,.25]},'b')`)).toEqual({dir:'row',children:[{id:'a'},{id:'c'}],sizes:[2/3,1/3]});
+    expect(layout(`remove({id:'a'},'a')`)).toBeNull();
+    expect(layout(`swap({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]},'a','b')`)).toEqual({dir:'row',children:[{id:'b'},{id:'a'}],sizes:[.5,.5]});
+    // A saved tree is read defensively: unknown shapes, repeated panes and bad sizes are dropped.
+    expect(layout(`parse({dir:'row',children:[{id:'a'},{id:'a'},{dir:'diagonal',children:[]},{id:7},{id:'b'}],sizes:[1,1,1,1,-3]})`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]});
+    expect(layout(`parse('nonsense')`)).toBeNull();
+    expect(layout(`ids(grid(['a','b','c','d','e']))`)).toEqual(['a','b','c','d','e']);expect(layout(`grid(['a','b','c']).dir`)).toBe('column');
+  });
   it('shows project files in a right-hand panel as a tree with path and open actions in the context menu', async () => {
     await mkdir(join(directory,'src','nested'),{recursive:true});await writeFile(join(directory,'src','nested','deep.txt'),'x');await writeFile(join(directory,'README.md'),'x');
     await createProject();const project=server.service.snapshot().projects[0]!;
@@ -1360,7 +1378,8 @@ describe('control center renderer with the real local API', () => {
   let requestsInFlight = 0;
   const pageIdle = (): boolean => requestsInFlight === 0;
   // The app starts in English; these tests read the Turkish source texts unless a test asks for English.
-  async function mountRenderer(options: Record<string,string> = {}): Promise<void> {
+  // setup runs on the new page before its scripts, as stubs of vendor libraries must.
+  async function mountRenderer(options: Record<string,string> = {}, setup?: () => void): Promise<void> {
     const preferences={'aiws.language':'tr',...options};
     window = new Window({ url: server.url, settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true } });
     // Node's fetch accepts only its own AbortSignal, so the page's happy-dom signal is relayed to a native one.
@@ -1379,6 +1398,7 @@ describe('control center renderer with the real local API', () => {
     window.document.write(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
     // The interface defaults to English; these tests read the Turkish source texts unless they ask for English.
     for(const [name,value] of Object.entries({'aiws.language':'tr',...preferences}))window.localStorage.setItem(name,value);
+    setup?.();
     await runUiScripts(window);
     // Plugin modules load with import(), which this page cannot do; it imports the plugin's own file instead, as the browser would.
     (window as unknown as { AIWSPluginKit: { importModule(url: string): Promise<unknown> } }).AIWSPluginKit.importModule = importPluginModule;
@@ -4353,7 +4373,7 @@ describe('control center renderer with the real local API', () => {
     const ids=server.service.snapshot().runs.map(run=>run.id);
     click(`[data-session-card="${ids[0]}"]`);expect(panes()).toEqual([ids[0]]);
     click('#overview-tab-sessions');click(`[data-session-card="${ids[1]}"]`);click('#overview-tab-sessions');click(`[data-session-card="${ids[2]}"]`);
-    expect(panes()).toHaveLength(3);expect(element('.session-terminal .terminal-grid > .terminal-split')).not.toBeNull();
+    expect(panes()).toHaveLength(3);expect(element('.session-terminal .terminal-grid > .split')).not.toBeNull();
     await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${ids[0]}"] [data-agent-console]`)).not.toBeNull());const first=element(`[data-terminal-pane="${ids[0]}"] [data-agent-console]`);
     // Closing a pane only hides the session; it stays running and listed.
     click(`[data-terminal-pane="${ids[2]}"] [data-terminal-close]`);
@@ -4734,7 +4754,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-shell-status]').textContent).toBe('');
     // Every terminal is shown: the new one opens to the right of the focused one.
     expect(element<HTMLElement>(`[data-terminal-pane="${shell!.id}"]`).hidden).toBe(false);expect(element<HTMLElement>(`[data-terminal-pane="${agent!.id}"]`).hidden).toBe(false);
-    expect([...element('[data-terminal-grid] > .terminal-split-row').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'terminal-resizer',agent!.id]);
+    expect([...element('[data-terminal-grid] > .split-row').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'split-resizer',agent!.id]);
     // Talk to the agent, then let it exit: the tab and pane show the exit code and offer a restart.
     const agentPane=element(`[data-terminal-pane="${agent!.id}"]`);await wait(()=>expect(inputs.get(agentPane)).toBeTruthy());
     inputs.get(agentPane)!('hello\r');await wait(()=>expect(agentPane.textContent).toContain('HEARD:hello'));
@@ -4762,24 +4782,104 @@ describe('control center renderer with the real local API', () => {
     const elementFromPoint=vi.spyOn(window.document,'elementFromPoint').mockImplementation(((x:number)=>x<500?shellPane.querySelector('.terminal-host'):agentHead) as never);
     const drag=(type:string,clientX:number,clientY:number)=>agentHead.dispatchEvent(new window.PointerEvent(type,{pointerId:3,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
     drag('pointerdown',750,14);drag('pointermove',600,200);drag('pointermove',250,520);
-    expect(element<HTMLElement>('[data-terminal-drop]').hidden).toBe(false);expect(element('[data-terminal-drop]').getAttribute('data-side')).toBe('bottom');
-    expect(element<HTMLElement>('[data-terminal-drop]').style.transform).toContain('300px');expect(stage.classList.contains('dragging')).toBe(true);
-    drag('pointerup',250,520);elementFromPoint.mockRestore();
-    expect(element<HTMLElement>('[data-terminal-drop]').hidden).toBe(true);expect(stage.classList.contains('dragging')).toBe(false);
-    expect([...element('[data-terminal-grid] > .terminal-split-column').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'terminal-resizer',agent!.id]);
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(false);expect(element('.split-drop').getAttribute('data-side')).toBe('bottom');
+    expect(element<HTMLElement>('.split-drop').style.transform).toContain('300px');expect(window.document.documentElement.classList.contains('split-dragging')).toBe(true);
+    drag('pointerup',250,520);elementFromPoint.mockRestore();await new Promise(resolve=>setTimeout(resolve,0));
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(true);expect(window.document.documentElement.classList.contains('split-dragging')).toBe(false);
+    expect([...element('[data-terminal-grid] > .split-column').children].map(child=>(child as HTMLElement).dataset.terminalPane||child.className)).toEqual([shell!.id,'split-resizer',agent!.id]);
     expect(element(`[data-terminal-title="${agent!.id}"]`).getAttribute('aria-current')).toBe('true');
     expect(JSON.parse(window.localStorage.getItem('aiws.terminal-layout.'+project.id)!)).toMatchObject({dir:'column',children:[{id:shell!.id},{id:agent!.id}]});
     // Escape cancels a drag without moving anything.
     drag('pointerdown',750,14);drag('pointermove',600,200);window.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);drag('pointerup',600,200);
-    expect(element('[data-terminal-grid] > .terminal-split').classList.contains('terminal-split-column')).toBe(true);
+    expect(element('[data-terminal-grid] > .split').classList.contains('split-column')).toBe(true);
     // Closing a pane removes it at once and ends the agent's process.
     click(`[data-terminal-pane="${agent!.id}"] .terminal-pane-head [data-terminal-close]`);await confirmDialog();
-    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${agent!.id}"]`)).toBeNull());expect(window.document.querySelector('[data-terminal-grid] .terminal-split')).toBeNull();
+    await wait(()=>expect(window.document.querySelector(`[data-terminal-pane="${agent!.id}"]`)).toBeNull());expect(window.document.querySelector('[data-terminal-grid] .split')).toBeNull();
     expect(JSON.parse(window.localStorage.getItem('aiws.terminal-layout.'+project.id)!)).toEqual({id:shell!.id});
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
     click('[data-shell-close]');await confirmDialog();await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(0));
     await wait(()=>expect(element<HTMLElement>('[data-terminal-empty]').hidden).toBe(false));
     expect(server.service.snapshot().tasks).toHaveLength(0);expect(server.service.snapshot().runs).toHaveLength(0);
+  },40000);
+  it('docks project terminals to the left, right and bottom of the window by dragging or from the pane menu while the board keeps working, and restores the dock', async () => {
+    let opens=0;
+    class DockProbe {
+      target:HTMLElement|null=null;options={disableStdin:false};
+      open(target:HTMLElement){this.target=target;opens++;}
+      write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;}
+      reset(){if(this.target)this.target.textContent='';}
+      onData(){} onResize(){} dispose(){} focus(){}
+    }
+    const useProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=DockProbe;};useProbe();
+    await usePtyHelper();
+    await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
+    for(const count of [1,2]){click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(count));}
+    const [first,second]=server.service.projectTerminals.list(project.id).map(run=>run.id) as [string,string];
+    await wait(()=>expect(window.document.querySelectorAll('[data-terminal-pane] .terminal-instance')).toHaveLength(2));
+    const box=(left:number,top:number,width:number,height:number)=>()=>({left,top,width,height,right:left+width,bottom:top+height,x:left,y:top,toJSON(){}}) as DOMRect;
+    element('#dock-frame').getBoundingClientRect=box(0,0,1600,900);
+    const centerPanes=()=>[...window.document.querySelectorAll('.project-terminal [data-terminal-grid] [data-terminal-pane]')].map(pane=>pane.getAttribute('data-terminal-pane'));
+    const sidePanes=(side:string)=>element<HTMLElement>(`#dock-${side}`).hidden?null:[...window.document.querySelectorAll(`#dock-${side} [data-terminal-pane]`)].map(pane=>pane.getAttribute('data-terminal-pane'));
+    const menu=()=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].map(button=>({label:button.textContent,disabled:button.disabled}));
+    const choose=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent===label)!.click();
+    const saved=()=>JSON.parse(window.localStorage.getItem('aiws.terminal-dock.'+project.id)||'null');
+    expect(centerPanes()).toEqual([first,second]);for(const side of ['left','right','bottom'])expect(sidePanes(side)).toBeNull();
+    // The pane's layout button opens a menu of the dock sides; choosing one moves the terminal and its running view there.
+    const secondInstance=element(`[data-terminal-pane="${second}"] .terminal-instance`);
+    click(`[data-terminal-dock-menu="${second}"]`);
+    expect(menu()).toEqual([{label:'Sola yerleştir',disabled:false},{label:'Sağa yerleştir',disabled:false},{label:'Alta yerleştir',disabled:false},{label:'Terminal sekmesine geri al',disabled:true}]);
+    choose('Sağa yerleştir');
+    expect(sidePanes('right')).toEqual([second]);expect(centerPanes()).toEqual([first]);
+    expect(element(`[data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('420px');
+    expect(saved()).toEqual({left:null,right:{id:second},bottom:null,size:{left:420,right:420,bottom:280}});
+    // Shift+F10 on a pane title opens the same menu from the keyboard; Escape closes it.
+    element(`[data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(menu().map(item=>item.label)).toEqual(['Sola yerleştir','Sağa yerleştir','Alta yerleştir','Terminal sekmesine geri al']);
+    element('.file-context-menu').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);expect(window.document.querySelector('.file-context-menu')).toBeNull();
+    // Dragging a pane by its header shows the dock guides; releasing over the left guide docks it on the left.
+    const rect=vi.spyOn(window.HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return this.dataset.dockGuide==='left'?box(12,428,44,44)():box(0,0,0,0)();} as never);
+    const head=element(`[data-terminal-pane="${first}"] .terminal-pane-head`);
+    const drag=(type:string,clientX:number,clientY:number)=>head.dispatchEvent(new window.PointerEvent(type,{pointerId:7,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
+    drag('pointerdown',100,14);drag('pointermove',200,200);
+    expect(element<HTMLElement>('.dock-guides').hidden).toBe(false);expect(element<HTMLElement>('[data-dock-guide="center"]').hidden).toBe(true);
+    drag('pointermove',30,450);expect(element('[data-dock-guide="left"]').classList.contains('active')).toBe(true);expect(element<HTMLElement>('.split-drop').hidden).toBe(false);
+    drag('pointerup',30,450);rect.mockRestore();await new Promise(resolve=>setTimeout(resolve,0));
+    expect(element<HTMLElement>('.dock-guides').hidden).toBe(true);expect(sidePanes('left')).toEqual([first]);expect(centerPanes()).toEqual([]);
+    // With every terminal docked, the Terminal tab says where they are.
+    expect(element<HTMLElement>('.project-terminal [data-terminal-empty]').hidden).toBe(false);expect(element('.project-terminal [data-terminal-empty]').textContent).toContain('Terminaller pencerenin kenarlarında');
+    // The board works in the middle while the docked terminals stay on screen with their views.
+    click('#project-tab-board');
+    expect(element('#board [data-drop-status="backlog"]')).toBeTruthy();expect(sidePanes('left')).toEqual([first]);expect(sidePanes('right')).toEqual([second]);
+    expect(element(`#dock-right [data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(opens).toBe(2);
+    click('#create-task');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(true));click('#close-modal');
+    // A dock side's inner edge resizes it with the arrow keys, and the size is saved.
+    const edge=element('#dock-right .dock-resizer');expect(edge.getAttribute('role')).toBe('separator');
+    edge.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('444px');expect(saved().size.right).toBe(444);
+    // Shortcuts reach a docked terminal outside the Terminal tab: Ctrl+PageDown moves the focus to the next terminal.
+    element(`#dock-left [data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'PageDown',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(element(`[data-terminal-title="${second}"]`).getAttribute('aria-current')).toBe('true'));
+    // All projects has no dock; coming back to the project shows it again.
+    click('#overview-nav');expect(sidePanes('left')).toBeNull();expect(sidePanes('right')).toBeNull();
+    click(`[data-project="${project.id}"]`);expect(sidePanes('left')).toEqual([first]);
+    // A reload brings the dock back around the board.
+    const kept=Object.fromEntries(['aiws.terminal-dock.'+project.id,'aiws.terminal-layout.'+project.id,'aiws.project-tab.'+project.id].map(key=>[key,window.localStorage.getItem(key)]).filter(([,value])=>value!==null)) as Record<string,string>;
+    await closeWindow(window,pageIdle);await mountRenderer(kept,useProbe);
+    await wait(()=>{expect(sidePanes('left')).toEqual([first]);expect(sidePanes('right')).toEqual([second]);});
+    expect(element('#project-tab-board').getAttribute('aria-selected')).toBe('true');expect(saved().size.right).toBe(444);
+    await wait(()=>expect(element(`#dock-right [data-terminal-pane="${second}"] .terminal-instance`)).toBeTruthy());
+    // The bottom side sits under the middle area; taking a terminal back to the Terminal tab outside it says so, and the emptied side closes.
+    click(`[data-terminal-dock-menu="${second}"]`);choose('Alta yerleştir');
+    expect(sidePanes('bottom')).toEqual([second]);expect(sidePanes('right')).toBeNull();expect(element('#dock-bottom').previousElementSibling?.id).toBe('dock-right');
+    click(`[data-terminal-dock-menu="${second}"]`);choose('Terminal sekmesine geri al');
+    expect(element('#toast').textContent).toBe('Terminal, Terminal sekmesine geri alındı.');expect(sidePanes('bottom')).toBeNull();
+    click('#project-tab-terminal');expect(centerPanes()).toEqual([second]);expect(sidePanes('left')).toEqual([first]);
+    expect(saved()).toMatchObject({left:{id:first},right:null,bottom:null});
+    // Closing a docked terminal closes its side.
+    click(`[data-terminal-pane="${first}"] [data-terminal-close]`);await confirmDialog();
+    await wait(()=>expect(sidePanes('left')).toBeNull());expect(saved()).toMatchObject({left:null});
+    await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
+    await server.service.projectTerminals.remove(project.id,second);
   },40000);
   it('renders actual PTY output, accepts raw terminal input, and explicitly completes through the task UI', async () => {
     let onInput!: (value:string)=>void,onResize!: (size:{cols:number;rows:number})=>void,onTerminalScroll=()=>{},onWriteParsed=()=>{},opens=0,fits=0;const activeBuffer={viewportY:0,baseY:0};

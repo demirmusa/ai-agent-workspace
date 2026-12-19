@@ -18,6 +18,8 @@ The **+** menu opens other kinds of terminals:
 Things to know:
 
 - **Panes.** Terminals sit side by side. Resize them, swap them by dragging, maximize one, or add more. A project can have up to 8 terminals.
+- **Dock a terminal to the window.** Drag a pane by its header: guides appear on the left, right and bottom of the window, and dropping on one docks the terminal on that side, VS Code style. The pane's layout button, its header's context menu or **Shift+F10** on its title do the same from a menu: **Dock left**, **Dock right**, **Dock bottom** or **Back to the Terminal tab** (the middle guide while dragging). A docked terminal stays on screen around everything the project shows in the middle: the board, the editor, sessions or settings keep working beside it. Each side holds up to 4 terminals, split along its length; drag a side's inner edge (or focus it and use the arrow keys) to resize it. Terminal shortcuts such as **Ctrl+PageUp/PageDown** also work inside a docked terminal. The dock belongs to the open project and is hidden under **All projects**.
+- **Layout is remembered.** The split of the Terminal tab, which terminals are docked where, and the size of each side are saved per project in this browser and come back after a reload. A terminal that no longer exists leaves the layout; closing the last terminal of a side closes that side.
 - **They stay open.** Terminals live on the server. Switching tabs or reloading the page does not close them. After the control center restarts, each terminal comes back with its output; shells open a fresh prompt and agent terminals resume the same provider session. The same happens when the process that runs the terminals stops unexpectedly (see [How it is built](#how-it-is-built)).
 - **Agent terminal to task.** A session started in an agent terminal can be converted into a board task later, and the task continues the same session.
 - **Closing.** **Close terminal** ends that process; **Close all terminals** ends all of them. Quitting the control center ends every terminal.
@@ -77,6 +79,7 @@ The panel stays usable while the **New task** window is open.
 ### File editor
 
 Clicking a file opens it in the built-in editor (Monaco, the editor behind VS Code). Files open as tabs. An edited tab shows an unsaved marker; **Save** writes the change to disk and confirms with "File saved". Closing a tab with edits asks before discarding them.
+
 
 Pictures (PNG, JPEG, GIF, WebP, BMP, ICO and AVIF, up to 16 MiB) open as a preview in the same tab instead of the editor. SVG files are text, so they open in the editor.
 
