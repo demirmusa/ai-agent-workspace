@@ -13,6 +13,7 @@ import { FORWARDING_HEADERS, LOOPBACK_HOSTS, PROXY_SECRET_ENV, PROXY_SECRET_HEAD
 import { BUNDLE_MANIFEST, BUNDLE_PREFIX } from '../../control-server/http/ui-bundle.js';
 import { DEFAULT_TRANSFER_TIMEOUT_SECONDS, RESULT_BUNDLE_TYPES, RUN_INPUT_FOLDERS, RUN_INPUT_LIMITS, SOURCE_HEADERS } from '../../control-server/service/run-transfer-protocol.js';
 import { CREDENTIAL_CHECK_MS, UI_HEALTH_PATH } from '../../control-server/ui-server.js';
+import { PACKAGE_NAME, PACKAGE_VERSION } from '../version.js';
 
 // src/shared/contract/native-contract.json is the only owner of the values TypeScript and the Rust binary share. Rust
 // checks its side in rust/crates/aiws-contract (cargo test); these checks keep the TypeScript side reading the file.
@@ -64,6 +65,25 @@ describe('shared contract with the Rust binary', () => {
     const distinct = strings(contract).filter((value) => /^(?:x-aiws-|AIWS_)/i.test(value) || value === contract.controlEndpoint.serviceLockFile);
     expect(distinct.length).toBeGreaterThan(4);
     for (const value of distinct) for (const { path, text } of files) expect(text.includes(`'${value}'`) || text.includes(`"${value}"`), `${value} in ${path}`).toBe(false);
+  });
+});
+
+describe('package version', () => {
+  // src/package.json is its only owner: TypeScript reads it in shared/version.ts, Rust in aiws-contract's build script.
+  const manifest = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')) as { name: string; version: string };
+
+  it('comes from src/package.json', () => {
+    expect([PACKAGE_NAME, PACKAGE_VERSION]).toEqual([manifest.name, manifest.version]);
+  });
+
+  it('is written in no TypeScript source', () => {
+    const literals = [manifest.version, `v${manifest.version}`].flatMap((value) => [`'${value}'`, `"${value}"`, `\`${value}\``]);
+    for (const path of sources()) {
+      const text = readFileSync(path, 'utf8');
+      for (const literal of literals) expect(text.includes(literal), `${literal} in ${relative(src, path)}`).toBe(false);
+    }
+    // version.ts holds no version of its own, whatever the current one is.
+    expect(readFileSync(join(src, 'shared/version.ts'), 'utf8')).not.toMatch(/['"`]v?\d+\.\d+\.\d+/);
   });
 });
 
