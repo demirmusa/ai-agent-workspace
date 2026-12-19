@@ -9,7 +9,7 @@ import { packageResource } from '../../shared/core/assets.js';
 import { isPathInside } from '../../shared/core/paths.js';
 import { IMAGE_CONTENT_TYPES } from '../../shared/core/media-types.js';
 import { ControlError } from '../types.js';
-import { BUNDLE_PAGE, BUNDLE_PREFIX, UiBundle } from './ui-bundle.js';
+import { BUNDLE_PAGE, BUNDLE_PREFIX, UiBundle, stampPage, stampedUrls } from './ui-bundle.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 /** Serves the control UI (or its production bundle), its vendor libraries and plugin files with validators, so a reload costs only 304 replies. */
@@ -50,7 +50,8 @@ export class StaticAssets {
     this.bundle = bundleDirectory ? new UiBundle(bundleDirectory, (url) => this.file(url)) : undefined;
   }
 
-  private async file(path: string): Promise<string> {
+  /** The file served for a page URL (also how the build finds the vendor files and icons the page names). */
+  async file(path: string): Promise<string> {
     const vendor = VENDOR[path];
     if (vendor) { let file = this.vendor.get(path); if (!file) { file = this.require.resolve(vendor); this.vendor.set(path, file); } return file; }
     if (path.startsWith(MONACO.prefix)) {
@@ -69,16 +70,17 @@ export class StaticAssets {
 
   /**
    * Files are revalidated (`no-cache`), so edited UI files show on the next load; unchanged ones answer 304. The page itself
-   * names every local script, stylesheet and icon with a `?v=` stamp of its size and modification time, and a stamped URL
-   * is cached for good: a reload reads them from the browser cache instead of waiting for hundreds of 304s.
+   * names every local script, stylesheet and icon with a `?v=` stamp (`stampPage`), and a stamped URL is cached for good: a
+   * reload reads them from the browser cache instead of waiting for hundreds of 304s. The built page is served as the build
+   * wrote it; only the source page, served while the bundle is out of date, is stamped here.
    */
   async serve(request: IncomingMessage, response: ServerResponse, path: string, versioned = false): Promise<void> {
     const method = request.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') throw new ControlError('Method not allowed.', 405);
-    const page = path === '/' || path === `/${BUNDLE_PAGE}`, file = page ? await this.bundle?.page() ?? await this.file(`/${BUNDLE_PAGE}`) : await this.file(path);
-    const info = await stat(file).catch(() => undefined);
+    const page = path === '/' || path === `/${BUNDLE_PAGE}`, built = page ? await this.bundle?.page() : undefined;
+    const file = built ?? await this.file(page ? `/${BUNDLE_PAGE}` : path), info = await stat(file).catch(() => undefined);
     if (!info?.isFile()) throw new ControlError('UI asset not found. Build/install the control center assets.', 404);
-    const pageBody = page ? await this.stampedPage(file) : undefined;
+    const pageBody = built ? await readFile(built) : page ? await this.stampedPage(file) : undefined;
     const extension = extname(file).toLowerCase(), size = pageBody?.length ?? info.size;
     const compress = COMPRESSIBLE.has(extension) && size >= CACHE_LIMITS.compressMin && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
     // The page follows the files it stamps, so only its content validates it.
@@ -94,15 +96,14 @@ export class StaticAssets {
     response.writeHead(200, headers); response.end(method === 'HEAD' ? undefined : body);
   }
 
-  /** The page (the built one or the source one) with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
+  /** The source page with a `?v=<size>-<mtime>` stamp on every local script, stylesheet and icon it names. */
   private async stampedPage(file: string): Promise<Buffer> {
-    const html = (await readFile(file)).toString('utf8'), pattern = /\b(src|href)="(\/(?!\/)[^"?#]+\.(?:js|css|svg))"/g;
-    const urls = [...new Set([...html.matchAll(pattern)].map((match) => match[2]!))];
-    const stamps = new Map(await Promise.all(urls.map(async (url): Promise<[string, string]> => {
+    const html = (await readFile(file)).toString('utf8');
+    const stamps = new Map(await Promise.all(stampedUrls(html).map(async (url): Promise<[string, string]> => {
       const info = await this.file(url).then((path) => stat(path)).catch(() => undefined);
       return [url, info?.isFile() ? `${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}` : ''];
     })));
-    return Buffer.from(html.replace(pattern, (all, attribute: string, url: string) => stamps.get(url) ? `${attribute}="${url}?v=${stamps.get(url)}"` : all));
+    return Buffer.from(stampPage(html, stamps));
   }
 
   /** File contents, kept in a small LRU cache keyed by the file's size and modification time. */

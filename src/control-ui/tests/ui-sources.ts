@@ -57,8 +57,8 @@ export async function runUiScripts(window: object, filter?: (path: string) => bo
   const bundle = process.env.AIWS_UI_TEST_BUNDLE;
   if (bundle && !filter) {
     const manifest = JSON.parse(await readFile(join(bundle, BUNDLE_MANIFEST), 'utf8')) as BundleManifest;
-    for (const [url, hash] of Object.entries(manifest.hashes)) {
-      if (assetHash(await readFile(new URL(url.slice(1), root))) !== hash) throw new Error(`${bundle} is older than ${url}; run npm run build.`);
+    for (const url of manifest.bundles.flatMap(item => item.sources)) {
+      if (assetHash(await readFile(new URL(url.slice(1), root))) !== manifest.hashes[url]) throw new Error(`${bundle} is older than ${url}; run npm run build.`);
     }
     for (const { url } of manifest.bundles.filter(item => item.kind === 'script')) {
       const name = url.slice(BUNDLE_PREFIX.length);
