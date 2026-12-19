@@ -7,11 +7,12 @@ import { ControlService, GENERAL_WORKSPACE_ID } from '../service.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { nextOccurrence, parseCron, validateRecurrence, zonedTime } from '../schedules.js';
 import type { ScheduleRecurrence } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = []; const services: ControlService[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-schedules-')); roots.push(root); return root; }
 function directory(root: string, name: string): string { const path = join(root, name); mkdirSync(path); return path; }
-async function open(root: string): Promise<ControlService> { const value = await ControlService.open({ dataDir: join(root, 'data') }); services.push(value); return value; }
+async function open(root: string): Promise<ControlService> { const value = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(value); return value; }
 async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeout = 15000): Promise<T> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) { const value = read(); if (predicate(value)) return value; await new Promise((resolve) => setTimeout(resolve, 35)); }
@@ -259,7 +260,7 @@ describe('general workspace', () => {
     expect(readFileSync(join(run.inputDirectory!, 'prompt.md'), 'utf8')).toContain('AIWS general workspace');
   });
   it('serves schedules and the workspace over HTTP', async () => {
-    const root = temp(); const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const root = temp(); const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const call = async (path: string, method = 'GET', body?: unknown) => { const response = await fetch(`${server.url}/api${path}`, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: response.status, body: await response.json() as any }; };
     expect((await call('/workspace')).body).toMatchObject({ id: GENERAL_WORKSPACE_ID, general: true });
     const created = await call('/schedules', 'POST', { projectId: GENERAL_WORKSPACE_ID, recurrence: { kind: 'cron', expression: '0 8 * * 1' }, task: { title: 'Weekly digest', provider: 'command', command } });

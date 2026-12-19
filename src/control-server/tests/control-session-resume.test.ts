@@ -7,6 +7,7 @@ import { ControlService } from '../service.js';
 import { launchRuntime, prepareRuntime } from '../runner.js';
 import type { Provider } from '../types.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 vi.mock('../runner.js', async importOriginal => ({ ...await importOriginal<typeof import('../runner.js')>(), launchRuntime: vi.fn(() => ({ pid: undefined, stop: async () => {}, pause: async () => 'checkpoint', resume: async () => {}, input: vi.fn() })) }));
 const roots: string[] = [], services: ControlService[] = [];
@@ -14,7 +15,7 @@ afterEach(async () => { await Promise.all(services.splice(0).map(service => serv
 async function fixture(provider: Exclude<Provider, 'command'> = 'agy') {
   const root = mkdtempSync(join(tmpdir(), 'aiws-session-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = await ControlService.open({ dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
+  const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
   const project = service.createProject({ name: 'Sessions', repositoryPath: workspace });
   const agent = service.catalog.createAgent({ name: 'Builder', provider, instructions: 'Build carefully.' });
   const task = service.createTask({ projectId: project.id, title: 'Original', description: 'Original request', agentId: agent.id, terminalMode: 'pty' });

@@ -204,7 +204,7 @@ describe('Control CLI', () => {
     const calls: Array<{ path: string; method: string; body: unknown }> = [];
     const server = createServer((request, response) => {
       let body = ''; request.on('data', (chunk) => { body += chunk; });
-      request.on('end', () => { calls.push({ path: request.url ?? '', method: request.method ?? '', body: body ? JSON.parse(body) : null }); response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(request.method === 'GET' ? { addedProviders: ['codex', 'claude'] } : {})); });
+      request.on('end', () => { calls.push({ path: request.url ?? '', method: request.method ?? '', body: body ? JSON.parse(body) : null }); response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(request.method === 'GET' ? { addedProviders: ['codex', 'claude'], customProviders: [{ id: 'aider' }] } : {})); });
     });
     servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
@@ -212,10 +212,12 @@ describe('Control CLI', () => {
     const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
     await run('settings', 'set', '--add-provider', 'copilot, agy');
     await run('settings', 'set', '--remove-provider', 'claude', '--add-provider', 'claude,opencode');
+    await run('settings', 'set', '--add-provider', 'aider');
     await expect(run('settings', 'set', '--add-provider', 'nobody')).rejects.toThrow('Unknown provider nobody');
     expect(calls.filter((call) => call.method === 'PATCH')).toEqual([
       { path: '/api/settings', method: 'PATCH', body: { addedProviders: ['codex', 'claude', 'copilot', 'agy'] } },
       { path: '/api/settings', method: 'PATCH', body: { addedProviders: ['codex', 'opencode'] } },
+      { path: '/api/settings', method: 'PATCH', body: { addedProviders: ['codex', 'claude', 'aider'] } },
     ]);
   });
 

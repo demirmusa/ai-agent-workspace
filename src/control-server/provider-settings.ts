@@ -1,5 +1,5 @@
 import { aiProviders } from './ai-providers/index.js';
-import { MODEL_LIST_LIMIT, isModelId, validateAutoModeProviders, validateAddedProviders, validateCustomProviders, validateModelPreferences, normalizeModelPreferences, validateProviderArgs } from './provider-args.js';
+import { MODEL_LIST_LIMIT, isModelId, validateAutoModeProviders, addedWithCustomProviders, orderAddedProviders, validateAddedProviders, validateCustomProviders, validateModelPreferences, normalizeModelPreferences, validateProviderArgs } from './provider-args.js';
 import { jsonObject } from './validation.js';
 import { ControlError, type ControlSettings, type DefaultProvider, type Project, type ProviderSettings } from './types.js';
 
@@ -15,7 +15,7 @@ export function effectiveProviderSettings(global: ControlSettings, project?: Pro
   result.modelAutoMerge = { ...global.modelAutoMerge };
   for (const provider of aiProviders.ids()) if (local.modelAutoMerge?.[provider]) result.modelAutoMerge[provider] = { ...global.modelAutoMerge?.[provider], ...local.modelAutoMerge[provider] };
   // A project's default provider counts as added there, whatever the added list it inherits.
-  if (!result.addedProviders.includes(result.defaultProvider)) result.addedProviders = aiProviders.ids().filter(provider => provider === result.defaultProvider || result.addedProviders.includes(provider));
+  result.addedProviders = orderAddedProviders([result.defaultProvider, ...result.addedProviders], result.customProviders);
   Object.assign(result, normalizeModelPreferences(result));
   return result;
 }
@@ -33,7 +33,7 @@ export function validateModelAutoMerge(input: unknown): NonNullable<ProviderSett
 
 
 /** A project update replaces its sparse override object; null restores global inheritance. */
-export function validateProjectProviderSettings(input: unknown, global: ControlSettings): ProviderSettings | undefined {
+export function validateProjectProviderSettings(input: unknown, global: ControlSettings, previous?: ProviderSettings): ProviderSettings | undefined {
   if (input === null) return undefined;
   const value = jsonObject(input, 'providerSettings'), result: ProviderSettings = {};
   const keys = ['defaultProvider', 'providerArgs', 'addedProviders', 'autoModeProviders', 'customProviders', 'defaultModels', 'disabledModels', 'modelAutoMerge'];
@@ -46,9 +46,14 @@ export function validateProjectProviderSettings(input: unknown, global: ControlS
     const args = validateProviderArgs(value.providerArgs);
     result.providerArgs = Object.fromEntries(Object.keys(jsonObject(value.providerArgs, 'providerArgs')).map(key => [key, args[key as DefaultProvider]]));
   }
-  if (value.addedProviders !== undefined) result.addedProviders = validateAddedProviders(value.addedProviders);
   if (value.autoModeProviders !== undefined) result.autoModeProviders = validateAutoModeProviders(value.autoModeProviders);
   if (value.customProviders !== undefined) result.customProviders = validateCustomProviders(value.customProviders);
+  // Custom provider ids refer to the project's own definitions where it has them, else to the work settings'.
+  const customs = result.customProviders ?? global.customProviders;
+  const inherited = { addedProviders: previous?.addedProviders ?? global.addedProviders, customProviders: previous?.customProviders ?? global.customProviders };
+  const added = addedWithCustomProviders(value.addedProviders, inherited, customs);
+  // The project keeps its own added list when it asks for one, or when custom providers it creates or deletes change the inherited one.
+  if (value.addedProviders !== undefined || JSON.stringify(added) !== JSON.stringify(inherited.addedProviders)) result.addedProviders = validateAddedProviders(added, customs);
   const preferences = validateModelPreferences(value, { defaultModels: {}, disabledModels: {} });
   if (value.defaultModels !== undefined) result.defaultModels = Object.fromEntries(Object.keys(jsonObject(value.defaultModels, 'defaultModels')).map(key => [key, preferences.defaultModels[key as DefaultProvider] ?? '']));
   if (value.disabledModels !== undefined) result.disabledModels = Object.fromEntries(Object.keys(jsonObject(value.disabledModels, 'disabledModels')).map(key => [key, preferences.disabledModels[key as DefaultProvider] ?? []]));

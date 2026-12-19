@@ -1,7 +1,7 @@
 import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
 import { validateWorkerImage, validateWorkerImages, validateWorkerResources } from '../execution-backends/worker.js';
-import { validateAutoModeProviders, validateAddedProviders, validateCustomProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
+import { addedWithCustomProviders, validateAutoModeProviders, validateAddedProviders, validateCustomProviders, validateModelPreferences, validateProviderArgs, validateUsageFooter } from '../provider-args.js';
 import { validateModelAutoMerge } from '../provider-settings.js';
 import { CHANGE_DETECTION_MODES, ControlError, DEFAULT_CHANGE_DETECTION, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE, type ControlSettings, type Project, type ReviewSlotMode } from '../types.js';
 import { jsonObject } from '../validation.js';
@@ -35,9 +35,9 @@ export class SettingsManager {
     if (settings.taskMergeMode !== undefined && !isTaskMergeMode(settings.taskMergeMode)) throw new ControlError('Invalid taskMergeMode.');
     if (settings.reviewSlot !== undefined && !isReviewSlotMode(settings.reviewSlot)) throw new ControlError('reviewSlot must be keep or release.');
     const providerArgs = validateProviderArgs(value.providerArgs, current.providerArgs);
-    const addedProviders = validateAddedProviders(settings.addedProviders);
     const autoModeProviders = validateAutoModeProviders(settings.autoModeProviders ?? []);
     const customProviders = validateCustomProviders(settings.customProviders ?? []);
+    const addedProviders = validateAddedProviders(addedWithCustomProviders(value.addedProviders, current, customProviders), customProviders);
     const modelPreferences = validateModelPreferences(value, current);
     const modelAutoMerge = validateModelAutoMerge(settings.modelAutoMerge ?? {});
     if (!addedProviders.includes(settings.defaultProvider)) throw new ControlError(`The default provider ${settings.defaultProvider} cannot be removed. Add it, or choose another default provider first.`);

@@ -348,10 +348,11 @@ export interface ControlSettings {
   reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;
   /**
-   * Built-in providers added in work settings, in registry order; always holds the default provider. A provider that is not
-   * added is not offered in task, agent and workflow pickers, not shown in token and quota usage and refused for new work.
+   * Providers added in work settings: built-in provider ids in registry order, then custom provider ids; always holds the
+   * default provider. A built-in provider that is not added is not offered in task, agent, workflow and voice pickers, not
+   * shown in token and quota usage and refused for new work; a custom provider that is not added is not offered.
    */
-  addedProviders: DefaultProvider[];
+  addedProviders: string[];
   /** Model each built-in provider uses when a task names none. */
   defaultModels: Partial<Record<DefaultProvider, string>>;
   /** Models hidden from task and agent pickers, per built-in provider. */
@@ -384,7 +385,7 @@ export interface ControlSettings {
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }
-export interface CustomProvider { id: string; name: string; executable: string; args: string[]; enabled: boolean }
+export interface CustomProvider { id: string; name: string; executable: string; args: string[] }
 /** How far a connected project's intake and comment polling got. */
 export interface CodeHostWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
 /**

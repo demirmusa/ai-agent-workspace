@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { ControlService } from '../service.js';
 import type { Run } from '../types.js';
 import { transferTranscript } from '../history-transfer.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 let service: ControlService; let root: string;
 afterEach(async () => { vi.restoreAllMocks(); if (service) await service.close(); if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
 async function setup(provider: 'codex' | 'claude' = 'codex') {
   root = mkdtempSync(join(tmpdir(), 'aiws-transfer-')); mkdirSync(join(root, 'project'));
-  service = await ControlService.open({ dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') } });
+  service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') } });
   const project = service.createProject({ name: 'Transfer', repositoryPath: join(root, 'project') });
   const task = service.createTask({ projectId: project.id, title: 'Existing conversation', description: 'Original objective', provider });
   const run: Run = { id: 'previous', taskId: task.id, provider, status: 'completed', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z', exitCode: 0, executionMode: 'native', continuation: 0, pendingCommands: [] };

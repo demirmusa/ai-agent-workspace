@@ -7,6 +7,7 @@ import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchS
 import { prepareRuntime } from '../runner.js';
 import type { Run } from '../types.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 /**
  * A backend outside the core, the shape of a remote one (Kubernetes): the agent runs elsewhere, sees its own paths,
@@ -49,7 +50,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 async function open(dataDir: string): Promise<ControlService> {
-  const service = await ControlService.open({ dataDir, history: { codexHome: join(dataDir, '..', 'codex'), claudeHome: join(dataDir, '..', 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } });
+  const service = await ControlService.open({ dataDir: everyProvider(dataDir), history: { codexHome: join(dataDir, '..', 'codex'), claudeHome: join(dataDir, '..', 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } });
   services.push(service); return service;
 }
 async function fixture() {

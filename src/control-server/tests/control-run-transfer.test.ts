@@ -13,6 +13,7 @@ import { downloadRunWorkspace, uploadRunResult, type TransferTarget } from '../.
 import { writeZipArchive } from '../../shared/core/zip-archive.js';
 import { createProgram } from '../../cli/index.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 /** A remote backend like Kubernetes: the agent runs elsewhere, shares no disk with the service and gets a run token; `work` plays the worker. */
 class TransferBackend implements ExecutionBackend {
@@ -66,7 +67,7 @@ async function setup(options: { protectedPaths?: string[] } = {}) {
   writeFileSync(join(repository, 'README.md'), 'app\n');
   if (options.protectedPaths) { mkdirSync(join(repository, '.aiworkspace')); writeFileSync(join(repository, '.aiworkspace', 'config.json'), JSON.stringify({ security: { protectedPaths: options.protectedPaths } })); }
   git('add', '.'); git('commit', '-q', '-m', 'init'); git('remote', 'add', 'origin', origin); git('push', '-q', 'origin', 'main');
-  const running = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(root, 'data'), skills: { home: join(root, 'home') }, transfer: { maxBytes: 64 * 1024 * 1024, timeoutMs: 30_000 } }); servers.push(running);
+  const running = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: everyProvider(join(root, 'data')), skills: { home: join(root, 'home') }, transfer: { maxBytes: 64 * 1024 * 1024, timeoutMs: 30_000 } }); servers.push(running);
   const host = { created: [] as Array<{ taskId: string; headSha: string }> };
   const provider: CodeHostProvider = {
     id: 'test-host', name: 'Test Host',

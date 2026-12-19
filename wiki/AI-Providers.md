@@ -35,17 +35,18 @@ aiws control tasks create project_ID "Local smoke" --provider command --executab
 
 ## Adding providers
 
-**Settings → Providers** lists only the providers you added. **Add provider** opens a menu of the built-in providers that are not added yet; **Remove** on a card takes a provider away again. The change is saved with **Save**, like the other settings.
+**Settings → Providers** lists only the providers you added. **Add provider** opens a menu of the built-in and custom providers that are not added yet, and **New custom provider…** to define your own CLI tool (it is added at once). **Remove** on a card takes a provider away again; a removed custom provider stays defined and comes back through the menu, **Delete** drops it. The change is saved with **Save**, like the other settings.
 
 A provider that is not added:
 
 - is not offered in the provider picker of a task (create and edit), an agent profile, a schedule or a handoff, and agent profiles that use it are not offered for tasks, schedules or workflow stages;
 - does not appear in the [usage and quota indicator](#usage-and-quota-indicator) or its dialog, and its quota is not looked up;
-- is refused by the server for a new task provider, a new or changed agent profile provider and a handoff. Work that already uses it keeps it: an existing task or profile still shows its provider, marked *not added*, and runs that started keep running.
+- is not used for dictation: Settings → Voice offers only the added providers that have a speech service, and dictation falls back to the first of them while the chosen one is not added;
+- is refused by the server for a new task provider, a new or changed agent profile provider, a handoff and dictation. Work that already uses it keeps it: an existing task or profile still shows its provider, marked *not added*, and runs that started keep running.
 
-The default provider is always added and cannot be removed; choose another default first. A project can add its own set under project settings → Providers; its default provider always counts as added there. Custom providers are added on the **Custom providers** tab and turned on or off there.
+The default provider is always added and cannot be removed; choose another default first. A project can add its own set under project settings → Providers; its default provider always counts as added there. Agent profiles belong to every project, so the agent editor offers the providers added in the work settings, the same list the server checks.
 
-A fresh install adds every built-in provider. An installation from before added providers keeps every provider that was turned on as added, so nothing disappears after the update; the ones that were turned off are not added.
+A new installation adds only the default provider (Codex); add the others one by one. An installation from before added providers keeps every provider that was turned on as added, including custom providers that were switched on, so nothing disappears after the update; the ones that were turned off are not added.
 
 ```powershell
 aiws control settings set --add-provider claude,copilot

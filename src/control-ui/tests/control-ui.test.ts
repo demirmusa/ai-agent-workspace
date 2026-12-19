@@ -15,6 +15,7 @@ import { ControlGitHub } from '../../plugins/github/client.js';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
 import { aiProviders, type ProviderAccountsStatus } from '../../control-server/ai-providers/index.js';
 import type { ProcessEvidence } from '../../control-server/live-sessions.js';
+import { everyProvider } from '../../control-server/tests/helpers/every-provider.js';
 
 /** Legacy stream-mode coverage: Continue itself always asks for the native terminal, so the next resume request is rewritten once to a stream run with an instruction. */
 function resumeOnceInStream(window: Window, message: string): void {
@@ -1401,7 +1402,7 @@ describe('control center renderer with the real local API', () => {
     nativeEvidence={processes:[],owners:{}};
     directory = await mkdtemp(join(tmpdir(), 'aiws-ui-test-'));
     await mkdir(join(directory,'codex-history'),{recursive:true});await mkdir(join(directory,'claude-history'),{recursive:true});
-    server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(directory, 'data'),tokenUsage:{home:directory,codexDir:join(directory,'codex-history'),claudeDir:join(directory,'claude-history')},history:{codexHome:join(directory,"codex-history"),claudeHome:join(directory,"claude-history")},skills:{home:join(directory,"skills-home")},liveSessions:{evidence:async()=>nativeEvidence},providerDetection:{home:directory,probe:async(executable:string)=>executable==='codex'?{path:join(directory,'bin','codex.cmd'),version:'codex-cli 9.9.9'}:{path:null,version:null}} });
+    server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: everyProvider(join(directory, 'data')),tokenUsage:{home:directory,codexDir:join(directory,'codex-history'),claudeDir:join(directory,'claude-history')},history:{codexHome:join(directory,"codex-history"),claudeHome:join(directory,"claude-history")},skills:{home:join(directory,"skills-home")},liveSessions:{evidence:async()=>nativeEvidence},providerDetection:{home:directory,probe:async(executable:string)=>executable==='codex'?{path:join(directory,'bin','codex.cmd'),version:'codex-cli 9.9.9'}:{path:null,version:null}} });
     // These scenarios cover the GitHub controls too, which only show while the GitHub plugin is on.
     await server.plugins.update('aiws.github', { enabled: true });
     await mountRenderer();
@@ -3865,29 +3866,40 @@ describe('control center renderer with the real local API', () => {
     element('#settings-tab-plugins').dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}) as unknown as Event);expect(element('#settings-tab-general').getAttribute('aria-selected')).toBe('true');
     click('#settings-tab-providers');
     await wait(()=>expect(element('[data-provider-detect="codex"]').textContent).toContain('Kurulu · codex-cli 9.9.9'));expect(element('[data-provider-detect="claude"]').textContent).toContain('PATH üzerinde bulunamadı');expect(element('#provider-detect-summary').textContent).toContain('1/5 sağlayıcı bulundu');
-    expect(element<HTMLButtonElement>('#provider-remove-codex').disabled).toBe(true);expect(element<HTMLButtonElement>('#add-provider').disabled).toBe(true);
+    expect(element<HTMLButtonElement>('#provider-remove-codex').disabled).toBe(true);
     // Unsaved edits survive a server push that changes other settings.
     edit('#provider-args-agy','--model\ngemini');server.service.updateSettings({maxConcurrent:7});await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedilmemiş değişiklikler var'));await new Promise(resolve=>setTimeout(resolve,100));expect(element<HTMLTextAreaElement>('#provider-args-agy').value).toBe('--model\ngemini');
     click('#provider-default-claude');expect(element('[data-provider-card="claude"] .default-badge')).not.toBeNull();expect(element<HTMLButtonElement>('#provider-remove-codex').disabled).toBe(false);expect(element<HTMLButtonElement>('#provider-remove-claude').disabled).toBe(true);
     // Removing a provider takes its card away; the Add provider menu offers it again.
     click('#provider-remove-codex');expect(window.document.querySelector('[data-provider-card="codex"]')).toBeNull();expect(window.document.activeElement?.id).toBe('add-provider');
-    click('#provider-remove-copilot');click('#add-provider');expect([...window.document.querySelectorAll('.file-context-menu [role="menuitem"]')].map(item=>item.textContent)).toEqual(['Codex','GitHub Copilot']);
+    const menuItem=(label:string)=>[...window.document.querySelectorAll<HTMLElement>('.file-context-menu [role="menuitem"]')].find(item=>item.textContent===label)!;
+    click('#provider-remove-copilot');click('#add-provider');expect([...window.document.querySelectorAll('.file-context-menu [role="menuitem"]')].map(item=>item.textContent)).toEqual(['Codex','GitHub Copilot','Yeni özel sağlayıcı…']);
     click('.file-context-menu [data-menu-index="1"]');expect(window.document.querySelector('.file-context-menu')).toBeNull();expect(element('[data-provider-card="copilot"]')).not.toBeNull();expect(window.document.activeElement?.id).toBe('provider-remove-copilot');
     expect(element('#provider-auto-claude-hint').textContent).toContain('--permission-mode auto');const autoToggle=element<HTMLInputElement>('#provider-auto-claude');expect(autoToggle.checked).toBe(false);autoToggle.checked=true;autoToggle.dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
-    click('#add-custom-provider');expect(window.document.activeElement?.id).toBe('custom-provider-0-name');edit('#custom-provider-0-name','Echo agent');edit('#custom-provider-0-executable',process.execPath);edit('#custom-provider-0-args','-e\nprocess.stdin.pipe(process.stdout)');expect(element('#custom-provider-0-title').textContent).toBe('Echo agent');
+    // A custom provider is defined from the same menu and added with it; it has no switch of its own.
+    click('#add-provider');menuItem('Yeni özel sağlayıcı…').click();expect(window.document.activeElement?.id).toBe('custom-provider-0-name');expect(window.document.querySelector('#custom-provider-0-enabled')).toBeNull();edit('#custom-provider-0-name','Echo agent');edit('#custom-provider-0-executable',process.execPath);edit('#custom-provider-0-args','-e\nprocess.stdin.pipe(process.stdout)');expect(element('#custom-provider-0-title').textContent).toBe('Echo agent');
     // Provider cards, icons, auto-mode flags and the board filter all come from the server's provider registry.
     expect([...window.document.querySelectorAll<HTMLElement>('[data-provider-card]')].map(card=>card.dataset.providerCard)).toEqual(['claude','opencode','agy','copilot']);
     expect(element<HTMLImageElement>('[data-provider-card="copilot"] .provider-icon img').getAttribute('src')).toBe('/icons/copilot.svg');expect(element('#provider-auto-copilot-hint').textContent).toContain('--allow-all');
     expect([...window.document.querySelectorAll<HTMLOptionElement>('#provider-filter option')].map(option=>option.value)).toEqual(['','codex','claude','opencode','agy','copilot','command']);
     click('#settings-tab-general');expect([...window.document.querySelectorAll<HTMLOptionElement>('#field-defaultProvider option')].map(option=>option.value)).toEqual(['claude','opencode','agy','copilot']);expect(element<HTMLSelectElement>('#field-defaultProvider').value).toBe('claude');expect(element<HTMLInputElement>('#field-maxConcurrent').value).toBe('3');
     submit('#settings-form');
-    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({defaultProvider:'claude',addedProviders:['claude','opencode','agy','copilot'],autoModeProviders:['claude'],maxConcurrent:3,providerArgs:{agy:['--model','gemini']},customProviders:[{id:'echo-agent',name:'Echo agent',executable:process.execPath,args:['-e','process.stdin.pipe(process.stdout)'],enabled:true}]}));
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({defaultProvider:'claude',addedProviders:['claude','opencode','agy','copilot','echo-agent'],autoModeProviders:['claude'],maxConcurrent:3,providerArgs:{agy:['--model','gemini']},customProviders:[{id:'echo-agent',name:'Echo agent',executable:process.execPath,args:['-e','process.stdin.pipe(process.stdout)']}]}));
     await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));expect(element('#settings-discard').hidden).toBe(true);expect(element<HTMLButtonElement>('#settings-save').disabled).toBe(true);
     click('[data-project]');click('#create-task');const options=[...window.document.querySelectorAll<HTMLOptionElement>('#field-provider option')].map(option=>option.value);expect(options).not.toContain('codex');expect(window.document.querySelector('#field-model-menu [data-provider-value="codex"]')).toBeNull();expect(options).toContain('custom:echo-agent');
     input('#field-title','Custom provider task');input('#field-provider','custom:echo-agent');submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks.find(task=>task.title==='Custom provider task')).toMatchObject({provider:'command',command:{executable:process.execPath,args:['-e','process.stdin.pipe(process.stdout)']}}));
     expect(()=>server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Not added',provider:'codex'})).toThrow('not added');
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click('#settings-button');click('#settings-tab-providers');edit('#provider-args-claude','--verbose');click('#settings-discard');expect(element<HTMLTextAreaElement>('#provider-args-claude').value).toBe('');expect(element('#settings-save-status').textContent).toBe('Tüm değişiklikler kaydedildi');
+    // Removing a custom provider keeps its definition in the Add provider menu; adding it back restores the card.
+    click('#custom-provider-0-remove');expect(window.document.querySelector('[data-custom-card]')).toBeNull();expect(window.document.activeElement?.id).toBe('add-provider');
+    click('#add-provider');expect([...window.document.querySelectorAll('.file-context-menu [role="menuitem"]')].map(item=>item.textContent)).toEqual(['Codex','Echo agent · özel','Yeni özel sağlayıcı…']);
+    menuItem('Echo agent · özel').click();expect(element('#custom-provider-0-name')).not.toBeNull();expect(window.document.activeElement?.id).toBe('custom-provider-0-remove');
+    click('#custom-provider-0-remove');submit('#settings-form');
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({addedProviders:['claude','opencode','agy','copilot'],customProviders:[{id:'echo-agent'}]}));await wait(()=>expect(element('#settings-save-status').textContent).toBe('Kaydedildi'));
+    // Deleting it drops the definition.
+    click('#add-provider');menuItem('Echo agent · özel').click();click('#custom-provider-0-delete');submit('#settings-form');
+    await wait(()=>expect(server.service.snapshot().settings).toMatchObject({addedProviders:['claude','opencode','agy','copilot'],customProviders:[]}));
   });
   it('saves GitHub connection and custom status mappings without contacting GitHub', async () => {
     server.service.updateSettings({ autoSyncSeconds: 0 });
@@ -4252,6 +4264,8 @@ describe('control center renderer with the real local API', () => {
   it('hides providers that are not added from the task, agent and workflow pickers and from token usage', async () => {
     await withLibrary();
     const codexAgent=server.service.catalog.createAgent({name:'Codex reviewer',provider:'codex'}),claudeAgent=server.service.catalog.createAgent({name:'Claude reviewer',provider:'claude'});
+    // A custom provider that is not added is not offered either.
+    server.service.updateSettings({customProviders:[{name:'Echo tool',executable:process.execPath}]});
     server.service.updateSettings({addedProviders:['codex','copilot']});
     const values=(selector:string)=>[...window.document.querySelectorAll<HTMLOptionElement>(`${selector} option`)].map(option=>option.value);
     const closeModal=async()=>{click('#close-modal');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));};
@@ -4259,14 +4273,21 @@ describe('control center renderer with the real local API', () => {
     click('#token-countdown');await wait(()=>expect(window.document.querySelector('[data-token-provider="codex"]')).not.toBeNull());
     await wait(()=>expect([...window.document.querySelectorAll<HTMLElement>('[data-token-provider]')].map(item=>item.dataset.tokenProvider)).toEqual(['codex','copilot']));
     await closeModal();
-    click('#create-task');expect(values('#field-provider')).toEqual(['','codex','copilot','command']);expect(values('#field-agentId')).toEqual(['',codexAgent.id]);
-    expect([...window.document.querySelectorAll<HTMLElement>('#field-model-menu [data-provider-value]')].map(item=>item.dataset.providerValue)).not.toContain('claude');
+    // The project adds Claude Code for itself: its tasks may use it, but agent profiles are global and follow the work settings.
+    server.service.updateProject(server.service.snapshot().projects[0]!.id,{providerSettings:{addedProviders:['codex','copilot','claude']}});
+    await wait(()=>expect(window.document.querySelector('#create-task')).not.toBeNull());await new Promise(resolve=>setTimeout(resolve,200));
+    click('#create-task');expect(values('#field-provider')).toEqual(['','codex','claude','copilot','command']);expect(values('#field-agentId')).toEqual(['',codexAgent.id,claudeAgent.id]);
+    const menuProviders=[...window.document.querySelectorAll<HTMLElement>('#field-model-menu [data-provider-value]')].map(item=>item.dataset.providerValue);expect(menuProviders).toContain('claude');expect(menuProviders).not.toContain('agy');
     await closeModal();
     click('#agents-nav');click('#create-task');expect(values('#field-provider')).toEqual(['codex','copilot','command']);await closeModal();
+    // Dictation offers only added providers that have it: Codex here, although Claude Code is the saved choice.
+    click('#settings-button');click('#settings-tab-voice');expect(values('#field-voiceProvider')).toEqual(['codex']);click('#settings-back');
     // A profile kept from before still shows its own provider, marked as not added.
     await wait(()=>expect(window.document.querySelector(`[data-edit-agent="${claudeAgent.id}"]`)).not.toBeNull());click(`[data-edit-agent="${claudeAgent.id}"]`);
     expect(values('#field-provider')).toEqual(['codex','claude','copilot','command']);expect(element('#field-provider option[value="claude"]').textContent).toBe('Claude Code · eklenmedi');await closeModal();
-    click('#workflows-nav');click('#create-task');click('#add-workflow-step');expect(values('[data-step-agent]')).toEqual(['',codexAgent.id]);await closeModal();
+    // A workflow for every project follows the work settings; one for the project follows the project's providers.
+    click('#workflows-nav');click('#create-task');click('#add-workflow-step');expect(values('[data-step-agent]')).toEqual(['',codexAgent.id]);
+    const owner=element<HTMLSelectElement>('#modal [name="projectId"]');owner.value=server.service.snapshot().projects[0]!.id;owner.dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);expect(values('[data-step-agent]')).toEqual(['',codexAgent.id,claudeAgent.id]);await closeModal();
   });
   it('creates an ordered named workflow in UI and runs the requested deployment agent after implementation', async () => {
     await withLibrary();

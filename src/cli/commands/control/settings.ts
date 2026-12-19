@@ -11,8 +11,8 @@ export function registerSettingsCommands(control: Command): void {
   const set = settings.command('set').description('Change settings; --worker-* options set the worker defaults of every project that sets none.').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
     .addOption(new Option('--execution-mode <mode>').choices(executionBackends.ids()))
     .addOption(new Option('--default-provider <provider>').choices(aiProviders.ids()))
-    .option('--add-provider <ids>', `comma-separated built-in providers to add (${aiProviders.ids().join(', ')}): task, agent and workflow pickers offer them and token usage shows them`)
-    .option('--remove-provider <ids>', 'comma-separated built-in providers to remove; the default provider cannot be removed')
+    .option('--add-provider <ids>', `comma-separated providers to add (${aiProviders.ids().join(', ')} or a custom provider id): task, agent and workflow pickers offer them and token usage shows them`)
+    .option('--remove-provider <ids>', 'comma-separated providers to remove; the default provider cannot be removed')
     .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it for the next task (release)').choices(['keep', 'release']))
     .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>')
     .addOption(new Option('--change-detection <mode>', 'how automatic sync learns about changes on code hosts that send webhooks: polling, webhook (webhooks, with a slow poll as fallback) or both').choices([...CHANGE_DETECTION_MODES])).option('--agent-trigger <word>', 'word that addresses the agent in code host work items and comments, for example /ai')
@@ -55,9 +55,10 @@ export function registerSettingsCommands(control: Command): void {
 async function addedProvidersOption(command: Command, options: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   if (options.addProvider === undefined && options.removeProvider === undefined) return {};
   const ids = (value: string | undefined): string[] => (value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
-  const add = ids(options.addProvider), remove = ids(options.removeProvider), unknown = [...add, ...remove].find((id) => !aiProviders.has(id));
-  if (unknown) throw new Error(`Unknown provider ${unknown}. Choose ${aiProviders.names('or', 'id')}.`);
-  const current = ((await request(command, '/api/settings')).addedProviders ?? []) as string[];
+  const settings = await request(command, '/api/settings'), current = (settings.addedProviders ?? []) as string[];
+  const custom = ((settings.customProviders ?? []) as Array<{ id: string }>).map((item) => item.id);
+  const add = ids(options.addProvider), remove = ids(options.removeProvider), unknown = [...add, ...remove].find((id) => !aiProviders.has(id) && !custom.includes(id));
+  if (unknown) throw new Error(`Unknown provider ${unknown}. Choose ${aiProviders.names('or', 'id')}${custom.length ? ` or a custom provider (${custom.join(', ')})` : ''}.`);
   return { addedProviders: [...new Set([...current, ...add])].filter((id) => !remove.includes(id)) };
 }
 /** The repositoryDiscovery setting the --discovery* options give, over the current one; undefined when none was given. */

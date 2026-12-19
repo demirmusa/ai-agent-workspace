@@ -69,7 +69,7 @@ export class TokenUsageMonitor {
    * accounts, so the dialog can show each provider as soon as it answers. `only` limits the scan to these providers (the added
    * ones); the others are neither looked up nor listed. Providers are checked in parallel.
    */
-  async scan(allowApi = false, skip: readonly UsageKey[] = [], options: { force?: boolean; provider?: DefaultProvider; only?: readonly DefaultProvider[] } = {}): Promise<{ providers: ProviderUsage[]; timestamp: string }> {
+  async scan(allowApi = false, skip: readonly UsageKey[] = [], options: { force?: boolean; provider?: DefaultProvider; only?: readonly string[] } = {}): Promise<{ providers: ProviderUsage[]; timestamp: string }> {
     const force = allowApi && options.force === true, scanned = aiProviders.list().filter((item) => !options.only || options.only.includes(item.id));
     if (options.provider) {
       const provider = scanned.find((item) => item.id === options.provider);

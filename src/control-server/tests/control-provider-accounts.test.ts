@@ -12,6 +12,7 @@ import { TokenUsageMonitor } from '../token-usage.js';
 import { ControlService } from '../service.js';
 import type { Project, Run, Task } from '../types.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], services: ControlService[] = [], terminals: ProjectTerminals[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-provider-accounts-')); roots.push(root); return root; }
@@ -147,7 +148,7 @@ describe('Claude Code accounts through claude-swap', () => {
 
   it('keeps the chosen account on tasks of providers that have accounts and drops it with the provider', async () => {
     const root = temp(), workspace = join(root, 'workspace'); mkdirSync(workspace);
-    const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
+    const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
     const project = service.createProject({ name: 'Accounts', repositoryPath: workspace });
     const task = service.createTask({ projectId: project.id, title: 'As account two', provider: 'claude', account: '2' });
     expect(task.account).toBe('2');
