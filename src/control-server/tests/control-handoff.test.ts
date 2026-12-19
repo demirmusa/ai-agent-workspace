@@ -6,6 +6,7 @@ import { ControlService } from '../service.js';
 import { launchRuntime } from '../runner.js';
 import { providerUsageResetAt, USAGE_LIMIT_CONTINUE_MESSAGE, usageLimitReason, usageLimitResetAt } from '../agent-handoff.js';
 import { terminalTranscript } from '../service/common.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 vi.mock('../runner.js', async importOriginal => ({ ...await importOriginal<typeof import('../runner.js')>(), launchRuntime: vi.fn((_project, _task, _run, _prompt, _options, io) => ({ pid: undefined, stop: async () => io.close(130), pause: async () => 'checkpoint', resume: async () => {}, input: vi.fn() })) }));
 const roots: string[] = [], services: ControlService[] = [];
@@ -13,7 +14,7 @@ afterEach(async () => { await Promise.all(services.splice(0).map(service => serv
 async function fixture(terminalMode: 'stream' | 'pty' = 'stream') {
   const root = mkdtempSync(join(tmpdir(), 'aiws-handoff-')); roots.push(root);
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const service = await ControlService.open({ dataDir: join(root, 'data'), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
+  const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
   const project = service.createProject({ name: 'Handoff', repositoryPath: workspace });
   const task = service.createTask({ projectId: project.id, title: 'Build feature', description: 'Implement the feature end to end', provider: 'claude', terminalMode });
   return { service, task, project };
@@ -69,10 +70,12 @@ describe('agent handoff after a usage limit', () => {
     expect(next.executionSnapshot?.context).toContain('<previous-conversation>');
     expect(next.executionSnapshot?.context).toContain('EARLY_DETAIL');
   });
-  it('rejects an unknown or disabled target', async () => {
+  it('rejects an unknown target or a provider that is not added', async () => {
     const { service, task } = await fixture(); const run = service.startTask(task.id); callbacks(run.id).close(1);
     await expect(service.handoffTask(task.id, { provider: 'nobody' })).rejects.toThrow('Select an agent or a provider');
     await expect(service.handoffTask(task.id, { provider: 'codex', mode: 'copy' })).rejects.toThrow('mode must be fresh, transcript or summary');
+    service.updateSettings({ defaultProvider: 'claude', addedProviders: ['claude'] });
+    await expect(service.handoffTask(task.id, { provider: 'codex' })).rejects.toThrow('not added in work settings');
   });
   it('parses quota reset timestamps from CLI output and provider usage windows', () => {
     const base = Date.parse('2026-11-05T13:00:00.000Z');

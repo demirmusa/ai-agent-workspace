@@ -183,7 +183,7 @@ How many agents run at once is decided in one place (the run launcher, `service/
 
 ### Provider settings
 
-Each built-in provider has its own card in Settings with extra CLI arguments (one argument per line, no shell), an **Auto mode** switch and **Refresh models**. Saving does not restart running agents; the next process picks up the change. See [AI Providers](AI-Providers).
+Providers are added one by one in Settings → Providers (**Add provider**, **Remove** on a card). A new installation adds only the default provider; custom providers are defined and added from the same **Add provider** menu (**New custom provider…**). Providers that are not added are hidden from the pickers, from dictation and from token usage, see [Adding providers](AI-Providers#adding-providers). Each added built-in provider has its own card with extra CLI arguments (one argument per line, no shell), an **Auto mode** switch and **Refresh models**. Saving does not restart running agents; the next process picks up the change. See [AI Providers](AI-Providers).
 
 ### Per-browser preferences
 

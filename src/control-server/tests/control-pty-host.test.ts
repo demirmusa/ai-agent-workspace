@@ -9,6 +9,7 @@ import { RESTART_CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import type { Run } from '../types.js';
 import { fakeAgentCli } from './helpers/fake-agent-cli.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [], children: ChildProcess[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-pty-host-')); roots.push(root); return root; }
@@ -191,7 +192,7 @@ host.send({type:'start',id:'pty_1',executable:process.execPath,args:[program,fil
   it('opens the terminals of a host that died again: agents resume their session, shells carry on, nothing of the old processes is left', async () => {
     const root = temp(), workspace = join(root, 'workspace'); mkdirSync(workspace);
     const { proof } = fakeAgentCli(root, ['claude']);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), history: { claudeHome: join(root, 'claude'), codexHome: join(root, 'codex') } }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), history: { claudeHome: join(root, 'claude'), codexHome: join(root, 'codex') } }); servers.push(server);
     const terminals = server.service.projectTerminals, project = server.service.createProject({ name: 'Host crash', repositoryPath: workspace });
     const agent = await terminals.create(project, { kind: 'agent', provider: 'claude' }), shell = await terminals.create(project, { kind: 'shell' });
     const output = (id: string): string => terminals.terminal(project.id, id).output, item = (id: string) => terminals.list(project.id).find((entry) => entry.id === id)!;
@@ -225,7 +226,7 @@ host.send({type:'start',id:'pty_1',executable:process.execPath,args:[program,fil
     const root = temp(), workspace = join(root, 'workspace'); mkdirSync(workspace);
     // The resumed session gets the multi-line restart notice as its argument, which a batch launcher refuses.
     const { proof } = fakeAgentCli(root, ['claude'], { powershell: true });
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), history: { claudeHome: join(root, 'claude'), codexHome: join(root, 'codex') } }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), history: { claudeHome: join(root, 'claude'), codexHome: join(root, 'codex') } }); servers.push(server);
     const { service } = server, project = service.createProject({ name: 'Host crash', repositoryPath: workspace });
     const task = service.createTask({ projectId: project.id, title: 'Survives the host', provider: 'claude', terminalMode: 'pty' });
     const run = service.startTask(task.id);

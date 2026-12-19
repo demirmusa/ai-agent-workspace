@@ -7,6 +7,7 @@ import { findExecutable } from '../../shared/core/command.js';
 import { renderTerminalScreen } from '../terminal-screen.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { fakeAgentCli as fixture } from './helpers/fake-agent-cli.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 function temp(): string { const root = mkdtempSync(join(tmpdir(), 'aiws-project-terminals-')); roots.push(root); return root; }
@@ -34,7 +35,7 @@ describe('project agent terminals', () => {
   it('lists agent CLIs, starts the interactive TUI in the project folder with configured arguments, and kills it on close', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     const { proof } = fixture(root, ['codex']);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const api = async (path: string, method = 'GET', body?: unknown) => { const response = await fetch(server.url + '/api' + path, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: response.status, data: await response.json() as any }; };
     server.service.updateSettings({ providerArgs: { codex: ['--model', 'gpt-test'] } });
     const project = server.service.createProject({ name: 'Agent terminal', repositoryPath: workspace });
@@ -71,7 +72,7 @@ describe('project agent terminals', () => {
   it('kills the shell and every process it started when the terminal is closed', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     fixture(root, []);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const project = server.service.createProject({ name: 'Tree kill', repositoryPath: workspace });
     const run = await server.service.projectTerminals.create(project, { kind: 'shell' });
     const pidFile = join(root, 'child.pid'), childScript = join(root, 'child.cjs');
@@ -116,7 +117,7 @@ describe('project agent terminals', () => {
   it('saves images pasted into a project terminal in the project work folder', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     fixture(root, []);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const project = server.service.createProject({ name: 'Images', repositoryPath: workspace });
     const run = await server.service.projectTerminals.create(project, { kind: 'shell' });
     const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
@@ -132,7 +133,7 @@ describe('project agent terminals', () => {
   it('restarts an exited agent terminal in place and keeps its output stream', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     const { proof } = fixture(root, ['claude']);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const project = server.service.createProject({ name: 'Restart', repositoryPath: workspace });
     const run = await server.service.projectTerminals.create(project, { kind: 'agent', provider: 'claude', title: 'Claude review' });
     expect(run.title).toBe('Claude review');
@@ -159,7 +160,7 @@ describe('project agent terminals', () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     const { proof } = fixture(root, ['claude']);
     const dataDir = join(root, 'data');
-    const first = await startControlServer({ port: 0, dataDir }); servers.push(first);
+    const first = await startControlServer({ port: 0, dataDir: everyProvider(dataDir) }); servers.push(first);
     const project = first.service.createProject({ name: 'Resume', repositoryPath: workspace });
     const agent = await first.service.projectTerminals.create(project, { kind: 'agent', provider: 'claude', title: 'Claude chat' });
     const shell = await first.service.projectTerminals.create(project, { kind: 'shell', title: 'Build shell' });
@@ -181,7 +182,7 @@ describe('project agent terminals', () => {
     while (proof('claude')) rmSync(proof('claude'), { force: true });
     await first.close(); servers.splice(servers.indexOf(first), 1);
 
-    const second = await startControlServer({ port: 0, dataDir }); servers.push(second);
+    const second = await startControlServer({ port: 0, dataDir: everyProvider(dataDir) }); servers.push(second);
     const list = () => second.service.projectTerminals.list(project.id);
     // Closing stored the still-open terminals as interrupted, with their output; the new service lists them all at once.
     expect(list().map(({ id, status }) => ({ id, status: status === 'interrupted' ? 'running' : status }))).toEqual([{ id: agent.id, status: 'running' }, { id: shell.id, status: 'running' }, { id: exited.id, status: 'failed' }, { id: scripted.id, status: 'running' }]);
@@ -231,7 +232,7 @@ describe('project agent terminals', () => {
     const listed = [{ id: '1', label: 'a@example.com', active: true }, { id: '2', label: 'work', active: false }];
     vi.spyOn(accounts, 'status').mockResolvedValue({ tool: { name: 'claude-swap', command: 'cswap', url: '', installed: true, installer: 'uv' }, accounts: listed, checkedAt: '' } as never);
     const launch = vi.spyOn(accounts, 'launchEnv').mockImplementation(async (id) => { if (id === '9') throw new Error('claude-swap could not prepare #9'); return id === '1' ? {} : { CLAUDE_CONFIG_DIR: join(root, 'profile-' + id) }; });
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const terminals = server.service.projectTerminals, project = server.service.createProject({ name: 'Switch', repositoryPath: workspace });
     const agent = await terminals.create(project, { kind: 'agent', provider: 'claude' });
     const output = () => terminals.terminal(project.id, agent.id).output;
@@ -263,7 +264,7 @@ describe('project agent terminals', () => {
   it('reopens a finished run session in an agent terminal of its workspace', async () => {
     const root = temp(); const workspace = join(root, 'workspace'), worktree = join(root, 'worktree'); mkdirSync(workspace); mkdirSync(worktree);
     const { proof } = fixture(root, ['claude']);
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const api = async (path: string) => { const response = await fetch(server.url + '/api' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); return { status: response.status, data: await response.json() as any }; };
     const project = server.service.createProject({ name: 'Session', repositoryPath: workspace });
     const task = server.service.createTask({ projectId: project.id, title: 'Ask later', provider: 'claude' });
@@ -287,7 +288,7 @@ describe('project agent terminals', () => {
     writeFileSync(join(workspace, file), windows ? 'Write-Output "SCRIPT-$($args.Count)-RAN"' : 'echo SCRIPT-0-RAN');
     writeFileSync(join(root, 'outside.ps1'), '');
     writeFileSync(join(workspace, 'package.json'), JSON.stringify({ scripts: { hello: 'echo NPM-RAN' } }));
-    const server = await startControlServer({ port: 0, dataDir: join(root, 'data') }); servers.push(server);
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
     const api = async (path: string, method = 'GET', body?: unknown) => { const response = await fetch(server.url + '/api' + path, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: response.status, data: await response.json() as any }; };
     const project = server.service.createProject({ name: 'Scripts', repositoryPath: workspace });
     expect((await api(`/projects/${project.id}/script-candidates`)).data).toMatchObject({ files: [file], npm: [{ path: 'package.json', scripts: ['hello'] }] });

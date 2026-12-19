@@ -3,8 +3,8 @@
 // Who continues a task: a provider from the work settings with its model and reasoning level; the method defaults to the project setting.
 const handoffDrafts=new Map();let manualHandoffTaskId=null;
 function defaultHandoffProvider(previous){
-  const enabled=configurableProviders.filter(provider=>providerEnabled(provider));
-  return enabled.includes(state.settings.defaultProvider)&&state.settings.defaultProvider!==previous?state.settings.defaultProvider:enabled.find(provider=>provider!==previous)||enabled[0]||previous;
+  const added=configurableProviders.filter(provider=>providerAdded(provider));
+  return added.includes(state.settings.defaultProvider)&&state.settings.defaultProvider!==previous?state.settings.defaultProvider:added.find(provider=>provider!==previous)||added[0]||previous;
 }
 function mountHandoffNotice(item,host,run){
   let notice=host.querySelector(':scope > .handoff-notice');const request=item.handoffRequest,manual=manualHandoffTaskId===item.id;

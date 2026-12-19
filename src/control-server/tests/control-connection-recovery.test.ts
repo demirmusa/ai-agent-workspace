@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { CONNECTION_CONTINUE_MESSAGE, connectionErrorReason, rejectedRequestReason } from '../connection-recovery.js';
 import { ControlService } from '../service.js';
 import type { RuntimeCallbacks } from '../execution-backends/index.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const runtime = vi.hoisted(() => ({ callbacks: null as RuntimeCallbacks | null, input: vi.fn(), stop: vi.fn(async () => {}) }));
 vi.mock('../runner.js', () => ({ launchRuntime: (_p: unknown, _t: unknown, _r: unknown, _prompt: unknown, _options: unknown, callbacks: RuntimeCallbacks) => {
@@ -24,7 +25,7 @@ const REJECTED_MODEL = `■ {"type":"error","status":400,"error":{"type":"invali
 const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 async function start() {
   ControlService.connectionQuietMs = 0; ControlService.terminalSubmitDelayMs = 0;
-  root = mkdtempSync(join(tmpdir(), 'aiws-connection-')); service = await ControlService.open({ dataDir: join(root, 'data') });
+  root = mkdtempSync(join(tmpdir(), 'aiws-connection-')); service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) });
   const project = service.createProject({ name: 'Connection', repositoryPath: root });
   const task = service.createTask({ projectId: project.id, title: 'Flaky network', provider: 'claude', terminalMode: 'pty' });
   const run = service.startTask(task.id);

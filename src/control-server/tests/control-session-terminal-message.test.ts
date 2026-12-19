@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlService } from '../service.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 describe('a task message while its session is open in a project terminal', () => {
   const delay = ControlService.terminalSubmitDelayMs;
@@ -11,7 +12,7 @@ describe('a task message while its session is open in a project terminal', () =>
 
   it('is typed into that terminal without starting a run', async () => {
     ControlService.terminalSubmitDelayMs = 0;
-    root = mkdtempSync(join(tmpdir(), 'aiws-session-terminal-')); service = await ControlService.open({ dataDir: join(root, 'data') });
+    root = mkdtempSync(join(tmpdir(), 'aiws-session-terminal-')); service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) });
     const project = service.createProject({ name: 'Open session', repositoryPath: root });
     const task = service.createTask({ projectId: project.id, title: 'Ended task', provider: 'claude', terminalMode: 'pty' });
     const state = service.store.state;
