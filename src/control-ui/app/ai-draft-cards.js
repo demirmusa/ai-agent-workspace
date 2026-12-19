@@ -1,7 +1,7 @@
 'use strict';
 // AI draft cards: a draft's goal, outline, agent, model, priority, labels and dependencies, patched in place on every update, and
 // the card controls (edit fields, open the task editor, create, discard).
-const aiPlannerAgents=selected=>state.agents.filter(agent=>(agent.enabled&&agent.provider!=='command')||agent.id===selected);
+const aiPlannerAgents=selected=>state.agents.filter(agent=>(agent.enabled&&agent.provider!=='command'&&providerAdded(agent.provider))||agent.id===selected);
 function aiAgentOptions(selected,automatic){return `<option value="">${esc(automatic)}</option>`+aiPlannerAgents(selected).map(agent=>`<option value="${esc(agent.id)}">${esc(agent.name)} · ${esc(providers[agent.provider])}${agent.enabled?'':globalThis.AIWSI18n.text(' (devre dışı)')}</option>`).join('');}
 function setAIOptions(select,html,value){if(select.dataset.options!==html){select.innerHTML=html;select.dataset.options=html;}if(document.activeElement!==select&&select.value!==String(value??''))select.value=String(value??'');}
 // Cards show the goal (the description's first plain paragraph, else its first list item) and how many steps and acceptance criteria

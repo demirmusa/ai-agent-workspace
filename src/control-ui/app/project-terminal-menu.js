@@ -29,7 +29,7 @@ document.addEventListener('pointerdown',event=>{for(const entry of terminalWorks
 function syncTerminalQuick(entry){
   const quick=entry.element.querySelector('[data-terminal-quick]'),t=globalThis.AIWSI18n.text;
   const shell=`<button type="button" data-terminal-open="shell" title="${esc(`${t('Yeni terminal')}: ${shellName}`)}" aria-label="${esc(`${t('Yeni terminal')}: ${shellName}`)}">${terminalIcon('command')}</button>`;
-  const html=shell+(terminalAgents.items||[]).filter(agent=>agent.available&&providerEnabled(agent.provider)).map(agent=>`<button type="button" data-terminal-open="agent:${esc(agent.provider)}" title="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}" aria-label="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}">${terminalIcon(agent.provider)}</button>`).join('');
+  const html=shell+(terminalAgents.items||[]).filter(agent=>agent.available&&providerAdded(agent.provider)).map(agent=>`<button type="button" data-terminal-open="agent:${esc(agent.provider)}" title="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}" aria-label="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}">${terminalIcon(agent.provider)}</button>`).join('');
   if(entry.quickHtml!==html){quick.innerHTML=html;entry.quickHtml=html;}quick.hidden=!html;
 }
 // sessions: the running task sessions offered in the menu; the project menu shows its own, All projects shows every project's.

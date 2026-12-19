@@ -7,7 +7,8 @@ import type { GitAuthLookup } from '../git.js';
 import { compactConversation } from '../history-compact.js';
 import { transferTranscript } from '../history-transfer.js';
 import type { LiveSessions } from '../live-sessions.js';
-import { ControlError, type AgentHandoffMode, type ControlEvent, type DefaultProvider, type Run, type Task, type TaskMessage, type TaskSession } from '../types.js';
+import { providerNotAdded } from '../provider-args.js';
+import { ControlError, type AgentHandoffMode, type ControlEvent, type Run, type Task, type TaskMessage, type TaskSession } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { discardRestoredWorktree, prepareTaskWorktree, worktreeNeedsRestore } from '../worktrees.js';
 import { continuationQueuedAt, delay, now, restoreTask, runEnded, terminalTranscript, text } from './common.js';
@@ -300,7 +301,7 @@ export class Conversations {
     if (agent && !agent.enabled) throw new ControlError('The selected agent profile is disabled.', 409);
     const provider = agent?.provider ?? value.provider;
     if (!agent && !aiProviders.has(provider)) throw new ControlError('Select an agent or a provider to continue with.');
-    if (!agent && ctx.providerSettings(task.projectId).disabledProviders.includes(provider as DefaultProvider)) throw new ControlError('The selected provider is disabled in work settings.', 409);
+    if (!agent && providerNotAdded(ctx.providerSettings(task.projectId), provider)) throw new ControlError('The selected provider is not added in work settings.', 409);
     const mode: AgentHandoffMode = value.mode === undefined ? project.agentHandoffMode ?? 'fresh' : validateHandoffMode(value.mode, 'mode');
     const model = value.model === undefined || value.model === null || value.model === '' ? undefined : text(value.model, 'model', 200).trim() || undefined;
     const efforts = (agent?.provider ?? provider) === 'command' ? [] : aiProviders.require(String(agent?.provider ?? provider)).reasoningEfforts;

@@ -6,6 +6,7 @@ import { WebSocket } from 'ws';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { aiProviders } from '../ai-providers/index.js';
 import type { VoiceHandlers, VoiceSource } from '../ai-providers/voice.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
 afterEach(async () => {
@@ -15,7 +16,7 @@ afterEach(async () => {
 });
 async function boot(token?: string): Promise<RunningControlServer> {
   const directory = mkdtempSync(join(tmpdir(), 'aiws-voice-')); roots.push(directory);
-  const server = await startControlServer({ port: 0, dataDir: join(directory, 'data'), staticDir: directory, ...(token ? { token } : {}) }); servers.push(server);
+  const server = await startControlServer({ port: 0, dataDir: everyProvider(join(directory, 'data')), staticDir: directory, ...(token ? { token } : {}) }); servers.push(server);
   return server;
 }
 const messages = (socket: WebSocket): Promise<Record<string, unknown>[]> => new Promise((resolve, reject) => {
@@ -100,7 +101,7 @@ describe('voice dictation', () => {
     expect(audio).toEqual([Buffer.from([1, 2, 3, 4])]); expect(finished).toBe(true); expect(language).toBe('tr');
   });
 
-  it('reports a start failure and refuses providers without voice, bad tokens and foreign origins', async () => {
+  it('reports a start failure and refuses providers without voice or not added, bad tokens and foreign origins', async () => {
     const server = await boot('secret');
     const base = server.url.replace('http', 'ws');
     const rejected = (url: string, origin?: string): Promise<number> => new Promise((resolve) => {
@@ -111,6 +112,10 @@ describe('voice dictation', () => {
     expect(await rejected(`${base}/api/voice?provider=claude`)).toBe(401);
     expect(await rejected(`${base}/api/voice?provider=opencode&token=secret`)).toBe(404);
     expect(await rejected(`${base}/api/voice?provider=claude&token=secret`, 'https://evil.example')).toBe(403);
+    // A provider that is not added in the work settings does not dictate either.
+    server.service.updateSettings({ addedProviders: ['codex'] });
+    expect(await rejected(`${base}/api/voice?provider=claude&token=secret`)).toBe(409);
+    server.service.updateSettings({ addedProviders: ['codex', 'claude'] });
     vi.spyOn(aiProviders.require('claude'), 'voice', 'get').mockReturnValue({ open: () => Promise.reject(new Error('Sign in first.')) });
     const socket = new WebSocket(`${base}/api/voice?provider=claude&token=secret`);
     expect(await messages(socket)).toEqual([{ type: 'error', message: 'Sign in first.' }]);

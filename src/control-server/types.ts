@@ -109,7 +109,7 @@ export interface ProjectMilestone extends MilestoneFields {
 /** A project run script: a script file or npm script inside the repository (`path`), or a custom shell `command` run in the project folder. */
 export interface RunScript { id: string; name: string; path?: string; npmScript?: string; command?: string; args?: string; askArgs?: boolean }
 /** The provider-owned subset of global settings that projects may override. */
-export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'disabledProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
+export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'addedProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
 export type TaskMergeMode = 'branch' | 'pull-request';
 export const DEFAULT_TASK_MERGE_MODE: TaskMergeMode = 'pull-request';
 /** Whether a task waiting in review keeps its execution slot ('keep') or frees it for the next task ('release'). */
@@ -122,6 +122,11 @@ export const DEFAULT_REVIEW_SLOT: ReviewSlotMode = 'keep';
 export const CHANGE_DETECTION_MODES = ['polling', 'webhook', 'both'] as const;
 export type ChangeDetectionMode = typeof CHANGE_DETECTION_MODES[number];
 export const DEFAULT_CHANGE_DETECTION: ChangeDetectionMode = 'polling';
+/**
+ * A workspace groups projects the way virtual desktops group windows (work, personal): the sidebar lists the projects
+ * of the open workspace only. The default workspace holds every project that names no other and cannot be deleted.
+ */
+export interface ProjectWorkspace { id: string; name: string; createdAt: string; updatedAt: string; default?: true }
 export interface Project {
   taskMergeMode?: TaskMergeMode | null;
   providerSettings?: ProviderSettings | undefined;
@@ -160,6 +165,8 @@ export interface Project {
   general?: true;
   /** The team that owns the project on a multi-user service (auth/directory.ts); absent means the default team. */
   teamId?: string;
+  /** The workspace the sidebar lists the project in (service/workspaces.ts); absent means the default workspace. */
+  workspaceId?: string;
   /** The project's worker image and resources (execution-backends/worker.ts); a field it leaves out comes from the global settings. */
   worker?: ProjectWorkerSettings;
 }
@@ -347,8 +354,12 @@ export interface ControlSettings {
   /** Whether tasks waiting in review keep their execution slot; absent means DEFAULT_REVIEW_SLOT. Projects may override it. */
   reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;
-  /** Built-in providers turned off in work settings: never the default, never chosen for new tasks or automatic agent selection. */
-  disabledProviders: DefaultProvider[];
+  /**
+   * Providers added in work settings: built-in provider ids in registry order, then custom provider ids; always holds the
+   * default provider. A built-in provider that is not added is not offered in task, agent, workflow and voice pickers, not
+   * shown in token and quota usage and refused for new work; a custom provider that is not added is not offered.
+   */
+  addedProviders: string[];
   /** Model each built-in provider uses when a task names none. */
   defaultModels: Partial<Record<DefaultProvider, string>>;
   /** Models hidden from task and agent pickers, per built-in provider. */
@@ -381,7 +392,7 @@ export interface ControlSettings {
 }
 /** Footer usage choices per usage card: a provider, or one of its accounts as `<provider>@<account id>`. */
 export interface UsageFooterSettings { pins: Partial<Record<UsageKey, string[]>>; hidden: UsageKey[] }
-export interface CustomProvider { id: string; name: string; executable: string; args: string[]; enabled: boolean }
+export interface CustomProvider { id: string; name: string; executable: string; args: string[] }
 /** How far a connected project's intake and comment polling got. */
 export interface CodeHostWatch { connectedAt: string; issuesSince: string; commentsSince: string; seenComments: number[] }
 /**
@@ -413,6 +424,8 @@ export interface ControlState {
   schedules: TaskSchedule[];
   /** The general workspace; kept apart from `projects` because it is no user project. */
   generalWorkspace?: Project;
+  /** The workspaces projects are grouped in, the default one first (service/workspaces.ts). */
+  workspaces?: ProjectWorkspace[];
   agentAvailability?: Record<string, { available: boolean; runId: string | null; status: string }>;
   /** Models last read from each provider, refreshed on request from the settings page. */
   providerModels?: Partial<Record<DefaultProvider, ProviderModelCatalog>>;

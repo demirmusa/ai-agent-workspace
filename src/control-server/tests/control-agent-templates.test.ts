@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { listAgentTemplates } from '../agent-templates.js';
 import type { AgentDefinition, AgentTemplate, Task } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'aiws-template-')); roots.push(root); const workspace = join(root, 'workspace'); mkdirSync(workspace);
-  const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'template-test' }); servers.push(server);
+  const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')), token: 'template-test' }); servers.push(server);
   const request = (path: string, method = 'GET', input?: unknown) => fetch(`${server.url}/api/${path}`, { method, headers: { authorization: 'Bearer template-test', 'content-type': 'application/json' }, ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
   return { root, workspace, server, request };
 }

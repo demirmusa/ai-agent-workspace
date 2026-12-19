@@ -14,7 +14,9 @@ function consoleTitle(run){return liveSessions.managedTitles[run?.id]||(t=>t&&wi
 /** Provider sessions found on this machine that no active AIWS run manages, one per session. */
 function externalSessions(){const managed=new Set(state.runs.filter(activeRun).map(sessionKey));return [...new Map(liveSessions.items.filter(item=>!managed.has(sessionKey(item))).map(item=>[sessionKey(item),item])).values()];}
 const liveSessionsVisible=()=>activeScreen==='overview'&&overviewTab()==='sessions';
-function updateSessionCounts(){const managed=state.runs.filter(activeRun).length,total=managed+externalSessions().length;$('#sessions-count').textContent=String(total);const label=$('[data-session-total]');if(label)label.textContent=globalThis.AIWSI18n.template`${total} aktif oturum`;}
+/** The external sessions the All projects screen lists: those of the open workspace's projects and those outside every project (app/workspaces.js). */
+function workspaceExternalSessions(){const shown=openWorkspaceFilter();return externalSessions().filter(item=>shown(item.projectId));}
+function updateSessionCounts(){const managed=workspaceSessionRuns().length,total=managed+workspaceExternalSessions().length;$('#sessions-count').textContent=String(total);const label=$('[data-session-total]');if(label)label.textContent=globalThis.AIWSI18n.template`${total} aktif oturum`;}
 function historySourcePath(selection){return selection.external?`/live-sessions/${encodeURIComponent(selection.id)}`:`/projects/${encodeURIComponent(selection.projectId)}/sessions/${encodeURIComponent(selection.id)}`;}
 // Managed consoles take the provider's session title once the live session list names it.
 function retitleManagedConsoles(){for(const view of consoleViews.values()){const managed=view.snapshot?.runs?.findLast(run=>liveSessions.managedTitles[run.id]);if(managed){view.snapshot={...view.snapshot,title:consoleTitle(managed)};if(view.element.isConnected)view.controller.update(view.snapshot);}}}

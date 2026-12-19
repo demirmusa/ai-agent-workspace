@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { ControlService } from '../service.js';
 import type { Provider, Run } from '../types.js';
+import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 async function fixture(): Promise<{ service: ControlService; root: string; workspace: string }> {
@@ -19,7 +20,7 @@ async function fixture(): Promise<{ service: ControlService; root: string; works
   }
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   vi.stubEnv(pathKey, `${bin}${delimiter}${process.env[pathKey] ?? ''}`);
-  const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service); return { service, root, workspace };
+  const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service); return { service, root, workspace };
 }
 async function finished(service: ControlService, runId: string): Promise<Run> {
   const end = Date.now() + 10000;

@@ -16,11 +16,11 @@ import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMiss
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
-import { emptyProviderArgs, normalizeModelPreferences, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
+import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
   return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
-    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), disabledProviders: [], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14, auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS } };
+    settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), addedProviders: ['codex'], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14, auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
 export const TERMINAL_REPLAY_LIMIT = 1_000_000;
@@ -237,8 +237,9 @@ function normalizeSettings(settings: Partial<ControlSettings> | undefined): Cont
   normalized.providerArgs = validateProviderArgs(settings?.providerArgs);
   // Older settings files have no worker resources, or only some of them.
   normalized.worker = { ...DEFAULT_WORKER_RESOURCES, ...settings?.worker };
-  // Older settings files have neither field: every built-in provider is enabled and there are no custom ones.
-  Object.assign(normalized, normalizeProviderSettings(normalized), normalizeModelPreferences(normalized));
+  // A new installation adds only the default provider; settings files from before added providers keep every provider they left on.
+  Object.assign(normalized, normalizeProviderSettings({ ...normalized, addedProviders: settings?.addedProviders }), normalizeModelPreferences(normalized));
+  delete (normalized as unknown as Record<string, unknown>).disabledProviders;
   return normalized;
 }
 
@@ -424,7 +425,7 @@ export class ControlStore {
     const state = this.state;
     state.settings = normalizeSettings(state.settings);
     for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
-      if (project.providerSettings) delete (project.providerSettings as Record<string, unknown>).providerEnv;
+      if (project.providerSettings) { delete (project.providerSettings as Record<string, unknown>).providerEnv; migrateProjectProviders(project.providerSettings as Record<string, unknown>, state.settings); }
       project.useWorktree ??= false; project.mainBranch ??= 'main';
       // Projects from before labels existed adopt the tags their tasks already use.
       if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of (state.tasks ?? []).filter((item) => item.projectId === project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
