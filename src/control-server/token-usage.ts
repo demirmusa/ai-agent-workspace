@@ -66,19 +66,20 @@ export class TokenUsageMonitor {
   /**
    * Skipped providers and accounts (hidden in the usage dialog) are listed without any local, CLI or API lookup.
    * `force` (a manual refresh) skips the interval between remote checks; `provider` limits the scan to one provider and its
-   * accounts, so the dialog can show each provider as soon as it answers. Providers are checked in parallel.
+   * accounts, so the dialog can show each provider as soon as it answers. `only` limits the scan to these providers (the added
+   * ones); the others are neither looked up nor listed. Providers are checked in parallel.
    */
-  async scan(allowApi = false, skip: readonly UsageKey[] = [], options: { force?: boolean; provider?: DefaultProvider } = {}): Promise<{ providers: ProviderUsage[]; timestamp: string }> {
-    const force = allowApi && options.force === true;
+  async scan(allowApi = false, skip: readonly UsageKey[] = [], options: { force?: boolean; provider?: DefaultProvider; only?: readonly DefaultProvider[] } = {}): Promise<{ providers: ProviderUsage[]; timestamp: string }> {
+    const force = allowApi && options.force === true, scanned = aiProviders.list().filter((item) => !options.only || options.only.includes(item.id));
     if (options.provider) {
-      const provider = aiProviders.list().find((item) => item.id === options.provider);
+      const provider = scanned.find((item) => item.id === options.provider);
       return { providers: provider ? await this.cards(provider, allowApi, force, skip) : [], timestamp: new Date(this.now()).toISOString() };
     }
-    const skipKey = [...skip].sort().join(',');
+    const skipKey = `${[...skip].sort().join(',')}|${scanned.map((item) => item.id).join(',')}`;
     if (this.scanFlight) { await this.scanFlight; if (!allowApi && this.lastSkip === skipKey) return this.lastScan!; }
     if (!allowApi && this.lastScan && this.lastSkip === skipKey && this.now() - this.lastScanAt < 5000) return this.lastScan;
     this.scanFlight = (async () => {
-      const cards = await Promise.all(aiProviders.list().map((provider) => this.cards(provider, allowApi, force, skip)));
+      const cards = await Promise.all(scanned.map((provider) => this.cards(provider, allowApi, force, skip)));
       // A provider's own card first, then every provider's other accounts, as before.
       const providers = [...cards.map((list) => list.filter((card) => !card.accountId)).flat(), ...cards.map((list) => list.filter((card) => card.accountId)).flat()];
       this.lastSkip = skipKey; this.lastScanAt = this.now(); return this.lastScan = { providers, timestamp: new Date(this.now()).toISOString() };

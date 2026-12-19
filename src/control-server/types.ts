@@ -109,7 +109,7 @@ export interface ProjectMilestone extends MilestoneFields {
 /** A project run script: a script file or npm script inside the repository (`path`), or a custom shell `command` run in the project folder. */
 export interface RunScript { id: string; name: string; path?: string; npmScript?: string; command?: string; args?: string; askArgs?: boolean }
 /** The provider-owned subset of global settings that projects may override. */
-export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'disabledProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
+export type ProviderSettings = Partial<Omit<Pick<ControlSettings, 'defaultProvider' | 'providerArgs' | 'addedProviders' | 'defaultModels' | 'disabledModels' | 'autoModeProviders' | 'customProviders' | 'modelAutoMerge'>, 'providerArgs'>> & { providerArgs?: Partial<ProviderArgs> };
 export type TaskMergeMode = 'branch' | 'pull-request';
 export const DEFAULT_TASK_MERGE_MODE: TaskMergeMode = 'pull-request';
 /** Whether a task waiting in review keeps its execution slot ('keep') or frees it for the next task ('release'). */
@@ -347,8 +347,11 @@ export interface ControlSettings {
   /** Whether tasks waiting in review keep their execution slot; absent means DEFAULT_REVIEW_SLOT. Projects may override it. */
   reviewSlot?: ReviewSlotMode;
   providerArgs: ProviderArgs;
-  /** Built-in providers turned off in work settings: never the default, never chosen for new tasks or automatic agent selection. */
-  disabledProviders: DefaultProvider[];
+  /**
+   * Built-in providers added in work settings, in registry order; always holds the default provider. A provider that is not
+   * added is not offered in task, agent and workflow pickers, not shown in token and quota usage and refused for new work.
+   */
+  addedProviders: DefaultProvider[];
   /** Model each built-in provider uses when a task names none. */
   defaultModels: Partial<Record<DefaultProvider, string>>;
   /** Models hidden from task and agent pickers, per built-in provider. */

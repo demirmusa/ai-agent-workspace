@@ -69,10 +69,12 @@ describe('agent handoff after a usage limit', () => {
     expect(next.executionSnapshot?.context).toContain('<previous-conversation>');
     expect(next.executionSnapshot?.context).toContain('EARLY_DETAIL');
   });
-  it('rejects an unknown or disabled target', async () => {
+  it('rejects an unknown target or a provider that is not added', async () => {
     const { service, task } = await fixture(); const run = service.startTask(task.id); callbacks(run.id).close(1);
     await expect(service.handoffTask(task.id, { provider: 'nobody' })).rejects.toThrow('Select an agent or a provider');
     await expect(service.handoffTask(task.id, { provider: 'codex', mode: 'copy' })).rejects.toThrow('mode must be fresh, transcript or summary');
+    service.updateSettings({ defaultProvider: 'claude', addedProviders: ['claude'] });
+    await expect(service.handoffTask(task.id, { provider: 'codex' })).rejects.toThrow('not added in work settings');
   });
   it('parses quota reset timestamps from CLI output and provider usage windows', () => {
     const base = Date.parse('2026-11-05T13:00:00.000Z');

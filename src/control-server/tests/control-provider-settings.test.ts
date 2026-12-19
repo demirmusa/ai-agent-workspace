@@ -27,38 +27,75 @@ describe('provider settings', () => {
     expect(service.updateSettings({ defaultModels: { codex: '' } }).defaultModels).toEqual({});
   });
 
-  it('validates enabled providers, the default and custom providers, and blocks disabled providers for new tasks', async () => {
+  it('validates added providers, the default and custom providers, and blocks providers that are not added for new work', async () => {
     const directory = root(); const workspace = join(directory, 'workspace'); mkdirSync(workspace);
     const service = await ControlService.open({ dataDir: join(directory, 'data') }); services.push(service);
-    expect(service.snapshot().settings).toMatchObject({ disabledProviders: [], customProviders: [] });
-    expect(() => service.updateSettings({ disabledProviders: ['codex'] })).toThrow('cannot be disabled');
-    expect(() => service.updateSettings({ disabledProviders: ['typo'] })).toThrow('disabledProviders');
-    expect(() => service.updateSettings({ defaultProvider: 'claude', disabledProviders: ['codex', 'claude', 'opencode', 'agy', 'copilot'] })).toThrow('at least one');
+    // A fresh install adds every built-in provider.
+    expect(service.snapshot().settings).toMatchObject({ addedProviders: ['codex', 'claude', 'opencode', 'agy', 'copilot'], customProviders: [] });
+    expect(() => service.updateSettings({ addedProviders: ['claude'] })).toThrow('cannot be removed');
+    expect(() => service.updateSettings({ addedProviders: ['codex', 'typo'] })).toThrow('addedProviders');
+    expect(() => service.updateSettings({ addedProviders: [] })).toThrow('at least one');
     expect(() => service.updateSettings({ customProviders: [{ name: '', executable: 'x' }] })).toThrow('name');
     expect(() => service.updateSettings({ customProviders: [{ name: 'A', executable: '' }] })).toThrow('executable');
     expect(() => service.updateSettings({ customProviders: [{ name: 'Codex', id: 'codex', executable: 'x' }] })).toThrow('Invalid custom provider id');
     expect(() => service.updateSettings({ customProviders: [{ name: 'Same', executable: 'x' }, { name: 'same', executable: 'y' }] })).toThrow('twice');
     expect(() => service.updateSettings({ customProviders: [{ name: 'A', executable: 'x', args: ['a\nb'] }] })).toThrow('arguments');
-    const settings = service.updateSettings({ defaultProvider: 'claude', disabledProviders: ['codex', 'codex'], customProviders: [{ name: 'My Agent', executable: 'aider', args: ['--yes'] }] });
-    expect(settings).toMatchObject({ defaultProvider: 'claude', disabledProviders: ['codex'], customProviders: [{ id: 'my-agent', name: 'My Agent', executable: 'aider', args: ['--yes'], enabled: true }] });
-    expect(() => service.updateSettings({ defaultProvider: 'codex' })).toThrow('cannot be disabled');
+    // Providers are added one by one and kept in registry order.
+    const settings = service.updateSettings({ defaultProvider: 'claude', addedProviders: ['copilot', 'claude', 'claude'], customProviders: [{ name: 'My Agent', executable: 'aider', args: ['--yes'] }] });
+    expect(settings).toMatchObject({ defaultProvider: 'claude', addedProviders: ['claude', 'copilot'], customProviders: [{ id: 'my-agent', name: 'My Agent', executable: 'aider', args: ['--yes'], enabled: true }] });
+    expect(service.updateSettings({ addedProviders: [...settings.addedProviders, 'agy'] }).addedProviders).toEqual(['claude', 'agy', 'copilot']);
+    expect(service.updateSettings({ addedProviders: ['claude', 'copilot'] }).addedProviders).toEqual(['claude', 'copilot']);
+    expect(() => service.updateSettings({ defaultProvider: 'codex' })).toThrow('cannot be removed');
     const project = service.createProject({ name: 'Providers', repositoryPath: workspace });
-    expect(() => service.createTask({ projectId: project.id, title: 'Disabled', provider: 'codex' })).toThrow('disabled in work settings');
+    expect(() => service.createTask({ projectId: project.id, title: 'Not added', provider: 'codex' })).toThrow('not added in work settings');
+    expect(service.createTask({ projectId: project.id, title: 'Command', provider: 'command', command: { executable: 'node', args: [] } }).provider).toBe('command');
     const inherited = service.createTask({ projectId: project.id, title: 'Inherited' });
     expect(inherited.provider).toBe('claude');
     expect(service.updateTask(inherited.id, { title: 'Renamed' }).provider).toBe('claude');
+    // Agent profiles take only added providers; one kept from before stays editable.
+    expect(() => service.catalog.createAgent({ name: 'Codex agent', provider: 'codex' })).toThrow('not added in work settings');
+    const agent = service.catalog.createAgent({ name: 'Copilot agent', provider: 'copilot' });
+    service.updateSettings({ addedProviders: ['claude'] });
+    expect(service.catalog.updateAgent(agent.id, { name: 'Still copilot' })).toMatchObject({ name: 'Still copilot', provider: 'copilot' });
+    expect(() => service.catalog.updateAgent(agent.id, { provider: 'agy' })).toThrow('not added in work settings');
+    // A project may add its own providers; its default always counts as added there.
+    const local = service.updateProject(project.id, { providerSettings: { addedProviders: ['claude', 'codex'] } });
+    expect(service.snapshot().resolvedProviderSettings[local.id]).toMatchObject({ addedProviders: ['codex', 'claude'] });
+    expect(service.createTask({ projectId: project.id, title: 'Project codex', provider: 'codex' }).provider).toBe('codex');
+    expect(() => service.updateProject(project.id, { providerSettings: { defaultProvider: 'agy', addedProviders: ['claude'] } })).toThrow('cannot be removed');
+    service.updateProject(project.id, { providerSettings: { defaultProvider: 'agy' } });
+    expect(service.snapshot().resolvedProviderSettings[local.id]).toMatchObject({ defaultProvider: 'agy', addedProviders: ['claude', 'agy'] });
   });
 
-  it('loads settings files written before providers could be disabled and repairs invalid provider settings', async () => {
+  it('loads settings files written before added providers: every provider left enabled is added', async () => {
     const directory = root(); const dataDir = join(directory, 'data'); mkdirSync(dataDir, { recursive: true });
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ systemEnabled: true, defaultProvider: 'opencode', maxConcurrent: 2, executionMode: 'native', dockerImage: 'aiws-control-worker:local', autoSyncSeconds: 0, providerArgs: { codex: [], claude: [], opencode: [], agy: [] }, agentTrigger: '/ai' }));
     let service = await ControlService.open({ dataDir }); services.push(service);
-    expect(service.snapshot().settings).toMatchObject({ defaultProvider: 'opencode', maxConcurrent: 2, disabledProviders: [], customProviders: [] });
+    expect(service.snapshot().settings).toMatchObject({ defaultProvider: 'opencode', maxConcurrent: 2, addedProviders: ['codex', 'claude', 'opencode', 'agy', 'copilot'], customProviders: [] });
     await service.close(); services.splice(services.indexOf(service), 1);
     const saved = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as Record<string, unknown>;
-    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ ...saved, defaultProvider: 'opencode', disabledProviders: ['claude', 'opencode', 'bogus'], customProviders: [{ name: 'Good', executable: 'good' }, { name: '', executable: 'bad' }] }));
+    delete saved.addedProviders;
+    // The old disabled list: the default stays added, unknown names are dropped, every other provider is added.
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ ...saved, defaultProvider: 'opencode', disabledProviders: ['claude', 'opencode', 'bogus', 'copilot'], customProviders: [{ name: 'Good', executable: 'good' }, { name: '', executable: 'bad' }] }));
     service = await ControlService.open({ dataDir }); services.push(service);
-    expect(service.snapshot().settings).toMatchObject({ defaultProvider: 'opencode', disabledProviders: ['claude'], customProviders: [{ id: 'good', name: 'Good', executable: 'good', args: [], enabled: true }] });
+    expect(service.snapshot().settings).toMatchObject({ defaultProvider: 'opencode', addedProviders: ['codex', 'opencode', 'agy'], customProviders: [{ id: 'good', name: 'Good', executable: 'good', args: [], enabled: true }] });
+    expect(service.snapshot().settings).not.toHaveProperty('disabledProviders');
+    await service.close(); services.splice(services.indexOf(service), 1);
+    // Saved once migrated, the added list is kept as it is, and the default is added to an added list that lost it.
+    const migrated = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as Record<string, unknown>;
+    expect(migrated).toMatchObject({ addedProviders: ['codex', 'opencode', 'agy'] });
+    expect(migrated).not.toHaveProperty('disabledProviders');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ ...migrated, addedProviders: ['claude', 'bogus'], disabledProviders: ['claude'] }));
+    service = await ControlService.open({ dataDir }); services.push(service);
+    expect(service.snapshot().settings.addedProviders).toEqual(['claude', 'opencode']);
+    // A project override of that time lists the providers it disabled.
+    const workspace = join(directory, 'workspace'); mkdirSync(workspace);
+    const project = service.createProject({ name: 'Old override', repositoryPath: workspace });
+    service.store.state.projects.find((item) => item.id === project.id)!.providerSettings = { disabledProviders: ['claude', 'agy'] } as never;
+    service.store.scheduleSave(); await service.close(); services.splice(services.indexOf(service), 1);
+    service = await ControlService.open({ dataDir }); services.push(service);
+    expect(service.snapshot().projects.find((item) => item.id === project.id)!.providerSettings).toEqual({ addedProviders: ['codex', 'opencode', 'copilot'] });
+    expect(service.snapshot().resolvedProviderSettings[project.id]).toMatchObject({ addedProviders: ['codex', 'opencode', 'copilot'] });
   });
 
   it('detects provider CLIs, configuration homes and session counts through a cached endpoint', async () => {

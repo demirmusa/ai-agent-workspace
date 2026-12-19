@@ -22,10 +22,10 @@ function accounts(c: RouteContext): NonNullable<ReturnType<typeof aiProviders.re
 }
 
 export const systemRoutes: readonly Route[] = [
-  /** ?refresh=1 allows a throttled remote check, ?refresh=force (the dialog's Yenile) skips the throttle; ?provider= scans one provider. */
+  /** ?refresh=1 allows a throttled remote check, ?refresh=force (the dialog's Yenile) skips the throttle; ?provider= scans one provider. Only added providers are listed. */
   route('GET', 'token-usage', async (c) => {
-    const mode = c.query.get('refresh'), scanned = aiProviders.list().find((item) => item.id === c.query.get('provider'))?.id;
-    return c.send(200, await c.app.tokenUsage.scan(mode === '1' || mode === 'force', c.service.store.state.settings.usageFooter?.hidden ?? [], { force: mode === 'force', ...(scanned ? { provider: scanned } : {}) }));
+    const mode = c.query.get('refresh'), settings = c.service.store.state.settings, scanned = aiProviders.list().find((item) => item.id === c.query.get('provider'))?.id;
+    return c.send(200, await c.app.tokenUsage.scan(mode === '1' || mode === 'force', settings.usageFooter?.hidden ?? [], { force: mode === 'force', only: settings.addedProviders, ...(scanned ? { provider: scanned } : {}) }));
   }),
   route('GET', 'providers', (c) => c.send(200, aiProviders.info())),
   route('GET', 'providers/detect', async (c) => c.send(200, await c.app.providerDetector.detect(c.service.store.state.settings.customProviders, refresh(c)))),

@@ -1,5 +1,5 @@
 import { aiProviders, hasOption, isAccountId, OPENCODE_AUTO_PERMISSION, parseProviderArguments } from './ai-providers/index.js';
-import { ControlError, type CustomProvider, type DefaultProvider, type Provider, type ProviderArgs, type UsageFooterSettings } from './types.js';
+import { ControlError, type ControlSettings, type CustomProvider, type DefaultProvider, type Provider, type ProviderArgs, type UsageFooterSettings } from './types.js';
 import type { UsageKey } from './ai-providers/usage.js';
 
 export const PROVIDER_ARG_LIMITS = { count: 64, argument: 4096, total: 32768 };
@@ -96,12 +96,23 @@ export function validateCustomProviders(input: unknown): CustomProvider[] {
     return { id, name, executable, args: [...args] as string[], enabled: value.enabled !== false };
   });
 }
-/** At least one built-in provider stays enabled so there is always a usable default. */
-export function validateDisabledProviders(input: unknown): DefaultProvider[] {
-  if (!Array.isArray(input) || input.some((value) => !isBuiltin(value))) throw new ControlError(`disabledProviders may only contain ${aiProviders.names('and', 'id')}.`);
-  const result = [...new Set(input as DefaultProvider[])];
-  if (result.length >= aiProviders.ids().length) throw new ControlError('Keep at least one built-in provider enabled.');
-  return result;
+/** Added built-in providers in registry order; at least one stays added, so there is always a usable default. */
+export function validateAddedProviders(input: unknown): DefaultProvider[] {
+  if (!Array.isArray(input) || input.some((value) => !isBuiltin(value))) throw new ControlError(`addedProviders may only contain ${aiProviders.names('and', 'id')}.`);
+  if (!input.length) throw new ControlError('Add at least one built-in provider.');
+  return aiProviders.ids().filter((id) => input.includes(id));
+}
+/** A built-in provider that is not added in these settings; the command provider and custom presets are never "not added". */
+export const providerNotAdded = (settings: Pick<ControlSettings, 'addedProviders'>, provider: unknown): boolean => isBuiltin(provider) && !settings.addedProviders.includes(provider);
+/**
+ * The added providers a saved settings object names, or undefined when it names none. Files from before added providers
+ * listed only the disabled ones: every provider they left enabled counts as added.
+ */
+export function savedAddedProviders(value: { addedProviders?: unknown; disabledProviders?: unknown }): DefaultProvider[] | undefined {
+  const listed = (list: unknown): unknown[] | undefined => (Array.isArray(list) ? list : undefined);
+  const added = listed(value.addedProviders), disabled = listed(value.disabledProviders);
+  if (added) return aiProviders.ids().filter((id) => added.includes(id));
+  return disabled && aiProviders.ids().filter((id) => !disabled.includes(id));
 }
 /** Footer usage choices: pinned row keys per provider and providers hidden from the footer. Anything absent means "defaults, nothing hidden". */
 export function validateUsageFooter(input: unknown): UsageFooterSettings {
@@ -117,17 +128,16 @@ export function validateUsageFooter(input: unknown): UsageFooterSettings {
   }
   return result;
 }
-/** Lenient form for settings files: drops what no longer validates instead of refusing to start. */
-export function normalizeProviderSettings(settings: { defaultProvider: DefaultProvider; disabledProviders?: unknown; autoModeProviders?: unknown; customProviders?: unknown }): { defaultProvider: DefaultProvider; disabledProviders: DefaultProvider[]; autoModeProviders: DefaultProvider[]; customProviders: CustomProvider[] } {
-  // Unknown names are dropped and the saved default stays usable by re-enabling it.
-  const listed = Array.isArray(settings.disabledProviders) ? (settings.disabledProviders as unknown[]).filter((value): value is DefaultProvider => isBuiltin(value) && value !== settings.defaultProvider) : [];
-  let disabledProviders: DefaultProvider[] = [];
-  try { disabledProviders = validateDisabledProviders(listed); } catch { disabledProviders = []; }
+/** Lenient form for settings files: drops what no longer validates instead of refusing to start. A file that names no added providers adds every built-in one. */
+export function normalizeProviderSettings(settings: { defaultProvider: DefaultProvider; addedProviders?: unknown; disabledProviders?: unknown; autoModeProviders?: unknown; customProviders?: unknown }): { defaultProvider: DefaultProvider; addedProviders: DefaultProvider[]; autoModeProviders: DefaultProvider[]; customProviders: CustomProvider[] } {
+  const added = savedAddedProviders(settings) ?? aiProviders.ids();
   let customProviders: CustomProvider[] = [];
   if (Array.isArray(settings.customProviders)) for (const item of settings.customProviders.slice(0, CUSTOM_PROVIDER_LIMIT)) { try { customProviders = validateCustomProviders([...customProviders, item]); } catch { /* skip invalid entry */ } }
-  const defaultProvider = isBuiltin(settings.defaultProvider) && !disabledProviders.includes(settings.defaultProvider) ? settings.defaultProvider : aiProviders.ids().find((provider) => !disabledProviders.includes(provider))!;
+  const defaultProvider = isBuiltin(settings.defaultProvider) ? settings.defaultProvider : added[0] ?? aiProviders.ids()[0]!;
+  // The default provider is always added, so a saved default stays usable.
+  const addedProviders = aiProviders.ids().filter((id) => id === defaultProvider || added.includes(id));
   const autoModeProviders = Array.isArray(settings.autoModeProviders) ? [...new Set((settings.autoModeProviders as unknown[]).filter(isBuiltin))] : [];
-  return { defaultProvider, disabledProviders, autoModeProviders, customProviders };
+  return { defaultProvider, addedProviders, autoModeProviders, customProviders };
 }
 
 export const MODEL_LIST_LIMIT = 500;
