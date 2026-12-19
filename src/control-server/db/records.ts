@@ -8,7 +8,8 @@ import { decodeRecords, encodeRecord, groupRows, type Aggregate, type Encoded, t
 
 /**
  * What a record's rows were when they were last written: one digest of its root row and one of each child table
- * subtree. Passed back to `put`, it skips the rows that did not change.
+ * subtree (64 bits each; '' for an empty subtree). Passed back to `put`, it skips the rows that did not change. The
+ * store keeps one per record instead of a copy of the record.
  */
 export type RecordDigest = readonly string[];
 export interface StoredRecord<T> { key: string; /** Its `position`, or its `seq` in a journal. */ order: number; value: T }
@@ -30,10 +31,19 @@ export class Records<T> {
   /** The tables of each child subtree of the root, parents first. */
   private readonly subtrees: TablePlan[][];
   private readonly owner: string;
+  /** The fields that hold the id of a row of another table (a foreign key), with that table. */
+  private readonly referenceFields: Array<{ field: string; table: string }>;
   /** `filter` limits the records to rows of the root table it matches, for record types that share a table. */
   constructor(private readonly db: DatabaseSync, readonly aggregate: Aggregate<T>, private readonly filter?: string) {
     this.owner = aggregate.root.childKey[0]!.child;
     this.subtrees = aggregate.root.children.map((child) => aggregate.tables.filter((table) => { for (let item: TablePlan | undefined = table; item; item = item.parent) if (item === child) return true; return false; }));
+    const { node, root } = aggregate, references = new Map(root.columns.filter((column) => column.references).map((column) => [column.name, column.references!]));
+    this.referenceFields = node.kind === 'struct' ? node.fields.flatMap(([field, item]) => item.kind === 'scalar' && references.has(item.column) ? [{ field, table: references.get(item.column)! }] : []) : [];
+  }
+  /** The rows of other tables a record references (its foreign keys): it can be stored only while they exist. */
+  parents(value: T): Array<{ table: string; key: string }> {
+    const record = value as Record<string, unknown>;
+    return this.referenceFields.flatMap(({ field, table }) => typeof record[field] === 'string' && record[field] ? [{ table, key: record[field] }] : []);
   }
   private statement(sql: string): StatementSync {
     let statement = this.statements.get(sql);
@@ -94,8 +104,17 @@ export class Records<T> {
   digestOf(value: T, options: { key?: string; position?: number } = {}): RecordDigest { return this.digest(encodeRecord(this.aggregate, value, options)); }
   private digest(encoded: Encoded): RecordDigest {
     const { root } = this.aggregate;
-    const one = (tables: TablePlan[]): string => { const hash = createHash('sha1'); for (const table of tables) rowsDigest(hash, table, encoded.get(table) ?? []); return hash.digest('base64'); };
+    const one = (tables: TablePlan[]): string => {
+      if (tables.every((table) => !encoded.get(table)?.length)) return '';
+      const hash = createHash('sha1'); for (const table of tables) rowsDigest(hash, table, encoded.get(table) ?? []);
+      return hash.digest().subarray(0, 8).toString('base64');
+    };
     return [one([root]), ...this.subtrees.map(one)];
+  }
+  /** Moves a stored record to another place in its collection (`position`). */
+  move(key: string, position: number): void {
+    const { root, keyColumn } = this.aggregate;
+    this.statement(`UPDATE ${root.name} SET position = ? WHERE ${keyColumn} = ?`).run(position, key);
   }
   /** Deletes a record and its child rows (its own tables only; a foreign key cascades to records that belong to it). */
   delete(key: string): void {

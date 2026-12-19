@@ -21,8 +21,8 @@ const marksOnly = (): void => { vi.stubEnv('VITEST', ''); vi.stubEnv('AIWS_DEBUG
 
 const at = '2026-01-01T00:00:00.000Z';
 const project = (id: string): Project => ({ id, name: id, description: '', repositoryPath: `/repo/${id}`, connection: null, createdAt: at, updatedAt: at });
-const task = (id: string, projectId = 'p1'): Task => ({ id, projectId, title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], createdAt: at, updatedAt: at } as unknown as Task);
-const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex', status: 'running', startedAt: at, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 } as Run);
+const task = (id: string, projectId = 'p1'): Task => ({ id, projectId, title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at });
+const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 });
 const question = (id: string, runId: string, taskId: string): Question => ({ id, runId, taskId, text: id, kind: 'question', source: 'agent', answer: null, status: 'pending', createdAt: at, answeredAt: null });
 type Collections = Pick<ControlState, 'projects' | 'tasks' | 'runs' | 'questions'> & { settings?: Record<string, unknown> };
 const fixture = (): Collections => ({

@@ -9,6 +9,10 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   control.db (+ -wal, -shm)     SQLite database: projects, tasks, runs, agents, skills,
                                 workflows, schedules, questions, events, messages,
                                 terminal replays, the audit log
+  control.db.pre-v2             copy taken once before the database of an older version was
+                                upgraded to the relational tables (see "Upgrading to the
+                                relational storage" below); keep it until the app works
+  settings.json.pre-v2          settings.json as it was before that upgrade
   control.db.pre-compaction     copy taken once before replays of an older version were
                                 compacted (see "Database size" below); safe to delete
   settings.json                 global settings
@@ -59,6 +63,17 @@ This work runs in small steps while the service is idle, at most a few runs at a
 Both steps are skipped, and tried again at the next start, when the disk has too little free space: the copy needs the size of the database's data, the `VACUUM` twice that and at least the size of the file. Without the copy, old replays stay as they are. Progress and sizes are written to `logs/errors.log` (and to the console of `aiws control serve`). If the app is closed during either step, nothing is lost: the database stays as it was and the step runs again at the next start.
 
 An older version of AIWS can still open the database, but it does not show the replays that were compressed.
+
+### Upgrading to the relational storage
+
+Versions before this one kept each project, task, run and other record as one JSON document in `control.db`. This version keeps every field in its own column and table, so the database can be read and changed with plain SQL. The first start of this version upgrades the database once, before the app opens:
+
+1. **Backup.** It copies the database (without its free space) to `control.db.pre-v2` and `settings.json` to `settings.json.pre-v2`, both in the data directory. The full path is written to `logs/errors.log` and to the console of `aiws control serve`. The upgrade never starts without this copy: when the disk has too little free space (about the size of the database's data plus one and a half times the size of its records, events, messages and audit log) or the copy cannot be written, the service stops with a message saying how much space it needs, and the database stays as it was.
+2. **Upgrade.** In one transaction it renames the old tables, creates the new ones, writes every record the way the older version showed it (legacy GitHub fields moved to their current names), copies the events, task messages, audit log and service data, checks that every record reads back the same and that the counts match, and drops the old tables. Terminal replays are not touched. A record whose project or task no longer exists (an older version could leave one behind) is left out and named in the log; a record the tables cannot hold stops the upgrade. If anything fails, or the app is closed during the upgrade, the transaction is rolled back: the database stays exactly as it was and the next start tries again.
+
+Progress, the counts and the time it took are written to `logs/errors.log`. On a 600 MB database (about 600 tasks and runs, most of the file terminal replays) the backup took 1.6 seconds and the upgrade 0.6 seconds. Right after the upgrade the file is about 2% larger; the space the old tables used is free and goes back to the file system in small steps while the service is idle.
+
+**There is no downgrade.** An older version of AIWS refuses to start on the upgraded database (it fails when it creates its tables) instead of running on it. To go back to an older version, stop the service, delete `control.db-wal` and `control.db-shm`, replace `control.db` with `control.db.pre-v2` and `settings.json` with `settings.json.pre-v2`. Everything done after the upgrade is lost. Once the app works as expected, delete both copies.
 
 ## Environment variables
 

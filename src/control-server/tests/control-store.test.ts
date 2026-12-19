@@ -4,14 +4,17 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { ControlStore, databaseStatistics, emptyControlState } from '../store.js';
-import type { ProjectTerminal, Run, Task } from '../types.js';
+import type { ControlState, Project, ProjectTerminal, Run, Task } from '../types.js';
+import * as fixtures from './fixtures/db-records.js';
 
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
 const open = (root: string) => { const store = new ControlStore(root); stores.push(store); return store; };
 const reopen = (store: ControlStore) => { store.close(); stores.splice(stores.indexOf(store), 1); return open(store.directory); };
 const at = new Date().toISOString();
-const task = (id: string): Task => ({ id, projectId: 'project_1', title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], createdAt: at, updatedAt: at } as unknown as Task);
+const task = (id: string): Task => ({ id, projectId: 'project_1', title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at });
+/** The project the test tasks belong to: a task is stored only while its project is. */
+const project = (root: string): Project => ({ id: 'project_1', name: 'Project', description: '', repositoryPath: root, connection: null, createdAt: at, updatedAt: at });
 const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex', status: 'completed', startedAt: at, finishedAt: at, exitCode: 0, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 });
 afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -28,7 +31,7 @@ describe('SQLite control store', () => {
 
   it('imports a legacy state.json once, with replays from the state and from terminal.log files', () => {
     const root = directory(), legacy = emptyControlState();
-    legacy.tasks.push(task('task_a'), task('task_b'));
+    legacy.projects.push(project(root)); legacy.tasks.push(task('task_a'), task('task_b'));
     legacy.runs.push({ ...run('run_inline', 'task_a'), terminalOutput: 'inline replay' }, run('run_file', 'task_b'));
     legacy.events.push({ id: 'event_keep', runId: 'run_inline', taskId: 'task_a', type: 'stdout', message: 'kept', createdAt: at },
       { id: 'event_drop', runId: 'run_inline', taskId: 'task_a', type: 'terminal.output', message: 'duplicate', createdAt: at });
@@ -59,7 +62,7 @@ describe('SQLite control store', () => {
 
   it('writes only changes, keeps order, appends terminal chunks and removes a deleted task with its journal and replay', () => {
     const root = directory(); let store = open(root);
-    store.state.tasks.push(task('task_a'), task('task_b')); store.state.runs.push(run('run_b', 'task_b'));
+    store.state.projects.push(project(root)); store.state.tasks.push(task('task_a'), task('task_b')); store.state.runs.push(run('run_b', 'task_b'));
     store.state.events.push({ id: 'event_b', runId: 'run_b', taskId: 'task_b', type: 'stdout', message: 'b', createdAt: at });
     store.appendTerminal(store.state.runs[0]!, 'hello '); store.appendTerminal(store.state.runs[0]!, 'world');
     store.save();
@@ -90,8 +93,8 @@ describe('SQLite control store', () => {
 
   it('reads database statistics without the lock and without writing, while the store has the database open', () => {
     const root = directory(); let store = open(root);
-    store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'), run('run_b', 'task_a'));
-    store.state.terminals.push({ ...run('terminal_a', ''), projectId: 'project_1' } as unknown as ProjectTerminal);
+    store.state.projects.push(project(root)); store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'), run('run_b', 'task_a'));
+    store.state.terminals.push({ ...run('terminal_a', ''), projectId: 'project_1', terminalKind: 'shell', title: 'Shell' } as unknown as ProjectTerminal);
     store.appendTerminal(store.state.runs[0]!, 'héllo '); store.save(); store.appendTerminal(store.state.runs[0]!, 'world'); store.save();
     store.appendTerminal(store.state.runs[1]!, 'b'); store.appendTerminal(store.state.terminals[0]!, 'shell'); store.save();
     store.close(); stores.splice(stores.indexOf(store), 1);
@@ -104,11 +107,12 @@ describe('SQLite control store', () => {
     expect(statistics.fileBytes).toBeGreaterThan(0);
     expect(statistics.freeBytes).toBe(statistics.freelistCount * statistics.pageSize);
     expect(statistics.pageCount).toBeGreaterThan(0);
-    expect(statistics.tables.map((table) => table.name)).toEqual(['audit', 'events', 'messages', 'meta', 'records', 'terminal_chunks', 'terminal_replays']);
+    expect(statistics.tables.map((table) => table.name)).toEqual(expect.arrayContaining(['audit', 'events', 'messages', 'meta', 'tasks', 'runs', 'terminal_chunks', 'terminal_replays']));
+    expect(statistics.tables.map((table) => table.name)).not.toContain('records');
     expect(statistics.tables.find((table) => table.name === 'terminal_chunks')).toMatchObject({ rows: 5, bytes: expect.any(Number) });
     expect(statistics.tables.find((table) => table.name === 'events')!.indexBytes).toBeGreaterThan(0);
-    expect(Object.fromEntries(statistics.collections.map((collection) => [collection.name, collection.rows]))).toEqual({ runs: 2, tasks: 1, terminals: 1 });
-    expect(statistics.collections.every((collection) => collection.bytes > 0)).toBe(true);
+    expect(Object.fromEntries(statistics.collections.filter((collection) => collection.rows).map((collection) => [collection.name, collection.rows]))).toEqual({ projects: 1, runs: 2, tasks: 1, terminals: 1 });
+    expect(statistics.collections.filter((collection) => collection.rows).every((collection) => collection.bytes > 0)).toBe(true);
     expect(statistics.autoVacuum).toBe('incremental');
     // Bytes count UTF-8: 'héllo world' is 12 bytes in 11 characters.
     expect(statistics.replays).toEqual({ count: 4, runs: 2, terminals: 1, orphaned: 1, chunks: 5, compressed: 0, bytes: 12 + 1 + 5 + 6, largest: { id: 'run_a', owner: 'runs', chunks: 2, bytes: 12 } });
@@ -119,3 +123,73 @@ describe('SQLite control store', () => {
     expect(compacted.bytes).toBeGreaterThan(0);
   });
 });
+
+describe('control store on the relational tables', () => {
+  /** Every record type, from the storage fixtures, in a consistent state (each task's project, each run's task exist) and as loading normalizes it. */
+  const fill = (state: ControlState): void => {
+    const copy = structuredClone;
+    Object.assign(state, {
+      projects: [copy(fixtures.fullProject), { ...copy(fixtures.minimalProject), labels: [], mainBranch: 'main', useWorktree: false }], tasks: [copy(fixtures.fullTask), copy(fixtures.minimalTask), copy(fixtures.emptyTask)],
+      runs: [copy(fixtures.fullRun), copy(fixtures.liveRun)], terminals: [copy(fixtures.terminal)], questions: [copy(fixtures.question), copy(fixtures.pendingQuestion)],
+      agents: [copy(fixtures.agent), copy(fixtures.minimalAgent)], skills: [copy(fixtures.skill)], workflows: [copy(fixtures.workflow), copy(fixtures.globalWorkflow)],
+      plannerMessages: copy(fixtures.plannerMessages), schedules: copy(fixtures.schedules),
+    });
+  };
+  const collections = (state: ControlState) => JSON.parse(JSON.stringify([state.projects, state.tasks, state.runs, state.terminals, state.questions, state.agents, state.skills, state.workflows, state.plannerMessages, state.schedules])) as unknown;
+  /** Rows the store's connection inserted, updated or deleted since it opened. */
+  const changes = (store: ControlStore): number => Number(((store as unknown as { db: DatabaseSync }).db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
+  /** Rows of any table that name `id` in a column `column` (task_id, run_id, project_id). */
+  const referencing = (path: string, column: string, id: string): string[] => {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((row) => row.name);
+      return tables.filter((table) => (db.prepare(`SELECT name FROM pragma_table_info(?)`).all(table) as Array<{ name: string }>).some((row) => row.name === column) && db.prepare(`SELECT 1 FROM "${table}" WHERE ${column} = ?`).get(id));
+    } finally { db.close(); }
+  };
+
+  it('creates, updates, reorders and deletes records; their child rows go with them', () => {
+    const root = directory(); let store = open(root);
+    fill(store.state); store.save();
+    const written = collections(store.state);
+    store = reopen(store);
+    expect(collections(store.state)).toEqual(written);
+    expect(store.state.tasks[0]).toStrictEqual(fixtures.fullTask);
+
+    const task = store.state.tasks[0]!;
+    task.title = 'Yeni başlık'; task.tags = ['ai']; task.sessions!.pop(); delete task.pullRequest; store.state.tasks.reverse();
+    store.scheduleSave({ tasks: [task] }); store.save();
+    const updated = collections(store.state);
+    store = reopen(store);
+    expect(collections(store.state)).toEqual(updated);
+
+    // The service removes a project with its tasks, runs, questions, terminals and schedules; the store deletes their
+    // root rows and the foreign keys remove every child row (sessions, snapshots, steps, plugin data, …).
+    expect(referencing(store.path, 'task_id', 'task_full').length).toBeGreaterThan(3);
+    const state = store.state;
+    state.projects = state.projects.filter((item) => item.id !== 'project_full');
+    state.tasks = state.tasks.filter((item) => item.projectId !== 'project_full');
+    state.runs = state.runs.filter((item) => item.taskId !== 'task_full'); state.questions = state.questions.filter((item) => item.taskId !== 'task_full');
+    state.terminals = []; state.workflows = state.workflows.filter((item) => item.projectId !== 'project_full');
+    state.plannerMessages = []; state.schedules = [];
+    store.save();
+    for (const [column, id] of [['task_id', 'task_full'], ['task_id', 'task_empty'], ['run_id', 'run_full'], ['run_id', 'shell_1'], ['project_id', 'project_full']]) expect(referencing(store.path, column!, id!), `${column} ${id}`).toEqual([]);
+    const remaining = collections(store.state);
+    store = reopen(store);
+    expect(collections(store.state)).toEqual(remaining);
+    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_min']);
+  });
+
+  it('writes only the changed parts of a changed record', () => {
+    const store = open(directory());
+    fill(store.state); store.save();
+    const task = store.state.tasks[0]!, written = (change: () => void): number => { const before = changes(store); change(); store.save(); return changes(store) - before; };
+    expect(written(() => undefined)).toBe(0);
+    // A field of the task's own row: that row only.
+    expect(written(() => { task.title = 'Değişti'; })).toBe(1);
+    // A list: its rows are replaced (two deleted, three inserted); the task's row and its other child tables stay.
+    expect(written(() => { task.tags = ['hata', 'ai', 'yeni']; })).toBe(5);
+    // A record that only moved: its position.
+    expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(3);
+  });
+});
+

@@ -12,14 +12,19 @@ import { terminalSize, type ProjectTerminal, type Run, type Task } from '../type
 const roots: string[] = [], stores: ControlStore[] = [], servers: RunningControlServer[] = [];
 const limits = { ...storageMaintenance };
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-replays-')); roots.push(root); return root; };
-const open = (root: string) => { const store = new ControlStore(root); stores.push(store); return store; };
+/** Opens the store with the project the test tasks and terminals belong to: a record is stored only while its project is. */
+const open = (root: string) => {
+  const store = new ControlStore(root); stores.push(store);
+  if (!store.state.projects.some((project) => project.id === 'project_1')) { store.state.projects.push({ id: 'project_1', name: 'Project', description: '', repositoryPath: root, connection: null, createdAt: iso(0), updatedAt: iso(0) }); store.save(); }
+  return store;
+};
 const close = (store: ControlStore) => { store.close(); stores.splice(stores.indexOf(store), 1); };
 const reopen = (store: ControlStore) => { close(store); return open(store.directory); };
 const DAY = 86_400_000, MB = 1024 * 1024;
 const iso = (time: number) => new Date(time).toISOString();
 /** Past the grace a closing PTY gets before its finished replay is compacted. */
 const later = () => Date.now() + 2 * 60_000;
-const task = (id: string): Task => ({ id, projectId: 'project_1', title: id, description: '', status: 'done', priority: 0, provider: 'codex', dependsOn: [], createdAt: iso(Date.now()), updatedAt: iso(Date.now()) } as unknown as Task);
+const task = (id: string): Task => ({ id, projectId: 'project_1', title: id, description: '', status: 'done', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: iso(Date.now()), updatedAt: iso(Date.now()) });
 const run = (id: string, taskId: string, finishedAt: number | null = Date.now()): Run => ({ id, taskId, provider: 'codex', status: finishedAt === null ? 'running' : 'completed', startedAt: iso((finishedAt ?? Date.now()) - 60_000), finishedAt: finishedAt === null ? null : iso(finishedAt), exitCode: finishedAt === null ? null : 0, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 });
 const terminal = (id: string, finishedAt: number | null = Date.now()): ProjectTerminal => ({ ...run(id, '', finishedAt), projectId: 'project_1', terminalKind: 'shell', title: 'Terminal' } as unknown as ProjectTerminal);
 /** Terminal output with colors, cursor movement and wide characters, `size` characters long. */
@@ -122,7 +127,7 @@ const linkedAgent = (frames: number, style: string, modes = '', exit = false) =>
 /** Turns a database this version wrote into one an older version left: no compressed replays, no backup marker, no incremental vacuum. */
 const makeOlder = (path: string) => {
   const db = new DatabaseSync(path);
-  db.exec("DROP TABLE terminal_replays; DELETE FROM meta WHERE key = 'replay-backup'; PRAGMA auto_vacuum = NONE; VACUUM; PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
+  db.exec("DROP TABLE terminal_replays; DELETE FROM meta WHERE key LIKE 'replay-backup-%'; PRAGMA auto_vacuum = NONE; VACUUM; PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
 };
 beforeEach(() => { vi.spyOn(process.stderr, 'write').mockImplementation(() => true); });
 afterEach(async () => {
@@ -364,7 +369,7 @@ describe('terminal replay storage', () => {
     store = open(root);
     const backup = join(root, 'control.db.pre-compaction');
     expect(existsSync(backup)).toBe(true);
-    expect(JSON.parse(store.getMeta('replay-backup')!)).toMatchObject({ file: 'control.db.pre-compaction' });
+    expect(store.getMeta('replay-backup-file')).toBe('control.db.pre-compaction');
     expect(readFileSync(join(root, 'logs', 'errors.log'), 'utf8')).toContain('Backed up control.db to control.db.pre-compaction');
     // A zero budget handles one replay per step.
     expect(store.maintain(0, later())).toMatchObject({ more: true });
@@ -456,7 +461,8 @@ describe('database vacuum', () => {
     const work = await drain(store);
     expect(work.compacted).toBe(1); expect(work.vacuumedPages).toBeGreaterThan(0);
     expect(databaseStatistics(store.path).freelistCount).toBe(0);
-    expect(databaseStatistics(store.path).fileBytes).toBeLessThan(after.fileBytes / 3);
+    // The 800,000 characters of chunks shrink to one compressed row; the empty tables of the schema stay.
+    expect(after.fileBytes - databaseStatistics(store.path).fileBytes).toBeGreaterThan(600 * 1024);
     // The second start finds nothing to do.
     store = reopen(store);
     expect(readFileSync(join(root, 'logs', 'errors.log'), 'utf8').match(/Compacting control\.db once/g)).toHaveLength(1);

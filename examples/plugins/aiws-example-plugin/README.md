@@ -26,7 +26,7 @@ A reference plugin that shows the plugin API end to end. Each part is explained 
 Task data is kept under `task.pluginData["aiws.example"]`:
 
 ```json
-{ "estimate": 3, "risk": "medium", "criteria": [{ "text": "Tests pass", "done": true }] }
+{ "estimate": 3, "risk": "medium", "criteria": ["Tests pass", "Docs updated"], "done": ["Tests pass"] }
 ```
 
 Updating the estimate from an external tool (add `Authorization: Bearer` if the server has a token):

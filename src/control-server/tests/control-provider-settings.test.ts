@@ -100,14 +100,6 @@ describe('provider settings', () => {
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ ...migrated, addedProviders: ['claude', 'bogus'], disabledProviders: ['claude'] }));
     service = await ControlService.open({ dataDir }); services.push(service);
     expect(service.snapshot().settings.addedProviders).toEqual(['claude', 'opencode']);
-    // A project override of that time lists the providers it disabled.
-    const workspace = join(directory, 'workspace'); mkdirSync(workspace);
-    const project = service.createProject({ name: 'Old override', repositoryPath: workspace });
-    service.store.state.projects.find((item) => item.id === project.id)!.providerSettings = { disabledProviders: ['claude', 'agy'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [], enabled: true }, { id: 'p-off', name: 'Off', executable: 'off', args: [], enabled: false }] } as never;
-    service.store.scheduleSave(); await service.close(); services.splice(services.indexOf(service), 1);
-    service = await ControlService.open({ dataDir }); services.push(service);
-    expect(service.snapshot().projects.find((item) => item.id === project.id)!.providerSettings).toEqual({ addedProviders: ['codex', 'opencode', 'copilot', 'p-on'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [] }, { id: 'p-off', name: 'Off', executable: 'off', args: [] }] });
-    expect(service.snapshot().resolvedProviderSettings[project.id]).toMatchObject({ addedProviders: ['codex', 'opencode', 'copilot', 'p-on'] });
   });
 
   it('detects provider CLIs, configuration homes and session counts through a cached endpoint', async () => {

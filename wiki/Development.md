@@ -179,7 +179,7 @@ State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcas
 
 ### Saves and broadcasts
 
-The service keeps the whole state in memory and changes it in place. After a change it calls `ctx.changed()` (the broadcaster's `changed`, which also calls the store's `scheduleSave`): a save follows 150 ms later and a state broadcast within 40 ms. Neither serializes the whole state again. The store's change journal (`StateChanges` in `control-server/state-changes.ts`) records which records changed, and each consumer, the scheduled save and the broadcast's patch (`http/state-patches.ts`), serializes only those and keeps the JSON of the others from before.
+The service keeps the whole state in memory and changes it in place. After a change it calls `ctx.changed()` (the broadcaster's `changed`, which also calls the store's `scheduleSave`): a save follows 150 ms later and a state broadcast within 40 ms. Neither serializes the whole state again. The store's change journal (`StateChanges` in `control-server/state-changes.ts`) records which records changed, and each consumer handles only those: the scheduled save writes their rows (see [Relational storage layer](#relational-storage-layer)) and the broadcast's patch (`http/state-patches.ts`) serializes them and keeps the JSON of the others from before.
 
 Pass the records the code changed in place to `changed()`:
 
@@ -200,7 +200,7 @@ A forgotten mark does not lose data. Each save and broadcast also re-serializes 
 
 ### Relational storage layer
 
-`src/control-server/db/` holds the relational schema (version 2) that replaces the JSON documents in `control.db`. The store does not use it yet: it still writes schema version 1. The layer stores no JSON: every field has a typed column or a child table, and the tables are `STRICT`, so other languages read and write them with plain SQL.
+`src/control-server/db/` holds the relational schema (version 2) of `control.db`. The layer stores no JSON: every field has a typed column or a child table, and the tables are `STRICT`, so other languages read and write them with plain SQL.
 
 | File | Owns |
 |---|---|
@@ -211,6 +211,8 @@ A forgotten mark does not lose data. Each save and broadcast also re-serializes 
 | `service-tables.ts` | The tables that are not records: `meta`, code host claims, remembered run script parameters (each value sealed on its own) |
 | `schema.ts` | The table list, `createSchema` (one transaction; sets `user_version`) and the connection settings |
 | `repositories.ts` | `openRepositories(db)`: one object with every table's reader and writer |
+| `state-tables.ts` | `StateTables`: which part of `ControlState` goes to which table. It reads the state at startup and writes a save: for each record the save marked (or the rotating slice), `Records.put` with the digest of its last write, so a change to one task rewrites that task's root row and only the child tables whose part changed. Reordered records update their `position`; removed ones are deleted, and their child rows, runs and questions go with them through the foreign keys. Top-level values (`generalWorkspace`, the code host watch, model catalogs) are rewritten when their content changed. A record whose project or task is already gone is not written; one a column or constraint refuses is reported once and left in memory, and the other records are saved |
+| `migrate-v1.ts` | The one-way upgrade of a schema version 1 database (one JSON document per record), see [Upgrading to the relational storage](Configuration#upgrading-to-the-relational-storage). `backUpV1` checks the free disk space and writes `control.db.pre-v2` and `settings.json.pre-v2`; nothing changes without it. `migrateV1` runs in one transaction: it drops the old indexes and triggers, renames the old tables (`events`, `messages`, `audit` and `meta` share their names with the new ones) to `v1_*`, creates the schema, writes the records as the store normalized them at load (`normalize` and the built-in plugins' `migrate`, run once here and not at every start), copies the journal and turns each meta value into its table, reads everything back and compares it, then drops the old tables and sets `user_version` |
 
 Rules of the mapping:
 
@@ -219,6 +221,8 @@ Rules of the mapping:
 - Free-form data (plugin data, the keys an event or an audit record carries) is rows of key, type and value, one level of lists and maps deep. A struct with known keys (`openStruct`) keeps them in typed columns and the rest in such rows.
 - A value the mapping cannot hold (a field it does not know, a wrong type, deeper free-form data) throws `UnstorableValueError` with its path; nothing is dropped. Add the field to the interface and the mapping in the same change.
 - A database created by this layer has a `records` view in place of the version 1 table, so a version that writes JSON records stops instead of running on the new tables.
+- Plugin data (`Task.pluginData`), event data and audit data are checked with `assertFreeForm` when they are set: a plugin that sets deeper data gets a 400, not a failed save.
+- Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`); the store writes them in the same transaction as the records.
 
 `settings.json`, `auth.json` and `plugins.json` stay files.
 
@@ -287,7 +291,7 @@ npm run perf:snapshot -- --compare before.json after.json # what changed between
 The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so build first; the desktop app runs from the same build. It prints the snapshot as JSON, then a short table:
 
 - **Processes** of this installation by role, with count, private memory and working set: the Electron main, renderer, GPU and utility processes, the control service, the PTY host and its ConPTY console hosts, the watchdog, and helper PowerShell processes (the launcher of an agent CLI and the service's own scripts). The snapshot starts at the service that holds the data directory's lock (while it is down, at the desktop app's browser profile) and follows the process tree, so other Electron apps and other data directories are left out. Programs running inside terminals and runs (agent CLIs, shells, Git) are listed separately and are not part of the AIWS total. Windows reads `Win32_Process`, macOS and Linux read `ps`; private memory is reported on Windows and Linux.
-- **Database**: `control.db` opened read-only, which takes no lock and is safe while the app runs. File and WAL size, page and free-page counts, the `auto_vacuum` mode, rows and bytes per table and per `records` collection, and the stored terminal replays: how many belong to task runs, to terminals or to nothing any more, how many are compressed rows (the rest are chunks of live runs), their stored bytes and the largest one.
+- **Database**: `control.db` opened read-only, which takes no lock and is safe while the app runs. File and WAL size, page and free-page counts, the `auto_vacuum` mode, rows and bytes per table and per record collection (the bytes of its tables, shared tables split by rows), and the stored terminal replays: how many belong to task runs, to terminals or to nothing any more, how many are compressed rows (the rest are chunks of live runs), their stored bytes and the largest one.
 - **Service metrics** from `GET /api/system/metrics`. When the service is not running, or runs a build without the endpoint, the snapshot says so and still reports processes and the database. A service started with `AIWS_CONTROL_TOKEN` needs the same variable for the snapshot.
 
 `--compare` prints only the metrics that differ between the two snapshots, with the change and its percentage.

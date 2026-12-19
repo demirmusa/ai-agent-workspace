@@ -56,7 +56,7 @@ export class ControlContext {
   }
   /** Provider settings of a project: its own choices over the global ones. */
   providerSettings(projectId: string): ControlSettings { return effectiveProviderSettings(this.state.settings, this.project(projectId)); }
-  event(runId: string | null, taskId: string | null, type: string, message: string, data?: unknown): void { this.journal.event(runId, taskId, type, message, data); }
+  event(runId: string | null, taskId: string | null, type: string, message: string, data?: Record<string, unknown>): void { this.journal.event(runId, taskId, type, message, data); }
   addMessage(taskId: string, authorType: TaskMessage['authorType'], message: string, run?: Run): TaskMessage { return this.journal.message(taskId, authorType, message, run); }
   /** Background work the service waits for before it closes and releases its files. */
   background(work: Promise<unknown>): void {

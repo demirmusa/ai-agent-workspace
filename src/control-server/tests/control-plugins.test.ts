@@ -143,13 +143,18 @@ describe('plugin manager through the control API', () => {
     await call('/api/plugins', 'POST', { path: example });
     const repository = join(root, 'repo'); mkdirSync(repository);
     const project = (await call('/api/projects', 'POST', { name: 'Plugins', repositoryPath: repository })).body;
-    const created = await call('/api/tasks', 'POST', { projectId: project.id, title: 'Estimate me', description: '', pluginData: { 'aiws.example': { estimate: 3, criteria: [{ text: 'Tests pass', done: false }] }, 'acme.other': { keep: true } } });
+    const created = await call('/api/tasks', 'POST', { projectId: project.id, title: 'Estimate me', description: '', pluginData: { 'aiws.example': { estimate: 3, criteria: ['Tests pass'], done: [] }, 'acme.other': { keep: true } } });
     expect(created.status).toBe(201);
-    expect(created.body.pluginData).toEqual({ 'aiws.example': { estimate: 3, criteria: [{ text: 'Tests pass', done: false }] }, 'acme.other': { keep: true } });
-    const patched = await call(`/api/tasks/${created.body.id}`, 'PATCH', { pluginData: { 'aiws.example': { estimate: 3, risk: 'high', criteria: [{ text: 'Tests pass', done: false }] } } });
+    expect(created.body.pluginData).toEqual({ 'aiws.example': { estimate: 3, criteria: ['Tests pass'], done: [] }, 'acme.other': { keep: true } });
+    const patched = await call(`/api/tasks/${created.body.id}`, 'PATCH', { pluginData: { 'aiws.example': { estimate: 3, risk: 'high', criteria: ['Tests pass'], done: [] } } });
     expect(patched.body.pluginData['acme.other']).toEqual({ keep: true });
     expect(patched.body.pluginData['aiws.example'].risk).toBe('high');
     expect((await call(`/api/tasks/${created.body.id}`, 'PATCH', { title: 'Renamed' })).body.pluginData['aiws.example'].risk).toBe('high');
+    // The tables hold scalars and one level of lists and objects: deeper data is refused, and the task keeps what it had.
+    const deep = await call(`/api/tasks/${created.body.id}`, 'PATCH', { pluginData: { 'aiws.example': { criteria: [{ text: 'Tests pass', done: false }] } } });
+    expect(deep.status).toBe(400);
+    expect(deep.body.error).toContain('pluginData.aiws.example.criteria');
+    expect(running.service.task(created.body.id).pluginData?.['aiws.example']).toMatchObject({ risk: 'high', criteria: ['Tests pass'] });
 
     const routed = await call(`/api/plugins/aiws.example/routes/tasks/${created.body.id}/estimate`, 'POST', { estimate: 8 });
     expect(routed.body).toEqual({ taskId: created.body.id, estimate: 8 });

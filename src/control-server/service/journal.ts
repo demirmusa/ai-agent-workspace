@@ -5,6 +5,7 @@ import { API_TOKEN_PATTERN, PERSONAL_TOKEN_PREFIX, SERVICE_TOKEN_PREFIX } from '
 import type { ControlStore } from '../store.js';
 import type { ControlEvent, Run, TaskMessage } from '../types.js';
 import { newId, now } from './common.js';
+import { assertFreeForm } from '../db/mapping.js';
 
 const MAX_EVENTS = 20_000, MAX_EVENT_BYTES = 8_000_000, MAX_MESSAGES = 10_000;
 /** Tokens recognised by their shape, without knowing their value: run tokens and API tokens. */
@@ -31,7 +32,9 @@ export class Journal {
     if (typeof value === 'string' && !TOKEN_PREFIXES.some((prefix) => value.includes(prefix)) && !secrets.some((secret) => value.includes(secret))) return value;
     return redactSecrets(value, { secrets, patterns: TOKEN_PATTERNS, replacement: '[redacted]', sensitiveKeyPattern: /$^/ });
   }
-  event(runId: string | null, taskId: string | null, type: string, message: string, data?: unknown): ControlEvent {
+  event(runId: string | null, taskId: string | null, type: string, message: string, data?: Record<string, unknown>): ControlEvent {
+    // Event data is stored as typed columns and key/value rows (db/codecs/journal.ts): no nested objects.
+    if (data !== undefined) assertFreeForm(data, `event ${type} data`);
     const events = this.store.state.events;
     if (this.source !== events) { this.source = events; this.bytes = events.reduce((sum, entry) => sum + entry.message.length, 0); }
     const entry: ControlEvent = { id: newId('event'), runId, taskId, type, message: this.redact(message).slice(0, 16_000), ...(data === undefined ? {} : { data: this.redact(data) }), createdAt: now() };

@@ -1,5 +1,5 @@
 /** Every repository of a control database with schema version 2 (see schema.ts), on one connection. */
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { StoredChangeFeed } from '../service/code-host-changes.js';
 import type { TaskDraft } from '../task-draft.js';
 import type { AgentDefinition, CodeHostWatch, PlannerMessage, Project, ProjectWorkspace, ProviderModelCatalog, Question, SkillDefinition, Task, TaskSchedule, WorkflowDefinition } from '../types.js';
@@ -33,9 +33,14 @@ export interface Repositories {
   taskDrafts: Records<TaskDraft>;
   events: Journal<ControlEvent>; messages: Journal<TaskMessage>; audit: AuditTable;
   meta: MetaValues; claims: Claims; runScriptHistory: RunScriptHistory;
+  /** Whether `table` (one a foreign key references) has the row `key`. */
+  exists(table: string, key: string): boolean;
+  /** Runs `work` inside the caller's transaction so that it is written whole or not at all (a savepoint). */
+  atomic<T>(work: () => T): T;
 }
 
 export function openRepositories(db: DatabaseSync): Repositories {
+  const lookups = new Map<string, StatementSync>();
   return {
     projects: new Records(db, projects, 'general IS NOT 1'), generalWorkspace: new Records(db, projects, 'general = 1'), workspaces: new Records(db, workspaces),
     tasks: new Records(db, tasks), runs: new Records(db, runs, TASK_RUNS), terminals: new Records(db, runs, PROJECT_TERMINALS),
@@ -45,5 +50,15 @@ export function openRepositories(db: DatabaseSync): Repositories {
     providerCatalogs: new Records(db, providerCatalogs), taskDrafts: new Records(db, taskDrafts),
     events: openEvents(db), messages: openMessages(db), audit: new AuditTable(db),
     meta: new MetaValues(db), claims: new Claims(db), runScriptHistory: new RunScriptHistory(db),
+    exists(table, key) {
+      let lookup = lookups.get(table);
+      if (!lookup) lookups.set(table, lookup = db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`));
+      return lookup.get(key) !== undefined;
+    },
+    atomic(work) {
+      db.exec('SAVEPOINT record');
+      try { const result = work(); db.exec('RELEASE record'); return result; }
+      catch (error) { db.exec('ROLLBACK TO record; RELEASE record'); throw error; }
+    },
   };
 }

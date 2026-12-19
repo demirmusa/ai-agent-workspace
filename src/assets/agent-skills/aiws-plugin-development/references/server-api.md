@@ -45,7 +45,7 @@ export function deactivate() {} // optional
 | `aiws.state()` | Snapshot of the public state (projects, tasks, runs, settings, ...). |
 | `aiws.tasks()`, `aiws.runs()`, `aiws.task(id)` | Copies of tasks/runs; `task(id)` throws a 404 error for unknown ids. |
 | `aiws.createTask(input)`, `aiws.updateTask(id, input)` | Same validation as `POST/PATCH /api/tasks`. Returns the saved task. |
-| `aiws.setTaskData(id, values)` | Replaces this plugin's `pluginData` on the task (`null` deletes). |
+| `aiws.setTaskData(id, values)` | Replaces this plugin's `pluginData` on the task (`null` deletes). Values are scalars or one level of lists and objects of scalars; deeper data throws a 400 error. |
 | `aiws.sendMessage(id, text)` | Sends a chat message to the task's agent. |
 | `response(status, body, headers?)` | Return from a route for a custom status, headers or a non-JSON body. |
 | `onDispose(fn)` | Extra cleanup. |
@@ -96,7 +96,7 @@ logged). Updating a task inside `task.updated` triggers another `task.updated` â
 ```js
 prompt.contribute((task, run) => {
   const data = task.pluginData?.[context.plugin.id];
-  return data?.criteria?.length ? `Acceptance criteria:\n${data.criteria.map(c => `- ${c.text}`).join('\n')}` : null;
+  return data?.criteria?.length ? `Acceptance criteria:\n${data.criteria.map(text => `- ${text}`).join('\n')}` : null;
 });
 ```
 
