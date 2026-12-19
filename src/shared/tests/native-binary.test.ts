@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NATIVE_CONTRACT } from '../contract/native-contract.js';
 import { isNativeCommand, nativeBinary, withNativeBinaryFirst } from '../core/native-binary.js';
 import { PACKAGE_ROOT, PACKAGE_VERSION } from '../version.js';
-import { buildNativeBinary, findCargo, NATIVE_BINARY } from '../../scripts/build-native.mjs';
+import { buildNativeBinary, findCargo, NATIVE_BINARY, withRustflag } from '../../scripts/build-native.mjs';
 
 const src = fileURLToPath(new URL('../../', import.meta.url));
 const { pathEnv } = NATIVE_CONTRACT.nativeBinary;
@@ -58,6 +58,22 @@ describe('npm run build and the npm package build the binary with cargo', () => 
     expect(manifest.files).toEqual(expect.arrayContaining(['rust', '!rust/target', 'scripts/build-native.mjs', 'shared/contract/native-contract.json']));
     expect(manifest.files.some((entry) => entry.startsWith(NATIVE_CONTRACT.nativeBinary.directory.split('/')[0]!))).toBe(false);
     expect(readFileSync(join(src, 'scripts/prepare-package.mjs'), 'utf8')).toContain("'examples', 'rust']");
+  });
+
+  it('adds the dlltool of a Windows GNU host to the rustflags cargo reads', () => {
+    const host = 'x86_64-pc-windows-gnu';
+    const flag = '-Cdlltool=D:\\aiws\\rust\\target\\llvm-dlltool.exe';
+    const target = 'CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS';
+    expect(withRustflag({}, host, flag)).toEqual({ [target]: flag });
+    expect(withRustflag({ [target]: '-Cdebuginfo=1' }, host, flag)).toEqual({ [target]: `-Cdebuginfo=1 ${flag}` });
+    // Printed again into the same shell, it is not added twice.
+    expect(withRustflag({ [target]: flag }, host, flag)).toEqual({ [target]: flag });
+    // RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS, once set, hide the target's rustflags from cargo.
+    expect(withRustflag({ RUSTFLAGS: '-Cdebuginfo=1', [target]: '-Cx' }, host, flag)).toEqual({ RUSTFLAGS: `-Cdebuginfo=1 ${flag}` });
+    expect(withRustflag({ CARGO_ENCODED_RUSTFLAGS: '-Ca\x1f-Cb', RUSTFLAGS: '-Cx' }, host, flag)).toEqual({ CARGO_ENCODED_RUSTFLAGS: `-Ca\x1f-Cb\x1f${flag}` });
+    // A path with a space survives only in CARGO_ENCODED_RUSTFLAGS.
+    const spaced = '-Cdlltool=C:\\Users\\A B\\llvm-dlltool.exe';
+    expect(withRustflag({ [target]: '-Cdebuginfo=1' }, host, spaced)).toEqual({ CARGO_ENCODED_RUSTFLAGS: `-Cdebuginfo=1\x1f${spaced}` });
   });
 
   it('fails with the Rust toolchain requirement when cargo is missing', () => {

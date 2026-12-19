@@ -89,7 +89,7 @@ describe('Rust workspace', () => {
   const workflowText = readFileSync(join(repository, '.github/workflows/rust.yml'), 'utf8');
   const workflow = parse(workflowText);
 
-  it('checks fmt, clippy and the tests on three systems and the Windows GNU host, and builds all six targets', () => {
+  it('checks fmt, clippy, the tests and the advisories on three systems and the Windows GNU host, and builds all six targets', () => {
     const steps = (job: string): string => (workflow.jobs[job].steps as Array<{ run?: string }>).map((step) => step.run ?? '').join('\n');
     expect(workflow.jobs.check.strategy.matrix.include).toEqual([{ os: 'ubuntu-latest' }, { os: 'windows-latest' }, { os: 'macos-latest' }, { os: 'windows-latest', host: 'x86_64-pc-windows-gnu' }]);
     // The GNU host checks without a C compiler on PATH, as on a Windows machine without Visual Studio.
@@ -99,6 +99,12 @@ describe('Rust workspace', () => {
     expect(steps('check')).toContain('cargo fmt --all --check');
     expect(steps('check')).toContain('cargo clippy --all-targets --locked -- -D warnings');
     expect(steps('check')).toContain('cargo test --locked');
+    // The GNU host links with rust-lld and the dlltool npm run build sets up, and runs the release binary it builds.
+    expect(steps('check')).toContain('node ../src/scripts/build-native.mjs --print-env >> "$GITHUB_ENV"');
+    expect(steps('check')).toContain('../src/native/bin/aiws.exe --version');
+    expect(readFileSync(join(repository, 'rust/.cargo/config.toml'), 'utf8')).toMatch(/\[target\.x86_64-pc-windows-gnu\]\r?\nlinker = "rust-lld"/);
+    expect(steps('advisories')).toContain('cargo deny check advisories');
+    expect(workflow.on.pull_request.paths).toContain('src/scripts/build-native.mjs');
     expect((workflow.jobs.build.strategy.matrix.include as Array<{ target: string }>).map((item) => item.target).sort()).toEqual([
       'aarch64-apple-darwin', 'aarch64-pc-windows-msvc', 'aarch64-unknown-linux-musl', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-musl']);
     expect(workflow.on.pull_request.paths).toEqual(expect.arrayContaining(['rust/**', 'src/shared/contract/**', 'src/package.json']));

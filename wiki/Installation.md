@@ -18,7 +18,7 @@ AIWS runs the agent CLI that is installed on your machine under your own account
 Part of `aiws` (the commands agents and workers run inside a task) is a native binary written in Rust. There are no prebuilt binaries: every build compiles it from the sources in `rust/` with cargo, so the Rust toolchain must be installed before you build.
 
 1. Install rustup from [rustup.rs](https://rustup.rs) (on Windows, `rustup-init.exe`; on macOS and Linux, the `curl` command shown there).
-2. On Windows, the default host toolchain (MSVC) needs the Visual Studio C++ build tools. Without them, use the GNU toolchain, which needs nothing else: `rustup default stable-x86_64-pc-windows-gnu`.
+2. On Windows, the default host toolchain (MSVC) needs the Visual Studio C++ build tools. Without them, use the GNU toolchain, which needs no C compiler: `rustup default stable-x86_64-pc-windows-gnu`. On the first build with it, the build installs rustup's `llvm-tools` component for the Rust release AIWS uses (about 97 MB to download, 790 MB on disk): its `llvm-ar` serves as the dlltool that Windows libraries link with, which the GNU toolchain lacks. `rustup component remove llvm-tools --toolchain <release>-x86_64-pc-windows-gnu` removes it; the next build installs it again.
 3. Open a new terminal and check `cargo --version`.
 
 The Rust release AIWS uses is named in `rust/rust-toolchain.toml`; rustup downloads it on the first build. Without cargo the build stops with a message that points here, and the previous build (if any) keeps working.

@@ -1,7 +1,8 @@
 # Checks the native `aiws` binary in rust/ (see AGENTS.md "Rust" and wiki/Development.md): rustfmt, clippy with warnings
-# as errors and the tests on Linux, Windows (MSVC, and GNU with no C compiler) and macOS, then a release build for each
-# of the six platforms the binary is built for. Nothing is published: everyone builds the binary from source with cargo. The toolchain comes from
-# rust/rust-toolchain.toml, the shared constants from src/shared/contract/native-contract.json.
+# as errors and the tests on Linux, Windows (MSVC, and GNU with no C compiler) and macOS, the RustSec advisories of
+# Cargo.lock, then a release build for each of the six platforms the binary is built for. Nothing is published:
+# everyone builds the binary from source with cargo. The toolchain comes from rust/rust-toolchain.toml, the shared
+# constants from src/shared/contract/native-contract.json.
 name: Rust
 
 on:
@@ -11,6 +12,7 @@ on:
       - rust/**
       - src/shared/contract/**
       - src/package.json
+      - src/scripts/build-native.mjs
       - .github/workflows/rust.yml
   pull_request:
     paths: *rust-paths
@@ -51,7 +53,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Such a machine has no C compiler, but the runner image puts MinGW gcc, Strawberry Perl's gcc and LLVM on PATH.
-      # Without them a crate that compiles C fails here as it would there, and rustc links with its own MinGW linker.
+      # Without them a crate that compiles C fails here as it would there, and rustc links with rust-lld
+      # (rust/.cargo/config.toml) against rust-mingw's libraries.
       - name: GNU host toolchain and no C compiler on PATH
         if: matrix.host
         shell: pwsh
@@ -78,6 +81,12 @@ jobs:
           workspaces: rust
           key: check-${{ matrix.host || matrix.os }}
 
+      # The GNU host links Windows functions with llvm-tools' llvm-ar as dlltool, set up by the script npm run build and
+      # the package's install use (cargoEnv in src/scripts/build-native.mjs); after the cache, which restores target/.
+      - name: dlltool of the GNU host
+        if: matrix.host
+        run: node ../src/scripts/build-native.mjs --print-env >> "$GITHUB_ENV"
+
       - name: cargo fmt
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -85,8 +94,35 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # Includes tests/ui.rs, which starts the UI server (tokio, hyper) and a TLS handshake: a binary whose Windows imports
+      # are linked wrongly crashes there.
       - name: cargo test
         run: cargo test --locked
+
+      - name: The release binary of npm run build prints the package version
+        if: matrix.host
+        run: |
+          node ../src/scripts/build-native.mjs
+          expected="$(node -p "require('../src/package.json').version")"
+          actual="$(../src/native/bin/aiws.exe --version)"
+          echo "aiws --version: $actual"
+          [ "$actual" = "$expected" ] || { echo "::error::aiws --version printed $actual, src/package.json says $expected"; exit 1; }
+
+  advisories:
+    name: advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_DENY_VERSION: 0.22.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: cargo-deny
+        run: rustup toolchain install && cargo install --locked "cargo-deny@$CARGO_DENY_VERSION"
+
+      # A RustSec advisory against a crate in Cargo.lock fails CI (deny.toml).
+      - name: cargo deny check advisories
+        run: cargo deny check advisories
 
   build:
     name: build (${{ matrix.target }})

@@ -8,11 +8,14 @@
  *   `rust/`, and the build's `target` folder is removed afterwards. In the repository the workspace is `rust/` next to
  *   `src/` and `npm run build` builds it, so the install step does nothing there.
  * - With `AIWS_NATIVE_BIN` set, nothing is built: that binary is used instead (the container image builds its own).
+ * - `--print-env` builds nothing and prints, as `NAME=value` lines, the variables cargo needs on this host (see
+ *   `cargoEnv`), so CI (`>> $GITHUB_ENV`) and contributors' own `cargo test` and `cargo clippy` use the same setup.
  *
- * It runs before tsc, so it is plain JavaScript. The tests import `buildNativeBinary` and `findCargo` from here.
+ * It runs before tsc, so it is plain JavaScript. The tests import `buildNativeBinary`, `findCargo` and `withRustflag`
+ * from here.
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,21 +42,97 @@ export function findCargo(env = process.env) {
   return folders.filter(Boolean).map((folder) => join(folder, `cargo${exe}`)).find((file) => existsSync(file)) ?? null;
 }
 
-/** Builds the release binary and installs it at `NATIVE_BINARY`; returns that path. Throws with a readable message. */
-export function buildNativeBinary({ removeTarget = false } = {}) {
+/** The workspace folder; throws when the sources are missing. */
+function workspaceFolder() {
   const workspace = nativeWorkspace();
   if (!workspace) throw new Error(`The Rust sources of the native aiws binary were not found (rust/ next to ${packageRoot}).`);
+  return workspace;
+}
+
+/**
+ * cargo, the environment to run it with in `workspace` and what that environment adds for this host (`cargoEnv`);
+ * throws with the toolchain requirement when cargo is missing.
+ */
+function cargoProcess(workspace) {
   const cargo = findCargo();
   if (!cargo) {
     throw new Error(`Building AIWS needs the Rust toolchain, and cargo was not found on PATH.\n`
       + `Install it with rustup (https://rustup.rs), open a new terminal and build again. See ${TOOLCHAIN_HELP}`);
   }
+  // Windows spells the variable Path; one entry, with cargo's folder first, so its rustc and rustup are found too.
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH')), PATH: [dirname(cargo), process.env.PATH].filter(Boolean).join(delimiter) };
+  const added = cargoEnv(workspace, env);
+  return { cargo, env: { ...env, ...added }, added };
+}
+
+/**
+ * The variables cargo needs on this host beyond the environment it has: none except on a Windows GNU host.
+ *
+ * There the Windows bindings (windows-sys 0.61 under tokio, mio, socket2 and schannel) link Windows functions as
+ * raw-dylib, so rustc needs a dlltool, and the one rust-mingw ships needs the MinGW assembler, which rustup does not
+ * ship. rustup's llvm-tools component has llvm-ar, which acts as llvm-dlltool when its file is named so; it is
+ * installed for the toolchain in use, linked (else copied) as `llvm-dlltool.exe` into the target folder and named by
+ * `-Cdlltool`. It works with the linker of `rust/.cargo/config.toml`, rust-lld; GNU ld places the imports of two
+ * crates wrongly and the program crashes before main.
+ */
+function cargoEnv(workspace, env = process.env) {
+  const rustc = (...args) => {
+    const result = spawnSync('rustc', args, { cwd: workspace, env, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(`rustc ${args.join(' ')} failed${result.error ? `: ${result.error.message}` : ''}. See ${TOOLCHAIN_HELP}`);
+    return result.stdout.trim();
+  };
+  const host = /^host: (\S+)$/m.exec(rustc('-vV'))?.[1];
+  if (!host?.endsWith('-windows-gnu')) return {};
+  const sysroot = rustc('--print', 'sysroot');
+  const llvmAr = join(sysroot, 'lib', 'rustlib', host, 'bin', 'llvm-ar.exe');
+  if (!existsSync(llvmAr)) {
+    const toolchain = basename(sysroot);
+    console.error(`Native aiws binary: installing rustup's llvm-tools component for ${toolchain} (about 97 MB to download, 790 MB on disk): `
+      + 'on the Windows GNU host it provides the dlltool that Windows libraries link with. Remove it with `rustup component remove llvm-tools`.');
+    const added = spawnSync('rustup', ['component', 'add', 'llvm-tools', '--toolchain', toolchain], { cwd: workspace, env, stdio: ['ignore', 2, 2] });
+    if (added.status !== 0 || !existsSync(llvmAr)) throw new Error(`rustup could not install llvm-tools for ${toolchain}. See ${TOOLCHAIN_HELP}`);
+  }
+  const dlltool = join(resolve(workspace, env.CARGO_TARGET_DIR || 'target'), 'llvm-dlltool.exe');
+  linkOrCopy(llvmAr, dlltool);
+  return withRustflag(env, host, `-Cdlltool=${dlltool}`);
+}
+
+/**
+ * `flag` added to the rustflags cargo reads: the first of CARGO_ENCODED_RUSTFLAGS, RUSTFLAGS and the host's target
+ * rustflags that is set wins over the rest. A flag whose path has a space goes into CARGO_ENCODED_RUSTFLAGS (flags
+ * separated by 0x1f), as the other two split on whitespace.
+ */
+export function withRustflag(env, host, flag) {
+  const key = ['CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS'].find((name) => env[name] !== undefined) ?? `CARGO_TARGET_${host.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+  const flags = (env[key] ?? '').split(key === 'CARGO_ENCODED_RUSTFLAGS' ? '\x1f' : /\s+/).filter((item) => item && item !== flag);
+  if (key === 'CARGO_ENCODED_RUSTFLAGS' || /\s/.test(flag)) return { CARGO_ENCODED_RUSTFLAGS: [...flags, flag].join('\x1f') };
+  return { [key]: [...flags, flag].join(' ') };
+}
+
+/** Makes `target` the same file as `source`: a hard link, or a copy across drives; replaced when the source changed. */
+function linkOrCopy(source, target) {
+  if (existsSync(target)) {
+    const [from, to] = [statSync(source, { bigint: true }), statSync(target, { bigint: true })];
+    if ((from.ino === to.ino && from.dev === to.dev) || (from.size === to.size && readFileSync(source).equals(readFileSync(target)))) return;
+    rmSync(target, { force: true });
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  try {
+    linkSync(source, target);
+  } catch {
+    copyFileSync(source, target);
+  }
+}
+
+/** Builds the release binary and installs it at `NATIVE_BINARY`; returns that path. Throws with a readable message. */
+export function buildNativeBinary({ removeTarget = false } = {}) {
+  const workspace = workspaceFolder();
+  const { cargo, env } = cargoProcess(workspace.path);
   // rustup picks the Rust release of rust/rust-toolchain.toml and installs it on first use. Progress and errors go to
   // the terminal; the JSON messages name the built executable wherever the target folder is configured to be.
   const result = spawnSync(cargo, ['build', '--release', '--locked', '-p', contract.name, '--message-format=json-render-diagnostics'], {
     cwd: workspace.path,
-    // Windows spells the variable Path; one entry, with cargo's folder first, so its rustc is found too.
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH')), PATH: [dirname(cargo), process.env.PATH].filter(Boolean).join(delimiter) },
+    env,
     stdio: ['ignore', 'pipe', 'inherit'],
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -103,7 +182,9 @@ const self = fileURLToPath(import.meta.url);
 if (process.platform === 'win32' ? entry.toLowerCase() === self.toLowerCase() : entry === self) {
   const postinstall = process.argv.includes('--postinstall');
   try {
-    if (process.env[contract.pathEnv]) {
+    if (process.argv.includes('--print-env')) {
+      for (const [name, value] of Object.entries(cargoProcess(workspaceFolder().path).added)) console.log(`${name}=${value}`);
+    } else if (process.env[contract.pathEnv]) {
       console.log(`Native aiws binary: ${contract.pathEnv} names ${process.env[contract.pathEnv]}; not building one.`);
     } else if (postinstall && nativeWorkspace()?.staged === false) {
       // The repository: `npm run build` builds the binary.
