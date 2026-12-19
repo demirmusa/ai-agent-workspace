@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
-import { startUiServer, UI_HEALTH_PATH, type RunningUiServer } from '../ui-server.js';
+import { CREDENTIAL_CHECK_MS, startUiServer, UI_HEALTH_PATH, type RunningUiServer } from '../ui-server.js';
 import { uiFromEnv, type RunningControlServer } from '../server.js';
 import { PROXY_SECRET_ENV, PROXY_SECRET_HEADER, SECURITY_HEADERS } from '../http/request.js';
 import { SERVICE_SECRET_ENV } from '../auth/provider-credentials.js';
@@ -50,6 +50,11 @@ async function closedPort(): Promise<string> {
   return `http://127.0.0.1:${address.port}`;
 }
 const asServer = (running: RunningUiServer): RunningControlServer => ({ url: running.url }) as RunningControlServer;
+/** The status of a GET with the given headers (fetch cannot set Host). */
+const statusOf = (url: string, headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+  const request = httpRequest(url, { headers }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
+  request.on('error', reject); request.end();
+});
 
 describe('a service without its UI', () => {
   it('answers its API, sign-in pages and plugin files, and refuses UI pages with a hint', async () => {
@@ -199,11 +204,42 @@ describe('the UI server', () => {
     expect((await fetch(`${open.url}/api/state`)).status).toBe(401);
     // On loopback the UI server itself refuses a foreign Host (DNS rebinding).
     const loopback = await ui(local.url);
-    const foreign = await new Promise<number>((resolve, reject) => {
-      const request = httpRequest(`${loopback.url}/`, { headers: { host: 'evil.example' } }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
-      request.on('error', reject); request.end();
-    });
-    expect(foreign).toBe(403);
+    expect(await statusOf(`${loopback.url}/`, { host: 'evil.example' })).toBe(403);
+    expect(loopback.warnings).toEqual([]);
+  });
+  it('reaches a loopback controller under the name people open the UI at, with the proxy secret', async () => {
+    vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', ''); vi.stubEnv('AIWS_CONTROL_PROXY_SECRET', SECRET);
+    const controller = await start(temporary(), null, MASTER, { ui: false });
+    const named = await ui(controller.url, { host: '0.0.0.0', proxySecret: SECRET });
+    expect(named.warnings).toEqual([]);
+    const port = new URL(named.url).port, asked = { host: `box.lan:${port}`, authorization: `Bearer ${MASTER}` };
+    // The UI server forwarded it: the controller does not compare the UI's name with its own (the UI guards its Host).
+    expect(await statusOf(`${named.url}/api/state`, asked)).toBe(200);
+    // The same name straight at the controller, without the secret or with a wrong one, is still refused (DNS rebinding).
+    expect(await statusOf(`${controller.url}/api/state`, { ...asked, host: 'box.lan' })).toBe(403);
+    expect(await statusOf(`${controller.url}/api/state`, { ...asked, host: 'box.lan', [PROXY_SECRET_HEADER]: `${SECRET}x` })).toBe(403);
+    // Without the secret the operator is told at start: every browser is one client, and the controller refuses the UI's name.
+    vi.stubEnv('AIWS_CONTROL_PROXY_SECRET', '');
+    const unnamed = await ui(controller.url, { host: '0.0.0.0' });
+    expect(unnamed.warnings.join('\n')).toMatch(new RegExp(`${PROXY_SECRET_ENV}[\\s\\S]*one client[\\s\\S]*AIWS_CONTROL_ALLOWED_HOSTS`));
+    expect(await statusOf(`${unnamed.url}/api/state`, { ...asked, host: `box.lan:${new URL(unnamed.url).port}` })).toBe(403);
+  });
+  it('asks again whether the controller requires a credential, and stops forwarding while it does not', async () => {
+    let mode = 'token';
+    const controller = createServer((request, response) => { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(request.url === '/api/auth/config' ? { mode } : { ok: true })); });
+    controller.listen(0, '127.0.0.1'); await once(controller, 'listening'); upstreams.push(controller);
+    const address = controller.address(); if (!address || typeof address === 'string') throw new Error('No test server');
+    const open = await ui(`http://127.0.0.1:${address.port}`, { host: '0.0.0.0', proxySecret: SECRET });
+    expect((await fetch(`${open.url}/api/state`)).status).toBe(200);
+    // Restarted without a credential: refused as soon as the last answer is older than CREDENTIAL_CHECK_MS; the UI itself stays up.
+    mode = 'none';
+    const later = Date.now() + CREDENTIAL_CHECK_MS + 1; vi.spyOn(Date, 'now').mockReturnValue(later);
+    const refused = await fetch(`${open.url}/api/state`);
+    expect(refused.status).toBe(503); expect(await refused.json()).toMatchObject({ error: expect.stringMatching(/without a credential/) });
+    expect((await fetch(`${open.url}/`)).status).toBe(200);
+    mode = 'token';
+    expect((await fetch(`${open.url}/api/state`)).status).toBe(200);
+    vi.restoreAllMocks();
   });
   it('refuses a controller URL that is not an http origin', async () => {
     for (const url of ['ftp://controller', 'http://controller/api', 'http://user:pass@controller', 'not a url']) await expect(startUiServer({ port: 0, controllerUrl: url })).rejects.toThrow(/controller URL/);

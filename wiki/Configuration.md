@@ -122,10 +122,14 @@ service's Host, Origin, CSRF and token checks judge the browser's own request, a
   sent. The service believes that header when the UI server's address is in its own `AIWS_CONTROL_TRUSTED_PROXIES`, or
   when both have the same `AIWS_CONTROL_PROXY_SECRET`, which works wherever the UI runs. Without either, every browser
   counts as the UI server's address for [wrong-token limits](Security#control-center), and one browser's wrong tokens
-  refuse the others.
+  refuse the others; a UI server listening beyond loopback without the secret says so at start.
 - **Listening beyond loopback.** A UI server on a non-loopback address in front of a service on this computer's loopback
-  checks at start that the service requires a token or sign-in; a service without either trusts every local request,
-  and the UI server would hand that to the network.
+  checks that the service requires a token or sign-in: at start, and again before forwarding once the last answer is
+  5 seconds old. A service without either trusts every local request and the UI server would hand that to the network,
+  so it refuses to start, and answers 503 for the service's paths while a restarted service has no credential.
+  Give both the same `AIWS_CONTROL_PROXY_SECRET`: a loopback service accepts the name people open the UI at only from
+  the UI server (which checks the `Host` itself). Without the secret it answers that name with 403 "Unexpected Host
+  header" unless the name is in its `AIWS_CONTROL_ALLOWED_HOSTS`; the UI server warns about this at start.
 - **Sign-in.** Set `AIWS_CONTROL_PUBLIC_URL` of the service to the address people open, the UI server's.
 
 ## Sign-in

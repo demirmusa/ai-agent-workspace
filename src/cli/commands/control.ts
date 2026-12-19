@@ -51,6 +51,7 @@ export function registerControlCommands(program: Command): void {
     .action(async (options) => {
       const running = await startUiServer({ host: options.host, port: Number(options.port), controllerUrl: options.controller });
       process.stdout.write(`AI Agent Workspace UI: ${running.url} (controller: ${running.controller})\n`);
+      for (const warning of running.warnings) process.stderr.write(`Warning: ${warning}\n`);
       const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
       process.once('SIGINT', close); process.once('SIGTERM', close);
     });

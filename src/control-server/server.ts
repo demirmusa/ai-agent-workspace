@@ -107,7 +107,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       return { skill: 'aiws-plugin-development', targets: result, installed: result.every((target) => target.files.every((file) => file.state === 'current')), modified: result.some((target) => target.files.some((file) => file.state === 'modified')) };
     } };
   const assets = await uiAssets(options, (id, path) => plugins.asset(id, path));
-  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost]);
+  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost], proxies.secret);
   // Before a request is authenticated nobody is known: a wrong token is recorded as coming from someone not signed in.
   const authenticate = (request: IncomingMessage, method: string, credential: string | undefined) => auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: requestSource(request, { kind: 'anonymous' }) }, () => auth.authenticate(request, method, credential));
 

@@ -21,7 +21,7 @@ export class ControllerProxy {
   /** Joined WebSocket connections, ended by close(). */
   private readonly sockets = new Set<Duplex>();
 
-  constructor(controllerUrl: string, private readonly secret?: string) {
+  constructor(controllerUrl: string, readonly secret?: string) {
     let target: URL;
     try { target = new URL(controllerUrl); } catch { throw new ControlError(`The controller URL is not valid: ${controllerUrl}`); }
     if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.pathname !== '/' || target.search || target.hash || target.username || target.password) throw new ControlError(`The controller URL must be an http or https origin without path or credentials, such as http://127.0.0.1:4317, not ${controllerUrl}`);

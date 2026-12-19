@@ -63,13 +63,15 @@ export function loggedUrl(url: string | undefined): string {
  * points a foreign name at 127.0.0.1); API calls must come from this origin (CSRF), and a browser-reported cross-site
  * fetch is refused even for reads. `knownHosts` are host names of addresses the operator configured for the service:
  * the public URL people sign in at (behind a proxy) and the agent URL Docker workers call (host.docker.internal).
+ * A request that carries `proxySecret` was forwarded by the separate UI server, which checked the Host itself (its own
+ * guard): its Host is the name people open the UI at, so it is not compared with this service's names.
  */
-export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', knownHosts: Array<string | undefined> = []) {
+export function requestGuard(listenHost: string, extraHosts = process.env.AIWS_CONTROL_ALLOWED_HOSTS ?? '', knownHosts: Array<string | undefined> = [], proxySecret?: string) {
   const loopback = LOOPBACK_HOSTS.includes(listenHost);
   const allowed = new Set([...LOOPBACK_HOSTS, listenHost, ...extraHosts.split(',').map((value) => value.trim()).filter(Boolean), ...knownHosts.filter((value): value is string => Boolean(value))]);
   return {
     host(request: IncomingMessage, url: URL): void {
-      if (loopback && !allowed.has(url.hostname.replace(/^\[|\]$/g, ''))) throw new ControlError('Unexpected Host header.', 403);
+      if (loopback && !allowed.has(url.hostname.replace(/^\[|\]$/g, '')) && !fromUiServer(request, proxySecret)) throw new ControlError('Unexpected Host header.', 403);
     },
     origin(request: IncomingMessage): void {
       const origin = request.headers.origin, site = request.headers['sec-fetch-site'];
@@ -130,15 +132,21 @@ export function proxyTrust(env: NodeJS.ProcessEnv = process.env): ProxyTrust {
   return { addresses: trustedProxies(env.AIWS_CONTROL_TRUSTED_PROXIES), secret };
 }
 
+/** Whether a request carries the shared proxy secret, so the separate UI server forwarded it. */
+export function fromUiServer(request: IncomingMessage, secret: string | undefined): boolean {
+  const sent = request.headers[PROXY_SECRET_HEADER];
+  return Boolean(secret && tokenMatches(typeof sent === 'string' ? sent : undefined, secret));
+}
+
 /**
  * The client of a request. Behind a trusted proxy it is the right-most `X-Forwarded-For` hop that is not a trusted proxy
  * itself (a client cannot forge that hop: its proxy appends it); otherwise the socket's peer. Only a loopback peer whose
  * request carries no forwarding header is local, so a proxy on the same computer does not make its clients local.
  */
 export function requestClient(request: IncomingMessage, trust: ProxyTrust = {}): RequestClient {
-  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown', secret = request.headers[PROXY_SECRET_HEADER];
+  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown';
   const trusted = (address: string): boolean => Boolean(trust.addresses && inList(trust.addresses, address));
-  if (trusted(peer) || (trust.secret && tokenMatches(typeof secret === 'string' ? secret : undefined, trust.secret))) {
+  if (trusted(peer) || fromUiServer(request, trust.secret)) {
     const hops = String(request.headers['x-forwarded-for'] ?? '').split(',').map(plainAddress).filter(Boolean);
     for (let index = hops.length - 1; index >= 0; index--) if (index === 0 || !trusted(hops[index]!)) return { address: hops[index]!, local: false };
   }
