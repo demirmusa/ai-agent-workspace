@@ -6,6 +6,7 @@ import { addTokens, NO_TOKENS, TOKEN_KEYS } from '../run-usage.js';
 import { ControlError, type ControlState, type CredentialSource, type Project, type TokenCounts } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { actorOf, SIGN_IN_SECRET_ENV, type Principal } from './authentication.js';
+import { PROXY_SECRET_ENV } from '../http/request.js';
 import type { AuthStore, Team, TeamCredential, TeamRole } from './store.js';
 
 /**
@@ -23,7 +24,7 @@ import type { AuthStore, Team, TeamCredential, TeamRole } from './store.js';
 export const CREDENTIALS_KEY_ENV = 'AIWS_CONTROL_CREDENTIALS_KEY';
 export const CREDENTIALS_KEY_FILE = 'provider-credentials.key';
 /** Environment variables that hold the service's own secrets: redacted from the journal and never passed to agents. */
-export const SERVICE_SECRET_ENV: readonly string[] = [...SIGN_IN_SECRET_ENV, CREDENTIALS_KEY_ENV];
+export const SERVICE_SECRET_ENV: readonly string[] = [...SIGN_IN_SECRET_ENV, CREDENTIALS_KEY_ENV, PROXY_SECRET_ENV];
 const MAX_VALUE = 4_096, HINT_MIN = 12, DAY_MS = 24 * 60 * 60 * 1000, MAX_DAYS = 366, DEFAULT_DAYS = 30;
 
 /** Resolves every provider's credentials from a team's values: the team's own, else the installation's when allowed. */

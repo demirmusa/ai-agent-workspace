@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -15,6 +15,13 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
+
+/** Starts listening and returns the server's address for people and clients (127.0.0.1 for a wildcard listen address). */
+export async function listen(server: Server, host: string, port: number): Promise<string> {
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(); }); });
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No HTTP listening address.');
+  return `http://${host === '0.0.0.0' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${address.port}`;
+}
 
 /** Constant-time token comparison. */
 export function tokenMatches(actual: string | undefined, expected: string): boolean {
@@ -75,7 +82,8 @@ export type RequestGuard = ReturnType<typeof requestGuard>;
 
 /** Who sent a request: its address, and whether it came straight from this computer (loopback, through no proxy). */
 export interface RequestClient { address: string; local: boolean }
-const FORWARDING_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip'] as const;
+/** Headers by which a proxy names the client it forwards; a separate UI server replaces them with the client it resolved. */
+export const FORWARDING_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip'] as const;
 /** An address as a socket or an `X-Forwarded-For` hop gives it, without brackets, port or the IPv4-mapped IPv6 prefix. */
 function plainAddress(value: string): string {
   let address = value.trim();
@@ -105,15 +113,34 @@ export function trustedProxies(value: string | undefined): BlockList | undefined
 }
 
 /**
+ * Who may name the client of a request in `X-Forwarded-For`: reverse proxies by their address (`addresses`, from
+ * AIWS_CONTROL_TRUSTED_PROXIES) and the separate UI server (ui-server.ts), which proves itself with the shared secret
+ * `secret` (AIWS_CONTROL_PROXY_SECRET) in PROXY_SECRET_HEADER wherever its pods run.
+ */
+export interface ProxyTrust { addresses?: BlockList | undefined; secret?: string | undefined }
+export const PROXY_SECRET_HEADER = 'x-aiws-proxy-secret';
+/** The variable of the shared proxy secret; a service secret, never passed to agents (auth/provider-credentials.ts). */
+export const PROXY_SECRET_ENV = 'AIWS_CONTROL_PROXY_SECRET';
+/** The shortest proxy secret the service and the UI server accept: it stands in for an address only the operator controls. */
+export const PROXY_SECRET_MIN_LENGTH = 32;
+/** The proxy trust of the environment: AIWS_CONTROL_TRUSTED_PROXIES and AIWS_CONTROL_PROXY_SECRET; a short secret is refused. */
+export function proxyTrust(env: NodeJS.ProcessEnv = process.env): ProxyTrust {
+  const secret = env[PROXY_SECRET_ENV]?.trim() || undefined;
+  if (secret && secret.length < PROXY_SECRET_MIN_LENGTH) throw new ControlError(`${PROXY_SECRET_ENV} must be at least ${PROXY_SECRET_MIN_LENGTH} characters long.`);
+  return { addresses: trustedProxies(env.AIWS_CONTROL_TRUSTED_PROXIES), secret };
+}
+
+/**
  * The client of a request. Behind a trusted proxy it is the right-most `X-Forwarded-For` hop that is not a trusted proxy
  * itself (a client cannot forge that hop: its proxy appends it); otherwise the socket's peer. Only a loopback peer whose
  * request carries no forwarding header is local, so a proxy on the same computer does not make its clients local.
  */
-export function requestClient(request: IncomingMessage, trusted?: BlockList): RequestClient {
-  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown';
-  if (trusted && inList(trusted, peer)) {
+export function requestClient(request: IncomingMessage, trust: ProxyTrust = {}): RequestClient {
+  const peer = plainAddress(request.socket.remoteAddress ?? '') || 'unknown', secret = request.headers[PROXY_SECRET_HEADER];
+  const trusted = (address: string): boolean => Boolean(trust.addresses && inList(trust.addresses, address));
+  if (trusted(peer) || (trust.secret && tokenMatches(typeof secret === 'string' ? secret : undefined, trust.secret))) {
     const hops = String(request.headers['x-forwarded-for'] ?? '').split(',').map(plainAddress).filter(Boolean);
-    for (let index = hops.length - 1; index >= 0; index--) if (index === 0 || !inList(trusted, hops[index]!)) return { address: hops[index]!, local: false };
+    for (let index = hops.length - 1; index >= 0; index--) if (index === 0 || !trusted(hops[index]!)) return { address: hops[index]!, local: false };
   }
   return { address: peer, local: isLoopback(peer) && FORWARDING_HEADERS.every((name) => request.headers[name] === undefined) };
 }
