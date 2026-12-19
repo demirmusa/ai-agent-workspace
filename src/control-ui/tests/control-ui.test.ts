@@ -191,11 +191,11 @@ describe('control center renderer with the real local API', () => {
     expect(element(`[data-open-task="${visible.id}"]`).textContent).toContain('Tamamlandı');
     click('.swimlane-head-cell:last-child [data-select-column]');expect(element('#task-selection-count').textContent).toBe('1 görev seçili');
   });
-  /** Monaco itself is not loaded in tests: a stand-in with the same calls records the model the editor shows. */
-  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),stub=window.monacoStub={themes:[],editor:null};
+  /** Monaco itself is not loaded in tests: a stand-in with the same calls records the models the editors show; editor is the last one created. */
+  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),stub=window.monacoStub={themes:[],editor:null,editors:[]};
       class Model{constructor(value,uri){this.value=value;this.uri=uri;this.id=1;this.listeners=[];}getValue(){return this.value;}setValue(value){this.value=value;this.id++;for(const listener of this.listeners)listener();}getAlternativeVersionId(){return this.id;}onDidChangeContent(listener){this.listeners.push(listener);}dispose(){models.delete(this.uri);}}
       window.monaco={Uri:{file:path=>path},languages:{},editor:{defineTheme:(name,data)=>stub.themes.push({name,...data}),setTheme(){},getModel:uri=>models.get(uri),createModel(value,language,uri){const model=new Model(value,uri);models.set(uri,model);return model;},
-        create(host,options){stub.options=options;return stub.editor={model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){}};}}};})()`);};
+        create(host,options){stub.options=options;stub.editor={host,model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){},dispose(){this.disposed=true;}};stub.editors.push(stub.editor);return stub.editor;}}};})()`);};
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
     await writeFile(notes,'first\n');await writeFile(join(directory,'other.txt'),'other');await writeFile(join(directory,'image.bin'),Buffer.from([0,1,2,3]));await mkdir(join(directory,'docs'));await writeFile(join(directory,'photo.png'),Buffer.from([0x89,0x50,0x4e,0x47]));
@@ -287,8 +287,9 @@ describe('control center renderer with the real local API', () => {
     click('#files-toggle');await wait(()=>expect(element('[data-file-path="d.txt"]')).toBeTruthy());
     for(const name of ['a.txt','b.txt','c.txt','d.txt']){click(`[data-file-path="${name}"]`);await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe(name));}
     expect(menu('d.txt')).toEqual([{label:'Kapat',disabled:false},{label:'Diğerlerini kapat',disabled:false},{label:'Sağdakileri kapat',disabled:true},{label:'Kaydedilenleri kapat',disabled:false},{label:'Tümünü kapat',disabled:false},
-      {label:'Yolu kopyala',disabled:false},{label:'Göreli yolu kopyala',disabled:false},{label:"Dosya Gezgini'nde göster",disabled:false},{label:'Gezgin görünümünde göster',disabled:false},{label:'Sabitle',disabled:false}]);
-    expect(window.document.querySelectorAll('.file-context-menu [role=separator]')).toHaveLength(3);
+      {label:'Yolu kopyala',disabled:false},{label:'Göreli yolu kopyala',disabled:false},{label:"Dosya Gezgini'nde göster",disabled:false},{label:'Gezgin görünümünde göster',disabled:false},{label:'Sabitle',disabled:false},
+      {label:'Sağa böl',disabled:false},{label:'Aşağı böl',disabled:false}]);
+    expect(window.document.querySelectorAll('.file-context-menu [role=separator]')).toHaveLength(4);
     choose('Göreli yolu kopyala');await wait(()=>expect(writeText).toHaveBeenLastCalledWith('d.txt'));expect(window.document.querySelector('.file-context-menu')).toBeNull();
     menu('d.txt');choose('Yolu kopyala');await wait(()=>expect(writeText).toHaveBeenLastCalledWith(join(directory,'d.txt')));
     // A pinned tab moves to the front, keeps a pin button instead of close, and survives bulk closes.
@@ -325,6 +326,73 @@ describe('control center renderer with the real local API', () => {
     expect(layout(`parse({dir:'row',children:[{id:'a'},{id:'a'},{dir:'diagonal',children:[]},{id:7},{id:'b'}],sizes:[1,1,1,1,-3]})`)).toEqual({dir:'row',children:[{id:'a'},{id:'b'}],sizes:[.5,.5]});
     expect(layout(`parse('nonsense')`)).toBeNull();
     expect(layout(`ids(grid(['a','b','c','d','e']))`)).toEqual(['a','b','c','d','e']);expect(layout(`grid(['a','b','c']).dir`)).toBe('column');
+  });
+  it('splits editor tabs into groups by dragging and from the keyboard, resizes and closes splits, and restores the groups after a reload', async () => {
+    for(const name of ['a.txt','b.txt','c.txt'])await writeFile(join(directory,name),name);
+    await createProject();installMonacoStub();const project=server.service.snapshot().projects[0]!;
+    const groups=()=>[...window.document.querySelectorAll('.file-editor-group')].map(group=>[...group.querySelectorAll('[data-editor-file]')].map(tab=>tab.getAttribute('data-editor-file')));
+    const saved=()=>JSON.parse(window.localStorage.getItem('aiws.editor-layout.'+project.id)||'null');
+    const box=(left:number,top:number,width:number,height:number)=>()=>({left,top,width,height,right:left+width,bottom:top+height,x:left,y:top,toJSON(){}}) as DOMRect;
+    // A tab dragged by its title past a few pixels previews its drop; the pointer is over whatever under(x, y) returns.
+    const dragTab=(group:number,path:string,points:Array<[number,number]>,under:(x:number,y:number)=>Element|null)=>{
+      const tab=window.document.querySelectorAll('.file-editor-group')[group]!.querySelector(`[data-editor-file="${path}"]`)!;
+      const elementFromPoint=vi.spyOn(window.document,'elementFromPoint').mockImplementation(under as never);
+      const fire=(type:string,[clientX,clientY]:[number,number])=>tab.dispatchEvent(new window.PointerEvent(type,{pointerId:5,button:0,clientX,clientY,bubbles:true,cancelable:true}) as unknown as Event);
+      fire('pointerdown',points[0]!);for(const point of points.slice(1))fire('pointermove',point);
+      const preview={hidden:element<HTMLElement>('.split-drop').hidden,side:element('.split-drop').getAttribute('data-side')};
+      // The browser follows the release with a click, which the drag swallows.
+      fire('pointerup',points.at(-1)!);tab.dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true}) as unknown as Event);elementFromPoint.mockRestore();return preview;
+    };
+    click('#files-toggle');await wait(()=>expect(element('[data-file-path="c.txt"]')).toBeTruthy());
+    for(const name of ['a.txt','b.txt']){click(`[data-file-path="${name}"]`);await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe(name));}
+    expect(groups()).toEqual([['a.txt','b.txt']]);expect(window.document.querySelector('.file-editor .split')).toBeNull();
+    // Dropping b.txt's tab on the right half of the editor opens it in a new group beside the first, with its own editor.
+    const body=element('.file-editor-group .file-editor-body');body.getBoundingClientRect=box(0,40,1000,600);
+    expect(dragTab(0,'b.txt',[[300,18],[500,200],[900,300]],()=>body.querySelector('.file-editor-host'))).toEqual({hidden:false,side:'right'});
+    expect(element<HTMLElement>('.split-drop').hidden).toBe(true);
+    expect(groups()).toEqual([['a.txt'],['b.txt']]);expect(element('.file-editor > .split').classList.contains('split-row')).toBe(true);
+    expect(window.eval('monacoStub.editors.length')).toBe(2);expect(window.eval('monacoStub.editors[0].model.getValue()')).toBe('a.txt');expect(window.eval('monacoStub.editors[1].model.getValue()')).toBe('b.txt');
+    expect(element('.file-editor-group:last-child').classList.contains('focused')).toBe(true);expect(element('.file-editor-group:last-child').getAttribute('aria-label')).toBe('Editör grubu 2');
+    expect(saved()).toMatchObject({layout:{dir:'row',children:[{id:'g1'},{id:'g2'}],sizes:[.5,.5]},groups:{g1:{files:['a.txt'],active:'a.txt'},g2:{files:['b.txt'],active:'b.txt'}},active:'g2'});
+    // A tab cannot split away from a group it is alone in, and dropping a tab on its own group changes nothing.
+    const second=window.document.querySelectorAll<HTMLElement>('.file-editor-group .file-editor-body')[1]!;second.getBoundingClientRect=box(500,40,500,600);
+    expect(dragTab(1,'b.txt',[[600,18],[700,200],[950,300]],()=>second.querySelector('.file-editor-host')).hidden).toBe(true);expect(groups()).toEqual([['a.txt'],['b.txt']]);
+    // The divider between groups moves with the arrow keys and keeps its place.
+    const divider=element('.file-editor .split-resizer');expect(divider.getAttribute('role')).toBe('separator');expect(divider.getAttribute('tabindex')).toBe('0');
+    divider.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(saved().layout.sizes[0]).toBeCloseTo(.55);expect(element('.file-editor-group').style.flex).toMatch(/^5500 1 0/);
+    // "Split down" in the tab menu shows the same file in a new group under its own; both tabs share one model.
+    element('.file-editor-group [data-editor-file="a.txt"]').dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
+    [...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent==='Aşağı böl')!.click();
+    expect(groups()).toEqual([['a.txt'],['a.txt'],['b.txt']]);expect(element('.file-editor > .split-row > .split-column')).toBeTruthy();
+    window.eval('monacoStub.editor.model.setValue("shared edit")');
+    await wait(()=>expect(window.document.querySelectorAll('.file-editor-tab .ui-dot')).toHaveLength(2));expect(window.eval('monacoStub.editors[0].model.getValue()')).toBe('shared edit');
+    // Closing a tab whose file stays open in another group asks nothing; the empty group closes and its editor is released.
+    click('.file-editor-group:nth-child(3) [data-editor-close="a.txt"]');
+    expect(window.document.querySelector('#modal[open]')).toBeNull();expect(groups()).toEqual([['a.txt'],['b.txt']]);expect(window.eval('monacoStub.editors[2].disposed')).toBe(true);
+    // A file opened from the explorer goes into the focused group.
+    element('.file-editor-group [data-editor-file="a.txt"]').dispatchEvent(new window.FocusEvent('focusin',{bubbles:true}) as unknown as Event);
+    click('[data-file-path="c.txt"]');await wait(()=>expect(groups()).toEqual([['a.txt','c.txt'],['b.txt']]));
+    // Dropping a tab on another group's tab strip moves it there; the group it left closes.
+    const strip=element('.file-editor-group .file-editor-tabs');
+    expect(dragTab(1,'b.txt',[[600,18],[400,20],[200,18]],()=>strip).side).toBe('center');
+    expect(groups()).toEqual([['a.txt','c.txt','b.txt']]);expect(window.document.querySelector('.file-editor .split')).toBeNull();
+    // Ctrl+\ splits the shown file to the right.
+    element('.file-editor-host').dispatchEvent(new window.KeyboardEvent('keydown',{key:'\\',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(groups()).toEqual([['a.txt','c.txt','b.txt'],['b.txt']]);
+    // A reload brings the groups and their files back; a file deleted meanwhile is left out, and the unsaved edit is gone.
+    const kept=Object.fromEntries(['aiws.editor-layout.'+project.id,'aiws.project-tab.'+project.id].map(key=>[key,window.localStorage.getItem(key)!]));
+    expect(kept['aiws.project-tab.'+project.id]).toBe('editor');
+    await rm(join(directory,'c.txt'));
+    await closeWindow(window,pageIdle);await mountRenderer(kept,installMonacoStub);
+    await wait(()=>expect(groups()).toEqual([['a.txt','b.txt'],['b.txt']]));
+    await wait(()=>expect(window.eval('monacoStub.editors.map(editor=>editor.model?.getValue())')).toEqual(['b.txt','b.txt']));
+    expect(element('#project-tab-editor').getAttribute('aria-selected')).toBe('true');expect(element('.file-editor > .split').classList.contains('split-row')).toBe(true);
+    expect(saved().groups.g1.files).toEqual(['a.txt','b.txt']);
+    // Closing every tab closes the editor and forgets its layout.
+    click('.file-editor-group:last-child [data-editor-close="b.txt"]');expect(groups()).toEqual([['a.txt','b.txt']]);
+    click('[data-editor-close="b.txt"]');click('[data-editor-close="a.txt"]');
+    await wait(()=>expect(element('#project-tab-editor').hidden).toBe(true));expect(saved()).toBeNull();
   });
   it('shows project files in a right-hand panel as a tree with path and open actions in the context menu', async () => {
     await mkdir(join(directory,'src','nested'),{recursive:true});await writeFile(join(directory,'src','nested','deep.txt'),'x');await writeFile(join(directory,'README.md'),'x');

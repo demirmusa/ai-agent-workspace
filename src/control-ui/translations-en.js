@@ -2620,5 +2620,8 @@ window.AIWSTranslationsEn = {
   "Sağ terminal alanının genişliği": "Width of the right terminal area",
   "Alt terminal alanının yüksekliği": "Height of the bottom terminal area",
   "Terminaller pencerenin kenarlarında": "The terminals are docked on the window's sides",
-  "Yeni bir terminal aç ya da kenardaki bir terminali başlığından tutup buraya sürükle.": "Open a new terminal, or drag a docked terminal here by its header."
+  "Yeni bir terminal aç ya da kenardaki bir terminali başlığından tutup buraya sürükle.": "Open a new terminal, or drag a docked terminal here by its header.",
+  "Editör grubu {number}": "Editor group {number}",
+  "Sağa böl": "Split right",
+  "Aşağı böl": "Split down"
 };

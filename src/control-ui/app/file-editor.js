@@ -1,10 +1,17 @@
 'use strict';
 // The project Editor tab: files clicked in the files panel open in the content area, in the Monaco editor of files/editor.js.
-// One editor per project folder keeps its open files and their unsaved changes while switching tabs and projects.
+// One editor per project folder keeps its open files and their unsaved changes while switching tabs and projects; the files
+// and editor groups it leaves open come back with the page.
 const projectEditors=new Map();
 /** A project's folder; a project moved to another folder gets a fresh explorer and editor. */
 const projectFolderKey=current=>`${current.id}|${current.repositoryPath}`;
-function projectEditor(current=project()){return current?projectEditors.get(projectFolderKey(current)):undefined;}
+function createProjectEditor(current){const view=window.AIWSFiles.createEditor({projectId:current.id,api,toast,error,confirm:confirmModal,onChange:scheduleRender,onReveal:path=>revealProjectFile(current,path)});projectEditors.set(projectFolderKey(current),view);return view;}
+/** The project's editor; one that left files open on the last visit is brought back the first time it is asked for. */
+function projectEditor(current=project()){
+  if(!current)return undefined;
+  const view=projectEditors.get(projectFolderKey(current));
+  return view||(window.AIWSFiles.hasSavedEditor(current.id)?createProjectEditor(current):undefined);
+}
 function renderProjectEditor(){
   const view=projectEditor(),board=$('#board');if(!view)return;
   board.className='board project-editor-board';
@@ -13,9 +20,7 @@ function renderProjectEditor(){
 /** Opens a project-relative file in the current project's editor and shows the Editor tab. An open dialog keeps the page behind it as it is. */
 function openProjectFile(path){
   const current=project();if(!current||$('#modal').open)return;
-  let view=projectEditor(current);
-  if(!view){view=window.AIWSFiles.createEditor({projectId:current.id,api,toast,error,confirm:confirmModal,onChange:scheduleRender,onReveal:path=>revealProjectFile(current,path)});projectEditors.set(projectFolderKey(current),view);}
-  void view.open(path);
+  void (projectEditor(current)||createProjectEditor(current)).open(path);
   localStorage.setItem(`aiws.project-tab.${current.id}`,'editor');selectedTaskId=null;selectedHistory=null;render();
 }
 /** Opens the files panel on the project's file and selects it there. */
