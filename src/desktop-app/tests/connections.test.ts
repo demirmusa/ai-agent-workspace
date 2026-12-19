@@ -219,7 +219,10 @@ describe('desktop connection session', () => {
     await expect(run(answers({ '/api/health': { status: 200, body: '<html>' } }), {})).resolves.toEqual({ ok: false, reason: 'not-aiws', status: 200 });
     // A service without its UI (AIWS_CONTROL_UI=off, chart ui.mode=none) answers its API but not the page the windows load.
     await expect(run(answers({ '/api/health': health, '/': { status: 404, body: { error: 'This service runs without its UI' } }, '/api/auth/session': { status: 200, body: { mode: 'local' } } }), {})).resolves.toEqual({ ok: false, reason: 'no-ui' });
-    await expect(run(answers({ '/api/health': health, '/': { status: 500 } }), {})).resolves.toEqual({ ok: false, reason: 'http-error', status: 500 });
+    // Only a 404 means no UI: a proxy that redirects the page or puts its own sign-in in front of it still connects.
+    for (const status of [302, 401]) {
+      await expect(run(answers({ '/api/health': health, '/': { status }, '/api/auth/session': { status: 200, body: { mode: 'local' } } }), {})).resolves.toEqual({ ok: true, mode: 'local' });
+    }
     await expect(run(answers({}), {})).resolves.toMatchObject({ ok: false, reason: 'unreachable', message: 'net::ERR_CONNECTION_REFUSED' });
     await expect(run(answers({ '/api/health': new Error('net::ERR_CERT_AUTHORITY_INVALID') }), {})).resolves.toEqual({ ok: false, reason: 'certificate',
       certificate: { fingerprint: certificate.fingerprint, subject: 'minikube', issuer: 'minikubeCA', validUntil: new Date(1_900_000_000_000).toISOString() } });

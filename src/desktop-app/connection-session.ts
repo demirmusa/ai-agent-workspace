@@ -73,9 +73,8 @@ export async function testConnection(probe: ConnectionProbe, fromPartition: (par
     }
     if (health.status !== 200 || health.body?.service !== 'aiws-control') return { ok: false, reason: 'not-aiws', status: health.status };
     // The windows load the service's own page; it is public, so no token is needed to see whether it is there.
-    const page = await get('');
-    if (page.status === 404) return { ok: false, reason: 'no-ui' };
-    if (page.status !== 200) return { ok: false, reason: 'http-error', status: page.status };
+    // Only a 404 means there is no UI; a proxy may redirect the page or put its own sign-in in front of it.
+    if ((await get('')).status === 404) return { ok: false, reason: 'no-ui' };
     const signIn = await get('api/auth/session');
     if (signIn.status !== 200 || typeof signIn.body?.mode !== 'string') return { ok: false, reason: 'http-error', status: signIn.status };
     const mode: string = signIn.body.mode;
