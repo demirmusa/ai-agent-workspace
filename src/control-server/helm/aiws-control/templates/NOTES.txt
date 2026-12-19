@@ -1,7 +1,11 @@
 AI Agent Workspace ({{ .Values.mode }}{{ if eq .Values.mode "per-team" }}, team {{ .Values.team }}{{ end }}) is installed in {{ .Release.Namespace }}.
 Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
 
-Open the UI:
+{{- if eq .Values.ui.mode "none" }}
+The service runs without a UI (ui.mode=none). Reach its API with the CLI or the desktop app at:
+{{- else }}
+Open the UI{{ if eq .Values.ui.mode "separate" }} (its own Deployment {{ include "aiws.uiFullname" . }}, which forwards the API to the service){{ end }}:
+{{- end }}
 {{- if .Values.ingress.enabled }}
   {{ include "aiws.publicUrl" . | default (include "aiws.ingressUrl" .) }}/
 {{- if not .Values.ingress.tls.secretName }}
@@ -34,6 +38,9 @@ Kubernetes Deployment → Expose the UI).
 The service port is open to every pod in the cluster. Set networkPolicy.controlIngressFrom to your ingress
 controller's namespace (ingress-nginx for ingress-nginx and minikube's ingress addon) to let only it in.
 {{- end }}
+{{- else if eq .Values.ui.mode "separate" }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.uiFullname" . }} 14318:{{ .Values.ui.service.port }}
+  then http://127.0.0.1:14318/
 {{- else }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiws.fullname" . }} 14317:{{ .Values.service.port }}
   then http://127.0.0.1:14317/

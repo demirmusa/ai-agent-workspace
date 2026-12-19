@@ -100,7 +100,40 @@ service:
   type: ClusterIP
   port: 4317
 
-# The UI and the API at `host` (wiki: Kubernetes Deployment → Expose the UI). AIWS_CONTROL_PUBLIC_URL becomes
+# Where the UI runs (wiki: Kubernetes Deployment → Separate UI):
+#   combined  the service serves the UI itself, in its own pod.
+#   separate  the UI runs in a Deployment of its own (`aiws control ui`): it serves the UI's files and forwards the API,
+#             sign-in pages, plugin files and WebSockets to the service, which serves no UI. The UI Ingress then points
+#             at it; scale, restart or remove it without touching the service.
+#   none      no UI at all: the service serves only its API (CLI, desktop app, webhooks).
+ui:
+  mode: combined
+  # UI pods in separate mode; they keep no state.
+  replicas: 1
+  # The UI's image. Empty: the service's image, which holds the UI server too.
+  image:
+    repository: ""
+    tag: ""
+  service:
+    type: ClusterIP
+    port: 4318
+  # The shared secret the UI proves itself to the service with (AIWS_CONTROL_PROXY_SECRET), so the service counts
+  # wrong tokens and records audit entries per client the UI names, whatever pod address the UI has. A Secret in the
+  # release namespace with the key `secret` (at least 32 characters). Empty: the chart generates one at install and
+  # keeps it across upgrades.
+  proxySecret:
+    existingSecret: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  podAnnotations: {}
+
+# The UI and the API at `host` (wiki: Kubernetes Deployment → Expose the UI). With ui.mode=separate it points at the UI,
+# which forwards the API; with ui.mode=none it serves the API alone. AIWS_CONTROL_PUBLIC_URL becomes
 # https://<host> unless env sets it. Beyond a local test cluster, turn on sign-in (OpenID Connect or GitHub) through env
 # and controlSecrets: without it the operator token is the only credential. With networkPolicy.controlIngressFrom set,
 # it must include the ingress controller's namespace. Set trustedProxies to the ingress controller's addresses.

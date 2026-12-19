@@ -1,0 +1,122 @@
+{{- if eq .Values.ui.mode "separate" }}
+# The UI on its own (aiws control ui): it serves the UI's files and forwards the API, sign-in pages, plugin files and
+# WebSockets to the service, so the browser sees one origin. It keeps no state: scale it, restart it or remove it
+# without touching the service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aiws.uiFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "ui") | nindent 4 }}
+spec:
+  replicas: {{ .Values.ui.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aiws.uiSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "aiws.labels" (list . "ui") | nindent 8 }}
+      {{- with .Values.ui.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # The UI calls nothing but the service: no Kubernetes API, no service account token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: {{ include "aiws.uiImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "dist/cli/index.js", "control", "ui"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 4318
+              protocol: TCP
+          env:
+            - name: AIWS_UI_HOST
+              value: 0.0.0.0
+            - name: AIWS_UI_PORT
+              value: "4318"
+            - name: AIWS_UI_CONTROLLER_URL
+              value: {{ include "aiws.serviceUrl" . }}
+            # The service believes the client the UI names only with this secret.
+            - name: AIWS_CONTROL_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aiws.proxySecret" . }}
+                  key: secret
+            {{- with .Values.trustedProxies }}
+            # The ingress controller in front of the UI names the client the UI passes on.
+            - name: AIWS_CONTROL_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
+          # The UI's own health: a stopped service does not restart the UI; the UI then answers the API with 502.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.ui.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aiws.uiFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "ui") | nindent 4 }}
+spec:
+  type: {{ .Values.ui.service.type }}
+  selector:
+    {{- include "aiws.uiSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.ui.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

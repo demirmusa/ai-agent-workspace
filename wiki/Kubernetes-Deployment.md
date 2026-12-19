@@ -6,7 +6,8 @@ The Helm chart in `src/control-server/helm/aiws-control` runs the control servic
 |---|---|---|
 | Deployment (1 replica, `Recreate`) | release namespace | The service. Never two at once, also not during an upgrade: one service owns the data and the runs |
 | PersistentVolumeClaim `<release>-data` | release namespace | The data directory `/data`: database, settings, logs, cloned repositories and task worktrees. Kept when the release is uninstalled (`persistence.keepOnUninstall`) |
-| Service `<release>` (port 4317) | release namespace | The UI, the API, and the address workers call (`AIWS_CONTROL_AGENT_URL`) |
+| Service `<release>` (port 4317) | release namespace | The UI (unless `ui.mode` says otherwise), the API, and the address workers call (`AIWS_CONTROL_AGENT_URL`) |
+| Deployment and Service `<release>-ui` (port 4318, only with `ui.mode: separate`) | release namespace | The UI on its own, which forwards the API to the service, see [Separate UI](#separate-ui) |
 | Ingress (optional) | release namespace | The UI and the API at `ingress.host`, over TLS, see [Expose the UI](#expose-the-ui) |
 | ServiceAccount, Role and RoleBinding | Role and RoleBinding in the runs namespace | The service's only Kubernetes rights: the Role in [Kubernetes workers](Configuration#kubernetes-workers). No ClusterRole, no rights in its own namespace |
 | Namespace `<release namespace>-runs` | cluster | The runs namespace (`runs.namespace`, `runs.createNamespace`), with Pod Security Admission `restricted` enforced |
@@ -180,7 +181,8 @@ at `ingress.host` through your ingress controller:
   `controlIngressFrom` is empty and so holds every pod, those pods can avoid the limit by naming other clients, one more
   reason to keep every token long and random.
   The chart has no default because it cannot know the controller's addresses; the install notes warn while the Ingress
-  is on and `trustedProxies` is empty.
+  is on and `trustedProxies` is empty. With the [separate UI](#separate-ui) the UI pods read the same value, and the
+  service believes them through the proxy secret.
 - **Server-sent events.** Turn off response buffering and allow long reads (see [Network](#network)).
 
 ### On minikube
@@ -240,6 +242,41 @@ On top of the [quick start](#quick-start-on-minikube), with a self-signed certif
 
 Plain HTTP instead of step 1's certificate: leave out `tls` and add `allowInsecure: true` under `ingress`; the UI is
 then at `http://aiws.local/` and the token crosses the network unencrypted, so do this only on your own machine.
+
+## Separate UI
+
+By default the service serves the UI itself. `ui.mode` chooses otherwise:
+
+| `ui.mode` | What runs |
+|---|---|
+| `combined` (default) | One pod: the service with its API and UI. |
+| `separate` | The service without its UI (`AIWS_CONTROL_UI=off`), and the UI in a Deployment of its own, `<release>-ui`, that runs `aiws control ui`. |
+| `none` | The service alone, without any UI: the CLI, the desktop app and webhooks use its API. |
+
+In `separate` mode the UI pods serve the UI's files and forward the API, the sign-in pages (`/auth/`), plugin files
+(`/plugins/`) and the voice WebSocket to the service's cluster address. The browser sees one origin, so the operator
+token, API tokens, session cookies, the CSRF token and the event stream work exactly as with the combined service, and
+no CORS is needed. The UI keeps no state and opens no data volume: scale it with `ui.replicas`, restart it or switch it
+off (`ui.mode: none`) while the service and its runs go on. When the service is away, the UI still loads and its API
+calls answer 502 with the service's address until the service is back.
+
+- **The Ingress points at the UI.** With `ingress.enabled` the UI Ingress sends everything to `<release>-ui`; the
+  webhook Ingress stays on the service. `AIWS_CONTROL_PUBLIC_URL` is still the Ingress's address.
+- **Clients are counted one by one.** The service believes the client a UI pod names in `X-Forwarded-For` only when
+  the request carries the shared proxy secret (`AIWS_CONTROL_PROXY_SECRET`), whatever address the pod has. The chart
+  generates it into `<release>-ui-proxy` at install and keeps it across upgrades, or reads it from
+  `ui.proxySecret.existingSecret` (key `secret`, at least 32 characters). The UI pods resolve their own clients with
+  `trustedProxies`, the ingress controller's range, so set it as in [Expose the UI](#expose-the-ui); without it every
+  browser counts as the ingress controller.
+- **Images.** The UI pods run the service's image by default (it holds the UI server); `ui.image.repository` and
+  `ui.image.tag` name another. They mount no service account token and run as user 1000 with a read-only root file
+  system, like the service.
+- **Network.** The service's NetworkPolicy lets the UI pods in; the UI's own policy opens only its port 4318, to
+  `networkPolicy.controlIngressFrom` (anyone when it is empty).
+
+Without an Ingress, reach the UI with `kubectl -n <namespace> port-forward svc/<release>-ui 14318:4318` and open
+`http://127.0.0.1:14318/`. On minikube, add `--set ui.mode=separate` to the install of the
+[quick start](#quick-start-on-minikube), with the images loaded as there.
 
 ## Webhook endpoint
 
@@ -301,6 +338,9 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `controlToken.existingSecret` | empty (generated) | Secret with the key `token` for `AIWS_CONTROL_TOKEN` |
 | `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
+| `ui.mode` | `combined` | Where the UI runs: in the service, in its own Deployment (`separate`) or nowhere (`none`), see [Separate UI](#separate-ui) |
+| `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, the service's image, `ClusterIP`, 4318, 50m / 96Mi requested, 1 CPU / 512Mi limits | The separate UI's pods and Service |
+| `ui.proxySecret.existingSecret` | empty (generated) | Secret with the key `secret` for `AIWS_CONTROL_PROXY_SECRET`, shared by the service and the separate UI |
 | `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName`, `.allowInsecure` | off | The UI at `host`; TLS required unless `allowInsecure`, see [Expose the UI](#expose-the-ui) |
 | `trustedProxies` | empty | Addresses or CIDR ranges of the proxies in front of the service, such as the ingress controller's pod range (`AIWS_CONTROL_TRUSTED_PROXIES`), see [Expose the UI](#expose-the-ui) |
 | `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
@@ -308,7 +348,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
 | `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
-The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
+The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES`, `AIWS_CONTROL_UI`, `AIWS_CONTROL_PROXY_SECRET` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
 
 ## Secrets
 
@@ -317,17 +357,19 @@ Credentials never go into `values.yaml` defaults, a ConfigMap or the `env` value
 - **Code host and sign-in credentials** (for GitHub `AIWS_GITHUB_TOKEN`, `AIWS_GITHUB_APP_ID`, `AIWS_GITHUB_APP_PRIVATE_KEY`, `AIWS_GITHUB_APP_INSTALLATIONS`; for sign-in `AIWS_AUTH_OIDC_CLIENT_SECRET`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET`, `AIWS_AUTH_BREAK_GLASS_TOKEN`) go in Secrets of the release namespace listed in `controlSecrets.existingSecrets`. Every key becomes an environment variable of the service, so any code host plugin's variables work without a chart change.
 - **Provider keys** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... as listed in [Kubernetes workers](Configuration#kubernetes-workers)) go in the Secret `providerKeys.secretName` of the runs namespace. Worker pods read them; the service never does.
 - **The operator token** is generated at install into `<release>-control-token` and kept across upgrades, or taken from `controlToken.existingSecret`.
+- **The proxy secret** of the [separate UI](#separate-ui) is generated into `<release>-ui-proxy` the same way, or taken from `ui.proxySecret.existingSecret`. It lets a UI pod name the browser's address to the service; it grants no access to the API.
 
 For production, create these Secrets yourself (or with an external secret operator) and only name them. For a quick start, `controlSecrets.values` and `providerKeys.values` make the chart create them; pass them from a values file you keep out of Git, or on standard input (`helm install ... -f -`), never in a committed file. Helm stores them in its release Secret.
 
-The chart does not restart the service when a Secret you manage changes: run `kubectl -n <namespace> rollout restart deploy/<release>`.
+The chart does not restart the service when a Secret you manage changes: run `kubectl -n <namespace> rollout restart deploy/<release>` (and `deploy/<release>-ui` for the proxy secret).
 
 ## Network
 
-With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies:
+With `networkPolicy.enabled` (the default) the chart adds two NetworkPolicies, and a third with the [separate UI](#separate-ui):
 
 - **Workers** (every pod in the runs namespace): no incoming connections. Outgoing only to this release's service pods on port 4317, to the cluster DNS (`networkPolicy.dns`) on port 53, and to addresses outside the cluster (`networkPolicy.workerEgress`: all IPv4 except the private `10/8`, `172.16/12` and `192.168/16`, the link-local `169.254/16`, which includes cloud metadata services, and the shared `100.64/10` ranges). Workers therefore cannot reach the Kubernetes API, other teams' services, databases or anything else inside the cluster, but they can reach provider APIs and package registries. If your cluster's pod or service addresses are public, add them to the `except` list; for a dual-stack or IPv6 cluster add the public IPv6 range you allow.
-- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster; with the [UI Ingress](#expose-the-ui) on it must include that controller; `networkPolicy.webhookIngressFrom` adds the controller of the [webhook Ingress](#webhook-endpoint) when it is another one. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted.
+- **The service**: only port 4317 is open, to the workers and to `networkPolicy.controlIngressFrom` (anyone when it is empty). Set it to your ingress controller's namespace to close the service to the rest of the cluster; with the [UI Ingress](#expose-the-ui) on it must include that controller; `networkPolicy.webhookIngressFrom` adds the controller of the [webhook Ingress](#webhook-endpoint) when it is another one. The service's own outgoing traffic (Kubernetes API, code host, sign-in provider) is not restricted. With `ui.mode: separate` the UI pods may reach port 4317 too.
+- **The separate UI**: only port 4318 is open, to `networkPolicy.controlIngressFrom` (anyone when it is empty). Workers cannot reach it: their own policy lets them reach only the service.
 
 NetworkPolicies take effect only with a network plugin that enforces them (Calico, Cilium and others).
 
@@ -389,7 +431,7 @@ To restore, do the same with the service stopped and unpack instead: `kubectl -n
 
 ## Checks
 
-`.github/workflows/helm-chart.yml` runs `helm lint --strict` on the defaults and both examples, renders both modes with `helm template` and validates them with kubeconform, then runs `control-server/tests/control-helm-chart.test.ts`. The test compares the rendered manifests with the server's Kubernetes settings, the published image names and the documented Role, and checks the secret, network and per-team isolation rules. Locally:
+`.github/workflows/helm-chart.yml` runs `helm lint --strict` on the defaults and both examples, renders both modes (the single-controller example with the separate UI) and `ui.mode=none` with `helm template` and validates them with kubeconform, then runs `control-server/tests/control-helm-chart.test.ts`. The test compares the rendered manifests with the server's Kubernetes settings, the published image names and the documented Role, and checks the secret, network and per-team isolation rules. Locally:
 
 ```bash
 helm lint --strict src/control-server/helm/aiws-control

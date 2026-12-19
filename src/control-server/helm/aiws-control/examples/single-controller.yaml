@@ -15,6 +15,12 @@ env:
 controlSecrets:
   existingSecrets: [aiws-control-env]
 
+# The UI in a Deployment of its own, in front of the service (wiki: Kubernetes Deployment → Separate UI): it can be
+# scaled or removed (ui.mode=none) without touching the service, and the Ingress below points at it.
+ui:
+  mode: separate
+  replicas: 2
+
 ingress:
   enabled: true
   className: nginx

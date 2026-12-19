@@ -63,6 +63,16 @@ spec:
       from:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+    {{- if eq .Values.ui.mode "separate" }}
+    # The separate UI forwards the browser's requests.
+    - ports:
+        - protocol: TCP
+          port: 4317
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "aiws.uiSelectorLabels" . | nindent 14 }}
+    {{- end }}
     {{- if and .Values.networkPolicy.controlIngressFrom .Values.networkPolicy.webhookIngressFrom }}
     # The webhook Ingress's controller; the Ingress itself forwards only the webhook path.
     - ports:
@@ -71,4 +81,28 @@ spec:
       from:
         {{- toYaml .Values.networkPolicy.webhookIngressFrom | nindent 8 }}
     {{- end }}
+{{- if eq .Values.ui.mode "separate" }}
+---
+# The separate UI: only its HTTP port is open, to `controlIngressFrom` (anyone when that is empty); workers cannot reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aiws.uiFullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aiws.labels" (list . "ui") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aiws.uiSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 4318
+      {{- with .Values.networkPolicy.controlIngressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
 {{- end }}

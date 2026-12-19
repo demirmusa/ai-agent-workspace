@@ -30,7 +30,8 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "aiws.fullname" . }}
+                {{- /* With ui.mode=separate the UI forwards the API to the service. */}}
+                name: {{ eq .Values.ui.mode "separate" | ternary (include "aiws.uiFullname" .) (include "aiws.fullname" .) }}
                 port:
                   name: http
 {{- end }}
