@@ -1,4 +1,4 @@
-# Checks the Helm chart in src/control-server/helm/aiws-control: helm lint, helm template of both deployment modes
+# Checks the Helm chart in src/control-server/helm/aiws-control: helm lint, helm template of both deployment modes and UI modes
 # validated against the Kubernetes API schemas (kubeconform), and the chart tests that compare the rendered manifests
 # with the service's settings, the published images and the documented Role. See wiki/Kubernetes-Deployment.md.
 name: Helm chart
@@ -57,6 +57,7 @@ jobs:
           helm template aiws-control "$CHART" --namespace aiws | kubeconform -strict -summary
           helm template aiws-control "$CHART" --namespace aiws --values "$CHART/examples/single-controller.yaml" | kubeconform -strict -summary
           helm template aiws-payments "$CHART" --namespace aiws-payments --values "$CHART/examples/per-team.yaml" | kubeconform -strict -summary
+          helm template aiws-control "$CHART" --namespace aiws --set ui.mode=none | kubeconform -strict -summary
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

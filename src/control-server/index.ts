@@ -2,6 +2,8 @@ export { ControlService, GENERAL_WORKSPACE_ID } from './service.js';
 export type { ControlServiceOptions } from './service.js';
 export { startControlServer } from './server.js';
 export type { ControlServerOptions, RunningControlServer } from './server.js';
+export { startUiServer, DEFAULT_UI_PORT } from './ui-server.js';
+export type { UiServerOptions, RunningUiServer } from './ui-server.js';
 export { ControlStore } from './store.js';
 export { defaultControlDataDir } from '../shared/core/paths.js';
 export { CodeHosts, type CodeHostProvider } from './code-hosts.js';

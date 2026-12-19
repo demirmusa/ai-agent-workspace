@@ -9,7 +9,8 @@ src/
   cli/              aiws CLI entry point and commands (commands/control = aiws control)
   desktop-app/      Electron main process, tray, IPC, preload
   control-server/   Control service
-    http/           request guards, static assets, SSE, routes/*
+    http/           request guards, static assets, SSE, routes/*, the separate UI's proxy (controller-proxy.ts)
+    ui-server.ts    aiws control ui: the UI on its own in front of the service
     service/        tasks, runs, delivery, questions, conversations, code host sync, change detection and webhooks
     ai-providers/   one IAIProvider class per provider, registered in AIProvidersService
     execution-backends/  where agents run: one ExecutionBackend class per execution mode (native, docker), registered in ExecutionBackendsService
@@ -116,7 +117,7 @@ If a change cannot follow one of these rules, fix it in the same change or expla
 
 | Area | Folder | Entry point |
 |---|---|---|
-| Control server | `src/control-server` | `startControlServer()` in `server.ts`; `http/` only wires requests to the `ControlService` facade (`service.ts`), which delegates to `service/*` |
+| Control server | `src/control-server` | `startControlServer()` in `server.ts`; `http/` only wires requests to the `ControlService` facade (`service.ts`), which delegates to `service/*`. `ui: false` serves no UI; `startUiServer()` in `ui-server.ts` then serves it apart and forwards the service's paths (`isServicePath` in `http/static-assets.ts`) through `http/controller-proxy.ts` |
 | UI | `src/control-ui` | `index.html` loads classic scripts in order, ending with `app/main.js`; production serves them as one bundle (see [UI bundle](#ui-bundle)) |
 | Desktop app | `src/desktop-app` | `main.ts` starts the control server in a utility process and opens windows on it, or on the connection `connections.ts` holds (the saved remote services and `AIWS_CONTROL_URL`); `connection-session.ts` applies a connection's token and trusted certificate to the window session and tests connections; `desktop-language.ts` holds the interface language the pages report, for the tray menu |
 | CLI | `src/cli` | `index.ts` and `program.ts`; `commands/control` is the HTTP client behind `aiws control` |

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { DEFAULT_UI_PORT, UI_HEALTH_PATH } from '../ui-server.js';
 
 // The publish workflow, the Dockerfile and the Compose file name the same two images; these checks keep them in step.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -95,6 +96,19 @@ describe('container images', () => {
     expect(compose.services.control.ports).toEqual(['127.0.0.1:${AIWS_CONTROL_PORT:-4317}:4317']);
     // The host reaches the service from the network's gateway; listing it is the operator's choice for a proxy on the host (wiki: Docker Deployment → Security).
     expect(compose.services.control.environment.AIWS_CONTROL_TRUSTED_PROXIES).toBe('${AIWS_CONTROL_TRUSTED_PROXIES:-}');
+  });
+
+  it('runs the UI in a container of its own on request, forwarding to the service with the shared proxy secret', () => {
+    const ui = compose.services.ui, control = compose.services.control;
+    expect(ui.profiles).toEqual(['ui']);
+    // The service's image, which holds the UI server too; no data volume, no Docker socket.
+    expect(ui.image).toBe(control.image); expect(ui.build).toBeUndefined(); expect(ui.volumes).toBeUndefined();
+    expect(ui.command).toEqual(['node', 'dist/cli/index.js', 'control', 'ui']);
+    expect(ui.ports).toEqual([`127.0.0.1:\${AIWS_UI_PORT:-${DEFAULT_UI_PORT}}:${DEFAULT_UI_PORT}`]);
+    expect(ui.environment).toMatchObject({ AIWS_UI_PORT: DEFAULT_UI_PORT, AIWS_UI_CONTROLLER_URL: `http://control:${control.environment.AIWS_CONTROL_PORT}` });
+    expect(ui.healthcheck.test.join(' ')).toContain(`:${DEFAULT_UI_PORT}${UI_HEALTH_PATH}`);
+    expect(ui.environment.AIWS_CONTROL_PROXY_SECRET).toBe(control.environment.AIWS_CONTROL_PROXY_SECRET);
+    expect(control.environment.AIWS_CONTROL_UI).toBe('${AIWS_CONTROL_UI:-}');
   });
 
   it('gives commits a default identity below the repository and user ones, configurable when the service starts', () => {

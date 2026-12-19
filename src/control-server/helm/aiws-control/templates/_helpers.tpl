@@ -7,11 +7,41 @@
 {{- default .Release.Name .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* Labels the pods of one part of the release are selected by; called with (list $ "control") or (list $ "ui"). */}}
+{{- define "aiws.componentSelectorLabels" -}}
+{{- $ := index . 0 -}}
+app.kubernetes.io/name: {{ include "aiws.name" $ }}
+app.kubernetes.io/instance: {{ $.Release.Name }}
+app.kubernetes.io/component: {{ index . 1 }}
+{{- end -}}
+
 {{/* Labels the control pod is selected by. */}}
 {{- define "aiws.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "aiws.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/component: control
+{{ include "aiws.componentSelectorLabels" (list . "control") }}
+{{- end -}}
+
+{{/* Labels the UI pods of ui.mode=separate are selected by. */}}
+{{- define "aiws.uiSelectorLabels" -}}
+{{ include "aiws.componentSelectorLabels" (list . "ui") }}
+{{- end -}}
+
+{{/* The UI's Deployment and Service in ui.mode=separate. */}}
+{{- define "aiws.uiFullname" -}}
+{{- printf "%s-ui" (include "aiws.fullname" . | trunc 60 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/* The Secret of the proxy secret the UI proves itself with (ui.mode=separate). */}}
+{{- define "aiws.proxySecret" -}}
+{{- default (printf "%s-ui-proxy" (include "aiws.fullname" .)) .Values.ui.proxySecret.existingSecret -}}
+{{- end -}}
+
+{{/* The UI's image: ui.image, else the service's image, which holds the UI server too. */}}
+{{- define "aiws.uiImage" -}}
+{{- if .Values.ui.image.repository -}}
+{{- printf "%s:%s" .Values.ui.image.repository (default (default .Chart.AppVersion .Values.image.tag) .Values.ui.image.tag) -}}
+{{- else -}}
+{{- include "aiws.image" . -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Labels of every object; called with (list $ "control") or (list $ "runs"), the part of the release it belongs to. */}}
@@ -47,8 +77,8 @@ aiws/team: {{ $.Values.team }}
 {{- default (printf "%s-worker:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag)) .Values.worker.image -}}
 {{- end -}}
 
-{{/* The address workers call the service at. */}}
-{{- define "aiws.agentUrl" -}}
+{{/* The address workers and the separate UI call the service at. */}}
+{{- define "aiws.serviceUrl" -}}
 {{- printf "http://%s.%s.svc.%s:%v" (include "aiws.fullname" .) .Release.Namespace .Values.clusterDomain .Values.service.port -}}
 {{- end -}}
 
@@ -101,7 +131,7 @@ template, --dry-run=client, a Secret not created yet); empty when none sets one.
 
 {{/* Environment variables the chart sets itself; `env` may not set them. */}}
 {{- define "aiws.ownedEnv" -}}
-AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_TRUSTED_PROXIES AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
+AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_TRUSTED_PROXIES AIWS_CONTROL_UI AIWS_CONTROL_PROXY_SECRET AIWS_CONTROL_HOST AIWS_CONTROL_PORT AIWS_CONTROL_DATA_DIR AIWS_CONTROL_TOKEN AIWS_CONTROL_TOKEN_FILE AIWS_CONTROL_EXECUTION_MODE AIWS_CONTROL_AGENT_URL AIWS_CONTROL_DOCKER_IMAGE AIWS_CONTROL_K8S_CONTEXT AIWS_CONTROL_K8S_NAMESPACE AIWS_CONTROL_K8S_PROVIDER_SECRET AIWS_CONTROL_K8S_TTL_SECONDS HOME
 {{- end -}}
 
 {{/* AIWS_CONTROLLER_CLAIMS: controllerClaims, else on in per-team mode (several controllers share organizations); empty leaves the service setting alone. */}}
@@ -123,6 +153,9 @@ AIWS_CONTROLLER_ID AIWS_CONTROLLER_CLAIMS AIWS_CONTROL_TRUSTED_PROXIES AIWS_CONT
 {{- define "aiws.validate" -}}
 {{- if not (has .Values.mode (list "single-controller" "per-team")) -}}
 {{- fail (printf "mode must be single-controller or per-team, not %q" .Values.mode) -}}
+{{- end -}}
+{{- if not (has .Values.ui.mode (list "combined" "separate" "none")) -}}
+{{- fail (printf "ui.mode must be combined, separate or none, not %q" .Values.ui.mode) -}}
 {{- end -}}
 {{- if and (eq .Values.mode "per-team") (not .Values.team) -}}
 {{- fail "per-team mode needs `team`: the team this release serves (a DNS label)" -}}

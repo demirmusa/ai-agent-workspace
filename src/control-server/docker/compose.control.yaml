@@ -58,6 +58,10 @@ services:
       # A reverse proxy on the host reaches the service from this network's gateway address; list that address alone
       # (wiki: Docker Deployment → Security). Empty by default: a listed gateway lets every program on the host name any client.
       AIWS_CONTROL_TRUSTED_PROXIES: "${AIWS_CONTROL_TRUSTED_PROXIES:-}"
+      # `off` with the `ui` profile below: the UI runs in its own container (wiki: Docker Deployment → Separate UI).
+      AIWS_CONTROL_UI: "${AIWS_CONTROL_UI:-}"
+      # Shared with the `ui` container, so the service believes the client it names (at least 32 characters).
+      AIWS_CONTROL_PROXY_SECRET: "${AIWS_CONTROL_PROXY_SECRET:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -69,6 +73,28 @@ services:
     healthcheck:
       # The health endpoint is cheap; /api/state would serialize the whole control state every 30 seconds.
       test: ["CMD", "node", "--eval", "fetch('http://127.0.0.1:4317/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  # The UI on its own (`docker compose --profile ui up -d`): serves the UI and forwards the API to `control`.
+  ui:
+    image: "${AIWS_CONTROL_IMAGE:-aiws-control:local}"
+    profiles: ["ui"]
+    init: true
+    restart: unless-stopped
+    command: ["node", "dist/cli/index.js", "control", "ui"]
+    ports:
+      - "127.0.0.1:${AIWS_UI_PORT:-4318}:4318"
+    environment:
+      AIWS_UI_HOST: 0.0.0.0
+      AIWS_UI_PORT: 4318
+      AIWS_UI_CONTROLLER_URL: http://control:4317
+      AIWS_CONTROL_PROXY_SECRET: "${AIWS_CONTROL_PROXY_SECRET:-}"
+      AIWS_CONTROL_TRUSTED_PROXIES: "${AIWS_CONTROL_TRUSTED_PROXIES:-}"
+    depends_on:
+      - control
+    healthcheck:
+      test: ["CMD", "node", "--eval", "fetch('http://127.0.0.1:4318/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

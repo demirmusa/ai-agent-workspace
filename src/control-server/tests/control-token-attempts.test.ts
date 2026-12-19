@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocket } from 'ws';
 import { Authentication } from '../auth/authentication.js';
 import { TOKEN_ATTEMPT_LIMIT, TOKEN_AUDIT_LIMIT, TokenAttempts } from '../auth/token-attempts.js';
-import { requestClient, trustedProxies } from '../http/request.js';
+import { PROXY_SECRET_HEADER, proxyTrust, requestClient, trustedProxies } from '../http/request.js';
 import { ControlError } from '../types.js';
 import { MASTER, oidcOptions, signInTestKit } from './helpers/sign-in.js';
 
@@ -26,8 +26,8 @@ describe('the client of a request', () => {
     // A proxy on this computer that is not trusted: its clients share its address and are not local.
     expect(requestClient(request('127.0.0.1', { 'x-forwarded-for': '198.51.100.4' }))).toEqual({ address: '127.0.0.1', local: false });
     // An untrusted peer cannot name another address.
-    expect(requestClient(request('203.0.113.9', { 'x-forwarded-for': '198.51.100.4' }), trustedProxies('10.0.0.0/8'))).toEqual(remote);
-    const proxies = trustedProxies('10.0.0.0/8, 127.0.0.1')!;
+    expect(requestClient(request('203.0.113.9', { 'x-forwarded-for': '198.51.100.4' }), { addresses: trustedProxies('10.0.0.0/8') })).toEqual(remote);
+    const proxies = { addresses: trustedProxies('10.0.0.0/8, 127.0.0.1')! };
     // The right-most hop the trusted proxies did not add is the client: a forged hop to its left does not count.
     expect(requestClient(request('10.1.2.3', { 'x-forwarded-for': '127.0.0.1, 198.51.100.4, 10.9.9.9' }), proxies)).toEqual({ address: '198.51.100.4', local: false });
     expect(requestClient(request('::ffff:10.1.2.3', { 'x-forwarded-for': '[2001:db8::7]:443' }), proxies)).toEqual({ address: '2001:db8::7', local: false });
@@ -36,6 +36,21 @@ describe('the client of a request', () => {
     expect(requestClient(request('10.1.2.3', { 'x-forwarded-for': '127.0.0.1' }), proxies)).toEqual({ address: '127.0.0.1', local: false });
     expect(requestClient(request('10.1.2.3'), proxies)).toEqual({ address: '10.1.2.3', local: false });
     expect(requestClient(request('127.0.0.1'), proxies)).toEqual(local);
+  });
+  it('believes the separate UI server wherever it runs when it sends the shared proxy secret, and only then', () => {
+    const secret = 'proxy-secret-for-tests-0123456789abcdef', trust = { secret };
+    // The UI server names its client alone, from any pod address.
+    expect(requestClient(request('10.244.3.7', { 'x-forwarded-for': '198.51.100.4', [PROXY_SECRET_HEADER]: secret }), trust)).toEqual({ address: '198.51.100.4', local: false });
+    expect(requestClient(request('127.0.0.1', { 'x-forwarded-for': '127.0.0.1', [PROXY_SECRET_HEADER]: secret }), trust)).toEqual({ address: '127.0.0.1', local: false });
+    // A wrong or missing secret is an ordinary peer; a service without a secret believes no header.
+    expect(requestClient(request('203.0.113.9', { 'x-forwarded-for': '198.51.100.4', [PROXY_SECRET_HEADER]: `${secret}x` }), trust)).toEqual(remote);
+    expect(requestClient(request('203.0.113.9', { 'x-forwarded-for': '198.51.100.4' }), trust)).toEqual(remote);
+    expect(requestClient(request('203.0.113.9', { 'x-forwarded-for': '198.51.100.4', [PROXY_SECRET_HEADER]: secret }))).toEqual(remote);
+    // Behind trusted proxies of its own the secret's hop is skipped like theirs.
+    expect(requestClient(request('10.1.2.3', { 'x-forwarded-for': '198.51.100.4, 10.9.9.9', [PROXY_SECRET_HEADER]: secret }), { ...trust, addresses: trustedProxies('10.0.0.0/8') })).toEqual({ address: '198.51.100.4', local: false });
+    expect(proxyTrust({ AIWS_CONTROL_PROXY_SECRET: ` ${secret} ` }).secret).toBe(secret);
+    expect(proxyTrust({}).secret).toBeUndefined();
+    expect(() => proxyTrust({ AIWS_CONTROL_PROXY_SECRET: 'short' })).toThrow(/at least 32/);
   });
   it('reads the trusted proxies as addresses and CIDR ranges and refuses anything else', () => {
     expect(trustedProxies(undefined)).toBeUndefined(); expect(trustedProxies(' ')).toBeUndefined();

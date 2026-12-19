@@ -1,6 +1,4 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
-import { packageResource } from '../shared/core/assets.js';
 import { configuredAgentUrl, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
@@ -12,8 +10,8 @@ import { ProviderDetector, type ProviderDetectionOptions } from './provider-dete
 import { attachVoiceRelay, VoiceRelay, VOICE_ROUTE } from './voice.js';
 import { PluginManager } from './plugins.js';
 import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '../shared/core/agent-skills.js';
-import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, loggedUrl, requestGuard, requestPath, sendError, sendJson, trustedProxies } from './http/request.js';
-import { StaticAssets } from './http/static-assets.js';
+import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, listen, loggedUrl, proxyTrust, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
+import { isServicePath, uiAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { DirtyRecords } from './state-changes.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
@@ -34,18 +32,29 @@ import { authNavigation } from './http/routes/auth.js';
 /**
  * The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes.
  * `uiBundleDir` is the UI's production bundle; by default `dist/ui-bundle` of the package, unless `staticDir` names other UI files.
+ * `ui: false` (AIWS_CONTROL_UI=off) runs the service without its UI: only the API, sign-in pages and plugin files, for a
+ * separate UI server (ui-server.ts) or none at all.
  * `signIn` turns on multi-user sign-in (by default from the AIWS_AUTH_* environment; `null` keeps single-user mode); `fetch` is
  * how sign-in reaches the identity provider.
  */
-export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; staticDir?: string; uiBundleDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions; signIn?: SignInOptions | null; fetch?: typeof fetch }
+export interface ControlServerOptions extends ControlServiceOptions { host?: string; port?: number; ui?: boolean; staticDir?: string; uiBundleDir?: string; tokenUsage?: TokenUsageOptions; providerDetection?: ProviderDetectionOptions; signIn?: SignInOptions | null; fetch?: typeof fetch }
 export interface RunningControlServer { server: Server; service: ControlService; plugins: PluginManager; auth: Authentication; url: string; close(): Promise<void> }
+
+/** The answer of a service without its UI to a request for a UI page. */
+const HEADLESS = 'This service runs without its UI (AIWS_CONTROL_UI=off): open the UI server (aiws control ui) or use the CLI.';
+/** AIWS_CONTROL_UI: `off` runs the service without its UI; empty or `on` serves it. */
+export function uiFromEnv(value = process.env.AIWS_CONTROL_UI): boolean {
+  const setting = value?.trim().toLowerCase() ?? '';
+  if (setting !== '' && setting !== 'on' && setting !== 'off') throw new ControlError('AIWS_CONTROL_UI must be on or off.');
+  return setting !== 'off';
+}
 
 export async function startControlServer(options: ControlServerOptions = {}): Promise<RunningControlServer> {
   const host = options.host ?? process.env.AIWS_CONTROL_HOST ?? '127.0.0.1';
   const port = options.port ?? Number(process.env.AIWS_CONTROL_PORT ?? DEFAULT_CONTROL_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ControlError('Invalid control server port.');
   const signIn = options.signIn === undefined ? signInOptionsFromEnv() : options.signIn ?? undefined;
-  const proxies = trustedProxies(process.env.AIWS_CONTROL_TRUSTED_PROXIES);
+  const proxies = proxyTrust(), ui = options.ui ?? uiFromEnv();
   // Agents call the service at the agent URL, so its host name passes the Host check (a Docker worker sends host.docker.internal).
   const agentUrl = configuredAgentUrl();
   const agentHost = agentUrl ? (() => { try { return new URL(agentUrl).hostname.replace(/^\[|\]$/g, ''); } catch { throw new ControlError('AIWS_CONTROL_AGENT_URL is not a valid URL.'); } })() : undefined;
@@ -62,7 +71,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const errorLog = new ErrorLog(service.store.directory);
   let auth: Authentication, directory: Directory | undefined, credentials: ProviderCredentials | undefined;
   try {
-    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), trustedProxies: proxies, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    auth = new Authentication(signIn, { directory: service.store.directory, controlToken: token, codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data, person) => service.audit(type, message, data, person), proxies, ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Before anything waits: the ready queue's first tick already counts the team limits.
     directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data),
       concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
@@ -98,10 +107,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
       if (install) service.skillDiscovery.invalidate();
       return { skill: 'aiws-plugin-development', targets: result, installed: result.every((target) => target.files.every((file) => file.state === 'current')), modified: result.some((target) => target.files.some((file) => file.state === 'modified')) };
     } };
-  // AIWS_UI_BUNDLE=off serves the individual UI files even when a current bundle exists.
-  const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
-  const assets = new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), (id, path) => plugins.asset(id, path), bundleDir && resolve(bundleDir));
-  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost]);
+  const assets = await uiAssets(options, (id, path) => plugins.asset(id, path));
+  const router = new Router(), guard = requestGuard(host, undefined, [auth.publicUrl && new URL(auth.publicUrl).hostname, agentHost], proxies.secret);
   // Before a request is authenticated nobody is known: a wrong token is recorded as coming from someone not signed in.
   const authenticate = (request: IncomingMessage, method: string, credential: string | undefined) => auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: requestSource(request, { kind: 'anonymous' }) }, () => auth.authenticate(request, method, credential));
 
@@ -113,7 +120,10 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     if (path === '/api/health') { sendJson(response, 200, { ok: true, service: 'aiws-control', schemaVersion: 1 }); return; }
     // Sign-in pages are opened in the browser: their records come from the app.
     if (path.startsWith('/auth/') && await auditOrigin({ actor: auditActor({ kind: 'anonymous' }), source: 'ui' }, () => authNavigation(auth, request, response, url, path))) return;
-    if (!path.startsWith('/api/')) { await assets.serve(request, response, path, url.searchParams.has('v')); return; }
+    if (!path.startsWith('/api/')) {
+      if (!ui && !isServicePath(path)) throw new ControlError(HEADLESS, 404);
+      await assets.serve(request, response, path, url.searchParams.has('v')); return;
+    }
     guard.origin(request);
     // EventSource cannot send headers, so only the event stream accepts the token as a query parameter.
     const bearer = bearerToken(request);
@@ -150,11 +160,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   service.on('change', (state: ControlState, delta?: { events: ControlEvent[]; messages: TaskMessage[] }, dirty?: DirtyRecords) => stream.change(state, delta, dirty));
   for (const type of ['terminal', 'shells', 'files', 'update', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
   plugins.on('plugins', (value: { id: string }) => { stream.send('plugins', value); service.pluginsChanged(); });
-  try {
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(); }); });
-  } catch (error) { await plugins.close(); await service.close(); await auth.close(); throw error; }
-  const address = server.address(); if (!address || typeof address === 'string') throw new Error('No HTTP listening address.');
-  const url = `http://${host === '0.0.0.0' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${address.port}`;
+  let url: string;
+  try { url = await listen(server, host, port); } catch (error) { await plugins.close(); await service.close(); await auth.close(); throw error; }
   service.setConnection(options.controlUrl ?? url, token);
   service.store.advertise(url);
   let closing: Promise<void> | undefined;

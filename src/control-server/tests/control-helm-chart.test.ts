@@ -8,6 +8,9 @@ import { CONTROLLER_CLAIMS_ENV, CONTROLLER_ID_ENV } from '../service/code-host-c
 import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
 import { GITHUB_HOST } from '../../plugins/github/api.js';
 import { publicOrigin, signInOptionsFromEnv } from '../auth/authentication.js';
+import { uiFromEnv } from '../server.js';
+import { DEFAULT_UI_PORT, UI_HEALTH_PATH } from '../ui-server.js';
+import { PROXY_SECRET_MIN_LENGTH } from '../http/request.js';
 
 // The Helm chart deploys the service with the Kubernetes execution backend; these checks keep it in step with the
 // server's settings, the published images and the documented Role. Rendering needs `helm` on PATH (CI installs it).
@@ -41,9 +44,16 @@ const one = (manifests: Manifest[], kind: string, name?: string): Manifest => {
   return found[0]!;
 };
 type EnvVar = { name: string; value?: string; valueFrom?: { secretKeyRef?: { name: string; key: string } } };
-const controlContainer = (manifests: Manifest[]) => one(manifests, 'Deployment').spec.template.spec.containers[0];
-const plainEnv = (manifests: Manifest[]): Record<string, string> =>
-  Object.fromEntries((controlContainer(manifests).env as EnvVar[]).filter((item) => item.value !== undefined).map((item) => [item.name, item.value!]));
+/** The Deployment of one part of the release: the service (`control`) or the separate UI (`ui`). */
+const deployment = (manifests: Manifest[], component: 'control' | 'ui' = 'control'): Manifest => {
+  const found = find(manifests, 'Deployment').filter((item) => item.metadata.labels?.['app.kubernetes.io/component'] === component);
+  expect(found, `${component} Deployment`).toHaveLength(1);
+  return found[0]!;
+};
+const controlContainer = (manifests: Manifest[], component: 'control' | 'ui' = 'control') => deployment(manifests, component).spec.template.spec.containers[0];
+const plainEnv = (manifests: Manifest[], component: 'control' | 'ui' = 'control'): Record<string, string> =>
+  Object.fromEntries((controlContainer(manifests, component).env as EnvVar[]).filter((item) => item.value !== undefined).map((item) => [item.name, item.value!]));
+const matches = (selector: Record<string, string>, labels: Record<string, string>): boolean => Object.entries(selector).every(([key, value]) => labels[key] === value);
 
 describe('helm chart', () => {
   it('deploys the published images of the package version', () => {
@@ -276,6 +286,68 @@ describe('helm chart', () => {
     expect(renderError('--set', 'env.AIWS_CONTROL_TRUSTED_PROXIES=10.0.0.0/8')).toContain('is set by the chart');
     expect(renderError('--set', 'trustedProxies[0]=ingress-nginx.svc')).toContain('trustedProxies');
     expect(renderError('--set', 'trustedProxies=10.0.0.0/8')).toContain('trustedProxies');
+  });
+
+  it.skipIf(!helm)('serves the UI from the service by default, and leaves it out with ui.mode=none', () => {
+    const combined = render('aiws-control', 'aiws');
+    expect(find(combined, 'Deployment')).toHaveLength(1);
+    expect(uiFromEnv(plainEnv(combined).AIWS_CONTROL_UI)).toBe(true);
+    const none = render('aiws-control', 'aiws', '--set', 'ui.mode=none', '--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls');
+    expect(find(none, 'Deployment')).toHaveLength(1);
+    expect(uiFromEnv(plainEnv(none).AIWS_CONTROL_UI)).toBe(false);
+    expect((controlContainer(none).env as EnvVar[]).map((item) => item.name)).not.toContain('AIWS_CONTROL_PROXY_SECRET');
+    expect(find(none, 'Secret', 'aiws-control-ui-proxy')).toHaveLength(0);
+    // The Ingress then serves the API alone, at the service.
+    expect(one(none, 'Ingress').spec.rules[0].http.paths[0].backend.service.name).toBe('aiws-control');
+    expect(notes('--set', 'ui.mode=none')).toContain('The service runs without a UI (ui.mode=none)');
+    expect(renderError('--set', 'ui.mode=both')).toContain('/ui/mode');
+    for (const name of ['AIWS_CONTROL_UI', 'AIWS_CONTROL_PROXY_SECRET']) expect(renderError('--set', `env.${name}=x`)).toContain('is set by the chart');
+  });
+
+  it.skipIf(!helm)('runs the UI in its own Deployment that forwards to the service and names each client to it', () => {
+    const separate = ['--set', 'ui.mode=separate', '--set', 'ingress.enabled=true', '--set', 'ingress.host=aiws.example.com', '--set', 'ingress.tls.secretName=aiws-tls', '--set', 'trustedProxies[0]=10.244.0.0/16'];
+    const manifests = render('aiws-control', 'aiws', ...separate);
+    const control = deployment(manifests), ui = deployment(manifests, 'ui'), container = controlContainer(manifests, 'ui');
+    const service = plainEnv(manifests), env = plainEnv(manifests, 'ui');
+    // The service serves no UI; the UI server forwards to the service's cluster address.
+    expect(uiFromEnv(service.AIWS_CONTROL_UI)).toBe(false);
+    expect(container.command).toEqual(['node', 'dist/cli/index.js', 'control', 'ui']);
+    expect(container.image).toBe('ghcr.io/demirmusa/aiws-control:0.2.0');
+    expect(env).toEqual({ AIWS_UI_HOST: '0.0.0.0', AIWS_UI_PORT: String(DEFAULT_UI_PORT), AIWS_UI_CONTROLLER_URL: service.AIWS_CONTROL_AGENT_URL, AIWS_CONTROL_TRUSTED_PROXIES: '10.244.0.0/16' });
+    expect(container.ports).toEqual([{ name: 'http', containerPort: DEFAULT_UI_PORT, protocol: 'TCP' }]);
+    expect(container.livenessProbe.httpGet).toEqual({ path: UI_HEALTH_PATH, port: 'http' }); expect(container.readinessProbe.httpGet).toEqual({ path: UI_HEALTH_PATH, port: 'http' });
+    // Both read the same generated proxy secret, long enough for the service to accept it.
+    const secretOf = (item: { env: EnvVar[] }) => item.env.find((variable) => variable.name === 'AIWS_CONTROL_PROXY_SECRET')?.valueFrom?.secretKeyRef;
+    expect(secretOf(container)).toEqual({ name: 'aiws-control-ui-proxy', key: 'secret' });
+    expect(secretOf(controlContainer(manifests))).toEqual(secretOf(container));
+    expect(Buffer.from(one(manifests, 'Secret', 'aiws-control-ui-proxy').data.secret, 'base64').toString().length).toBeGreaterThanOrEqual(PROXY_SECRET_MIN_LENGTH);
+    expect(JSON.stringify(ui)).not.toMatch(/AIWS_CONTROL_TOKEN/);
+    // A stateless, unprivileged pod without a Kubernetes API token.
+    expect(ui.spec.replicas).toBe(1);
+    expect(ui.spec.template.spec).toMatchObject({ automountServiceAccountToken: false, securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: 'RuntimeDefault' } } });
+    expect(ui.spec.template.spec.serviceAccountName).toBeUndefined();
+    expect(container.securityContext).toEqual({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } });
+    // Each Service selects only its own pods, and the Ingress points at the UI.
+    const uiService = one(manifests, 'Service', 'aiws-control-ui'), controlService = one(manifests, 'Service', 'aiws-control');
+    expect(matches(uiService.spec.selector, ui.spec.template.metadata.labels)).toBe(true); expect(matches(uiService.spec.selector, control.spec.template.metadata.labels)).toBe(false);
+    expect(matches(controlService.spec.selector, ui.spec.template.metadata.labels)).toBe(false);
+    expect(uiService.spec.ports).toEqual([{ name: 'http', port: DEFAULT_UI_PORT, targetPort: 'http', protocol: 'TCP' }]);
+    expect(one(manifests, 'Ingress', 'aiws-control').spec.rules[0].http.paths).toEqual([{ path: '/', pathType: 'Prefix', backend: { service: { name: 'aiws-control-ui', port: { name: 'http' } } } }]);
+    // The UI pods reach the service; the UI port is open to the ingress controller once it is named.
+    const controller = [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } } }];
+    const closed = render('aiws-control', 'aiws', ...separate, '--set-json', `networkPolicy.controlIngressFrom=${JSON.stringify(controller)}`);
+    const rules = one(closed, 'NetworkPolicy', 'aiws-control-control').spec.ingress as Array<{ from?: Array<{ podSelector?: { matchLabels: Record<string, string> } }> }>;
+    expect(rules.some((rule) => rule.from?.some((peer) => peer.podSelector && matches(peer.podSelector.matchLabels, ui.spec.template.metadata.labels)))).toBe(true);
+    expect(one(closed, 'NetworkPolicy', 'aiws-control-ui').spec).toEqual({ podSelector: { matchLabels: uiService.spec.selector }, policyTypes: ['Ingress'], ingress: [{ ports: [{ protocol: 'TCP', port: DEFAULT_UI_PORT }], from: controller }] });
+    // A secret of the operator's is only named; the UI's image and replicas can be set apart.
+    const own = render('aiws-control', 'aiws', '--set', 'ui.mode=separate', '--set', 'ui.proxySecret.existingSecret=my-proxy', '--set', 'ui.image.repository=registry.example/aiws-ui', '--set', 'ui.replicas=3');
+    expect(find(own, 'Secret', 'aiws-control-ui-proxy')).toHaveLength(0);
+    expect(secretOf(controlContainer(own, 'ui'))).toEqual({ name: 'my-proxy', key: 'secret' });
+    expect(controlContainer(own, 'ui').image).toBe('registry.example/aiws-ui:0.2.0');
+    expect(deployment(own, 'ui').spec.replicas).toBe(3);
+    // Without an Ingress the notes point at the UI's Service.
+    expect(notes('--set', 'ui.mode=separate')).toContain(`port-forward svc/aiws-ui 14318:${DEFAULT_UI_PORT}\n  then http://127.0.0.1:14318/`);
+    expect(notes(...separate)).toContain('https://aiws.example.com/');
   });
 
   it.skipIf(!helm)('creates the runs namespace with restricted pod security and an optional quota', () => {

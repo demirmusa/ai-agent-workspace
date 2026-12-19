@@ -5,8 +5,7 @@ import { join } from 'node:path';
 import { randomSecret } from '../../shared/core/hash.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { TokenGrant } from '../run-tokens.js';
-import type { BlockList } from 'node:net';
-import { readCookie, requestClient, tokenMatches, type RequestClient } from '../http/request.js';
+import { readCookie, requestClient, tokenMatches, type ProxyTrust, type RequestClient } from '../http/request.js';
 import { ControlError } from '../types.js';
 import { OidcClient, SignInError, type IdTokenClaims } from './oidc.js';
 import { AuthStore, type ApiToken, type AuthUser, type Session, type SignInProfile } from './store.js';
@@ -120,8 +119,8 @@ export interface AuthenticationDeps {
   codeHost(id: string): CodeHostProvider | undefined;
   /** Writes an `auth.*` record to the audit log (audit-log.ts); `person` is who signed in, when the request had no principal yet. */
   audit(type: string, message: string, data?: Record<string, unknown>, person?: { userId: string; name: string }): void;
-  /** The reverse proxies whose `X-Forwarded-For` names the client (AIWS_CONTROL_TRUSTED_PROXIES, http/request.ts). */
-  trustedProxies?: BlockList | undefined;
+  /** Who may name the client in `X-Forwarded-For`: reverse proxies and the separate UI server (http/request.ts). */
+  proxies?: ProxyTrust | undefined;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -250,7 +249,7 @@ export class Authentication {
     throw this.wrongToken(client, 'bearer', !this.signIn ? 'Control token is required.' : ApiTokens.looksLike(credential) ? 'The API token is not valid: it is unknown, expired or revoked, or its owner or team was removed.' : 'The access token is not valid.');
   }
   /** The client a request came from: the socket's peer, or behind a trusted proxy the address it forwarded (http/request.ts). */
-  client(request: IncomingMessage): RequestClient { return requestClient(request, this.deps.trustedProxies); }
+  client(request: IncomingMessage): RequestClient { return requestClient(request, this.deps.proxies); }
   /** The request's client, unless it sent too many wrong tokens: then 429 with Retry-After, before its token is compared. */
   private checkedClient(request: IncomingMessage): RequestClient {
     const client = this.client(request), wait = this.attempts.retryAfter(client);

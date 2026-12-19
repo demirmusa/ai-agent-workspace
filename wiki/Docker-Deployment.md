@@ -75,6 +75,21 @@ docker compose -f src/control-server/docker/compose.control.yaml up -d control
 
 The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 
+### Separate UI
+
+The `ui` profile runs the UI in a container of its own (`aiws control ui`, from the service's image) that forwards the
+API to `control`, see [Separate UI](Configuration#separate-ui). Set `AIWS_CONTROL_UI=off` so the service serves no UI,
+and a shared `AIWS_CONTROL_PROXY_SECRET` so it counts each browser on its own, in `.env`:
+
+```bash
+echo "AIWS_CONTROL_UI=off" >> .env
+echo "AIWS_CONTROL_PROXY_SECRET=$(openssl rand -hex 32)" >> .env
+docker compose -f src/control-server/docker/compose.control.yaml --profile ui up -d control ui
+```
+
+The UI is then at `http://127.0.0.1:4318` (`AIWS_UI_PORT`); stop or restart the `ui` container without touching the
+service.
+
 ## Environment variables
 
 | Variable | Purpose |
@@ -95,6 +110,7 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 | `AIWS_CONTROL_BROWSE_ROOTS` | Roots of the folder picker. Limit it to the project roots you mean to expose |
 | `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_*`, `AIWS_GITHUB_OAUTH_CLIENT_ID`, `AIWS_GITHUB_OAUTH_CLIENT_SECRET` | Multi-user sign-in with an identity provider or GitHub; empty keeps single-user mode. See [Configuration](Configuration#sign-in) |
 | `AIWS_CONTROL_TRUSTED_PROXIES` | The reverse proxy in front of the service, so that wrong-token limits count its clients one by one. Empty by default; see [Security](#security) for the value |
+| `AIWS_CONTROL_UI`, `AIWS_CONTROL_PROXY_SECRET`, `AIWS_UI_PORT` | The [separate UI](#separate-ui): `off` leaves the UI out of the service, the secret shared with the `ui` container, and the host port of that container (default 4318) |
 
 To act as a GitHub App, keep the private key in a file outside the repository and mount it as a Compose secret with a
 small override file next to your `.env`, for example `compose.github-app.yaml`:

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
+import { packageResource } from '../../shared/core/assets.js';
 import { isPathInside } from '../../shared/core/paths.js';
 import { IMAGE_CONTENT_TYPES } from '../../shared/core/media-types.js';
 import { ControlError } from '../types.js';
@@ -16,6 +17,15 @@ const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf
 const VENDOR: Record<string, string> = { '/vendor/easymde.js': 'easymde/dist/easymde.min.js', '/vendor/easymde.css': 'easymde/dist/easymde.min.css', '/vendor/purify.js': 'dompurify/dist/purify.min.js', '/vendor/xterm.js': '@xterm/xterm/lib/xterm.js', '/vendor/xterm.css': '@xterm/xterm/css/xterm.css', '/vendor/addon-fit.js': '@xterm/addon-fit/lib/addon-fit.js', '/vendor/addon-webgl.js': '@xterm/addon-webgl/lib/addon-webgl.js' };
 /** Monaco loads its own modules, workers and stylesheet by name, so its whole browser build (the package's `min` folder) is served under one prefix. */
 const MONACO = { prefix: '/vendor/monaco/', entry: 'monaco-editor' };
+/** Plugin files: /plugins/<id>/<version stamp>/<path>; the stamp only changes the URL so updated modules are not served from cache. */
+const PLUGIN_ASSET = /^\/plugins\/([^/]+)\/[^/]+\/(.+)$/;
+/**
+ * Paths the control service answers itself, also when it serves no UI: its API (WebSockets included), its sign-in pages
+ * and the files of installed plugins. A separate UI server (ui-server.ts) forwards exactly these to it.
+ */
+export function isServicePath(path: string): boolean {
+  return path.startsWith('/api/') || path.startsWith('/auth/') || PLUGIN_ASSET.test(path);
+}
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.md', '.txt', '.svg']);
 const CACHE_LIMITS = { entries: 512, bytes: 64 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, compressMin: 1024 };
 const gzipAsync = promisify(gzip);
@@ -47,8 +57,7 @@ export class StaticAssets {
       if (!isPathInside(root, file)) throw new ControlError('Invalid asset path.', 403);
       return file;
     }
-    // Plugin files: /plugins/<id>/<version stamp>/<path>; the stamp only changes the URL so updated modules are not served from cache.
-    const plugin = /^\/plugins\/([^/]+)\/[^/]+\/(.+)$/.exec(path);
+    const plugin = PLUGIN_ASSET.exec(path);
     if (plugin) return this.pluginAsset(plugin[1]!, plugin[2]!);
     if (this.bundle && path.startsWith(BUNDLE_PREFIX)) return this.bundle.file(path);
     const file = resolve(this.root, path === '/' ? 'index.html' : path.slice(1));
@@ -108,6 +117,16 @@ export class StaticAssets {
     return asset;
   }
   private forget(file: string, entry: CachedAsset): void { this.cache.delete(file); this.cachedBytes -= entry.bytes; }
+}
+
+/**
+ * The UI's files as the control service and the separate UI server (ui-server.ts) serve them: `staticDir` (default: the
+ * package's control-ui) with its production bundle `uiBundleDir` (default: the package's dist/ui-bundle unless
+ * `staticDir` names other files; AIWS_UI_BUNDLE=off serves the individual files even when a current bundle exists).
+ */
+export async function uiAssets(options: { staticDir?: string | undefined; uiBundleDir?: string | undefined }, pluginAsset: (id: string, path: string) => Promise<string>): Promise<StaticAssets> {
+  const bundleDir = process.env.AIWS_UI_BUNDLE === 'off' ? undefined : options.uiBundleDir ?? (options.staticDir ? undefined : await packageResource('dist', 'ui-bundle'));
+  return new StaticAssets(resolve(options.staticDir ?? await packageResource('control-ui')), pluginAsset, bundleDir && resolve(bundleDir));
 }
 
 /** True when the browser's copy is current: a matching ETag, or (without one) a Last-Modified that is not older. */
