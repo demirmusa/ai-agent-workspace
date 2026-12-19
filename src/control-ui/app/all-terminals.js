@@ -61,7 +61,7 @@ function projectTerminalItems(){
   const t=globalThis.AIWSI18n.text,shown=sessionTerminals().shown,items=workspaceProjects().flatMap(project=>(projectShells.get(project.id)?.items||[]).filter(item=>!item.taskId));
   if(!items.length)return `<p class="terminal-menu-empty">${esc(t('Projelerde açık terminal yok.'))}</p>`;
   const titles=allTerminalTitles(items);
-  return items.map(item=>{const title=titles.get(item.id),status=terminalStatus(item);return `<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="terminal:${esc(item.id)}" aria-current="${shown.includes(item.id)}" title="${esc(title)}">${terminalIcon(item.terminalKind==='agent'||item.terminalKind==='login'?item.provider:'command')}<span><strong>${esc(title)}</strong><small>${esc(status.label)}</small></span></button>`;}).join('');
+  return items.map(item=>{const title=titles.get(item.id),status=terminalStatus(item);return `<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="terminal:${esc(item.id)}" aria-current="${shown.includes(item.id)}" title="${esc(title)}">${terminalItemIcon(item)}<span><strong>${esc(title)}</strong><small>${esc(status.label)}</small></span></button>`;}).join('');
 }
 // Shows a project terminal in a pane; its view and output load only now.
 function showAllProjectTerminal(runId){
@@ -100,8 +100,8 @@ function updateSessionTerminals(){
   element.querySelector('[data-shell-close]').hidden=!entry.items.length;element.querySelector('[data-terminal-menu]').disabled=!workspaceProjects().length;
   syncTerminalQuick(entry);
   syncTerminalMenu(entry,allTerminalMenuHtml);
-  const empty=element.querySelector('[data-terminal-empty]'),showEmpty=!entry.items.length&&entry.loaded;empty.hidden=!showEmpty;
-  if(showEmpty){const html=t.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div><h2>Açık terminal yok</h2><p>Terminaller burada kendiliğinden açılmaz. + ile bir projenin terminalini ya da canlı bir oturumu buraya getir veya yeni terminal aç.</p><div class="terminal-empty-actions"><button type="button" class="button" data-overview-tab="sessions">Canlı oturumlar</button></div></div>`;if(entry.emptyHtml!==html){empty.innerHTML=html;entry.emptyHtml=html;}}
+  const minimized=terminalStageMinimized(entry),empty=element.querySelector('[data-terminal-empty]'),showEmpty=!entry.items.length&&entry.loaded||minimized;empty.hidden=!showEmpty;
+  if(showEmpty){const html=minimized?terminalEmptyHtml('minimized'):t.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div><h2>Açık terminal yok</h2><p>Terminaller burada kendiliğinden açılmaz. + ile bir projenin terminalini ya da canlı bir oturumu buraya getir veya yeni terminal aç.</p><div class="terminal-empty-actions"><button type="button" class="button" data-overview-tab="sessions">Canlı oturumlar</button></div></div>`;if(entry.emptyHtml!==html){empty.innerHTML=html;entry.emptyHtml=html;}}
 }
 // Opens a task session in a pane and shows the tab.
 function openSessionTerminal(runId){

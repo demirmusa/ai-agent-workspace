@@ -16,8 +16,8 @@ function terminalDropTarget(entry,source,x,y){
 }
 function startTerminalDrag(entry,event){
   const head=event.target.closest('.terminal-pane-head'),source=head?.closest('[data-terminal-pane]')?.dataset.terminalPane;
-  // A lone terminal can still move to a dock side; without one there is nowhere to go.
-  if(!source||entry.items.length<2&&!entry.dock||event.target.closest('.terminal-pane-close,.terminal-rename'))return;
+  // A lone terminal can still move to a dock side; without one there is nowhere to go. A terminal in full view stays put.
+  if(!source||entry.zoomed||entry.items.length<2&&!entry.dock||event.target.closest('.terminal-pane-close,.terminal-rename'))return;
   splitLayout.startDrag(event,{
     target:(x,y)=>terminalDropTarget(entry,source,x,y),
     onStart:()=>{entry.views.get(source)?.pane.classList.add('drag-source');if(entry.dock)showTerminalDockGuides(entry,source);},

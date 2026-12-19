@@ -3,17 +3,19 @@
 function renderProjectTerminal(){const current=project();if(!current)return;const entry=shellEntry(current.id),board=$('#board');board.className='board project-terminal-board';if(entry.element.parentElement!==board)board.replaceChildren(entry.element);if(!terminalAgents.items&&!terminalAgents.loading)void loadTerminalAgents();updateShell(current.id);if(!entry.loaded)void loadProjectShells(current.id);}
 // Shortcuts work everywhere on a Terminal tab, including inside a focused terminal, and in the terminals docked to the window's sides.
 function visibleTerminalWorkspace(target){
-  if(projectId&&(terminalVisible(projectId)||terminalDockProject()===projectId&&target?.closest?.('.dock-slot'))){const entry=projectShells.get(projectId);return entry&&{entry,open:(spec,placement)=>openProjectTerminal(projectId,spec,placement),close:runId=>closeProjectTerminal(projectId,runId)};}
+  if(projectId&&(terminalVisible(projectId)||terminalDockProject()===projectId&&target?.closest?.('.dock-slot,.terminal-zoom'))){const entry=projectShells.get(projectId);return entry&&{entry,open:(spec,placement)=>openProjectTerminal(projectId,spec,placement),close:runId=>closeProjectTerminal(projectId,runId)};}
   return allTerminalsVisible()?{entry:sessionTerminals(),open:openAllProjectTerminal,close:closeSessionTerminal}:null;
 }
 document.addEventListener('keydown',event=>{
   if($('#modal').open||event.target.closest?.('.terminal-rename'))return;
   const workspace=visibleTerminalWorkspace(event.target);if(!workspace)return;
-  const {entry}=workspace,key=event.key.toLowerCase(),ids=placedTerminals(entry);
+  const {entry}=workspace,key=event.key.toLowerCase(),ids=shownTerminals(entry);
   let handled=true;
   if(event.ctrlKey&&event.shiftKey&&!event.altKey&&(key==='t'||event.code==='Backquote'))void workspace.open({kind:'shell'});
   else if(event.ctrlKey&&event.shiftKey&&!event.altKey&&key==='w'&&entry.selected)void workspace.close(entry.selected);
   else if(event.ctrlKey&&!event.shiftKey&&!event.altKey&&['pageup','pagedown'].includes(key)&&ids.length>1){const index=ids.indexOf(entry.selected);selectTerminal(entry,ids[(index+(key==='pagedown'?1:-1)+ids.length)%ids.length],{focus:true});}
+  // Ctrl+Shift+Enter shows the focused terminal alone in full view, or brings the layout back.
+  else if(event.ctrlKey&&event.shiftKey&&!event.altKey&&key==='enter'&&entry.selected)toggleTerminalZoom(entry,entry.selected);
   // Alt+Shift+D opens a new shell to the right of the focused terminal.
   else if(event.altKey&&event.shiftKey&&!event.ctrlKey&&key==='d')void workspace.open({kind:'shell'},{target:entry.selected,side:'right'});
   else handled=false;

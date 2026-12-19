@@ -4927,8 +4927,8 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.projectTerminals.get(project.id,agent!.id).run.status).toBe('running'));
     await wait(()=>expect(element<HTMLElement>(`[data-terminal-pane="${agent!.id}"] .terminal-exit-bar`).hidden).toBe(true));
     await wait(()=>expect(agentPane.textContent!.split('CODEX_TUI_READY').length).toBe(3));
-    // Rename inline with F2-style editing.
-    element(`[data-terminal-title="${agent!.id}"]`).dispatchEvent(new window.MouseEvent('dblclick',{bubbles:true}) as unknown as Event);
+    // Rename inline with F2 on the title (a double-click on the header shows the terminal in full view instead).
+    element(`[data-terminal-title="${agent!.id}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F2',bubbles:true,cancelable:true}) as unknown as Event);
     const rename=element<HTMLInputElement>('.terminal-rename');rename.value='Reviewer';rename.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}) as unknown as Event);
     await wait(()=>expect(server.service.projectTerminals.get(project.id,agent!.id).run.title).toBe('Reviewer'));
     await wait(()=>expect(element(`[data-terminal-title="${agent!.id}"]`).textContent).toContain('Reviewer'));
@@ -4985,17 +4985,17 @@ describe('control center renderer with the real local API', () => {
     const choose=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent===label)!.click();
     const saved=()=>JSON.parse(window.localStorage.getItem('aiws.terminal-dock.'+project.id)||'null');
     expect(centerPanes()).toEqual([first,second]);for(const side of ['left','right','bottom'])expect(sidePanes(side)).toBeNull();
-    // The pane's layout button opens a menu of the dock sides; choosing one moves the terminal and its running view there.
+    // The pane's layout button opens the pane menu with the dock sides; choosing one moves the terminal and its running view there.
     const secondInstance=element(`[data-terminal-pane="${second}"] .terminal-instance`);
     click(`[data-terminal-dock-menu="${second}"]`);
-    expect(menu()).toEqual([{label:'Sola yerleştir',disabled:false},{label:'Sağa yerleştir',disabled:false},{label:'Alta yerleştir',disabled:false},{label:'Terminal sekmesine geri al',disabled:true}]);
+    expect(menu()).toEqual([{label:'Yeniden adlandır',disabled:false},{label:'Küçült',disabled:false},{label:'Tam görünüm',disabled:false},{label:'Sola yerleştir',disabled:false},{label:'Sağa yerleştir',disabled:false},{label:'Alta yerleştir',disabled:false},{label:'Terminal sekmesine geri al',disabled:true}]);
     choose('Sağa yerleştir');
     expect(sidePanes('right')).toEqual([second]);expect(centerPanes()).toEqual([first]);
     expect(element(`[data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('420px');
     expect(saved()).toEqual({left:null,right:{id:second},bottom:null,size:{left:420,right:420,bottom:280}});
     // Shift+F10 on a pane title opens the same menu from the keyboard; Escape closes it.
     element(`[data-terminal-title="${first}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
-    expect(menu().map(item=>item.label)).toEqual(['Sola yerleştir','Sağa yerleştir','Alta yerleştir','Terminal sekmesine geri al']);
+    expect(menu().map(item=>item.label)).toEqual(['Yeniden adlandır','Küçült','Tam görünüm','Sola yerleştir','Sağa yerleştir','Alta yerleştir','Terminal sekmesine geri al']);
     element('.file-context-menu').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);expect(window.document.querySelector('.file-context-menu')).toBeNull();
     // Dragging a pane by its header shows the dock guides; releasing over the left guide docks it on the left.
     const rect=vi.spyOn(window.HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){return this.dataset.dockGuide==='left'?box(12,428,44,44)():box(0,0,0,0)();} as never);
@@ -5047,6 +5047,111 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
     await server.service.projectTerminals.remove(project.id,second);
   },40000);
+  it('minimizes terminals to a tray and restores them, shows one terminal in full view on a header double-click, and keeps minimized terminals across a reload', async () => {
+    let opens=0;
+    class ViewProbe {
+      target:HTMLElement|null=null;options={disableStdin:false};
+      open(target:HTMLElement){this.target=target;opens++;}
+      write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;}
+      reset(){if(this.target)this.target.textContent='';}
+      onData(){} onResize(){} dispose(){} focus(){}
+    }
+    const useProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=ViewProbe;};useProbe();
+    await usePtyHelper();
+    await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
+    for(const count of [1,2,3]){click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(count));}
+    const [first,second,third]=server.service.projectTerminals.list(project.id).map(run=>run.id) as [string,string,string];
+    await wait(()=>expect(window.document.querySelectorAll('[data-terminal-pane] .terminal-instance')).toHaveLength(3));
+    const key=(id:string)=>({press:(name:string,options:Record<string,boolean>={})=>element(id).dispatchEvent(new window.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true,...options}) as unknown as Event)});
+    const centerPanes=()=>[...window.document.querySelectorAll('.project-terminal [data-terminal-grid] [data-terminal-pane]')].map(pane=>pane.getAttribute('data-terminal-pane'));
+    const chips=(root='.project-terminal')=>[...window.document.querySelectorAll(`${root} [data-terminal-tray] [data-terminal-restore]`)].map(chip=>chip.getAttribute('data-terminal-restore'));
+    const current=()=>[first,second,third].find(id=>window.document.querySelector(`[data-terminal-title="${id}"]`)?.getAttribute('aria-current')==='true');
+    const menu=()=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].map(button=>({label:button.textContent,disabled:button.disabled}));
+    const choose=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(item=>item.textContent===label)!.click();
+    const layoutKey='aiws.terminal-layout.'+project.id,minimizedKey=layoutKey+'.minimized';
+    const savedMinimized=()=>JSON.parse(window.localStorage.getItem(minimizedKey)||'null');
+    expect(centerPanes()).toEqual([first,second,third]);expect(element<HTMLElement>('.project-terminal [data-terminal-tray]').hidden).toBe(true);
+    const layout=window.localStorage.getItem(layoutKey);
+    // The header's minimize button puts the terminal into the stage's tray; the saved layout keeps its place.
+    const secondInstance=element(`[data-terminal-pane="${second}"] .terminal-instance`);
+    expect(element(`[data-terminal-minimize="${second}"]`).getAttribute('aria-label')).toContain('terminalini küçült');
+    click(`[data-terminal-minimize="${second}"]`);
+    expect(centerPanes()).toEqual([first,third]);expect(chips()).toEqual([second]);expect(element<HTMLElement>('.project-terminal [data-terminal-tray]').hidden).toBe(false);
+    expect(element(`[data-terminal-restore="${second}"]`).getAttribute('title')).toContain('Çalışıyor');expect(secondInstance.isConnected).toBe(false);
+    expect(savedMinimized()).toEqual([second]);expect(window.localStorage.getItem(layoutKey)).toBe(layout);
+    // A minimized terminal keeps running and its view keeps receiving output.
+    server.service.projectTerminals.input(project.id,second,{data:process.platform==='win32'?'Write-Output ("MARK"+(6*7))\r':'echo MARK$((6*7))\r'});
+    await wait(()=>expect(secondInstance.textContent).toContain('MARK42'));expect(server.service.projectTerminals.get(project.id,second).run.status).toBe('running');
+    // Clicking its chip restores it in its place with the same view, and focuses it.
+    click(`[data-terminal-restore="${second}"]`);
+    expect(centerPanes()).toEqual([first,second,third]);expect(chips()).toEqual([]);expect(element<HTMLElement>('.project-terminal [data-terminal-tray]').hidden).toBe(true);
+    expect(element(`[data-terminal-pane="${second}"] .terminal-instance`)).toBe(secondInstance);expect(opens).toBe(3);expect(current()).toBe(second);expect(savedMinimized()).toBeNull();
+    // Keyboard: Shift+F10 on a title opens the pane menu, which minimizes; the focus moves to the nearest shown terminal.
+    key(`[data-terminal-title="${first}"]`).press('F10',{shiftKey:true});
+    expect(menu()).toEqual([{label:'Yeniden adlandır',disabled:false},{label:'Küçült',disabled:false},{label:'Tam görünüm',disabled:false},{label:'Sola yerleştir',disabled:false},{label:'Sağa yerleştir',disabled:false},{label:'Alta yerleştir',disabled:false},{label:'Terminal sekmesine geri al',disabled:true}]);
+    choose('Küçült');expect(chips()).toEqual([first]);expect(current()).toBe(second);
+    // Ctrl+PageDown skips minimized terminals; a chip has the same menu, with Restore.
+    key('body').press('PageDown',{ctrlKey:true});expect(current()).toBe(third);key('body').press('PageDown',{ctrlKey:true});expect(current()).toBe(second);
+    key(`[data-terminal-restore="${first}"]`).press('F10',{shiftKey:true});
+    expect(menu().slice(0,3)).toEqual([{label:'Yeniden adlandır',disabled:true},{label:'Geri aç',disabled:false},{label:'Tam görünüm',disabled:false}]);
+    element('.file-context-menu').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);
+    // With every terminal minimized, the stage says so above the tray.
+    click(`[data-terminal-minimize="${second}"]`);click(`[data-terminal-minimize="${third}"]`);
+    expect(centerPanes()).toEqual([]);expect(chips()).toEqual([first,second,third]);
+    expect(element<HTMLElement>('.project-terminal [data-terminal-empty]').hidden).toBe(false);expect(element('.project-terminal [data-terminal-empty]').textContent).toContain('Terminaller küçültüldü');
+    // A reload keeps them minimized; their views open only when restored, with the output they got meanwhile.
+    const kept=Object.fromEntries([layoutKey,minimizedKey,'aiws.project-tab.'+project.id].map(name=>[name,window.localStorage.getItem(name)]).filter(([,value])=>value!==null)) as Record<string,string>;
+    await closeWindow(window,pageIdle);opens=0;await mountRenderer(kept,useProbe);
+    await wait(()=>expect(chips()).toEqual([first,second,third]));expect(centerPanes()).toEqual([]);expect(opens).toBe(0);
+    click(`[data-terminal-restore="${second}"]`);
+    await wait(()=>expect(element(`[data-terminal-pane="${second}"] .terminal-instance`).textContent).toContain('MARK42'));expect(opens).toBe(1);
+    click(`[data-terminal-restore="${first}"]`);click(`[data-terminal-restore="${third}"]`);
+    await wait(()=>expect(centerPanes()).toEqual([first,second,third]));expect(window.localStorage.getItem(layoutKey)).toBe(layout);expect(savedMinimized()).toBeNull();
+    // A double-click on a header shows only that terminal in full view over the content area; the others keep running.
+    const head=(id:string)=>element(`[data-terminal-pane="${id}"] .terminal-pane-head`);
+    head(second).querySelector('.terminal-pane-grip')!.dispatchEvent(new window.MouseEvent('dblclick',{bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(false);expect(element('#dock-frame').classList.contains('terminal-zoomed')).toBe(true);
+    expect(element(`#terminal-zoom [data-terminal-pane="${second}"]`)).toBeTruthy();expect(centerPanes()).toEqual([first,third]);
+    expect(element(`[data-terminal-zoom="${second}"]`).getAttribute('aria-pressed')).toBe('true');expect(current()).toBe(second);
+    // Another double-click, on the title too, brings the layout back unchanged.
+    element(`[data-terminal-title="${second}"]`).dispatchEvent(new window.MouseEvent('dblclick',{bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(true);expect(element('#dock-frame').classList.contains('terminal-zoomed')).toBe(false);
+    expect(centerPanes()).toEqual([first,second,third]);expect(window.localStorage.getItem(layoutKey)).toBe(layout);
+    // Ctrl+Shift+Enter does the same from the keyboard; Ctrl+PageDown moves full view to the next terminal; Escape on the header ends it.
+    key('body').press('Enter',{ctrlKey:true,shiftKey:true});expect(element(`#terminal-zoom [data-terminal-pane="${second}"]`)).toBeTruthy();
+    key('body').press('PageDown',{ctrlKey:true});expect(element(`#terminal-zoom [data-terminal-pane="${third}"]`)).toBeTruthy();expect(centerPanes()).toEqual([first,second]);
+    key(`[data-terminal-title="${third}"]`).press('Escape');expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(true);expect(centerPanes()).toEqual([first,second,third]);
+    // Full view belongs to its tab: leaving the tab brings the layout back.
+    click(`[data-terminal-zoom="${first}"]`);expect(element(`#terminal-zoom [data-terminal-pane="${first}"]`)).toBeTruthy();
+    click('#project-tab-board');expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(true);
+    click('#project-tab-terminal');expect(centerPanes()).toEqual([first,second,third]);expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(true);
+    // A docked terminal minimizes into its side's tray, which collapses the side, and goes to full view the same way.
+    element('#dock-frame').getBoundingClientRect=()=>({left:0,top:0,width:1600,height:900,right:1600,bottom:900,x:0,y:0,toJSON(){}}) as DOMRect;
+    click(`[data-terminal-dock-menu="${third}"]`);choose('Sağa yerleştir');expect(element(`#dock-right [data-terminal-pane="${third}"]`)).toBeTruthy();
+    click(`[data-terminal-minimize="${third}"]`);
+    expect(chips('#dock-right')).toEqual([third]);expect(element('#dock-right').classList.contains('collapsed')).toBe(true);expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('');
+    expect(element('#dock-right .terminal-stage').classList.contains('tray-only')).toBe(true);expect(element<HTMLElement>('#dock-right').hidden).toBe(false);
+    click(`[data-terminal-restore="${third}"]`);
+    expect(element('#dock-right').classList.contains('collapsed')).toBe(false);expect(element('#dock-right').style.getPropertyValue('--dock-size')).toBe('420px');
+    head(third).dispatchEvent(new window.MouseEvent('dblclick',{bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element(`#terminal-zoom [data-terminal-pane="${third}"]`)).toBeTruthy();expect(window.document.querySelector(`#dock-right [data-terminal-pane="${third}"]`)).toBeNull();
+    click(`[data-terminal-zoom="${third}"]`);expect(element(`#dock-right [data-terminal-pane="${third}"]`)).toBeTruthy();
+    // Rename stays reachable: from the pane menu, and by clicking the focused terminal's title once (not twice).
+    element(`[data-terminal-pane="${first}"] .terminal-pane-head`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
+    choose('Yeniden adlandır');expect(element<HTMLInputElement>(`[data-terminal-title="${first}"] .terminal-rename`)).toBeTruthy();
+    element('.terminal-rename').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(window.document.querySelector('.terminal-rename')).toBeNull());
+    const press=(detail:number)=>{const title=element(`[data-terminal-title="${first}"]`);for(const type of ['pointerdown','pointerup'])title.dispatchEvent(new window.PointerEvent(type,{bubbles:true,button:0}) as unknown as Event);title.dispatchEvent(new window.MouseEvent('click',{bubbles:true,detail}) as unknown as Event);};
+    press(1);expect(current()).toBe(first);press(1);
+    expect(window.document.querySelector('.terminal-rename')).toBeNull();await wait(()=>expect(element(`[data-terminal-title="${first}"] .terminal-rename`)).toBeTruthy());
+    element('.terminal-rename').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(window.document.querySelector('.terminal-rename')).toBeNull());
+    // A real double-click on the focused terminal's title (two clicks, then dblclick) shows full view and renames nothing.
+    press(1);press(2);element(`[data-terminal-title="${first}"]`).dispatchEvent(new window.MouseEvent('dblclick',{bubbles:true,cancelable:true}) as unknown as Event);
+    expect(element(`#terminal-zoom [data-terminal-pane="${first}"]`)).toBeTruthy();await new Promise(resolve=>setTimeout(resolve,700));expect(window.document.querySelector('.terminal-rename')).toBeNull();
+    click(`[data-terminal-zoom="${first}"]`);expect(element<HTMLElement>('#terminal-zoom').hidden).toBe(true);
+    for(const id of [first,second,third])await server.service.projectTerminals.remove(project.id,id);
+  },60000);
   it('renders actual PTY output, accepts raw terminal input, and explicitly completes through the task UI', async () => {
     let onInput!: (value:string)=>void,onResize!: (size:{cols:number;rows:number})=>void,onTerminalScroll=()=>{},onWriteParsed=()=>{},opens=0,fits=0;const activeBuffer={viewportY:0,baseY:0};
     class TerminalProbe{target:HTMLElement|null=null;buffer={active:activeBuffer};constructor(readonly options:unknown){}open(target:HTMLElement){this.target=target;opens++;}write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;queueMicrotask(()=>onWriteParsed());}reset(){if(this.target)this.target.textContent='';}onData(callback:(value:string)=>void){onInput=callback;}onResize(callback:(size:{cols:number;rows:number})=>void){onResize=callback;}onScroll(callback:()=>void){onTerminalScroll=callback;return {dispose(){}};}onWriteParsed(callback:()=>void){onWriteParsed=callback;return {dispose(){}};}scrollToBottom(){activeBuffer.viewportY=activeBuffer.baseY;onTerminalScroll();}dispose(){}focus(){}}

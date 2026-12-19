@@ -24,7 +24,7 @@ function syncTerminalMenu(entry,html){
   const next=html();if(entry.menuHtml===next)return;
   const focused=document.activeElement?.dataset?.terminalOpen;menu.innerHTML=next;entry.menuHtml=next;if(focused)menu.querySelector(`[data-terminal-open="${CSS.escape(focused)}"]`)?.focus();
 }
-document.addEventListener('pointerdown',event=>{for(const entry of [...projectShells.values(),...(sessionWorkspace?[sessionWorkspace]:[])]){const menu=entry.element.querySelector('[data-terminal-menu-list]');if(!menu.hidden&&!event.target.closest?.('.terminal-new'))setTerminalMenu(entry,false);}});
+document.addEventListener('pointerdown',event=>{for(const entry of terminalWorkspaces()){const menu=entry.element.querySelector('[data-terminal-menu-list]');if(!menu.hidden&&!event.target.closest?.('.terminal-new'))setTerminalMenu(entry,false);}});
 // One-click buttons beside +: a plain shell first, then every installed agent whose provider is enabled.
 function syncTerminalQuick(entry){
   const quick=entry.element.querySelector('[data-terminal-quick]'),t=globalThis.AIWSI18n.text;
@@ -51,8 +51,13 @@ function terminalAccountItems(provider){
   const t=globalThis.AIWSI18n.text,accounts=providerAccountList(provider),status=providerAccountState(provider).status;if(!status?.tool.installed||accounts.length<2)return '';
   return accounts.filter(account=>!account.active).map(account=>`<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="agent:${esc(provider)}:${esc(account.id)}" title="${esc(account.email)}">${terminalIcon(provider)}<span><strong>${esc(account.label)}</strong><small>${esc(providers[provider])} · ${esc(t('Hesap'))}</small></span></button>`).join('');
 }
-// docked: the project has terminals, all of them docked to the window's sides.
-function terminalEmptyHtml(docked=false){
+// away says why the stage is empty although there are terminals: 'docked' to the window's sides, or 'minimized' to its tray.
+const terminalEmptyTexts={
+  docked:()=>globalThis.AIWSI18n.template`<h2>Terminaller pencerenin kenarlarında</h2><p>Yeni bir terminal aç ya da kenardaki bir terminali başlığından tutup buraya sürükle.</p>`,
+  minimized:()=>globalThis.AIWSI18n.template`<h2>Terminaller küçültüldü</h2><p>Geri açmak için alttaki bir terminale tıkla ya da yeni bir terminal aç. Küçültülen terminaller çalışmaya devam eder.</p>`,
+  none:()=>globalThis.AIWSI18n.template`<h2>Bu projede açık terminal yok</h2><p>Proje klasöründe bir komut satırı aç ya da bir agentla doğrudan terminalden konuş.</p>`
+};
+function terminalEmptyHtml(away=null){
   const agents=(terminalAgents.items||[]).filter(agent=>agent.available);
-  return globalThis.AIWSI18n.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div>${docked?globalThis.AIWSI18n.template`<h2>Terminaller pencerenin kenarlarında</h2><p>Yeni bir terminal aç ya da kenardaki bir terminali başlığından tutup buraya sürükle.</p>`:globalThis.AIWSI18n.template`<h2>Bu projede açık terminal yok</h2><p>Proje klasöründe bir komut satırı aç ya da bir agentla doğrudan terminalden konuş.</p>`}<div class="terminal-empty-actions"><button type="button" class="button primary" data-terminal-open="shell">${terminalIcon('command')} ${shellName}</button>${agents.map(agent=>`<button type="button" class="button" data-terminal-open="agent:${esc(agent.provider)}" title="${esc(agent.path)}">${terminalIcon(agent.provider)} ${esc(providers[agent.provider])}</button>`).join('')}</div><p class="terminal-empty-hint">${!terminalAgents.items?globalThis.AIWSI18n.text('Kurulu agentlar aranıyor…'):agents.length?globalThis.AIWSI18n.text('Kısayollar: Ctrl+Shift+T yeni shell · Ctrl+PageUp/PageDown terminaller arası · F2 yeniden adlandır · Alt+Shift+D böl'):globalThis.AIWSI18n.text('PATH üzerinde Codex veya Claude Code bulunamadı. Kurduktan sonra + menüsünden yeniden ara.')}</p></div>`;
+  return globalThis.AIWSI18n.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div>${terminalEmptyTexts[away||'none']()}<div class="terminal-empty-actions"><button type="button" class="button primary" data-terminal-open="shell">${terminalIcon('command')} ${shellName}</button>${agents.map(agent=>`<button type="button" class="button" data-terminal-open="agent:${esc(agent.provider)}" title="${esc(agent.path)}">${terminalIcon(agent.provider)} ${esc(providers[agent.provider])}</button>`).join('')}</div><p class="terminal-empty-hint">${!terminalAgents.items?globalThis.AIWSI18n.text('Kurulu agentlar aranıyor…'):agents.length?globalThis.AIWSI18n.text('Kısayollar: Ctrl+Shift+T yeni shell · Ctrl+PageUp/PageDown terminaller arası · F2 yeniden adlandır · Alt+Shift+D böl'):globalThis.AIWSI18n.text('PATH üzerinde Codex veya Claude Code bulunamadı. Kurduktan sonra + menüsünden yeniden ara.')}</p></div>`;
 }

@@ -1,6 +1,8 @@
 /* The window's terminal dock (app/terminal-dock.js): slots on the left, right and bottom of the middle area for terminals docked out
    of the Terminal tab, an inner edge that resizes each, and the drop guides shown while a terminal pane is dragged. The left and
-   right sides run the full height; the bottom side sits under the middle area only. */
+   right sides run the full height; the bottom side sits under the middle area only. A side whose terminals are all minimized
+   collapses to its tray. The full view slot (app/terminal-pane-view.js) covers the whole frame with one terminal and hides the
+   rest of it. */
 .dock-frame{position:relative;flex:1;min-height:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) auto}
 .dock-frame>.workspace{grid-column:2;grid-row:1}
 .dock-slot{position:relative;display:flex;min-width:0;min-height:0;background:var(--terminal)}
@@ -8,6 +10,8 @@
 .dock-slot[data-dock-slot=left]{grid-column:1;grid-row:1/-1;width:var(--dock-size);border-right:1px solid var(--line)}
 .dock-slot[data-dock-slot=right]{grid-column:3;grid-row:1/-1;width:var(--dock-size);border-left:1px solid var(--line)}
 .dock-slot[data-dock-slot=bottom]{grid-column:2;grid-row:2;height:var(--dock-size);border-top:1px solid var(--line)}
+.dock-slot.collapsed{width:auto;height:auto}
+.dock-slot.collapsed>.dock-resizer{display:none}
 .dock-body{display:flex;flex:1;min-width:0;min-height:0}
 .dock-body>.terminal-stage{flex:1;min-width:0}
 .dock-resizer{position:absolute;z-index:3;touch-action:none;outline:none}
@@ -19,6 +23,10 @@
 [data-dock-slot=bottom]>.dock-resizer::after{height:2px}
 .dock-resizer:is(:hover,:focus-visible,:active)::after{opacity:1}
 .resizing-dock,.resizing-dock *{user-select:none}
+.terminal-zoom{position:absolute;inset:0;z-index:4;display:flex;min-width:0;min-height:0;background:var(--terminal)}
+.terminal-zoom[hidden]{display:none}
+.terminal-zoom>.terminal-stage{flex:1;min-width:0}
+.dock-frame.terminal-zoomed>:not(.terminal-zoom){visibility:hidden}
 .dock-guides{position:absolute;inset:0;z-index:86;pointer-events:none}
 .dock-guides[hidden],.dock-guide[hidden]{display:none}
 .dock-guide{position:absolute;display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--popover);color:var(--muted);box-shadow:var(--shadow-pop);transition:color var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out),transform var(--dur-fast) var(--ease-out)}
