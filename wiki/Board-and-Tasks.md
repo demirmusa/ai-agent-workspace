@@ -136,7 +136,7 @@ Click a card to open the detail panel on the right (about 45% of the window, res
 
 ![The dashboard](https://raw.githubusercontent.com/demirmusa/ai-agent-workspace/main/media/screenshots/dashboard.png)
 
-The **Dashboard** gathers data from all projects:
+The **Dashboard** gathers data from the projects of the open [workspace](Core-Concepts#workspaces):
 
 - Status tiles: running agents, items that need you, tasks in review, queued tasks, the last 24 hours.
 - For a selectable period of 7, 14 or 30 days: daily agent runs with the change from the previous period, success rate, token usage and cost.

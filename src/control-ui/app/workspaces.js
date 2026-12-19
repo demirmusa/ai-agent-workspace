@@ -75,7 +75,7 @@ function renderWorkspaceSwitcher(){
   const t=globalThis.AIWSI18n,name=workspaceName(workspace)||t.text('Çalışma alanı'),key=`${name}\n${workspaceList().length}`;
   if(button.dataset.rendered===key)return;button.dataset.rendered=key;
   button.innerHTML=`<span class="workspace-switcher-name">${esc(name)}</span><span class="workspace-switcher-chevron" aria-hidden="true">${window.AIWSUI.icon('chevron')}</span>`;
-  button.setAttribute('aria-label',t.format('Çalışma alanı: {name}',{name}));
+  button.setAttribute('aria-label',t.format('Çalışma alanı: {name}',{name}));button.title=`${t.text('Çalışma alanı değiştir')} · Ctrl+Alt+←/→`;
 }
 function workspaceMenu(){
   const button=$('#workspace-switcher'),box=button.getBoundingClientRect(),current=currentWorkspace(),t=globalThis.AIWSI18n.text;

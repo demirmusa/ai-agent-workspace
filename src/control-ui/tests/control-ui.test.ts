@@ -3244,6 +3244,9 @@ describe('control center renderer with the real local API', () => {
     // Live sessions list the open workspace's sessions and those outside every project.
     window.eval(`liveSessions.items=[{provider:'codex',sessionId:'a',projectId:'${work.id}'},{provider:'codex',sessionId:'b',projectId:'${blog.id}'},{provider:'codex',sessionId:'c',projectId:null}]`);
     expect(window.eval('workspaceExternalSessions().map(item=>item.sessionId)')).toEqual(['b','c']);window.eval('liveSessions.items=[]');
+    // The dashboard sums up the open workspace's projects only.
+    click('#dashboard-nav');await wait(()=>expect(window.document.querySelectorAll('.dashboard-table tbody tr')).toHaveLength(1));
+    expect(element(`.dashboard-projects [data-project="${blog.id}"]`)).not.toBeNull();expect(element('.dashboard-distribution').textContent).toContain('1');click('#overview-nav');
     expect(window.sessionStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));expect(window.localStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));
     // Ctrl+Alt+arrows step through the workspaces, wrapping around.
     step('ArrowRight');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Varsayılan'));expect(sidebarProjects()).toEqual([work.id]);

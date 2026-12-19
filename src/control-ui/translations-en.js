@@ -40,7 +40,7 @@ window.AIWSTranslationsEn = {
   "Worker sayısı: {count}": "Workers: {count}",
   "Bu çalışmanın şu an bir worker’ı yok": "This run has no worker right now",
   "Worker bilgisi alınıyor…": "Reading the worker…",
-  "Tüm projelerden toplanan iş, agent ve kullanım verileri.": "Work, agent and usage data gathered from all projects.",
+  "Çalışma alanının projelerinden toplanan iş, agent ve kullanım verileri.": "Work, agent and usage data gathered from the open workspace's projects.",
   "Tüm proje terminalleri": "All project terminals",
   "Açık terminal yok": "No open terminals",
   "Terminaller burada kendiliğinden açılmaz. + ile bir projenin terminalini ya da canlı bir oturumu buraya getir veya yeni terminal aç.": "Terminals do not open here by themselves. Use + to bring a project terminal or a live session here, or open a new terminal.",
