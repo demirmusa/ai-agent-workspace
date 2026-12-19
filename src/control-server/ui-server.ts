@@ -14,9 +14,10 @@ export const CREDENTIAL_CHECK_MS = 5000;
 
 /**
  * `controllerUrl` is the control service the UI talks to (AIWS_UI_CONTROLLER_URL, default http://127.0.0.1:4317);
- * `proxySecret` the shared secret that lets the service believe the client this server names (AIWS_CONTROL_PROXY_SECRET).
+ * `proxySecret` the shared secret that lets the service believe the client this server names (AIWS_CONTROL_PROXY_SECRET);
+ * `connectTimeoutMs` how long a new connection to the controller may take (CONTROLLER_CONNECT_TIMEOUT_MS by default).
  */
-export interface UiServerOptions { host?: string; port?: number; controllerUrl?: string; proxySecret?: string; staticDir?: string; uiBundleDir?: string }
+export interface UiServerOptions { host?: string; port?: number; controllerUrl?: string; proxySecret?: string; connectTimeoutMs?: number; staticDir?: string; uiBundleDir?: string }
 /** `warnings`: what the operator should fix at start, such as a missing proxy secret (the CLI prints them). */
 export interface RunningUiServer { server: Server; url: string; controller: string; warnings: string[]; close(): Promise<void> }
 
@@ -32,7 +33,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<Runn
   const port = options.port ?? Number(process.env.AIWS_UI_PORT ?? DEFAULT_UI_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new ControlError('Invalid UI server port.');
   const trust = proxyTrust();
-  const proxy = new ControllerProxy(options.controllerUrl ?? process.env.AIWS_UI_CONTROLLER_URL ?? DEFAULT_CONTROL_URL, options.proxySecret ?? trust.secret);
+  const proxy = new ControllerProxy(options.controllerUrl ?? process.env.AIWS_UI_CONTROLLER_URL ?? DEFAULT_CONTROL_URL, options.proxySecret ?? trust.secret, options.connectTimeoutMs);
   const network = !LOOPBACK_HOSTS.includes(host), localController = LOOPBACK_HOSTS.includes(proxy.target.hostname.replace(/^\[|\]$/g, ''));
   // Asked at start and again before forwarding once the last answer is CREDENTIAL_CHECK_MS old.
   const credential = network && localController ? credentialCheck(proxy) : undefined;

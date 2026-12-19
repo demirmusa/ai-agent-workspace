@@ -20,8 +20,8 @@ afterEach(async () => {
   await Promise.all(uis.splice(0).map((ui) => ui.close()));
   await Promise.all(upstreams.splice(0).map((server) => { server.closeAllConnections(); return new Promise<void>((done) => server.close(() => done())); }));
 });
-async function ui(controllerUrl: string, options: { proxySecret?: string; host?: string } = {}): Promise<RunningUiServer> {
-  const running = await startUiServer({ host: options.host ?? '127.0.0.1', port: 0, controllerUrl, ...(options.proxySecret ? { proxySecret: options.proxySecret } : {}) });
+async function ui(controllerUrl: string, options: { proxySecret?: string; host?: string; connectTimeoutMs?: number } = {}): Promise<RunningUiServer> {
+  const running = await startUiServer({ host: options.host ?? '127.0.0.1', port: 0, controllerUrl, ...(options.proxySecret ? { proxySecret: options.proxySecret } : {}), ...(options.connectTimeoutMs ? { connectTimeoutMs: options.connectTimeoutMs } : {}) });
   uis.push(running); return running;
 }
 /** A stand-in controller that answers each request with what it received, and echoes WebSocket messages. */
@@ -31,7 +31,9 @@ async function echoController(): Promise<{ url: string; seen: Array<{ method?: s
     let body = ''; request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       seen.push({ method: request.method, url: request.url, headers: request.headers, body });
-      if (request.url === '/api/stream') { response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write('data: first\n\n'); setTimeout(() => response.end('data: second\n\n'), 50); return; }
+      // `?quiet=<ms>`: how long the stream stays quiet between its two events.
+      const stream = new URL(request.url ?? '/', 'http://controller');
+      if (stream.pathname === '/api/stream') { response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write('data: first\n\n'); setTimeout(() => response.end('data: second\n\n'), Number(stream.searchParams.get('quiet') ?? 50)); return; }
       response.writeHead(201, { 'Content-Type': 'application/json', 'Set-Cookie': ['a=1; Path=/; HttpOnly', 'b=2; Path=/'], 'X-Upstream': 'yes', Connection: 'keep-alive' });
       response.end(JSON.stringify({ ok: true }));
     });
@@ -97,6 +99,32 @@ describe('the UI server', () => {
     // A WebSocket gets the same answer.
     const refused = await new Promise<number>((resolve) => { const socket = new WebSocket(`${running.url.replace('http', 'ws')}/api/voice`); socket.on('unexpected-response', (_request, response) => resolve(response.statusCode ?? 0)); socket.on('error', () => resolve(-1)); });
     expect(refused).toBe(502);
+  });
+  it('answers 502 within the connect timeout when the controller drops the connection attempt', async () => {
+    // A non-routable address drops the attempt, as a Kubernetes Service without endpoints does; without the timeout the
+    // operating system gives up only after about two minutes.
+    const running = await ui('http://10.255.255.1:58499', { connectTimeoutMs: 300 });
+    const started = Date.now(), down = await fetch(`${running.url}/api/health`);
+    expect(down.status).toBe(502);
+    expect(Date.now() - started).toBeLessThan(3000);
+    // A network that refuses the address at once gives its own reason; a dropped attempt names the timeout.
+    expect((await down.json() as { error: string }).error).toMatch(/cannot reach the controller at http:\/\/10\.255\.255\.1:58499 \((no connection within 0\.3 s|E[A-Z]+)\)/);
+    const refused = await new Promise<number>((resolve) => { const socket = new WebSocket(`${running.url.replace('http', 'ws')}/api/voice`); socket.on('unexpected-response', (_request, response) => resolve(response.statusCode ?? 0)); socket.on('error', () => resolve(-1)); });
+    expect(refused).toBe(502);
+    expect(Date.now() - started).toBeLessThan(6000);
+  });
+  it('keeps quiet event streams and WebSockets open past the connect timeout', async () => {
+    const upstream = await echoController(), running = await ui(upstream.url, { connectTimeoutMs: 100 });
+    const response = await fetch(`${running.url}/api/stream?quiet=400`), reader = response.body!.getReader(), decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe('data: first\n\n');
+    let rest = ''; for (;;) { const chunk = await reader.read(); if (chunk.done) break; rest += decoder.decode(chunk.value); }
+    expect(rest).toBe('data: second\n\n');
+    const socket = new WebSocket(`${running.url.replace('http', 'ws')}/api/voice?provider=x`);
+    await once(socket, 'open'); await new Promise((resolve) => setTimeout(resolve, 400));
+    socket.send('later');
+    const [message] = await once(socket, 'message') as [Buffer];
+    expect(String(message)).toBe('echo:later');
+    socket.close();
   });
   it('passes requests and replies through unchanged except for the client it names and the hop-by-hop headers', async () => {
     const upstream = await echoController(), running = await ui(upstream.url, { proxySecret: SECRET });

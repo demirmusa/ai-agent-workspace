@@ -50,12 +50,12 @@ With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also p
 
 `aiws control serve` starts the API and the web UI together, as the desktop app does. To run them apart, start the
 service with `--no-ui` (or `AIWS_CONTROL_UI=off`): it then answers only its API, its sign-in pages and plugin files, and
-a UI page with 404. `aiws control ui` starts the UI on its own (`--host`, `--port`, default `127.0.0.1:4318`;
+a UI page with 404 (the desktop app then connects to the UI server's address, not to the service's). `aiws control ui` starts the UI on its own (`--host`, `--port`, default `127.0.0.1:4318`;
 `--controller`, default `AIWS_UI_CONTROLLER_URL`, else `http://127.0.0.1:4317`). It serves the UI's files and forwards
 everything else of the service to it, the event stream and the voice WebSocket included, so the browser talks to one
 address and tokens and sign-in work as with the combined service. It keeps no data: stop or restart it while the
-service runs on, and the service's API answers 502 through it while the service is down. The UI may listen beyond
-loopback only in front of a service that requires a token or sign-in. See [Configuration](Configuration#separate-ui).
+service runs on, and the service's API answers 502 through it while the service is down (at the latest after 5 seconds
+of trying to connect). The UI may listen beyond loopback only in front of a service that requires a token or sign-in. See [Configuration](Configuration#separate-ui).
 
 ## Projects
 

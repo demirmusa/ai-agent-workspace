@@ -1,4 +1,4 @@
-import { Agent as HttpAgent, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
+import { Agent as HttpAgent, request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { ControlError } from '../types.js';
@@ -6,6 +6,13 @@ import { FORWARDING_HEADERS, PROXY_SECRET_HEADER, sendError, type RequestClient 
 
 /** Headers of one connection only (RFC 9110 7.6.1); they are never passed on. */
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+/**
+ * How long a new connection to the controller may take before the request answers 502. A controller that is away can
+ * drop the connection attempt instead of refusing it (a Kubernetes Service without endpoints, a vanished pod or node),
+ * and the operating system gives up only after about two minutes. Only connecting is timed: an open connection may stay
+ * quiet as long as it likes (the event stream, the voice WebSocket, a long API call).
+ */
+export const CONTROLLER_CONNECT_TIMEOUT_MS = 5000;
 
 /**
  * Forwards requests of the UI server (ui-server.ts) to the control service, so the browser sees one origin: the UI's
@@ -21,7 +28,7 @@ export class ControllerProxy {
   /** Joined WebSocket connections, ended by close(). */
   private readonly sockets = new Set<Duplex>();
 
-  constructor(controllerUrl: string, readonly secret?: string) {
+  constructor(controllerUrl: string, readonly secret?: string, private readonly connectTimeoutMs = CONTROLLER_CONNECT_TIMEOUT_MS) {
     let target: URL;
     try { target = new URL(controllerUrl); } catch { throw new ControlError(`The controller URL is not valid: ${controllerUrl}`); }
     if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.pathname !== '/' || target.search || target.hash || target.username || target.password) throw new ControlError(`The controller URL must be an http or https origin without path or credentials, such as http://127.0.0.1:4317, not ${controllerUrl}`);
@@ -90,10 +97,22 @@ export class ControllerProxy {
     if (this.secret) headers[PROXY_SECRET_HEADER] = this.secret;
     if (upgrade) { headers.connection = 'Upgrade'; headers.upgrade = request.headers.upgrade ?? 'websocket'; }
     const send = this.target.protocol === 'https:' ? httpsRequest : httpRequest;
-    return send({ protocol: this.target.protocol, hostname: this.target.hostname.replace(/^\[|\]$/g, ''), port: this.target.port || (this.target.protocol === 'https:' ? 443 : 80),
+    const upstream = send({ protocol: this.target.protocol, hostname: this.target.hostname.replace(/^\[|\]$/g, ''), port: this.target.port || (this.target.protocol === 'https:' ? 443 : 80),
       method: request.method, path: request.url ?? '/', headers, agent: upgrade ? false : this.agent,
       // The service checks the browser's own address (its Host and Origin), so the TLS name is the controller's.
       ...(this.target.protocol === 'https:' ? { servername: this.target.hostname } : {}) });
+    this.limitConnecting(upstream);
+    return upstream;
+  }
+
+  /** Ends the request with an error when its new connection is not made within the connect timeout; a kept-alive one is already open. */
+  private limitConnecting(upstream: ClientRequest): void {
+    upstream.on('socket', (socket) => {
+      if (!socket.connecting) return;
+      const timer = setTimeout(() => upstream.destroy(new Error(`no connection within ${this.connectTimeoutMs / 1000} s`)), this.connectTimeoutMs);
+      const settled = (): void => clearTimeout(timer);
+      socket.once('connect', settled); socket.once('close', settled);
+    });
   }
 
   private unreachable(error: Error): string {
