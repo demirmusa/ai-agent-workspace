@@ -1,7 +1,7 @@
 /** Tasks. Large or rarely read parts (the worktree, a workflow's frozen definition, a history transfer, the conversation context) are 1:1 side tables. */
 import type { HandoffRequest, Task, TaskSession, WorkflowDefinition, WorkItemLink } from '../../types.js';
 import type { HistoryTaskSource } from '../../history-import.js';
-import { aggregate, attributes, boolean, integer, list, map, real, struct, text } from '../mapping.js';
+import { aggregate, boolean, freeForm, integer, list, map, real, struct, text } from '../mapping.js';
 import { command, historyResume, runTrigger, workflowFields } from './shared.js';
 
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
@@ -45,8 +45,8 @@ export const tasks = aggregate<Task>({
     dependsOn: list(text('depends_on_id')), autoStart: boolean(), currentRunId: text().nullable(),
     scheduledAt: text().optional(),
     usageTrigger: struct<Of<'usageTrigger'>>({ provider: text(), window: text(), windowMinutes: integer(), withinMinutes: integer(), mode: text().optional(), resetsAt: text().optional() }).optional().prefix('ut_'),
-    // Each plugin's data on the task: free-form typed rows per plugin.
-    pluginData: map('plugin_id', attributes().segment('values')).optional(),
+    // Each plugin's data on the task, any JSON value: a value tree per plugin.
+    pluginData: map('plugin_id', freeForm().segment('values')).optional(),
     scheduleId: text().optional(), scheduledFor: text().optional(),
     remoteInstructions: list(text('instruction')).optional(),
     triggeredBy: runTrigger.optional(),

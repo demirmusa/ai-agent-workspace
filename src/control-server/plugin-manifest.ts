@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { archivePath } from '../shared/core/zip-archive.js';
 import { ControlError } from './types.js';
 import { jsonObject } from './validation.js';
-import { assertFreeForm, UnstorableValueError } from './db/mapping.js';
 
 /** plugin.json: limits, validation and reading, plus the per-task plugin data. Docs: src/assets/agent-skills/aiws-plugin-development. */
 export const PLUGIN_API_VERSION = 1;
@@ -125,8 +124,6 @@ export function mergeTaskPluginData(previous: Record<string, Record<string, unkn
     if (!PLUGIN_ID.test(pluginId)) fail(`pluginData key ${pluginId} is not a plugin id.`);
     if (value === null) { delete result[pluginId]; continue; }
     result[pluginId] = structuredClone(jsonObject(value, `pluginData.${pluginId}`));
-    // Stored as typed key/value rows (db/mapping.ts): text, numbers, booleans and null, or one list or map of them.
-    try { assertFreeForm(result[pluginId], `pluginData.${pluginId}`); } catch (error) { if (error instanceof UnstorableValueError) fail(`${error.message}.`); throw error; }
   }
   if (Buffer.byteLength(JSON.stringify(result)) > PLUGIN_LIMITS.taskDataBytes) fail(`Task plugin data must be at most ${PLUGIN_LIMITS.taskDataBytes / 1024} KiB.`);
   return Object.keys(result).length ? result : undefined;

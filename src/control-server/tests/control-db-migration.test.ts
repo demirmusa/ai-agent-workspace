@@ -41,8 +41,14 @@ const legacyProject = { ...unconnected, id: 'project_legacy', github: { owner: '
   providerSettings: { disabledProviders: ['claude', 'agy'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [], enabled: true }, { id: 'p-off', name: 'Off', executable: 'off', args: [], enabled: false }] } } as unknown as Project;
 /** A legacy task: its issue under `github`, its comment instructions under `githubInstructions`, tags its project adopts as labels. */
 const legacyTask = { ...fixtures.minimalTask, id: 'task_legacy', projectId: 'project_legacy', tags: ['hata'], github: { issueNumber: 7, issueUrl: 'https://example.test/i/7', issueId: 'I_7' }, githubInstructions: ['Düzelt'],
-  // Plugin data of any depth, as older versions accepted it: the part the tables cannot hold is left out with a note.
-  pluginData: { 'aiws.example': { criteria: [{ text: 'Tests pass', done: false }] }, 'acme.keep': { on: true, list: [1, 'a'] } } } as unknown as Task;
+  // Plugin data of any depth, as older versions accepted it.
+  pluginData: { 'aiws.example': { criteria: [{ text: 'Tests pass', done: false }], board: { columns: [{ id: 'c', cards: [[1, { deep: [null, -2.5, 2 ** 53 - 1] }]] }] } }, 'acme.keep': { on: true, list: [1, 'a'], empty: {}, none: [] } } } as unknown as Task;
+/** Journal and audit entries whose data is nested, or not an object at all. */
+const deepEvents = [
+  { ...fixtures.events[0]!, id: 'event_deep', data: { projectId: 'project_full', result: { steps: [{ name: 'ölç', ok: true, times: [1.5, -3] }], meta: {} } } },
+  { ...fixtures.events[0]!, id: 'event_list', data: [['a'], { b: null }] },
+];
+const deepAudit = { ...fixtures.auditRecords[0]!, id: 'audit_deep', data: { request: { headers: [{ name: 'x', values: ['1', '2'] }] }, changes: [{ field: 'name', from: null, to: { text: 'Yeni' } }] } };
 
 /** A version 1 database with every record type, legacy fields and every meta value older versions wrote. */
 function legacyData(root: string): V1Data {
@@ -74,8 +80,8 @@ function legacyData(root: string): V1Data {
       'task-draft:user_1': JSON.stringify({ projectId: 'project_full', title: 'B', description: '', updatedAt: '2026-12-01T09:01:00.000Z' }),
       'run-script-args.project_full.script_1': sealer.seal(JSON.stringify(['--watch', { port: '8080', verbose: true }])),
     },
-    events: fixtures.events, messages: fixtures.messages,
-    audit: fixtures.auditRecords.map((record, index) => ({ ...record, seq: 10 + index })),
+    events: [...fixtures.events, ...deepEvents], messages: fixtures.messages,
+    audit: [...fixtures.auditRecords, deepAudit].map((record, index) => ({ ...record, seq: 10 + index })),
     chunks: { run_full: 'replay of run_full', shell_1: 'shell output' },
   };
 }
@@ -92,7 +98,7 @@ describe('upgrade of a version 1 database', () => {
     expect(JSON.parse(readFileSync(join(root, 'settings.json.pre-v2'), 'utf8'))).toMatchObject({ githubTrigger: '/bot' });
     expect(version(store.path)).toBe(SCHEMA_VERSION);
     expect(errors(root)).toContain(join(root, 'control.db.pre-v2'));
-    expect(errors(root)).toMatch(/Upgraded the control database .*Left out: .*the data of plugin aiws\.example on task task_legacy .*runs run_orphan/);
+    expect(errors(root)).toMatch(/Upgraded the control database .*Left out because their project, task or run no longer exists: runs run_orphan\./);
 
     const state = store.state;
     expect(state.projects.map((project) => project.id)).toEqual(['project_full', 'project_azure', 'project_min', 'project_legacy']);
@@ -104,7 +110,8 @@ describe('upgrade of a version 1 database', () => {
     expect(legacy.providerSettings).toEqual({ addedProviders: ['codex', 'opencode', 'copilot', 'p-on'], customProviders: [{ id: 'p-on', name: 'On', executable: 'on', args: [] }, { id: 'p-off', name: 'Off', executable: 'off', args: [] }] });
     expect(state.tasks.find((task) => task.id === 'task_legacy')).toMatchObject({ workItem: { number: 7, url: 'https://example.test/i/7', remoteId: 'I_7' }, remoteInstructions: ['Düzelt'] });
     expect(state.tasks.find((task) => task.id === 'task_legacy')).not.toHaveProperty('github');
-    expect(state.tasks.find((task) => task.id === 'task_legacy')!.pluginData).toEqual({ 'acme.keep': { on: true, list: [1, 'a'] } });
+    // Nothing is left out: plugin data, event data and audit details of any depth read back as they were written.
+    expect(JSON.stringify(state.tasks.find((task) => task.id === 'task_legacy')!.pluginData)).toBe(JSON.stringify(legacyTask.pluginData));
     expect(state.codeHostWatch).toEqual(fixtures.codeHostWatch);
     expect(state.ignoredWorkItems).toEqual(fixtures.ignoredWorkItems);
     expect(state.settings).toMatchObject({ agentTrigger: '/bot', maxConcurrent: 2 });
@@ -120,9 +127,10 @@ describe('upgrade of a version 1 database', () => {
     expect(state.generalWorkspace).toEqual(fixtures.generalWorkspace);
     expect(state.workspaces).toEqual([fixtures.workspace]);
     expect(state.providerModels).toEqual(fixtures.providerModels);
-    expect(state.events).toEqual(fixtures.events);
+    expect(state.events).toStrictEqual([...fixtures.events, ...deepEvents]);
     expect(state.messages).toEqual(fixtures.messages);
-    expect(store.readAudit({}, 10)).toEqual([...fixtures.auditRecords.map((record, index) => ({ ...record, seq: 10 + index }))].reverse());
+    expect(store.readAudit({}, 10)).toEqual([...fixtures.auditRecords, deepAudit].map((record, index) => ({ ...record, seq: 10 + index })).reverse());
+    expect(JSON.stringify(store.readAudit({}, 1)[0]!.data)).toBe(JSON.stringify(deepAudit.data));
     expect(store.terminalOutput(state.runs[0]!)).toBe('replay of run_full');
 
     // The meta values went into their tables.
@@ -166,6 +174,20 @@ describe('upgrade of a version 1 database', () => {
     const db = new DatabaseSync(v1); db.prepare("DELETE FROM records WHERE id = 'task_bad'").run(); db.close();
     expect(open(root).state.tasks).toHaveLength(4);
     expect(version(v1)).toBe(SCHEMA_VERSION);
+  });
+
+  it.each([
+    ['a damaged journal row', "UPDATE events SET data = '{broken' WHERE id = 'event_2'", /event event_2 is damaged/],
+    ['a journal entry the tables cannot hold', "UPDATE messages SET data = json_set(data, '$.text', 5) WHERE seq = 1", /message \S+: messages\.text: expected text/],
+    ['a meta value no version wrote', "INSERT INTO meta (key, value) VALUES ('mystery', 'x')", /meta value mystery: no version of AIWS wrote this value/],
+  ])('fails as a whole, and changes nothing, on %s', (_case, change, message) => {
+    const root = directory(), v1 = writeV1Database(root, legacyData(root));
+    const db = new DatabaseSync(v1); db.exec(change); db.close();
+    const before = dump(v1);
+    expect(() => open(root)).toThrow(message);
+    expect(errors(root)).toMatch(message);
+    expect(dump(v1)).toBe(before);
+    expect(version(v1)).toBe(0);
   });
 
   it('refuses to start, and changes nothing, without the backup', () => {

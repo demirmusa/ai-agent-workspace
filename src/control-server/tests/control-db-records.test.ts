@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { AGGREGATES, createSchema } from '../db/schema.js';
 import { openRepositories, type Repositories } from '../db/repositories.js';
-import { assertFreeForm, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
+import { encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
@@ -29,6 +29,8 @@ function seed(repos: Repositories): void {
   fixtures.plannerMessages.forEach((item, position) => repos.plannerMessages.put(item, { position }));
   fixtures.schedules.forEach((item, position) => repos.schedules.put(item, { position }));
 }
+/** The parts of a digest (the root row, each child table subtree). */
+const digestParts = (digest: string): string[] => digest.match(/[\s\S]{8}/g) ?? [];
 const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
 
 describe('relational records', () => {
@@ -107,7 +109,7 @@ describe('relational records', () => {
     task.tags = [...task.tags!, 'yeni'];
     const next = repos.tasks.put(task, {}, digest);
     expect(changes(db) - before).toBe(5);
-    expect(next.filter((part, index) => part !== digest[index])).toHaveLength(1);
+    expect(digestParts(next).filter((part, index) => part !== digestParts(digest)[index])).toHaveLength(1);
     expect(repos.tasks.get(task.id)).toStrictEqual(task);
     expect(repos.tasks.digestOf(task)).toEqual(next);
   });
@@ -184,14 +186,66 @@ describe('relational records', () => {
     expect(() => repos.tasks.put(task({ priority: 1.5 }))).toThrow(UnstorableValueError);
     expect(() => repos.tasks.put(task({ title: undefined }))).toThrow(/tasks\.title: required field is missing/);
     expect(() => repos.tasks.put(task({ tags: null }))).toThrow(/tasks\.tags: field may not be null/);
-    expect(() => repos.tasks.put(task({ pluginData: { p: { deep: { a: { b: 1 } } } } }))).toThrow(/pluginData\.p\.deep\[0\]/);
-    expect(() => assertFreeForm({ ok: [1, 'a', null], map: { a: true }, nested: [[1]] }, 'data')).toThrow(/data\.nested\[0\]/);
-    expect(() => assertFreeForm({ when: new Date(0) }, 'data')).toThrow(UnstorableValueError);
-    expect(() => assertFreeForm({ ok: [1, 'a', null], map: { a: true }, text: 'x' }, 'data')).not.toThrow();
     // A run's in-memory replay is never stored.
     const { terminalOutput: _output, ...stored } = { ...fixtures.liveRun, terminalOutput: 'çıktı' };
     repos.runs.put({ ...fixtures.liveRun, terminalOutput: 'çıktı' });
     expect(repos.runs.get('run_live')).toStrictEqual(stored);
+  });
+
+  it('stores free-form values of any depth as value trees and reads them back byte for byte', () => {
+    const { db, repos } = open();
+    transaction(db, () => seed(repos));
+    // An object member named __proto__, as JSON.parse makes it.
+    const keys = JSON.parse('{"": "empty key", "0": "numeric", "10": "ten", "a.b": "dotted", "__proto__": { "polluted": true }, "ı": "dotless"}') as Record<string, unknown>;
+    let deep: unknown = 'bottom';
+    for (let level = 0; level < 1000; level++) deep = level % 2 ? [deep] : { level, deep };
+    const values: Record<string, unknown> = {
+      scalars: { text: `değer ${fixtures.TURKISH} \u{1F600} "q" \\ \n\t`, empty: '', zero: 0, negative: -42, float: 0.1 + 0.2, max: Number.MAX_SAFE_INTEGER, min: Number.MIN_SAFE_INTEGER, huge: 1.7976931348623157e308, tiny: 5e-324, yes: true, no: false, nothing: null },
+      containers: { emptyList: [], emptyMap: {}, listOfMaps: [{ a: 1 }, { b: [{ c: { d: [true, null] } }] }], mixed: [null, 'a', 1, [], {}, [[[]]]] },
+      keys, deep,
+    };
+    const pluginData = Object.fromEntries(Object.entries(values).map(([name, value]) => [`acme.${name}`, { value }]));
+    const task = { ...fixtures.minimalTask, id: 'task_tree', pluginData: { ...pluginData, 'acme.rows': { a: [1, { b: 'x' }] }, 'acme.none': {} } };
+    repos.tasks.put(task, { position: 3 });
+    // The record's fields come back in mapping order; free-form values in their own order.
+    const { pluginData: read, ...fields } = repos.tasks.get('task_tree')!, { pluginData: written, ...expected } = task;
+    expect(fields).toStrictEqual(expected);
+    expect(JSON.stringify(read)).toBe(JSON.stringify(written));
+    expect(Object.getPrototypeOf(repos.tasks.get('task_tree')!.pluginData!['acme.keys']!.value)).toBe(Object.prototype);
+    // One row per value, array and object: node, parent, key or position, type, value.
+    expect(db.prepare("SELECT node, parent, key, position, type, text_value, num_value FROM task_plugin_data_values WHERE task_id = 'task_tree' AND plugin_id = 'acme.rows' ORDER BY node").all().map((row) => ({ ...row }))).toEqual([
+      { node: 0, parent: null, key: 'a', position: null, type: 'array', text_value: null, num_value: null },
+      { node: 1, parent: 0, key: null, position: 0, type: 'number', text_value: null, num_value: 1 },
+      { node: 2, parent: 0, key: null, position: 1, type: 'object', text_value: null, num_value: null },
+      { node: 3, parent: 2, key: 'b', position: null, type: 'string', text_value: 'x', num_value: null },
+    ]);
+    // A read record has the digest its write had, so the next save writes nothing.
+    const stored = repos.tasks.query({ where: "id = 'task_tree'" }, { digests: true })[0]!;
+    expect(stored.digest).toBe(repos.tasks.digestOf(task, { position: 3 }));
+
+    // What JSON would write: toJSON, undefined members left out, undefined and functions in a list as null, -0 as 0, NaN as null.
+    const loose = { date: new Date(0), gone: undefined, fn: () => 1, list: [undefined, () => 1, -0, Number.NaN, Infinity], boxed: [new String('s'), new Number(2)] };
+    repos.tasks.put({ ...task, pluginData: { 'acme.loose': loose } });
+    expect(JSON.stringify(repos.tasks.get('task_tree')!.pluginData)).toBe(JSON.stringify({ 'acme.loose': loose }));
+
+    // Event data of any shape, a connection's host fields, audit details.
+    const events = [{ ...fixtures.events[0]!, id: 'event_tree', data: { projectId: { not: 'text' }, url: 'u', nested: values.containers } }, ...['text', [1, { a: [2] }], 42, false].map((data, index) => ({ ...fixtures.events[0]!, id: `event_tree_${index}`, data }))];
+    repos.events.append(events);
+    // Known event data keys come first, in typed columns.
+    for (const event of events) expect(repos.events.records.get(event.id)).toStrictEqual(event);
+    const project = { ...fixtures.minimalProject, id: 'project_tree', connection: { host: 'acme', repository: 'a/b', board: { columns: [{ id: 1, done: [true] }] }, area: ['x', ['y']] } };
+    repos.projects.put(project, { position: 5 });
+    expect(repos.projects.get('project_tree')).toStrictEqual(project);
+    const audit = { ...fixtures.auditRecords[0]!, id: 'audit_tree', data: { request: { headers: [{ name: 'x', values: ['1', '2'] }] }, deep: values.containers } };
+    const seq = repos.audit.append(audit);
+    expect(JSON.stringify(repos.audit.query({ type: audit.type }, 10).find((record) => record.id === 'audit_tree'))).toBe(JSON.stringify({ ...audit, seq }));
+    repos.audit.append({ ...fixtures.auditRecords[1]!, id: 'audit_empty', data: {} });
+    expect(repos.audit.query({}, 10).find((record) => record.id === 'audit_empty')!.data).toStrictEqual({});
+
+    // What JSON could not write either.
+    const cyclic: Record<string, unknown> = { list: [] }; (cyclic.list as unknown[]).push(cyclic);
+    expect(() => repos.tasks.put({ ...task, pluginData: { 'acme.x': cyclic } })).toThrow(/tasks\.pluginData\.acme\.x\.list\[0\]: the value contains itself/);
+    expect(() => repos.tasks.put({ ...task, pluginData: { 'acme.x': { n: 1n } } })).toThrow(/acme\.x\.n: a bigint is not a JSON value/);
   });
 
   it('keeps text exactly, with control characters and Turkish letters', () => {
@@ -208,17 +262,19 @@ describe('relational records', () => {
       db.exec('PRAGMA foreign_keys = OFF');
       const random = seeded(mapping.name.length * 7919);
       const records = new Records<unknown>(db, mapping as Aggregate<unknown>);
-      const written: Array<{ key: string; value: unknown }> = [];
+      const written: Array<{ key: string; value: unknown }> = [], digests: string[] = [];
       for (let index = 0; index < 60; index++) {
         const value = sample(mapping.node, random) as Record<string, unknown>;
         const key = mapping.keyField ? `${mapping.name}_${index}` : `key_${index}`;
         if (mapping.keyField) value[mapping.keyField] = key;
         // A project terminal has no task and a task run no terminal kind.
         if (mapping === runMapping) value.taskId = value.terminalKind === undefined ? 'task_1' : '';
-        records.put(value, { key, position: index });
+        digests.push(records.put(value, { key, position: index }));
         written.push({ key, value });
         expect(() => encodeRecord(mapping as Aggregate<unknown>, value, { key, position: index })).not.toThrow();
       }
+      // Read in key order and put back in collection order; each with the digest of its write (a journal entry gets its seq on insert).
+      if (mapping.order === 'position') expect(records.query({}, { digests: true }).map((item) => item.digest), mapping.name).toEqual(digests);
       const read = records.query().map(({ key, value }) => { const copy = { ...(value as Record<string, unknown>) }; if (mapping.name === 'audit') delete copy.seq; return { key, value: copy }; });
       expect(read, mapping.name).toStrictEqual(written);
     }
@@ -231,13 +287,12 @@ function seeded(seed: number): () => number {
   return () => { state = (state + 0x6d2b79f5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 const WORDS = ['', 'a', 'ışık', 'Ünlü', 'x y', '0', 'null', '{"json":1}', 'line\nnext'];
-function freeForm(random: () => number): Record<string, unknown> {
+/** A random free-form object: scalars, and lists and objects nested a few levels deep. */
+function freeForm(random: () => number, depth = 0): Record<string, unknown> {
   const scalar = (): unknown => [() => WORDS[Math.floor(random() * WORDS.length)], () => Math.round(random() * 1000) / 8 - 50, () => random() < 0.5, () => null][Math.floor(random() * 4)]!();
+  const item = (): unknown => { const kind = random(); return depth > 3 || kind < 0.6 ? scalar() : kind < 0.8 ? Array.from({ length: Math.floor(random() * 3) }, () => kind < 0.7 ? scalar() : freeForm(random, depth + 1)) : freeForm(random, depth + 1); };
   const value: Record<string, unknown> = {};
-  for (let index = Math.floor(random() * 4); index > 0; index--) {
-    const kind = random();
-    value[`k${Math.floor(random() * 100)}`] = kind < 0.6 ? scalar() : kind < 0.8 ? Array.from({ length: Math.floor(random() * 3) }, scalar) : Object.fromEntries(Array.from({ length: Math.floor(random() * 3) }, (_, at) => [`m${at}`, scalar()]));
-  }
+  for (let index = Math.floor(random() * 4); index > 0; index--) value[`k${Math.floor(random() * 100)}`] = item();
   return value;
 }
 /** A random value that the mapping `node` describes. */
@@ -267,6 +322,6 @@ function sample(node: MappedNode, random: () => number): unknown {
     case 'side': return sample(node.inner, random);
     case 'list': return Array.from({ length: count() }, () => sample(node.table.content!, random));
     case 'map': return Object.fromEntries(Array.from({ length: count() }, (_, index) => [`${WORDS[index % WORDS.length]}#${index}`, sample(node.table.content!, random)]));
-    case 'attributes': return freeForm(random);
+    case 'freeForm': return freeForm(random);
   }
 }

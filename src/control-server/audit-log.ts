@@ -4,7 +4,6 @@ import { actorOf, type Principal } from './auth/authentication.js';
 import { CLIENT_HEADER } from '../shared/core/control-endpoint.js';
 import { AUDIT_CATEGORIES, AUDIT_SOURCES, ControlError, type AuditCategory, type AuditSource } from './types.js';
 import { newId } from './service/common.js';
-import { assertFreeForm } from './db/mapping.js';
 
 /**
  * The audit log: the one writer of who did what, when and from where. Records are appended to their own table of the
@@ -126,8 +125,6 @@ export class AuditLog {
         actor: this.deps.redact(actor), message: this.deps.redact(input.message).slice(0, 4000),
         ...(input.projectId ? { projectId: input.projectId } : {}), ...(teamId ? { teamId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), ...(data ? { data } : {}),
       };
-      // The details are typed key/value rows: scalars, and one list or map of them (db/mapping.ts).
-      if (data) assertFreeForm(data, 'data');
       const seq = this.storage.appendAudit(record);
       this.pruneIfDue();
       return { ...record, seq };

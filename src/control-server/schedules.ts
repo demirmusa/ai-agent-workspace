@@ -191,7 +191,7 @@ export interface ScheduleHost {
   createTask(schedule: TaskSchedule, occurrence: string | null): Task;
   projectExists(projectId: string): boolean;
   systemEnabled(): boolean;
-  event(taskId: string | null, type: string, message: string, data?: Record<string, unknown>): void;
+  event(taskId: string | null, type: string, message: string, data?: unknown): void;
   /** A due occurrence created its task on its own (not `runNow`, which a person asked for). */
   occurred(schedule: TaskSchedule, task: Task): void;
   changed(): void;

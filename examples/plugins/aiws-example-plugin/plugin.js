@@ -5,16 +5,11 @@
  * automatically when the plugin is turned off. The whole API: src/assets/agent-skills/aiws-plugin-development
  *
  * The plugin's data on a task is stored under `task.pluginData["aiws.example"]`:
- *   { estimate: 3, risk: "medium", criteria: ["Tests pass", "Docs updated"], done: ["Tests pass"] }
- * Values are scalars or one level of lists and objects of scalars, so the checklist keeps its texts and the texts that
- * are done in two lists (checklist() and checklistData() convert).
+ *   { estimate: 3, risk: "medium", criteria: [{ text: "Tests pass", done: false }] }
  */
 
 const STATUS_ORDER = ['backlog', 'ready', 'running', 'waiting', 'review', 'done', 'failed'];
 const STATUS_LABELS = { backlog: 'Bekleyen', ready: 'Hazır', running: 'Çalışıyor', waiting: 'Yanıt bekliyor', review: 'İnceleme', done: 'Tamamlandı', failed: 'Başarısız' };
-/** The acceptance criteria as { text, done } items, and back as the stored lists. */
-const checklist = data => (data.criteria || []).map(text => ({ text, done: (data.done || []).includes(text) }));
-const checklistData = items => ({ criteria: items.map(item => item.text), done: items.filter(item => item.done).map(item => item.text) });
 const RISKS = { low: { label: 'Düşük risk', tone: 'done' }, medium: { label: 'Orta risk', tone: 'needs' }, high: { label: 'Yüksek risk', tone: 'failed' } };
 
 export function activate(aiws) {
@@ -129,14 +124,14 @@ export function activate(aiws) {
     id: 'estimate', title: t('Tahmin ve kabul kriterleri'), placement: 'main',
     render(container, ctx) {
       container.innerHTML = ui.html`<div class="form-grid hx-form"><div class="form-field"><label for="hx-estimate">${t('Tahmin')} (${unit()})</label><input id="hx-estimate" type="number" min="0" max="100" step="0.5" value="${ctx.data.estimate ?? ''}"></div>
-        <div class="form-field"><label for="hx-criteria">${t('Kabul kriterleri')}</label><textarea id="hx-criteria" rows="3" placeholder="${t('Her satır bir kriter')}">${(ctx.data.criteria || []).join('\n')}</textarea></div></div>`;
+        <div class="form-field"><label for="hx-criteria">${t('Kabul kriterleri')}</label><textarea id="hx-criteria" rows="3" placeholder="${t('Her satır bir kriter')}">${(ctx.data.criteria || []).map(item => item.text).join('\n')}</textarea></div></div>`;
       return {
         validate() { const value = container.querySelector('#hx-estimate').value; if (value !== '' && (Number(value) < 0 || Number(value) > 100)) return t('Tahmin 0 ile 100 arasında olmalı.'); return null; },
         // collect() is merged into this plugin's task data (together with the data of the other sections).
         collect() {
-          const value = container.querySelector('#hx-estimate').value, previous = checklist(ctx.data);
+          const value = container.querySelector('#hx-estimate').value, previous = ctx.data.criteria || [];
           const criteria = container.querySelector('#hx-criteria').value.split('\n').map(line => line.trim()).filter(Boolean).map(text => ({ text, done: previous.find(item => item.text === text)?.done || false }));
-          return { estimate: value === '' ? null : Number(value), ...checklistData(criteria) };
+          return { estimate: value === '' ? null : Number(value), criteria };
         },
       };
     },
@@ -171,15 +166,15 @@ export function activate(aiws) {
     render(container, ctx) {
       let current = ctx;
       const draw = () => {
-        const criteria = checklist(current.data);
+        const criteria = current.data.criteria || [];
         container.innerHTML = criteria.length
           ? ui.html`<div class="hx-page"><p class="form-hint">${criteria.filter(item => item.done).length}/${criteria.length} ${t('tamamlandı')}</p><ul class="hx-checklist">${ui.raw(criteria.map((item, index) => ui.html`<li><label class="checkbox-field"><input type="checkbox" data-hx-check="${index}" ${item.done ? 'checked' : ''}> ${item.text}</label></li>`).join(''))}</ul></div>`
           : ui.html`<p class="hx-empty">${t('Kriter yok. Görevi düzenleyip kabul kriterleri ekle.')}</p>`;
       };
       container.addEventListener('change', event => {
         const index = event.target.dataset.hxCheck; if (index === undefined) return;
-        const criteria = checklist(current.data).map((item, at) => at === Number(index) ? { ...item, done: event.target.checked } : item);
-        void current.saveData({ ...current.data, ...checklistData(criteria) });
+        const criteria = (current.data.criteria || []).map((item, at) => at === Number(index) ? { ...item, done: event.target.checked } : item);
+        void current.saveData({ ...current.data, criteria });
       });
       draw();
       return { update: next => { current = next; draw(); } };
@@ -189,7 +184,7 @@ export function activate(aiws) {
   aiws.taskDetail.addAction({
     id: 'copy-summary', label: t('Özeti kopyala'),
     async run(ctx) {
-      const data = ctx.data, lines = [`# ${ctx.task.title}`, `${t('Tahmin')}: ${data.estimate ?? '—'} ${unit()}`, `${t('Risk')}: ${data.risk ? t(RISKS[data.risk].label) : t('Belirtilmedi')}`, ...checklist(data).map(item => `- [${item.done ? 'x' : ' '}] ${item.text}`)];
+      const data = ctx.data, lines = [`# ${ctx.task.title}`, `${t('Tahmin')}: ${data.estimate ?? '—'} ${unit()}`, `${t('Risk')}: ${data.risk ? t(RISKS[data.risk].label) : t('Belirtilmedi')}`, ...(data.criteria || []).map(item => `- [${item.done ? 'x' : ' '}] ${item.text}`)];
       await navigator.clipboard.writeText(lines.join('\n'));
       ui.toast(t('Özet panoya kopyalandı'));
     },
@@ -203,7 +198,7 @@ export function activate(aiws) {
       const data = dataOf(task), badges = [];
       if (Number.isFinite(data.estimate)) badges.push({ text: `${data.estimate} ${unit()}`, tone: 'accent', title: t('Tahmin') });
       if (data.risk) badges.push({ text: t(RISKS[data.risk].label), tone: RISKS[data.risk].tone });
-      if (data.criteria?.length) badges.push({ text: `☑ ${checklist(data).filter(item => item.done).length}/${data.criteria.length}`, title: t('Kabul kriterleri') });
+      if (data.criteria?.length) badges.push({ text: `☑ ${data.criteria.filter(item => item.done).length}/${data.criteria.length}`, title: t('Kabul kriterleri') });
       return badges;
     },
   });

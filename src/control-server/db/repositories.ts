@@ -35,8 +35,6 @@ export interface Repositories {
   meta: MetaValues; claims: Claims; runScriptHistory: RunScriptHistory;
   /** Whether `table` (one a foreign key references) has the row `key`. */
   exists(table: string, key: string): boolean;
-  /** Runs `work` inside the caller's transaction so that it is written whole or not at all (a savepoint). */
-  atomic<T>(work: () => T): T;
 }
 
 export function openRepositories(db: DatabaseSync): Repositories {
@@ -54,11 +52,6 @@ export function openRepositories(db: DatabaseSync): Repositories {
       let lookup = lookups.get(table);
       if (!lookup) lookups.set(table, lookup = db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`));
       return lookup.get(key) !== undefined;
-    },
-    atomic(work) {
-      db.exec('SAVEPOINT record');
-      try { const result = work(); db.exec('RELEASE record'); return result; }
-      catch (error) { db.exec('ROLLBACK TO record; RELEASE record'); throw error; }
     },
   };
 }

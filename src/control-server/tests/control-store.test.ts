@@ -180,10 +180,14 @@ describe('control store on the relational tables', () => {
   });
 
   it('writes only the changed parts of a changed record', () => {
-    const store = open(directory());
+    let store = open(directory());
     fill(store.state); store.save();
-    const task = store.state.tasks[0]!, written = (change: () => void): number => { const before = changes(store); change(); store.save(); return changes(store) - before; };
+    const written = (change: () => void): number => { const before = changes(store); change(); store.save(); return changes(store) - before; };
     expect(written(() => undefined)).toBe(0);
+    // Read back, every record has the digest of the rows it was read from: a save writes nothing.
+    store = reopen(store);
+    expect(written(() => undefined)).toBe(0);
+    const task = store.state.tasks[0]!;
     // A field of the task's own row: that row only.
     expect(written(() => { task.title = 'Değişti'; })).toBe(1);
     // A list: its rows are replaced (two deleted, three inserted); the task's row and its other child tables stay.
@@ -191,5 +195,31 @@ describe('control store on the relational tables', () => {
     // A record that only moved: its position.
     expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(3);
   });
-});
 
+  it('fails a save that the tables refuse, and keeps everything for the next one', () => {
+    const store = open(directory());
+    fill(store.state); store.save();
+    const task = store.state.tasks[1]!, other = store.state.tasks[2]!;
+    other.title = 'Kaydedilecek';
+    (task as unknown as { priority: unknown }).priority = 'high';
+    store.state.events.push({ id: 'event_new', runId: null, taskId: null, type: 'x', message: 'kept', createdAt: at });
+    store.scheduleSave({ tasks: [task, other] });
+    // The error names the record; the transaction is rolled back, so nothing of this save is stored, nor dropped.
+    expect(() => store.save()).toThrow(/AIWS could not store tasks task_min: tasks\.priority: expected an integer/);
+    const stored = (): Task[] => store.read((tables) => tables.tasks.all())!;
+    expect(stored().find((item) => item.id === other.id)!.title).not.toBe('Kaydedilecek');
+    expect(store.read((tables) => tables.events.records.get('event_new'))).toBeUndefined();
+    // Fixed, the next save writes every change that waited.
+    task.priority = 1; store.save();
+    expect(stored().find((item) => item.id === other.id)!.title).toBe('Kaydedilecek');
+    expect(stored().find((item) => item.id === task.id)!.priority).toBe(1);
+    expect(store.read((tables) => tables.events.records.get('event_new'))?.message).toBe('kept');
+
+    // A journal entry the tables refuse fails the save the same way.
+    store.state.messages.push({ id: 'message_bad', taskId: task.id, runId: null, agentId: null, authorType: 'user', authorName: 'Ayşe', text: 5 as unknown as string, createdAt: at });
+    store.scheduleSave();
+    expect(() => store.save()).toThrow(/AIWS could not store journal entry message_bad: messages\.text: expected text/);
+    store.state.messages.at(-1)!.text = 'beş'; store.save();
+    expect(store.read((tables) => tables.messages.records.get('message_bad'))?.text).toBe('beş');
+  });
+});

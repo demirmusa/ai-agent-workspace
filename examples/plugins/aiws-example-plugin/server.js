@@ -35,7 +35,7 @@ export function activate(context) {
     const data = dataOf(task), lines = [];
     if (Number.isFinite(data.estimate)) lines.push(`Estimated size: ${data.estimate} ${settings.get('pointUnit')}. Keep the change within this scope.`);
     if (data.risk) lines.push(`Risk level: ${data.risk}.`);
-    if (data.criteria?.length) lines.push(`Acceptance criteria (all must hold before completing):\n${data.criteria.map(text => `- ${text}`).join('\n')}`);
+    if (data.criteria?.length) lines.push(`Acceptance criteria (all must hold before completing):\n${data.criteria.map(item => `- ${item.text}`).join('\n')}`);
     return lines.join('\n');
   });
 

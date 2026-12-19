@@ -314,7 +314,7 @@ aiws agent-skills install --skill aiws-plugin-development [--provider codex|clau
 | Files per plugin | 1000 |
 | File size | 10 MiB |
 | Total size | 50 MiB |
-| Plugin data per task, all plugins | 64 KiB; each value a string, number, boolean, `null`, or one level of lists and objects of those |
+| Plugin data per task, all plugins | 64 KiB |
 | Plugin storage | 1 MiB JSON per plugin |
 | Themes, style files | 20 each |
 | Settings fields | 50 |

@@ -49,8 +49,7 @@ Read these references before writing code; they are the contract:
   The page's Content Security Policy only allows same-origin requests: browser code cannot call external URLs; do that in
   `server.js` and expose a route.
 - Never block the UI: keep `activate` fast, load data asynchronously, guard against missing state (`task?.pluginData`).
-- Task data belongs under `task.pluginData[<your id>]` only (max 64 KiB per task, all plugins). Its values are
-  strings, numbers, booleans, `null`, or one level of lists and objects of those; deeper data is refused (400). Read it with
+- Task data belongs under `task.pluginData[<your id>]` only (max 64 KiB per task, all plugins). Read it with
   `ctx.data`, write it with `ctx.saveData(values)`, `aiws.tasks.setData(id, values)` or a task form section's `collect()`.
 - Use `aiws.storage` (server, ≤1 MiB per plugin) for shared data and `aiws.storage.local` for per-device preferences.
   Use declared `settings` in `plugin.json` for user configuration; they render automatically on the Plugins page.

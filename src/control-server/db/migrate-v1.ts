@@ -11,8 +11,10 @@
  *    own normalization and the built-in plugins' upgrade of legacy fields. The tables store only normalized records.
  * 3. `migrateV1` writes the tables in one transaction: the v1 tables are renamed aside, the schema is created, the
  *    state is written through the same code a save uses, the journal, the audit log and the meta values are converted
- *    row by row, every record is read back and compared, and the v1 tables are dropped. A crash or a failed check
- *    leaves the v1 database exactly as it was; a commit leaves a complete version 2 database.
+ *    row by row, every record is read back and compared, and the v1 tables are dropped. Every row is converted or the
+ *    upgrade fails as a whole: a value the tables cannot hold, a damaged row or a meta value no version wrote stops it
+ *    with a message naming the row. A crash or a failed check leaves the v1 database exactly as it was; a commit leaves
+ *    a complete version 2 database.
  */
 import { chmodSync, copyFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -25,7 +27,6 @@ import type { RunScriptEntry } from '../run-script-memory.js';
 import type { TaskDraft } from '../task-draft.js';
 import { RECORD_COLLECTIONS } from '../state-changes.js';
 import { CHANGE_FEED } from './codecs/code-host.js';
-import { assertFreeForm, UnstorableValueError } from './mapping.js';
 import { transaction } from './records.js';
 import { openRepositories, type Repositories } from './repositories.js';
 import { AUDIT_CUTOFF_META, SCHEMA_VERSION, schemaSql, V1_GUARD_SQL } from './schema.js';
@@ -48,9 +49,12 @@ export function isV1Database(db: DatabaseSync): boolean { return userVersion(db)
 /** The records and stored state values of a version 1 database, as its store read them (before normalizing). */
 export function readV1State(db: DatabaseSync): Partial<ControlState> {
   const state: Record<string, unknown> = {};
-  const statement = db.prepare('SELECT data FROM records WHERE collection = ? ORDER BY position');
-  for (const name of RECORD_COLLECTIONS) state[name] = (statement.all(name) as Array<{ data: string }>).map((row) => JSON.parse(row.data) as unknown);
-  for (const row of db.prepare("SELECT key, value FROM meta WHERE key LIKE 'state.%'").all() as Array<{ key: string; value: string }>) state[row.key.slice(6)] = JSON.parse(row.value) as unknown;
+  const statement = db.prepare('SELECT id, data FROM records WHERE collection = ? ORDER BY position');
+  for (const name of RECORD_COLLECTIONS) {
+    const items: unknown[] = state[name] = [];
+    for (const row of statement.iterate(name) as Iterable<{ id: string; data: string }>) items.push(parsed(row.data, `${name} ${row.id}`));
+  }
+  for (const row of db.prepare("SELECT key, value FROM meta WHERE key LIKE 'state.%'").iterate() as Iterable<{ key: string; value: string }>) state[row.key.slice(6)] = parsed(row.value, `meta value ${row.key}`);
   return state as Partial<ControlState>;
 }
 
@@ -83,7 +87,13 @@ export function backUpV1(db: DatabaseSync, path: string, settingsPath: string, f
   return target;
 }
 
-export interface MigrationReport { durationMs: number; records: Record<string, number>; events: number; messages: number; audit: number; dropped: string[] }
+/** A version 1 row's JSON; a damaged one stops the upgrade with its name. */
+function parsed(json: string, what: string): unknown {
+  try { return JSON.parse(json) as unknown; } catch (error) { throw new Error(`${what} is damaged: ${(error as Error).message}`); }
+}
+
+/** `orphans`: records whose project, task or run no longer exists, which no table can hold (named in the log). */
+export interface MigrationReport { durationMs: number; records: Record<string, number>; events: number; messages: number; audit: number; orphans: string[] }
 
 /**
  * Writes the normalized version 1 state and the version 1 journal, audit log and meta values to the new tables, in one
@@ -91,13 +101,7 @@ export interface MigrationReport { durationMs: number; records: Record<string, n
  * one value at a time.
  */
 export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer, log: (message: string) => void): MigrationReport {
-  const started = performance.now(), dropped: string[] = [];
-  // Older versions let plugins keep data of any depth on a task; the tables hold one level of lists and maps. Such a
-  // plugin's data is left out of that task (the backup keeps it) rather than stopping the upgrade.
-  for (const task of state.tasks) for (const [plugin, value] of Object.entries(task.pluginData ?? {})) {
-    try { assertFreeForm(value, `pluginData.${plugin}`); }
-    catch (error) { if (!(error instanceof UnstorableValueError)) throw error; delete task.pluginData![plugin]; dropped.push(`the data of plugin ${plugin} on task ${task.id} (${error.message})`); }
-  }
+  const started = performance.now();
   const report = transaction(db, () => {
     // The v1 indexes and triggers share names with the new ones: drop them, and move the v1 tables aside.
     const owned = db.prepare(`SELECT type, name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND sql IS NOT NULL AND tbl_name IN (${V1_TABLES.map(() => '?').join(', ')})`).all(...V1_TABLES) as Array<{ type: string; name: string }>;
@@ -105,26 +109,26 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     const present = V1_TABLES.filter((table) => tableExists(db, table));
     for (const table of present) db.exec(`ALTER TABLE ${table} RENAME TO ${aside(table)}`);
     db.exec(`${schemaSql()}\n${V1_GUARD_SQL}`);
-    const tables = openRepositories(db), writer = new StateTables(tables, { strict: true });
+    const tables = openRepositories(db), writer = new StateTables(tables);
     writer.write(state, null);
-    for (const orphan of writer.orphans) dropped.push(`${orphan} (its project, task or run no longer exists)`);
 
     const rows = <T>(table: string, order: string): Iterable<T> => present.includes(table as typeof V1_TABLES[number]) ? db.prepare(`SELECT * FROM ${aside(table)} ORDER BY ${order}`).iterate() as Iterable<T> : [];
-    const copy = <T>(what: string, table: string, put: (row: T) => void): number => {
+    // Each row is copied or the upgrade stops, naming it.
+    const copy = <T extends { seq: number; data: string }>(what: string, table: string, put: (row: T, value: unknown) => void): number => {
       let count = 0;
       for (const row of rows<T>(table, 'seq')) {
-        try { put(row); count++; }
-        catch (error) { if (!(error instanceof UnstorableValueError || error instanceof SyntaxError)) throw error; dropped.push(`${what} ${(row as { id?: string }).id ?? '?'}: ${error.message}`); }
+        const name = `${what} ${(row as { id?: string }).id ?? row.seq}`;
+        const value = parsed(row.data, name);
+        try { put(row, value); count++; } catch (error) { throw new Error(`${name}: ${(error as Error).message}`, { cause: error }); }
       }
       return count;
     };
-    const events = copy<{ data: string }>('event', 'events', (row) => tables.events.records.put(JSON.parse(row.data) as ControlEvent));
-    const messages = copy<{ data: string }>('message', 'messages', (row) => tables.messages.records.put(JSON.parse(row.data) as TaskMessage));
+    const events = copy('event', 'events', (_row, value) => tables.events.records.put(value as ControlEvent));
+    const messages = copy('message', 'messages', (_row, value) => tables.messages.records.put(value as TaskMessage));
     // Audit records keep their sequence numbers, which are the cursors of the audit log's pages.
-    const audit = copy<{ seq: number; data: string }>('audit record', 'audit', (row) => tables.audit.records.put({ ...JSON.parse(row.data) as AuditRecord, seq: row.seq }));
+    const audit = copy('audit record', 'audit', (row, value) => tables.audit.records.put({ ...value as AuditRecord, seq: row.seq }));
     for (const row of rows<{ key: string; value: string }>('meta', 'key')) {
-      try { if (!convertMeta(tables, row.key, row.value, sealer)) dropped.push(`meta value ${row.key}`); }
-      catch (error) { dropped.push(`meta value ${row.key}: ${(error as Error).message}`); }
+      try { convertMeta(tables, row.key, row.value, sealer); } catch (error) { throw new Error(`meta value ${row.key}: ${(error as Error).message}`, { cause: error }); }
     }
 
     // Everything reads back as the normalized v1 state, and as many journal entries as were copied are there.
@@ -138,31 +142,32 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     tables.meta.set(SCHEMA_MIGRATED_META, new Date().toISOString());
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     const records = Object.fromEntries(RECORD_COLLECTIONS.map((name) => [name, (state[name] as unknown[] | undefined)?.length ?? 0]));
-    return { records, events, messages, audit };
+    return { records, events, messages, audit, orphans: [...writer.orphans] };
   });
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  const result: MigrationReport = { ...report, durationMs: Math.round(performance.now() - started), dropped };
+  const result: MigrationReport = { ...report, durationMs: Math.round(performance.now() - started) };
   const counts = Object.entries(result.records).filter(([, count]) => count).map(([name, count]) => `${count} ${name}`).join(', ');
-  log(`Upgraded the control database to the new storage in ${seconds(started)}: ${counts || 'no records'}, ${journalCounts(result)}.${dropped.length ? ` Left out: ${dropped.join('; ')}.` : ''}`);
+  log(`Upgraded the control database to the new storage in ${seconds(started)}: ${counts || 'no records'}, ${journalCounts(result)}.${result.orphans.length ? ` Left out because their project, task or run no longer exists: ${result.orphans.join(', ')}.` : ''}`);
   return result;
 }
-const journalCounts = (result: Omit<MigrationReport, 'durationMs' | 'dropped'>): string => `${result.events} events, ${result.messages} messages and ${result.audit} audit records`;
+const journalCounts = (result: Pick<MigrationReport, 'events' | 'messages' | 'audit'>): string => `${result.events} events, ${result.messages} messages and ${result.audit} audit records`;
 
-/** Moves one v1 meta value into its table; false for a value no version uses. */
-function convertMeta(tables: Repositories, key: string, value: string, sealer: Sealer): boolean {
-  if (key.startsWith('state.')) return true;
-  if (key === CONTROLLER_META || key === AUDIT_CUTOFF_META) { tables.meta.set(key, value); return true; }
+/** Moves one v1 meta value into its table; throws for one it cannot convert. */
+function convertMeta(tables: Repositories, key: string, value: string, sealer: Sealer): void {
+  // The state values were read with the records.
+  if (key.startsWith('state.')) return;
+  if (key === CONTROLLER_META || key === AUDIT_CUTOFF_META) { tables.meta.set(key, value); return; }
   if (key === 'replay-backup') {
     const backup = JSON.parse(value) as { at?: unknown; file?: unknown };
     tables.meta.set(REPLAY_BACKUP_AT_META, typeof backup.at === 'string' ? backup.at : new Date().toISOString());
     if (typeof backup.file === 'string') tables.meta.set(REPLAY_BACKUP_FILE_META, backup.file);
-    return true;
+    return;
   }
   if (key === 'code-host-changes') {
     const stored = JSON.parse(value) as Partial<StoredChangeFeed>;
     const scopes = Object.fromEntries(Object.entries(stored.scopes ?? {}).filter(([, scope]) => scope && typeof scope.polledAt === 'number').map(([scope, item]) => [scope, { cursor: typeof item.cursor === 'string' ? item.cursor : null, polledAt: Math.trunc(item.polledAt) }]));
     tables.changeFeed.put({ scopes, pending: (stored.pending ?? []).filter((id): id is string => typeof id === 'string') }, { key: CHANGE_FEED });
-    return true;
+    return;
   }
   if (key === 'code-host-claims') {
     const claims = Object.entries(JSON.parse(value) as Record<string, Partial<StoredClaim>>).flatMap(([id, claim]): StoredClaim[] => {
@@ -171,22 +176,24 @@ function convertMeta(tables: Repositories, key: string, value: string, sealer: S
       return [{ projectId: id.slice(0, split), repository: id.slice(split + 1), owner: typeof claim.owner === 'string' ? claim.owner : null, checkedAt: claim.checkedAt, ...(typeof claim.error === 'string' ? { error: claim.error } : {}) }];
     });
     tables.claims.replace(claims);
-    return true;
+    return;
   }
   if (key === 'task-draft' || key.startsWith('task-draft:')) {
     const draft = JSON.parse(value) as Partial<TaskDraft>;
-    if (typeof draft.title !== 'string' || typeof draft.description !== 'string') return false;
+    if (typeof draft.title !== 'string' || typeof draft.description !== 'string') throw new Error('the draft has no title or description');
     tables.taskDrafts.put({ projectId: typeof draft.projectId === 'string' ? draft.projectId : null, title: draft.title, description: draft.description, updatedAt: typeof draft.updatedAt === 'string' ? draft.updatedAt : new Date().toISOString() }, { key: key.slice('task-draft:'.length) });
-    return true;
+    return;
   }
   const script = /^run-script-args\.([^.]+)\.(.+)$/.exec(key);
   if (script) {
-    const entries = JSON.parse(sealer.open(value)) as unknown;
-    if (!Array.isArray(entries)) return false;
+    let opened: string;
+    try { opened = sealer.open(value); } catch (error) { throw new Error(`it cannot be opened with run-script-args.key of the data directory (${(error as Error).message})`); }
+    const entries = JSON.parse(opened) as unknown;
+    if (!Array.isArray(entries)) throw new Error('the remembered parameters are not a list');
     tables.runScriptHistory.write(script[1]!, script[2]!, entries.filter((entry): entry is RunScriptEntry => typeof entry === 'string' || (Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))), sealer);
-    return true;
+    return;
   }
-  return false;
+  throw new Error('no version of AIWS wrote this value, so the upgrade does not know where it belongs');
 }
 
 /** Compares the state read back from the tables with the normalized v1 state; throws at the first difference. */

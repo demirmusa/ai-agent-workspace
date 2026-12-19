@@ -1,15 +1,15 @@
 /**
  * How a record type is stored in relational tables: the one owner of the mapping between the state's objects and their
  * rows. A record type is described once (`aggregate()`, with `Fields<T>` checked against its TypeScript interface), and
- * that description yields both the table definitions (`tableSql`) and the codec (`encodeRecord`, `decodeRecords`).
+ * that description yields both the table definitions (`tableSql`) and the codec (`encodeRecord`, `decodeRecord`).
  * Nothing in the database is JSON:
  *
  * - a scalar field is a typed column; booleans are INTEGER 0/1;
  * - a small fixed struct is a set of prefixed columns on its parent row (`pr_number`, `pr_url`);
  * - a large or rarely read struct, or a large text, is a 1:1 side table (`inTable`);
  * - a list is a child table ordered by `position`; a map is a child table keyed by its key column;
- * - free-form values (plugin data, a connection's host fields, event and audit details) are typed key/value rows
- *   (`attributes`): scalars, and one level of list or map of scalars.
+ * - free-form values (plugin data, a connection's host fields, event and audit details) are value trees (`freeForm`,
+ *   see VALUE_COLUMNS): one typed row per value, array and object, at any depth.
  *
  * Absent and null stay apart: an optional field that may also be null gets a `<column>_null` flag, and an optional
  * struct, list or map without a required column of its own gets a `<name>_present` flag. A record decodes to the
@@ -19,7 +19,7 @@
 export type SqlValue = string | number | null;
 export type Row = Record<string, SqlValue>;
 
-/** A value the codec cannot store: a wrong type, a missing required field, an unmapped field or free-form data nested too deep. */
+/** A value the codec cannot store: a wrong type, a missing required field, an unmapped field, or free-form data JSON could not hold either (a bigint, a cycle). */
 export class UnstorableValueError extends Error {
   constructor(readonly path: string, reason: string) { super(`${path}: ${reason}`); this.name = 'UnstorableValueError'; }
 }
@@ -36,7 +36,7 @@ type Def =
   | { kind: 'struct'; fields: Record<string, Field>; prefix?: string; segment?: string; open?: boolean }
   | { kind: 'list'; item: Field; segment?: string }
   | { kind: 'map'; keyColumn: string; value: Field; segment?: string }
-  | { kind: 'attributes'; segment?: string }
+  | { kind: 'freeForm'; segment?: string }
   | { kind: 'union'; tag: string; variants: Record<string, Record<string, Field>>; prefix?: string; segment?: string }
   | { kind: 'seq' }
   | { kind: 'skip' };
@@ -74,14 +74,18 @@ export const real = (column?: string): Plain<'number'> => scalar('real', column)
 export const boolean = (column?: string): Plain<'boolean'> => scalar('boolean', column) as Plain<'boolean'>;
 /** An object with the fields of `S`, stored as prefixed columns of the row that holds it. */
 export const struct = <S>(fields: Fields<S>): Plain<'object'> => new Field({ kind: 'struct', fields: fields as Record<string, Field> }, false, false);
-/** A struct with the declared fields of `S`; any other key is a free-form value (see `attributes`) in the table `<prefix>_fields`. */
+/**
+ * A struct with the declared fields of `S`; any other key, and a declared one whose value does not fit its mapping, is a
+ * free-form member (see `freeForm`) in the value tree table `<prefix>_fields`. A value that is not an object at all is
+ * kept whole in that table.
+ */
 export const openStruct = <S>(fields: Fields<S>): Plain<'object'> => new Field({ kind: 'struct', fields: fields as Record<string, Field>, open: true }, false, false);
 /** An ordered list in a child table; `item` is a scalar (one column) or a struct (its columns). */
 export const list = (item: Field<Category, false, false>): Plain<'list'> => new Field({ kind: 'list', item }, false, false);
 /** A map in a child table keyed by `keyColumn`, in insertion order; `value` is a scalar, struct, list or map. */
 export const map = (keyColumn: string, value: Field<Category, false, false>): Plain<'object'> => new Field({ kind: 'map', keyColumn, value }, false, false);
-/** Free-form values (`Record<string, unknown>`) as typed key/value rows: scalars, and one level of list or map of scalars. */
-export const attributes = (): Plain<'object'> => new Field({ kind: 'attributes' }, false, false);
+/** Any JSON-compatible value, at any depth, as a value tree in a child table; an object is stored as its members. */
+export const freeForm = (): Plain<'object'> => new Field({ kind: 'freeForm' }, false, false);
 /** A union discriminated by `tag`: the variants' fields share the union's column prefix and child tables. */
 export const union = <U extends Record<T, string>, T extends string>(tag: T, variants: { [V in U[T]]: Fields<Omit<Extract<U, Record<T, V>>, T>> }): Plain<'object'> =>
   new Field({ kind: 'union', tag, variants: variants as Record<string, Record<string, Field>> }, false, false);
@@ -99,11 +103,11 @@ export type Fields<T> = { [K in keyof T]-?: Field<CategoryOf<NonNullable<T[K]>>,
 // ---------------------------------------------------------------------------------------------------------------------
 // Resolved plans: tables, and the nodes that encode an object into their rows.
 
-export interface Column { name: string; type: 'TEXT' | 'INTEGER' | 'REAL'; notNull: boolean; check?: 'boolean' | 'flag' | 'attribute-type'; references?: string }
+export interface Column { name: string; type: 'TEXT' | 'INTEGER' | 'REAL'; notNull: boolean; check?: 'boolean' | 'flag' | 'value-type'; references?: string }
 export interface Index { name: string; columns: string[]; where?: string; unique?: boolean }
 export interface TablePlan {
   name: string;
-  kind: 'root' | 'side' | 'list' | 'map' | 'attributes';
+  kind: 'root' | 'side' | 'list' | 'map' | 'freeForm';
   parent?: TablePlan;
   /** The columns that reference the parent row, each with the parent column it holds; the root's owner column first. */
   parentKey: Array<{ column: string; parent: string }>;
@@ -126,23 +130,39 @@ type Presence = { kind: 'always' } | { kind: 'column'; column: string } | { kind
 interface NodeBase { optional: boolean; nullable: boolean; nullFlag?: string; presence: Presence }
 type Node = NodeBase & (
   | { kind: 'scalar'; type: ScalarType; column: string; blankAsNull: boolean }
-  | { kind: 'struct'; fields: Array<[string, Node]>; skipped: ReadonlySet<string>; rest?: TablePlan }
+  | { kind: 'struct'; fields: Array<[string, Node]>; names: ReadonlySet<string>; skipped: ReadonlySet<string>; rest?: TablePlan }
   | { kind: 'union'; tag: string; tagColumn: string; variants: Map<string, Array<[string, Node]>> }
   | { kind: 'side'; table: TablePlan; inner: Node }
   | { kind: 'list'; table: TablePlan }
   | { kind: 'map'; table: TablePlan; keyColumn: string }
-  | { kind: 'attributes'; table: TablePlan }
+  | { kind: 'freeForm'; table: TablePlan }
   | { kind: 'seq' }
 );
 
 const snake = (name: string): string => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 const RESERVED = new Set(['default', 'order', 'group', 'select', 'from', 'where', 'table', 'index', 'check', 'references', 'unique', 'primary', 'foreign', 'values', 'to', 'as', 'by', 'in', 'is', 'not', 'null', 'and', 'or']);
 
-/** Values of free-form rows: `position` -1 is the value itself; a list or a map has its items at 0, 1, … */
-export const ATTRIBUTE_TYPES = ['string', 'number', 'boolean', 'null', 'list', 'map'] as const;
-const ATTRIBUTE_COLUMNS: Column[] = [
-  { name: 'key', type: 'TEXT', notNull: true }, { name: 'position', type: 'INTEGER', notNull: true }, { name: 'member', type: 'TEXT', notNull: false },
-  { name: 'type', type: 'TEXT', notNull: true, check: 'attribute-type' }, { name: 'text_value', type: 'TEXT', notNull: false }, { name: 'num_value', type: 'REAL', notNull: false },
+/**
+ * A value tree: the table of a free-form field, which holds any JSON-compatible value at any depth. Each value, array
+ * and object is one row, numbered `node` 0, 1, … in document order (a parent before its children, siblings in order)
+ * per owner row; `parent` is the node of the array or object holding it. An object member has its `key`, an array item
+ * its `position`. An object stored as a field's value is stored as its members (rows without a parent, each with its
+ * key); any other value is one row without a parent and without a key. So no rows is an empty object.
+ *
+ * A string is `text_value`; a number is `num_value`, a REAL: a JavaScript number is a double, so every one round-trips
+ * exactly (another reader takes it as an f64, whole or not); a boolean is `num_value` 0 or 1. As in JSON, a number that
+ * is not finite is null, and an undefined member is left out (an undefined array item is null).
+ */
+export const VALUE_TYPES = ['null', 'boolean', 'number', 'string', 'array', 'object'] as const;
+const VALUE_COLUMNS: Column[] = [
+  { name: 'node', type: 'INTEGER', notNull: true }, { name: 'parent', type: 'INTEGER', notNull: false },
+  { name: 'key', type: 'TEXT', notNull: false }, { name: 'position', type: 'INTEGER', notNull: false },
+  { name: 'type', type: 'TEXT', notNull: true, check: 'value-type' }, { name: 'text_value', type: 'TEXT', notNull: false }, { name: 'num_value', type: 'REAL', notNull: false },
+];
+const VALUE_CHECKS = [
+  'CHECK (parent IS NULL OR parent < node)', 'CHECK (key IS NULL OR position IS NULL)',
+  "CHECK ((text_value IS NOT NULL) = (type = 'string'))", "CHECK ((num_value IS NOT NULL) = (type IN ('number', 'boolean')))",
+  "CHECK (type <> 'boolean' OR num_value IN (0, 1))",
 ];
 
 /** Where a field is resolved: the table holding its columns, the column and table name prefixes, and whether its columns are always written. */
@@ -156,14 +176,14 @@ function addColumn(table: TablePlan, column: Column): void {
   if (existing.type !== column.type || existing.check !== column.check || existing.references !== column.references) throw new Error(`Column ${table.name}.${column.name} is mapped twice.`);
   existing.notNull &&= column.notNull;
 }
-/** A child table of `scope.table`: `kind` side (1:1), list (ordered by position), map (keyed) or attributes (free-form rows). */
+/** A child table of `scope.table`: `kind` side (1:1), list (ordered by position), map (keyed) or freeForm (a value tree). */
 function childTable(scope: Scope, name: string, kind: Exclude<TablePlan['kind'], 'root'>, keyColumn?: string): TablePlan {
   const parent = scope.table;
   const parentKey = parent.childKey.map(({ column, child }) => ({ column: child, parent: column }));
   const columns: Column[] = parentKey.map(({ column, parent: from }) => ({ name: column, type: parent.columns.find((item) => item.name === from)!.type, notNull: true }));
   const keys = parentKey.map(({ column }) => column);
   const table: TablePlan = { name, kind, parent, parentKey, childKey: [], columns, primaryKey: keys, unique: [], orderBy: keys, children: [], indexes: [], checks: [] };
-  if (kind === 'attributes') { columns.push(...ATTRIBUTE_COLUMNS); table.primaryKey = [...keys, 'key', 'position']; table.orderBy = table.primaryKey; }
+  if (kind === 'freeForm') { columns.push(...VALUE_COLUMNS); table.checks.push(...VALUE_CHECKS); table.primaryKey = table.orderBy = [...keys, 'node']; }
   if (kind === 'list') {
     columns.push({ name: 'position', type: 'INTEGER', notNull: true });
     table.primaryKey = table.orderBy = [...keys, 'position'];
@@ -214,8 +234,8 @@ function resolve(key: string, field: Field, scope: Scope, flat = false): Node {
       if (def.kind === 'struct') {
         const skipped = new Set(Object.entries(def.fields).filter(([, item]) => item.def.kind === 'skip').map(([item]) => item));
         const fields = fieldsOf(def.fields, inner);
-        const rest = def.open ? childTable(inner, `${inner.tablePrefix}_fields`, 'attributes') : undefined;
-        node = { ...base({ kind: 'always' }), kind: 'struct', fields, skipped, ...(rest ? { rest } : {}) };
+        const rest = def.open ? childTable(inner, `${inner.tablePrefix}_fields`, 'freeForm') : undefined;
+        node = { ...base({ kind: 'always' }), kind: 'struct', fields, names: new Set(fields.map(([item]) => item)), skipped, ...(rest ? { rest } : {}) };
       } else {
         const tagColumn = `${prefix}${snake(def.tag)}`;
         addColumn(scope.table, { name: tagColumn, type: 'TEXT', notNull: required });
@@ -230,11 +250,11 @@ function resolve(key: string, field: Field, scope: Scope, flat = false): Node {
       const presence: Presence = node.kind === 'union' ? node.presence : keyField ? { kind: 'column', column: (keyField[1] as { column: string }).column } : { kind: 'flag', column: flag(`${flags}present`) };
       return { ...node, ...base(presence, optional && nullable ? flag(`${flags}null`) : undefined) };
     }
-    case 'list': case 'map': case 'attributes': {
+    case 'list': case 'map': case 'freeForm': {
       const presence: Presence = optional || nullable ? { kind: 'flag', column: flag(`${name}_present`) } : { kind: 'always' };
       const nullFlag = optional && nullable ? flag(`${name}_null`) : undefined;
       const table = childTable(scope, `${scope.tablePrefix}_${segment}`, def.kind, def.kind === 'map' ? def.keyColumn : undefined);
-      if (def.kind !== 'attributes' && !table.content) {
+      if (def.kind !== 'freeForm' && !table.content) {
         const item = def.kind === 'list' ? def.item : def.value;
         if (item.isOptional || item.isNullable || item.side) throw new Error(`Items of ${table.name} must be plain values.`);
         table.content = resolve('value', item, { table, columnPrefix: '', tablePrefix: table.name, required: true, registry: scope.registry }, true);
@@ -308,7 +328,7 @@ export function tableSql(table: TablePlan): string {
     let line = `${column.name} ${column.type}${column.notNull ? ' NOT NULL' : ''}`;
     if (column.check === 'flag') line += ` DEFAULT 0 CHECK (${column.name} IN (0, 1))`;
     if (column.check === 'boolean') line += ` CHECK (${column.name} IN (0, 1))`;
-    if (column.check === 'attribute-type') line += ` CHECK (${column.name} IN (${ATTRIBUTE_TYPES.map((type) => `'${type}'`).join(', ')}))`;
+    if (column.check === 'value-type') line += ` CHECK (${column.name} IN (${VALUE_TYPES.map((type) => `'${type}'`).join(', ')}))`;
     if (column.references) line += ` REFERENCES ${column.references} (id) ON DELETE CASCADE`;
     return line;
   });
@@ -332,50 +352,91 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   const prototype = Object.getPrototypeOf(value) as unknown;
   return prototype === Object.prototype || prototype === null;
 };
-const blankRow = (table: TablePlan): Row => Object.fromEntries(table.columns.map((column) => [column.name, column.check === 'flag' ? 0 : null]));
-/** The parent columns of a child row, taken from the parent row. */
-const childIdentity = (table: TablePlan, parentRow: Row): Row => Object.fromEntries(table.parent!.childKey.map(({ column, child }) => [child, parentRow[column] ?? null]));
+const blankRows = new WeakMap<TablePlan, string>();
+/**
+ * A new row of `table` with every column null (a flag 0). It is parsed from JSON, since V8 builds a parsed object with
+ * all its properties at once: a wide row given its columns one by one becomes a dictionary several times the size, and
+ * encoding or reading every record allocated mostly those.
+ */
+export function blankRow(table: TablePlan): Row {
+  let json = blankRows.get(table);
+  if (json === undefined) blankRows.set(table, json = JSON.stringify(Object.fromEntries(table.columns.map((column) => [column.name, column.check === 'flag' ? 0 : null]))));
+  return JSON.parse(json) as Row;
+}
+/** A new row of a child table, with the parent columns taken from the parent row. */
+function childRow(table: TablePlan, parentRow: Row): Row {
+  const row = blankRow(table), key = table.parent!.childKey;
+  for (let index = 0; index < key.length; index++) row[key[index]!.child] = parentRow[key[index]!.column] ?? null;
+  return row;
+}
 
-function scalarValue(node: Extract<Node, { kind: 'scalar' }>, value: unknown, path: string): SqlValue {
+/**
+ * The path of a field, for an error message: `parent` with the member `key` or the item `key`. The encoder passes the
+ * parts and joins them only for an error or a nested value, as it writes every field of every record it compares.
+ */
+const fieldPath = (parent: string, key?: string | number): string => key === undefined ? parent : typeof key === 'number' ? `${parent}[${key}]` : `${parent}.${key}`;
+
+function scalarValue(node: Extract<Node, { kind: 'scalar' }>, value: unknown, parent: string, key?: string | number): SqlValue {
   switch (node.type) {
-    case 'text': if (typeof value !== 'string') throw new UnstorableValueError(path, `expected text, got ${typeof value}`); return node.blankAsNull && value === '' ? null : value;
-    case 'integer': if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new UnstorableValueError(path, `expected an integer, got ${String(value)}`); return value;
-    case 'real': if (typeof value !== 'number' || !Number.isFinite(value)) throw new UnstorableValueError(path, `expected a finite number, got ${String(value)}`); return value;
-    case 'boolean': if (typeof value !== 'boolean') throw new UnstorableValueError(path, `expected a boolean, got ${typeof value}`); return value ? 1 : 0;
+    case 'text': if (typeof value !== 'string') throw new UnstorableValueError(fieldPath(parent, key), `expected text, got ${typeof value}`); return node.blankAsNull && value === '' ? null : value;
+    case 'integer': if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new UnstorableValueError(fieldPath(parent, key), `expected an integer, got ${String(value)}`); return value;
+    case 'real': if (typeof value !== 'number' || !Number.isFinite(value)) throw new UnstorableValueError(fieldPath(parent, key), `expected a finite number, got ${String(value)}`); return value;
+    case 'boolean': if (typeof value !== 'boolean') throw new UnstorableValueError(fieldPath(parent, key), `expected a boolean, got ${typeof value}`); return value ? 1 : 0;
   }
 }
 
-const FREE_FORM = 'free-form values hold text, numbers, booleans and null, or one list or map of them';
-const isFreeScalar = (value: unknown): boolean => value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number';
-/** A free-form scalar's type and value columns. A non-finite number is null, as JSON wrote it. */
-function freeScalar(value: unknown, path: string): Row {
-  if (value === null || (typeof value === 'number' && !Number.isFinite(value))) return { type: 'null', text_value: null, num_value: null };
-  if (typeof value === 'string') return { type: 'string', text_value: value, num_value: null };
-  if (typeof value === 'number') return { type: 'number', text_value: null, num_value: value };
-  if (typeof value === 'boolean') return { type: 'boolean', text_value: null, num_value: value ? 1 : 0 };
-  throw new UnstorableValueError(path, FREE_FORM);
+/** A value as JSON writes it: `toJSON` applied (a Date is its ISO text) and a boxed primitive unboxed. */
+function jsonValue(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  const result = typeof toJSON === 'function' ? toJSON.call(value, key) as unknown : value;
+  return result instanceof Number || result instanceof String || result instanceof Boolean ? result.valueOf() : result;
+}
+/** What JSON leaves out of an object (and writes as null in an array). */
+const omitted = (value: unknown): boolean => value === undefined || typeof value === 'function' || typeof value === 'symbol';
+const isObjectValue = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type TreeWork = { parent: number | null; key: string | null; position: number | null; value: unknown } | { leave: object };
+/** The path of a value tree row, for an error message. */
+function treePath(rows: readonly Row[], row: Row, base: string): string {
+  const parts: string[] = [];
+  for (let at: Row | undefined = row; at; at = at.parent === null ? undefined : rows[at.parent as number]) parts.push(at.key !== null ? `.${at.key}` : at.position !== null ? `[${at.position}]` : '');
+  return base + parts.reverse().join('');
 }
 /**
- * Checks that free-form values (plugin data, a connection's host fields, event and audit details) can be stored as
- * typed key/value rows: an object whose values are scalars, or a list or map of scalars. Owners of such values check
- * them with this before accepting them.
+ * The value tree rows of a free-form value (see VALUE_COLUMNS), holding what JSON would write. An object is stored as
+ * its members, except those in `skip`; any other value as one row. It walks with its own stack, so any depth fits.
  */
-export function assertFreeForm(value: unknown, path: string): void { attributeRows(value, {}, path); }
-function attributeRows(value: unknown, identity: Row, path: string, skip?: ReadonlySet<string>): Row[] {
-  if (!isPlainObject(value)) throw new UnstorableValueError(path, 'expected an object');
-  const rows: Row[] = [];
-  // In key order: decoding reads them in key order, so a decoded record encodes to the same rows.
-  for (const key of Object.keys(value).sort()) {
-    const item = value[key], at = `${path}.${key}`;
-    if (item === undefined || skip?.has(key)) continue;
-    if (!Array.isArray(item) && !isPlainObject(item)) { rows.push({ ...identity, key, position: -1, member: null, ...freeScalar(item, at) }); continue; }
-    rows.push({ ...identity, key, position: -1, member: null, type: Array.isArray(item) ? 'list' : 'map', text_value: null, num_value: null });
-    // JSON wrote an undefined list item as null and left out an undefined map member.
-    const entries: Array<[string | null, unknown]> = Array.isArray(item) ? item.map((entry) => [null, entry ?? null]) : Object.entries(item).filter(([, entry]) => entry !== undefined);
-    entries.forEach(([member, entry], position) => {
-      if (!isFreeScalar(entry)) throw new UnstorableValueError(`${at}[${position}]`, FREE_FORM);
-      rows.push({ ...identity, key, position, member, ...freeScalar(entry, at) });
-    });
+function treeRows(value: unknown, table: TablePlan, parentRow: Row, path: string, skip?: ReadonlySet<string>): Row[] {
+  const rows: Row[] = [], work: TreeWork[] = [], open = new Set<object>();
+  // The children of a container, pushed last to first so that they are numbered first to last.
+  const children = (parent: number | null, container: object, skipped?: ReadonlySet<string>): void => {
+    const items: TreeWork[] = [];
+    if (Array.isArray(container)) container.forEach((item: unknown, position) => { const entry = jsonValue(item, String(position)); items.push({ parent, key: null, position, value: omitted(entry) ? null : entry }); });
+    else for (const [key, item] of Object.entries(container)) { const entry = jsonValue(item, key); if (!skipped?.has(key) && !omitted(entry)) items.push({ parent, key, position: null, value: entry }); }
+    work.push({ leave: container });
+    for (let index = items.length - 1; index >= 0; index--) work.push(items[index]!);
+    open.add(container);
+  };
+  const top = jsonValue(value, '');
+  if (isObjectValue(top)) children(null, top, skip);
+  else work.push({ parent: null, key: null, position: null, value: omitted(top) ? null : top });
+  while (work.length) {
+    const item = work.pop()!;
+    if ('leave' in item) { open.delete(item.leave); continue; }
+    const node = rows.length, entry = item.value;
+    const row = childRow(table, parentRow);
+    row.node = node; row.parent = item.parent; row.key = item.key; row.position = item.position; row.type = 'null';
+    rows.push(row);
+    if (typeof entry === 'string') { row.type = 'string'; row.text_value = entry; }
+    // -0 is written as 0, as JSON writes it.
+    else if (typeof entry === 'number') { if (Number.isFinite(entry)) { row.type = 'number'; row.num_value = entry === 0 ? 0 : entry; } }
+    else if (typeof entry === 'boolean') { row.type = 'boolean'; row.num_value = entry ? 1 : 0; }
+    else if (typeof entry === 'object' && entry !== null) {
+      if (open.has(entry)) throw new UnstorableValueError(treePath(rows, row, path), 'the value contains itself');
+      row.type = Array.isArray(entry) ? 'array' : 'object';
+      children(node, entry);
+    } else if (entry !== null) throw new UnstorableValueError(treePath(rows, row, path), `a ${typeof entry} is not a JSON value`);
   }
   return rows;
 }
@@ -384,39 +445,54 @@ class Encoder {
   readonly out = new Map<TablePlan, Row[]>();
   push(table: TablePlan, row: Row): void { let rows = this.out.get(table); if (!rows) this.out.set(table, rows = []); rows.push(row); }
   /** Writes like `write`, or leaves `row` and the rows written so far unchanged and returns false when the value does not fit. */
-  tryWrite(node: Node, value: unknown, row: Row, path: string): boolean {
+  tryWrite(node: Node, value: unknown, row: Row, parent: string, key?: string): boolean {
+    // A scalar is written whole or not at all, so it needs no copy to try.
+    if (node.kind === 'scalar') {
+      try { this.write(node, value, row, parent, key); return true; } catch (error) { if (error instanceof UnstorableValueError) return false; throw error; }
+    }
     const scratch = new Encoder(), copy = { ...row };
-    try { scratch.write(node, value, copy, path); } catch (error) { if (error instanceof UnstorableValueError) return false; throw error; }
+    try { scratch.write(node, value, copy, parent, key); } catch (error) { if (error instanceof UnstorableValueError) return false; throw error; }
     Object.assign(row, copy);
     for (const [table, rows] of scratch.out) for (const item of rows) this.push(table, item);
     return true;
   }
-  /** Writes `value`, the field `node` maps, into `row`; child rows take their parent columns from `row`. */
-  write(node: Node, value: unknown, row: Row, path: string): void {
+  /**
+   * Writes `value`, the field `node` maps, into `row`; child rows take their parent columns from `row`. The field is
+   * `key` of `parent` (see fieldPath). Fields are read by index: an iterator or a destructured pair per field allocated
+   * more than the rows.
+   */
+  write(node: Node, value: unknown, row: Row, parent: string, key?: string | number): void {
     if (value === undefined) {
-      if (!node.optional && node.kind !== 'seq') throw new UnstorableValueError(path, 'required field is missing');
+      if (!node.optional && node.kind !== 'seq') throw new UnstorableValueError(fieldPath(parent, key), 'required field is missing');
       return;
     }
     if (value === null) {
-      if (!node.nullable) throw new UnstorableValueError(path, 'field may not be null');
+      if (!node.nullable) throw new UnstorableValueError(fieldPath(parent, key), 'field may not be null');
       if (node.nullFlag) row[node.nullFlag] = 1;
       return;
     }
     if (node.presence.kind === 'flag') row[node.presence.column] = 1;
+    if (node.kind === 'scalar') { row[node.column] = scalarValue(node, value, parent, key); return; }
+    if (node.kind === 'seq') { if (typeof value === 'number' && value > 0) row.seq = value; return; }
+    const path = fieldPath(parent, key);
     switch (node.kind) {
-      case 'seq': if (typeof value === 'number' && value > 0) row.seq = value; return;
-      case 'scalar': row[node.column] = scalarValue(node, value, path); return;
       case 'struct': {
-        if (!isPlainObject(value)) throw new UnstorableValueError(path, 'expected an object');
-        const known = new Set(node.fields.map(([key]) => key));
+        const { fields } = node;
         if (node.rest) {
-          // A declared field whose value does not fit its mapping is kept with the free-form rows instead.
-          for (const [key, field] of node.fields) if (!this.tryWrite(field, value[key], row, `${path}.${key}`)) known.delete(key);
-          for (const item of attributeRows(value, childIdentity(node.rest, row), path, known)) this.push(node.rest, item);
+          const object = jsonValue(value, '');
+          // A declared field whose value does not fit its mapping is kept with the free-form members instead; a value
+          // that is not an object is kept whole.
+          let kept = node.names;
+          if (isObjectValue(object)) for (let index = 0; index < fields.length; index++) {
+            const name = fields[index]![0];
+            if (!this.tryWrite(fields[index]![1], object[name], row, path, name)) { if (kept === node.names) kept = new Set(kept); (kept as Set<string>).delete(name); }
+          }
+          for (const item of treeRows(object, node.rest, row, path, kept)) this.push(node.rest, item);
           return;
         }
-        for (const [key, field] of node.fields) this.write(field, value[key], row, `${path}.${key}`);
-        for (const key of Object.keys(value)) if (!known.has(key) && !node.skipped.has(key) && value[key] !== undefined) throw new UnstorableValueError(`${path}.${key}`, 'field has no mapping');
+        if (!isPlainObject(value)) throw new UnstorableValueError(path, 'expected an object');
+        for (let index = 0; index < fields.length; index++) { const name = fields[index]![0]; this.write(fields[index]![1], value[name], row, path, name); }
+        for (const name in value) if (!node.names.has(name) && !node.skipped.has(name) && value[name] !== undefined) throw new UnstorableValueError(`${path}.${name}`, 'field has no mapping');
         return;
       }
       case 'union': {
@@ -424,13 +500,12 @@ class Encoder {
         const tag = value[node.tag], fields = typeof tag === 'string' ? node.variants.get(tag) : undefined;
         if (!fields) throw new UnstorableValueError(`${path}.${node.tag}`, `unknown variant ${String(tag)}`);
         row[node.tagColumn] = tag as string;
-        const known = new Set([node.tag, ...fields.map(([key]) => key)]);
-        for (const key of Object.keys(value)) if (!known.has(key) && value[key] !== undefined) throw new UnstorableValueError(`${path}.${key}`, 'field has no mapping');
-        for (const [key, field] of fields) this.write(field, value[key], row, `${path}.${key}`);
+        for (const name in value) if (name !== node.tag && value[name] !== undefined && !fields.some((field) => field[0] === name)) throw new UnstorableValueError(`${path}.${name}`, 'field has no mapping');
+        for (let index = 0; index < fields.length; index++) { const name = fields[index]![0]; this.write(fields[index]![1], value[name], row, path, name); }
         return;
       }
       case 'side': {
-        const sideRow = { ...blankRow(node.table), ...childIdentity(node.table, row) };
+        const sideRow = childRow(node.table, row);
         this.push(node.table, sideRow);
         this.write(node.inner, value, sideRow, path);
         return;
@@ -438,22 +513,27 @@ class Encoder {
       case 'list': {
         if (!Array.isArray(value)) throw new UnstorableValueError(path, 'expected a list');
         value.forEach((item, position) => {
-          const itemRow = { ...blankRow(node.table), ...childIdentity(node.table, row), position };
+          const itemRow = childRow(node.table, row);
+          itemRow.position = position;
           this.push(node.table, itemRow);
-          this.write(node.table.content!, item, itemRow, `${path}[${position}]`);
+          this.write(node.table.content!, item, itemRow, path, position);
         });
         return;
       }
       case 'map': {
         if (!isPlainObject(value)) throw new UnstorableValueError(path, 'expected an object');
-        Object.entries(value).filter(([, item]) => item !== undefined).forEach(([key, item], position) => {
-          const itemRow = { ...blankRow(node.table), ...childIdentity(node.table, row), [node.keyColumn]: key, position };
+        let position = 0;
+        for (const name in value) {
+          const item = value[name];
+          if (item === undefined) continue;
+          const itemRow = childRow(node.table, row);
+          itemRow[node.keyColumn] = name; itemRow.position = position++;
           this.push(node.table, itemRow);
-          this.write(node.table.content!, item, itemRow, `${path}.${key}`);
-        });
+          this.write(node.table.content!, item, itemRow, path, name);
+        }
         return;
       }
-      case 'attributes': for (const item of attributeRows(value, childIdentity(node.table, row), path)) this.push(node.table, item); return;
+      case 'freeForm': for (const item of treeRows(value, node.table, row, path)) this.push(node.table, item); return;
     }
   }
 }
@@ -472,39 +552,61 @@ export function encodeRecord<T>(aggregateOf: Aggregate<T>, value: T, options: { 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoding
 
-/** Rows of child tables grouped by the parent row they belong to. */
-export type RowGroups = Map<TablePlan, Map<string, Row[]>>;
+/** Sets an object member, `__proto__` included (as JSON.parse does). */
+function setMember(holder: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') Object.defineProperty(holder, key, { value, enumerable: true, writable: true, configurable: true });
+  else holder[key] = value;
+}
+/** The value of value tree rows given in node order; `into` receives the members of an object stored as its members. */
+function readTree(rows: readonly Row[], into: Record<string, unknown> = {}): unknown {
+  const nodes: unknown[] = [];
+  let value: unknown = into;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    const item = row.type === 'object' ? {} : row.type === 'array' ? [] : row.type === 'string' ? row.text_value : row.type === 'number' ? row.num_value : row.type === 'boolean' ? row.num_value === 1 : null;
+    nodes[row.node as number] = item;
+    if (row.parent === null && row.key === null) { value = item; continue; }
+    const holder = row.parent === null ? into : nodes[row.parent as number];
+    if (Array.isArray(holder)) holder.push(item);
+    else if (isObjectValue(holder) && row.key !== null) setMember(holder, row.key as string, item);
+    else throw new Error(`Value tree row ${String(row.node)} has no array or object to belong to.`);
+  }
+  return value;
+}
+
+/**
+ * The child rows of one record, by table, each table in its `orderBy` order. Decoding takes a parent row's children
+ * from here, grouped per record only; `visited` collects the rows decoding used in the order encoding writes them.
+ */
+class RecordRows {
+  private groups: Map<TablePlan, Map<string, Row[]>> | undefined;
+  constructor(private readonly rows: ReadonlyMap<TablePlan, Row[]>, readonly visited?: Encoded) {}
+  children(table: TablePlan, parentRow: Row): Row[] {
+    const all = this.rows.get(table) ?? [];
+    let items = all;
+    // Below the root, a table's rows belong to several parent rows of the record.
+    if (table.parent!.kind !== 'root' && all.length) {
+      let byParent = this.groups?.get(table);
+      if (!byParent) {
+        (this.groups ??= new Map()).set(table, byParent = new Map());
+        for (const row of all) { const key = groupKey(table.parentKey.map(({ column }) => row[column] ?? null)); let group = byParent.get(key); if (!group) byParent.set(key, group = []); group.push(row); }
+      }
+      items = byParent.get(groupKey(table.parent!.childKey.map(({ column }) => parentRow[column] ?? null))) ?? [];
+    }
+    if (this.visited && items.length) { let seen = this.visited.get(table); if (!seen) this.visited.set(table, seen = []); seen.push(...items); }
+    return items;
+  }
+}
 const groupKey = (values: SqlValue[]): string => values.map((value) => value === null ? '\u0001' : String(value)).join('\u0000');
-/** Adds a child table's rows (in their order) to `groups`. */
-export function groupRows(table: TablePlan, rows: Row[], groups: RowGroups): void {
-  const byParent = new Map<string, Row[]>();
-  for (const row of rows) {
-    const key = groupKey(table.parentKey.map(({ column }) => row[column] ?? null));
-    let items = byParent.get(key); if (!items) byParent.set(key, items = []); items.push(row);
-  }
-  groups.set(table, byParent);
-}
-const childRows = (table: TablePlan, parentRow: Row, groups: RowGroups): Row[] => groups.get(table)?.get(groupKey(table.parent!.childKey.map(({ column }) => parentRow[column] ?? null))) ?? [];
 
-function freeValue(row: Row): unknown {
-  if (row.type === 'string') return row.text_value;
-  if (row.type === 'number') return row.num_value;
-  if (row.type === 'boolean') return row.num_value === 1;
-  return null;
+/** Sets the fields of a struct or union variant that are present in `row` on `value`. */
+function readFields(fields: ReadonlyArray<readonly [string, Node]>, value: Record<string, unknown>, row: Row, rows: RecordRows): Record<string, unknown> {
+  // Indexed: the decoder runs once per field of every record read, and an iterator here allocated more than the records.
+  for (let index = 0; index < fields.length; index++) { const field = fields[index]!, item = read(field[1], row, rows); if (item !== undefined) value[field[0]] = item; }
+  return value;
 }
-function readAttributes(rows: Row[], into: Record<string, unknown> = {}): Record<string, unknown> {
-  for (const row of rows) {
-    const key = row.key as string;
-    if (row.position === -1) { into[key] = row.type === 'list' ? [] : row.type === 'map' ? {} : freeValue(row); continue; }
-    const container = into[key];
-    if (Array.isArray(container)) container.push(freeValue(row));
-    else if (container && typeof container === 'object') (container as Record<string, unknown>)[row.member as string] = freeValue(row);
-  }
-  return into;
-}
-
 /** The value `node` maps, read from `row`; undefined when the field is absent. */
-function read(node: Node, row: Row, groups: RowGroups): unknown {
+function read(node: Node, row: Row, rows: RecordRows): unknown {
   if (node.nullFlag && row[node.nullFlag] === 1) return null;
   let sideRow: Row | undefined;
   let present: boolean;
@@ -512,7 +614,7 @@ function read(node: Node, row: Row, groups: RowGroups): unknown {
     case 'always': present = true; break;
     case 'column': present = row[node.presence.column] !== null || (node.kind === 'scalar' && node.blankAsNull); break;
     case 'flag': present = row[node.presence.column] === 1; break;
-    case 'row': sideRow = node.kind === 'side' ? childRows(node.table, row, groups)[0] : undefined; present = sideRow !== undefined; break;
+    case 'row': sideRow = node.kind === 'side' ? rows.children(node.table, row)[0] : undefined; present = sideRow !== undefined; break;
   }
   if (!present) return node.nullable && !node.optional ? null : undefined;
   switch (node.kind) {
@@ -523,23 +625,31 @@ function read(node: Node, row: Row, groups: RowGroups): unknown {
       return node.type === 'boolean' ? value === 1 : value;
     }
     case 'struct': {
-      const value: Record<string, unknown> = {};
-      for (const [key, field] of node.fields) { const item = read(field, row, groups); if (item !== undefined) value[key] = item; }
-      return node.rest ? readAttributes(childRows(node.rest, row, groups), value) : value;
+      const value = readFields(node.fields, {}, row, rows);
+      return node.rest ? readTree(rows.children(node.rest, row), value) : value;
     }
     case 'union': {
-      const tag = row[node.tagColumn] as string, value: Record<string, unknown> = { [node.tag]: tag };
-      for (const [key, field] of node.variants.get(tag) ?? []) { const item = read(field, row, groups); if (item !== undefined) value[key] = item; }
+      const tag = row[node.tagColumn] as string;
+      return readFields(node.variants.get(tag) ?? [], { [node.tag]: tag }, row, rows);
+    }
+    case 'side': return read(node.inner, sideRow!, rows);
+    case 'list': return rows.children(node.table, row).map((item) => read(node.table.content!, item, rows));
+    case 'map': {
+      const value: Record<string, unknown> = {};
+      const items = rows.children(node.table, row);
+      for (let index = 0; index < items.length; index++) { const item = items[index]!; setMember(value, item[node.keyColumn] as string, read(node.table.content!, item, rows)); }
       return value;
     }
-    case 'side': return read(node.inner, sideRow!, groups);
-    case 'list': return childRows(node.table, row, groups).map((item) => read(node.table.content!, item, groups));
-    case 'map': return Object.fromEntries(childRows(node.table, row, groups).map((item) => [item[node.keyColumn] as string, read(node.table.content!, item, groups)]));
-    case 'attributes': return readAttributes(childRows(node.table, row, groups));
+    case 'freeForm': return readTree(rows.children(node.table, row));
   }
 }
 
-/** Decodes root rows, in their order, with the grouped rows of their child tables. */
-export function decodeRecords<T>(aggregateOf: Aggregate<T>, roots: Row[], groups: RowGroups): Array<{ key: string; value: T }> {
-  return roots.map((row) => ({ key: row[aggregateOf.keyColumn] as string, value: read(aggregateOf.node, row, groups) as T }));
+/**
+ * Decodes one record from its root row and its child rows by table (each in the table's `orderBy` order). With
+ * `visited`, the rows it decoded are added to it by table, in the order `encodeRecord` gives them: the record's rows
+ * as stored, ready for a digest without encoding the record again.
+ */
+export function decodeRecord<T>(aggregateOf: Aggregate<T>, root: Row, children: ReadonlyMap<TablePlan, Row[]>, visited?: Encoded): T {
+  visited?.set(aggregateOf.root, [root]);
+  return read(aggregateOf.node, root, new RecordRows(children, visited)) as T;
 }
