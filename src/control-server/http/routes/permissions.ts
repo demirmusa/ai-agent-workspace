@@ -64,6 +64,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET system/workers': 'system',
   'GET state': 'signed-in',
   'GET events': 'signed-in',
+  'PUT events': 'signed-in',
   'GET settings': 'signed-in',
   'PATCH settings': 'system',
   'POST attachments': 'signed-in',

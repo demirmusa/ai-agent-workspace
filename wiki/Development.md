@@ -358,6 +358,8 @@ The provider's credentials are read only on the server and never reach the brows
 
 ## Performance
 
+An SSE connection receives a random `subscription` value on its initial state frame. Clients can narrow terminal output with `PUT /api/events` and a body like `{"subscription":"…","terminals":["run_123"]}`. The filter expires on disconnect. The normal permission check still applies. Clients that omit the request continue to receive every authorized terminal. The UI sends the IDs of its mounted views, waits for acknowledgement before reading replay and reconnects with the original feed if the proxy refuses the request. One shared heartbeat exists only while a client is connected. A closed connection releases its listener and the last listener releases its state comparison data immediately.
+
 Performance work is measured before and after with the same tool and the same scenario, so the results of different changes can be compared.
 
 ### Isolated controller comparison

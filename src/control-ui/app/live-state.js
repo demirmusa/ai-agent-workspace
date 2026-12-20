@@ -89,7 +89,24 @@ function applyActivityUpdate(update) {
 // The journal cursor of the last stream message that carried one (its `id`): a reconnect sends it back as Last-Event-ID
 // and receives exactly the journal entries it missed (control-server/http/state-stream.ts).
 let streamLive=false,streamController,streamCursor='';
+let narrowTerminalFeed=true;
+function terminalSubscription(subscription){
+  if (!subscription || !narrowTerminalFeed) { window.AIWSTerminal?.subscribe?.(); return; }
+  const controller=streamController;
+  window.AIWSTerminal?.subscribe?.(async terminals=>{
+    try {
+      await api('/events','PUT',{subscription,terminals},{quiet:true,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+    } catch {
+      // A proxy may not allow PUT. Reconnect once with the original unfiltered feed.
+      if(controller!==streamController||controller.signal.aborted)return;
+      narrowTerminalFeed=false;
+      window.AIWSTerminal.subscribe(null);
+      void stream();
+    }
+  });
+}
 async function stream() {
+  streamLive=false;
   streamController?.abort(); streamController = new AbortController();
   const controller = streamController;
   while(!controller.signal.aborted) {
@@ -102,10 +119,13 @@ async function stream() {
       const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '', scanned = 0;
       while(true) { const {value,done} = await reader.read(); if(done) break; buffer += decoder.decode(value,{stream:true}).replace(/\r\n/g,'\n'); let split; while((split=buffer.indexOf('\n\n',Math.max(0,scanned-1))) !== -1) { const frame=buffer.slice(0,split); buffer=buffer.slice(split+2); scanned=0; const lines=frame.split('\n'),payload=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trim()).join('\n'),id=lines.findLast(line=>line.startsWith('id:')); if(payload) handleStreamEvent(JSON.parse(payload)); if(id!==undefined) streamCursor=id.slice(3).trim(); } scanned=buffer.length; }
     } catch { if(controller.signal.aborted) return; }
+    if(controller.signal.aborted)return;
+    window.AIWSTerminal?.subscribe?.(null);
     streamLive=false; connection(false); await new Promise(resolve=>setTimeout(resolve,2500));
   }
 }
 function handleStreamEvent(event){
+  if(event.type==='state'&&!streamLive)terminalSubscription(event.subscription);
   if(event.type==='state'){noteStateRevision(event.revision);if(event.patch)applyStatePatch(event.patch,event.delta);else{const fresh=!streamLive;streamLive=true;applyState(event.state,event.delta,{deferRender:true,fresh,records:event.records});}}
   else if(event.type==='update')applyActivityUpdate(event);
   else if(event.type==='draft')aiWorkspaceActivity(event);

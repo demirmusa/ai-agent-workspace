@@ -77,6 +77,7 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   'POST code-hosts/:host/webhook': null,
   'POST providers/:provider/models/refresh': null,
   'POST client-errors': null,
+  'PUT events': null,
   'PUT task-draft': null,
   'DELETE task-draft': null,
   'POST attachments': null,

@@ -58,6 +58,7 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0', c.query.get('all') === '1' || c.query.get('all') === 'true'), c.access), revision: c.service.stateRevision() })),
   /** The Server-Sent Events feed: the state the listener may see, then its changes. EventSource cannot send headers, so it may carry the token as ?token=. */
   route('GET', 'events', (c) => { c.app.stream.open(c.request, c.response, c.principal); }),
+  route('PUT', 'events', async (c) => { c.app.stream.subscribe(c.access.key, await c.body()); return c.ok(); }),
   route('GET', 'settings', (c) => c.send(200, c.service.publicState(false).settings)),
   route('PATCH', 'settings', async (c) => c.send(200, c.service.updateSettings(await c.body()))),
   route('POST', 'attachments', async (c) => c.send(201, await c.service.uploadAttachment(await c.body(MAX_ATTACHMENT_BODY)))),
