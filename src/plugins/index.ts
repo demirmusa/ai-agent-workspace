@@ -13,7 +13,7 @@ export interface BuiltInPlugin {
   id: string;
   /**
    * Moves data older AIWS versions kept in fields of this plugin's own into the provider-neutral ones; true when
-   * anything changed. The store runs it once, on data written before the relational schema (`ControlStoreOptions.upgrade`).
+   * anything changed. The store passes pre-relational data in batches (`ControlStoreOptions.upgrade`).
    */
   migrate?(state: ControlState): boolean;
   /** The code host this plugin provides. */

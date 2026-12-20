@@ -265,7 +265,7 @@ A save that cannot store something does not stop the others. A record or journal
 | `schema.ts` | The table list, `createSchema`, connection settings and `ensureIndexes`, which installs missing indexes on earlier version 2 databases from the same mappings |
 | `repositories.ts` | `openRepositories(db)`: one object with every table's reader and writer |
 | `state-tables.ts` | `StateTables`: which part of `ControlState` goes to which table. It reads the state at startup and writes a save: for each record the save marked (or the rotating slice), `Records.put` with the digest of its last write, so a change to one task rewrites that task's root row and only the child tables whose part changed. Tasks, runs and questions keep the `position` they were stored at, and a new one is stored after the last; they are deleted only through `store.records.removeTasks` (a task with its runs and questions), never because they are missing from the arrays, and a removal whose save fails is done again by the next save. They leave memory through `evict` (the working set, above) and are read back with `load`; under the change check a stored task, run or question that left the array without either is reported. The other collections are held whole: reordered records update their `position`, and records that left the array are deleted. Deleted records take their child rows, runs and questions with them through the foreign keys. Top-level values (`generalWorkspace`, the code host watch, model catalogs) are rewritten when their content changed. A record whose project or task is already gone is not written. Each record is written on its own savepoint: one a column or constraint refuses is undone alone and the rest of the save is stored. The refused record keeps its last stored version on disk and its new one in memory, and every save writes it again until it can be stored; the journals are not part of the state (see below) |
-| `migrate-v1.ts` | The one-way upgrade of a schema version 1 database (one JSON document per record), see [Upgrading to the relational storage](Configuration#upgrading-to-the-relational-storage). `backUpV1` checks the free disk space and writes `control.db.pre-v2` and `settings.json.pre-v2`; nothing changes without it. `migrateV1` runs in one transaction: it drops the old indexes and triggers, renames the old tables (`events`, `messages`, `audit` and `meta` share their names with the new ones) to `v1_*`, creates the schema, writes the records as the store normalized them at load (`normalize` and the built-in plugins' `migrate`, run once here and not at every start), copies the journal and turns each meta value into its table, reads everything back and compares it, then drops the old tables and sets `user_version`. Every row is converted or the upgrade fails as a whole, naming the row (a damaged one, a value the tables refuse, a meta value no version wrote); only records whose project, task or run no longer exists are left out, named in the log |
+| `backup.ts`, `migrate-v1.ts` | The [one-way v1 upgrade](Configuration#upgrading-to-the-relational-storage) first checks free disk space and creates `control.db.pre-v2` and `settings.json.pre-v2`. A write transaction checks SQLite's `data_version` against the backup, renames the old tables, creates the schema, converts and checks the data, drops the old tables and sets `user_version`. Built-in plugin migrations see the catalog and then separate batches of work records. The store derives missing labels from the new task tag rows. Journal entries retain their sequence numbers. A marker records any pending settings file update across crashes. An invalid record, unknown collection or unrecognized metadata aborts the transaction. Records missing their parent are named in the log and remain in the backup. |
 
 Rules of the mapping:
 
@@ -390,6 +390,25 @@ task bodies for this workload. These numbers measure retained memory after start
 serialization. They exclude network time and do not predict peak migration memory, active runs,
 full exports or the desktop workload below. The opt-in 512 MiB old-space setting also passed
 the count check at both sizes. Measure larger histories before lowering container limits.
+
+### First start on a v1 database
+
+The v1 upgrade converts and verifies up to 500 work records or 4,194,304 source characters per batch,
+allowing one larger record. It keeps the catalog in memory. The largest individual record and the size
+of the catalog still affect peak memory.
+
+| Backlog tasks | Peak RSS (MiB) | Startup including backup (ms) |
+| ---: | ---: | ---: |
+| 100 | 86.9 → 84.1 | 69 → 66 |
+| 20,000 | 297.8 → 150.8 | 6,560 → 3,232 |
+
+The figures compare `1d894bc` with the batched upgrade. Each cell is the median of three fresh Windows
+processes running Node 26.13.0 with `--max-semi-space-size=4 --expose-gc`. Use the v1 schema and
+`minimalProject` and `minimalTask` fixtures with a 4,096-character ASCII description, one tag per task
+and no runs or journal entries. Seed a temporary database one row at a time in one transaction, close
+the connection and collect garbage. Time construction of `ControlStore` with the built-in plugin
+upgrades enabled, read `process.resourceUsage().maxRSS` and verify the task count in SQL. Peak RSS
+includes fixture setup. Disk speed, concurrent workloads and garbage collection affect both measures.
 
 ### Reference scenario
 
