@@ -69,8 +69,8 @@ describe('record pages', () => {
     const usage = (tokens: number) => ({ inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: tokens, costUsd: null, recordedAt: at(2) });
     run('run_usage_1', done.id, { startedAt: at(1), usage: usage(100) }); run('run_usage_2', done.id, { startedAt: at(2), usage: usage(50) });
     expect((await get<Page<Task>>(`/tasks?id=${done.id}`)).body.items[0]!.runUsage).toMatchObject({ totalTokens: 150, runs: 2, costUsd: null, costComplete: false });
-    // The whole list without paging parameters, as before paging.
-    expect((await get<Task[]>('/tasks')).body).toHaveLength(4);
+    // Without parameters, the first page of the tasks that are not archived.
+    expect((await get<Page<Task>>('/tasks')).body).toMatchObject({ nextCursor: null, total: 3 });
     for (const bad of ['limit=0', 'limit=201', 'limit=x', 'cursor=abc', 'archived=maybe', 'updatedSince=never']) expect((await get(`/tasks?${bad}`)).status, bad).toBe(400);
   });
 

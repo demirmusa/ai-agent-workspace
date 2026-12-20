@@ -175,6 +175,28 @@ describe('marked saves', () => {
     expect(store.records.tasks({ awaitingDelivery: true }).map((item) => item.id)).toEqual(expected);
   });
 
+  it('find blocked tasks, tasks inheriting another provider and the latest continuation in the database as in memory', () => {
+    vi.useFakeTimers();
+    const store = open();
+    const tasks: Array<[string, Partial<Task>, boolean, boolean]> = [
+      ['inherits', { provider: 'codex' }, false, true],
+      ['same provider', { provider: 'claude' }, false, false],
+      ['blocked', { provider: 'codex', dependsOn: ['inherits'] }, true, true],
+      ['agent', { provider: 'codex', agentId: 'agent_a' }, false, false],
+      ['empty agent', { provider: 'codex', agentId: '' }, false, true],
+      ['override', { provider: 'codex', providerOverride: 'codex' }, false, false],
+      ['command', { provider: 'codex', command: { executable: 'x', args: [] } }, false, false],
+      ['current run', { provider: 'codex', currentRunId: 'r1' }, false, false],
+      ['queued', { provider: 'claude', queuedContinuation: { instruction: 'go', confirmationRequired: false, queuedAt: '2026-01-02T00:00:00.000Z' } }, false, false],
+    ];
+    Object.assign(store.state, { projects: [project('p1')], tasks: tasks.map(([id, fields]) => ({ ...task(id), ...fields })), runs: [], questions: [] });
+    store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 'inherits')).toBeUndefined();
+    expect(store.records.tasks({ withDependencies: true }).map((item) => item.id)).toEqual(tasks.filter(([, , blocked]) => blocked).map(([id]) => id));
+    expect(store.records.tasks({ projectId: 'p1', inheritsProviderOtherThan: 'claude' }).map((item) => item.id)).toEqual(tasks.filter(([, , , inherits]) => inherits).map(([id]) => id));
+    expect(store.records.latestContinuationQueuedAt()).toBe(Date.parse('2026-01-02T00:00:00.000Z'));
+  });
+
   it('pick up an unmarked change by their sweep, and an explicit save compares everything', () => {
     marksOnly(); vi.useFakeTimers();
     const store = open(), state = load(store);

@@ -129,8 +129,7 @@ describe('authorization on a multi-user service', () => {
     expect(JSON.stringify(state)).not.toContain(tb.id); expect(JSON.stringify(state)).not.toContain('Beta secret');
     expect(state.access.roles).toEqual({ [pa]: 'viewer' });
     expect((await ok(call(server, vic, '/projects'))).map((project: any) => project.id)).toEqual([pa]);
-    expect((await ok(call(server, vic, '/tasks'))).map((task: any) => task.id)).toEqual([ta.id]);
-    expect(await ok(call(server, vic, `/tasks?projectId=${pb}`))).toEqual([]);
+    expect(await ok(call(server, vic, '/tasks'))).toMatchObject({ items: [{ id: ta.id }], nextCursor: null, total: 1 });
     // A page holds the visible projects' records only, whatever project it asks for.
     expect(await ok(call(server, vic, '/tasks?limit=10'))).toMatchObject({ items: [{ id: ta.id }], nextCursor: null, total: 1 });
     expect(await ok(call(server, vic, `/tasks?projectId=${pb}&limit=10`))).toEqual({ items: [], nextCursor: null, total: 0 });

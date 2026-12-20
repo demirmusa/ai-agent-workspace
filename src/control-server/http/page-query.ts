@@ -7,9 +7,6 @@ import { ControlError } from '../types.js';
 import type { QuestionPageQuery, RunPageQuery, TaskPageQuery } from '../db/record-pages.js';
 import type { RouteContext } from './routes/context.js';
 
-/** The parameters that ask `GET /api/tasks` for a page; without any of them it answers the whole list, as before paging. */
-export const TASK_PAGE_PARAMETERS = ['status', 'archived', 'q', 'milestoneId', 'sessionContinuation', 'updatedSince', 'order', 'id', 'cursor', 'limit'] as const;
-
 const list = (query: URLSearchParams, name: string): string[] | undefined => query.has(name) ? query.getAll(name).flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean) : undefined;
 const text = (query: URLSearchParams, name: string): string | undefined => query.get(name) ?? undefined;
 function flag(query: URLSearchParams, name: string): boolean | undefined {

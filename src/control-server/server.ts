@@ -90,7 +90,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const tokenUsage = new TokenUsageMonitor(options.tokenUsage);
   // Quota triggers may ask the provider API: local data alone can hold a reset time that already passed. Providers check it only when stale.
   service.usageSource = async () => (await tokenUsage.scan(true)).providers;
-  const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.allTasks(), runs: () => service.allRuns(), taskPage: (query) => service.taskPage(query), runPage: (query) => service.runPage(query), task: (taskId) => service.task(taskId),
+  const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), taskPage: (query) => service.taskPage(query), runPage: (query) => service.runPage(query), task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
     registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
     findTask: (taskId) => service.store.records.task(taskId), findRun: (runId) => service.store.records.run(runId),

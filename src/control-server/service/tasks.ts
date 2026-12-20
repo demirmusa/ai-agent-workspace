@@ -82,7 +82,7 @@ export class TaskManager {
     const descriptionChanged = fields.description !== task.description;
     delete task.model; delete task.command; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.account; delete task.pullRequest; delete task.terminalMode; delete task.scheduledAt; delete task.usageTrigger; delete task.attachedFiles; delete task.pluginData; delete task.milestoneId;
     Object.assign(task, fields, { updatedAt: now() });
-    if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.records.tasks({ withField: 'queuedContinuation' })) };
+    if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.records) };
     else if (fields.status !== 'ready') delete task.queuedContinuation;
     if (task.historyResume) task.historyResume.initialMessage = task.description;
     this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
@@ -190,10 +190,18 @@ export class TaskManager {
     if (this.ctx.records.anyTask({ dependsOnAny: [...ids] }, (task) => task.projectId !== projectId)) throw new ControlError('Other project tasks depend on this project. Remove those Blocked by references first.', 409);
     this.purge(ids);
   }
+  /**
+   * Gives the tasks that inherit their provider (work-records.ts TaskQuery.inheritsProviderOtherThan) the default provider
+   * of their project, or of every project: only the tasks whose provider differs are read.
+   */
   refreshInheritedProviders(projectId?: string): void {
-    for (const task of this.ctx.records.tasks({ projectId })) {
-      if (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory) task.provider = this.ctx.providerSettings(task.projectId).defaultProvider;
+    const { state } = this.ctx, changed: Task[] = [];
+    const projectIds = projectId !== undefined ? [projectId] : [...state.projects.map((project) => project.id), ...(state.generalWorkspace ? [state.generalWorkspace.id] : [])];
+    for (const id of projectIds) {
+      const provider = this.ctx.providerSettings(id).defaultProvider;
+      for (const task of this.ctx.records.tasks({ projectId: id, inheritsProviderOtherThan: provider })) { task.provider = provider; changed.push(task); }
     }
+    if (changed.length) this.ctx.changed({ tasks: changed });
   }
   private assertDeletable(task: Task): void {
     if (this.ctx.running(task)) throw new ControlError('Stop a running task before deleting it.', 409);

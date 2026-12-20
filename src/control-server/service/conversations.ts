@@ -139,7 +139,7 @@ export class Conversations {
     // Without a free slot the continuation waits in Ready and takes the next one, ahead of other ready tasks.
     const capacity = queuedContinuation ? undefined : deps.capacityError(task);
     if (capacity) {
-      task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.records.tasks({ withField: 'queuedContinuation' })), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
+      task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.records), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
       task.status = 'ready'; task.queueReason = capacity.message; task.updatedAt = now();
       ctx.event(previousRun?.id ?? null, taskId, 'queued', `${capacity.message} The continuation starts when a slot frees up.`); ctx.changed({ tasks: [task] }); return null;
     }
