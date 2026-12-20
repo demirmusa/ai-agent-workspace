@@ -10,7 +10,7 @@ import { isPathInside, pathKey } from '../shared/core/paths.js';
 import { HISTORY_LIMITS, cachedPrefix, containsMarker, firstPublicUser, historyPagination, metaIdentity, sessionMeta, stamp, titleText } from './history-records.js';
 import { readTranscriptPage, type TranscriptQuery } from './history-transcript.js';
 import { UUID, isUnlinkedFile, jsonRows, openReadOnly, readRange } from './source-files.js';
-import { ControlError, type AgentExecutionStatus, type HistoricalSession, type HistoryProvider, type Project, type RunExecutionInfo, type SessionHistoryPage, type SessionHistoryDetail, type SessionHistorySort } from './types.js';
+import { ControlError, type SessionActivity, type HistoricalSession, type HistoryProvider, type Project, type RunExecutionInfo, type SessionHistoryPage, type SessionHistoryDetail, type SessionHistorySort } from './types.js';
 
 export { HISTORY_LIMITS, codexToolInput, toolActivity } from './history-records.js';
 export type HistoryOptions = Partial<Record<`${HistoryProvider}Home`, string>>;
@@ -19,6 +19,7 @@ export interface HistoryPointer { session: HistoricalSession; path: string; root
 type Pointer = HistoryPointer;
 const sourceFingerprint = (stat: import('node:fs').Stats): string => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 interface Verification { fingerprint: string; source: SourceFile; cwd: string; at: number; summary?: HistorySummary }
+interface VerifiedSource { pointer: Pointer; file: Verification }
 interface Index { expires: number; pointers: Pointer[]; warnings: string[]; bytes: number }
 const INDEX_MS = 30000, REFRESH_MS = 2000, INDEX_PROJECTS = 12, SEARCH_CACHE_CHARS = 1024;
 const SORTS: readonly SessionHistorySort[] = ['recent', 'oldest', 'created'];
@@ -136,7 +137,7 @@ export class SessionHistory {
     try { return (await this.summaries([pointer]))[0]!.title || pointer.session.title; }
     catch (error) { if (error instanceof ControlError && error.statusCode === 409) return pointer.session.title; throw error; }
   }
-  private async namedSession(pointer: Pointer, summary: HistorySummary, names: Map<string, string> | null): Promise<HistoricalSession> {
+  private async namedSession(pointer: Pointer, summary: HistorySummary, names: Map<string, string> | null): Promise<HistoricalSession & Pick<HistorySummary, 'status'>> {
     const firstUserMessage = await this.hydrateFirstUser(pointer, true);
     const title = (indexedTitles(pointer) ? names?.get(pointer.session.sessionId) : summary.title) || pointer.session.title;
     return { ...pointer.session, ...(firstUserMessage ? { firstUserMessage } : {}), title, status: summary.status };
@@ -353,7 +354,7 @@ export class SessionHistory {
     } catch { throw new ControlError(CHANGED, 409); } finally { await file?.close(); }
   }
   /** Source lookup for a proven live process; no arbitrary source file path is accepted. */
-  async discover(identities: Array<{ provider: HistoryProvider; sessionId: string }>): Promise<HistoryPointer[]> {
+  async discover(identities: Array<{ provider: HistoryProvider; sessionId: string }>): Promise<Array<HistoryPointer & { activity: SessionActivity }>> {
     const selected = new Map<HistoryProvider, Set<string>>();
     for (const { provider, sessionId } of identities) {
       if (!UUID.test(sessionId)) continue;
@@ -362,33 +363,52 @@ export class SessionHistory {
       selected.set(provider, ids);
     }
     if (!selected.size) return [];
-    const index = await this.scan(undefined, selected); return index.pointers;
-  }
-  async activity(pointer: HistoryPointer): Promise<'working' | 'idle' | 'unknown'> {
-    const status = await this.sourceStatus(pointer); return status === 'running' ? 'working' : ['completed', 'interrupted', 'failed', 'stopped'].includes(status) ? 'idle' : 'unknown';
-  }
-  /** Last explicit provider turn lifecycle; process ownership is a separate fact. */
-  async sourceStatus(pointer: HistoryPointer): Promise<AgentExecutionStatus> {
-    return (await this.summaries([pointer]))[0]!.status;
+    const { pointers } = await this.scan(undefined, selected);
+    // Recheck ownership after walking the whole tree. A terminal may disappear
+    // or leave its original folder without invalidating any other session.
+    const stillLive = async <T>(read: () => Promise<T>): Promise<T | null> => {
+      try { return await read(); } catch (error) {
+        if (error instanceof ControlError && error.statusCode === 409) return null;
+        throw error;
+      }
+    };
+    const checked = await mapLimit(pointers, 8, pointer => stillLive(async () => ({ pointer, file: await this.verify(pointer, pointer.session.cwd) })));
+    const files = checked.filter(source => source !== null);
+    await this.loadSummaries(files);
+    const names = pointers.some(indexedTitles) ? await this.codexTitles() : null;
+    const sources = await mapLimit(files, 8, async ({ pointer, file }) => {
+      const { summary } = file;
+      if (!summary) return null; // The terminal disappeared during discovery.
+      const named = await stillLive(() => this.namedSession(pointer, summary, names));
+      if (!named) return null;
+      const { status, ...session } = named;
+      const activity: SessionActivity = status === 'running' ? 'working' : ['completed', 'interrupted', 'failed', 'stopped'].includes(status) ? 'idle' : 'unknown';
+      return { ...pointer, session, activity };
+    });
+    return sources.filter(source => source !== null);
   }
   /** Verify each visible file before reusing a summary. A changed fingerprint or
    * expired verification discards both identity and summary together. */
   private async summaries(pointers: Pointer[], cwd?: string): Promise<HistorySummary[]> {
-    const verified = await mapLimit(pointers, 8, (pointer) => this.verify(pointer, cwd ?? pointer.session.cwd));
-    const missing = verified.flatMap((file, i) => file.summary ? [] : [{ pointer: pointers[i]!, file, source: file.source }]);
+    const files = await mapLimit(pointers, 8, async pointer => ({ pointer, file: await this.verify(pointer, cwd ?? pointer.session.cwd) }));
+    await this.loadSummaries(files);
+    return files.map(({ file }) => {
+      if (!file.summary) throw new ControlError(CHANGED, 409);
+      return file.summary;
+    });
+  }
+  private async loadSummaries(files: VerifiedSource[]): Promise<void> {
+    const missing = files.filter(({ file }) => !file.summary);
     if (missing.length) {
-      const results = await summarizeHistory(missing);
-      for (const [i, source] of missing.entries()) {
+      const results = await summarizeHistory(missing.map(({ pointer, file }) => ({ pointer, source: file.source })));
+      for (const [i, { file }] of missing.entries()) {
         const summary = results[i];
-        if (!summary) throw new ControlError(CHANGED, 409);
-        source.file.summary = summary;
+        if (summary) file.summary = summary;
       }
     }
-    return verified.map(({ summary }, i) => {
-      const session = pointers[i]!.session;
-      if (summary!.timestamp > session.updatedAt) session.updatedAt = summary!.timestamp;
-      return summary!;
-    });
+    for (const { pointer: { session }, file: { summary } } of files) {
+      if (summary && summary.timestamp > session.updatedAt) session.updatedAt = summary.timestamp;
+    }
   }
   private async scan(cwd?: string, selected?: Map<HistoryProvider, Set<string>>): Promise<Index> {
     const byId = new Map<string, Pointer>(); const warnings = new Set<string>(); let files = 0, entries = 0, bytes = 0;
@@ -425,9 +445,11 @@ export class SessionHistory {
           const timestamp = stat.mtime.toISOString(); const id = historyId(provider, sessionId, actualCwd);
           const session: HistoricalSession = { id, provider, sessionId, title: titleText(title) || `${aiProviders.require(provider).name} · ${sessionId.slice(0, 8)}`, cwd: actualCwd, createdAt: stamp(meta.timestamp ?? meta.payload?.timestamp, timestamp), updatedAt: timestamp, canResume: true };
           const pointer = { session, path, root };
-          if (title.trim()) this.rememberFirstUser(pointer, title);
+          if (title) {
+            if (selected) session.firstUserMessage = cachedPrefix(title, HISTORY_LIMITS.userText);
+            else this.rememberFirstUser(pointer, title);
+          }
           try { await this.verify(pointer, actualCwd, rows); } catch { continue; }
-          if (selected) session.title = await this.canonicalTitle(pointer);
           const previous = byId.get(id); if (!previous || previous.session.updatedAt < timestamp) byId.set(id, pointer);
         } catch { warnings.add('Some unreadable or unsupported history files were skipped.'); } finally { await file?.close(); }
       }

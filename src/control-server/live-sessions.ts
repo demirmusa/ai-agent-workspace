@@ -104,7 +104,10 @@ export class LiveSessions {
   /** Stops the Windows discovery helper with the service. */
   close(): void { this.closed = true; this.helper?.close(); this.helper = undefined; }
   /** `external` false: only the service's own runs (their provider session names and execution details), without the machine-wide scan. */
-  async state(external = true): Promise<LiveSessionPage> { return structuredClone((await this.load(external)).page); }
+  async state(external = true): Promise<LiveSessionPage> {
+    const { items, managedTitles, warnings } = (await this.load(external)).page;
+    return { items: items.map(item => ({ ...item })), managedTitles: { ...managedTitles }, warnings: [...warnings] };
+  }
   /** Everything a scan reads from the service's state, so a change to any of it scans again. */
   private key({ projects, runs, tasks, terminals }: LiveContext): string {
     return JSON.stringify([projects.map((entry) => [entry.id, entry.repositoryPath]),
@@ -156,7 +159,10 @@ export class LiveSessions {
         else if (uuid) managed.set(`${run.provider}:${uuid}:${pathKey(await realpath(project.repositoryPath))}`, run);
       } catch { /* Never guess a managed terminal's provider identity. */ }
     }
-    if (this.bindings.size > 256) for (const id of this.bindings.keys()) if (!runs.some((run) => run.id === id && !runEnded(run))) this.bindings.delete(id);
+    if (this.bindings.size) {
+      const active = new Set(runs.filter(run => !runEnded(run)).map(run => run.id));
+      for (const id of this.bindings.keys()) if (!active.has(id)) this.bindings.delete(id);
+    }
     if (!external) return { expires: Date.now() + LIVE_SESSION_TTL_MS, external, page: { items, managedTitles, warnings }, scoped, activities };
 
     // Ownership evidence: Codex holds a lock file per open thread, Claude Code registers its PID per session.
@@ -203,11 +209,11 @@ export class LiveSessions {
     for (const pointer of sources) {
       const source = pointer.session; const candidate = candidates.find((entry) => entry.provider === source.provider && entry.sessionId === source.sessionId); if (!candidate) continue;
       if (candidate.cwd) { try { if (pathKey(await realpath(candidate.cwd)) !== pathKey(source.cwd)) continue; } catch { continue; } }
-      const activity = candidate.activity ?? await this.history.activity(pointer); activities.set(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`, activity);
+      const activity = candidate.activity ?? pointer.activity; activities.set(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`, activity);
       if (managed.has(`${source.provider}:${source.sessionId}:${pathKey(source.cwd)}`) || scoped.has(source.id)) continue;
       const registered = projectPaths.get(pathKey(source.cwd));
       const project: Project = registered ?? { id: `external_${source.id.slice(5)}`, name: basename(source.cwd), description: '', repositoryPath: source.cwd, connection: null, createdAt: source.createdAt, updatedAt: source.updatedAt };
-      const item: LiveSession = { ...source, title: await this.history.canonicalTitle(pointer), canResume: false, projectId: registered?.id ?? null, projectName: project.name, processId: candidate.processId, active: true, activity, external: true, readOnly: true };
+      const item: LiveSession = { ...source, canResume: false, projectId: registered?.id ?? null, projectName: project.name, processId: candidate.processId, active: true, activity, external: true, readOnly: true };
       items.push(item); scoped.set(item.id, { project, pointer, item });
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
