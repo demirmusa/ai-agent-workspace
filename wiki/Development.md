@@ -15,7 +15,7 @@ src/
     execution-backends/  where agents run: one ExecutionBackend class per execution mode (native, docker), registered in ExecutionBackendsService
     plugins.ts      PluginManager (+ plugin-manifest, plugin-archive, plugin-runtime)
     code-hosts.ts   code host extension point (repositories, work items, comments, pull requests)
-    docker/         server/worker Dockerfile and Compose
+    docker/         server/worker/UI Dockerfile and Compose
     helm/           Helm chart aiws-control (Kubernetes Deployment)
   plugins/          server code of built-in plugins compiled with AIWS (github: the GitHub code host)
   control-ui/       Browser/Electron UI, classic scripts (no build step to edit; bundled for production)
@@ -126,7 +126,7 @@ node ..\src\scripts\build-native.mjs --print-env | ForEach-Object { $name, $valu
 **Forwarding.** The binary hands every command line it does not own to the TypeScript CLI of its package (`node <package>/dist/cli/index.js`, the package being two folders above `native/bin`) with the same arguments, standard streams and exit code; on Linux and macOS the CLI replaces the binary's process. So `aiws` can be the binary for agents and workers:
 
 - A native run puts the binary's folder first on the agent's `PATH` (`withNativeBinaryFirst`, applied by the native execution backend). An agent waiting in `aiws control ask` holds the binary (a few MB) instead of a Node.js process, and its other `aiws` commands still work.
-- In the container images `/usr/local/bin/aiws` links to `/app/native/bin/aiws`, so the Kubernetes Job and Docker workers run the binary's commands directly and the rest through Node.js.
+- In the server and worker images `/usr/local/bin/aiws` links to `/app/native/bin/aiws`, so the Kubernetes Job and Docker workers run the binary's commands directly and the rest through Node.js. The UI image holds the binary alone at that path and runs `aiws control ui`.
 - The binary marks the CLI it starts with `AIWS_NATIVE_FORWARDED`; the CLI then refuses to hand a command back (a binary and a CLI from different builds would call each other forever) and removes the variable, so the processes it starts do not inherit it.
 
 People still reach the TypeScript CLI through `npm link`; it hands the binary's commands over as above.
@@ -433,7 +433,13 @@ Docker images are built from the repository root:
 docker compose -f src/control-server/docker/compose.control.yaml --profile build build
 ```
 
-The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the production dependencies, with the native `node-pty`, are installed per target platform. The Rust binary is built by cargo in the `native` stage (`rust:<release>-bookworm`, the release of `rust/rust-toolchain.toml`) for the target platform and copied to `/app/native/bin/aiws`; the package's build skips it there (`AIWS_NATIVE_BIN`). A multi-platform build therefore emulates those two steps:
+The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the server's production dependencies, with the native `node-pty`, are installed per target platform. The Rust binary is cross-compiled on the build machine in the `native` stage (`rust:<release>-bookworm`, the release of `rust/rust-toolchain.toml`): `cargo zigbuild` links a static musl binary for each target platform with zig, the same toolchain and versions `rust.yml` builds the Linux binaries with (a test keeps `ZIG_VERSION` and `CARGO_ZIGBUILD_VERSION` equal). It is copied to `/app/native/bin/aiws`; the package's build skips it there (`AIWS_NATIVE_BIN`). The images:
+
+- `server`: Node.js, the server, the control UI, the docker CLI and the binary.
+- `worker`: Node.js for the agent CLIs installed from npm, Git, the binary and the TypeScript CLI (`dist` with dependencies installed without native builds and without the UI's vendor libraries, the `cli-deps` stage) for the commands the binary does not own yet, such as `aiws control tasks update`. It does not build on `server`.
+- `ui`: `gcr.io/distroless/static-debian12`, the binary and the files `scripts/stage-ui.mjs` stages in the build stage: `control-ui` without its tests, `dist/ui-bundle`, and the vendor libraries and Monaco the contract lists (`staticAssets.vendor`, `staticAssets.monaco`). The binary serves the package it sits in, so these sit at `/app` as in the package.
+
+A multi-platform build emulates only the `node-pty` build and the other `RUN` steps of the server and worker stages:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/control-server/docker/Dockerfile.control .
@@ -441,7 +447,7 @@ docker buildx build --platform linux/amd64,linux/arm64 --target server -f src/co
 
 ### Releasing the images
 
-`.github/workflows/container-images.yml` builds the `server` and `worker` targets for `linux/amd64` and `linux/arm64` and pushes them to `ghcr.io/<owner>/aiws-control` and `ghcr.io/<owner>/aiws-control-worker` with an SBOM, a `mode=max` provenance attestation and, in a public repository, a keyless cosign signature. It needs no secret beyond the workflow's own `GITHUB_TOKEN`.
+`.github/workflows/container-images.yml` builds the `server`, `worker` and `ui` targets for `linux/amd64` and `linux/arm64` and pushes them to `ghcr.io/<owner>/aiws-control`, `ghcr.io/<owner>/aiws-control-worker` and `ghcr.io/<owner>/aiws-control-ui` with an SBOM, a `mode=max` provenance attestation and, in a public repository, a keyless cosign signature. It needs no secret beyond the workflow's own `GITHUB_TOKEN`.
 
 Automatic publishing is turned off for now: the workflow has only the `workflow_dispatch` trigger, so nothing is published when `main` changes or a tag is pushed. Start it by hand under **Actions → Container images → Run workflow** (or `gh workflow run container-images.yml --ref <branch or tag>`) and choose the ref:
 

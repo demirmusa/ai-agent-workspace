@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
 
-// The publish workflow, the Dockerfile and the Compose file name the same two images; these checks keep them in step.
+// The publish workflow, the Dockerfile and the Compose file name the same three images; these checks keep them in step.
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const dockerfilePath = 'src/control-server/docker/Dockerfile.control';
 const read = (path: string): string => readFileSync(root + path, 'utf8');
@@ -25,8 +25,8 @@ const imageChoice = (value: string) => {
 };
 
 describe('container images', () => {
-  it('publishes the server and worker targets under the names Compose builds locally', () => {
-    expect(matrix.map((item) => item.target)).toEqual(['server', 'worker']);
+  it('publishes the server, worker and UI targets under the names Compose builds locally', () => {
+    expect(matrix.map((item) => item.target)).toEqual(['server', 'worker', 'ui']);
     for (const { target } of matrix) expect(stages).toContain(target);
     const services = Object.values(compose.services) as Array<{ image: string; build?: { target: string; dockerfile: string } }>;
     for (const { target, image } of matrix) {
@@ -39,6 +39,10 @@ describe('container images', () => {
     // The worker the service starts is the image the build profile produces, and both follow one variable.
     expect(compose.services.control.environment.AIWS_CONTROL_DOCKER_IMAGE).toBe(compose.services['worker-image'].image);
     expect(imageChoice(compose.services['worker-image'].image).variable).toBe('AIWS_CONTROL_DOCKER_IMAGE');
+    expect(imageChoice(compose.services.ui.image).variable).toBe('AIWS_UI_IMAGE');
+    // Every target reads the cache of all three, so the stages they share are reused.
+    const build = step('docker/build-push-action').with;
+    expect(build['cache-from'].trim().split('\n')).toEqual(matrix.map(({ target }) => `type=gha,scope=${target}`));
   });
 
   it('builds the release and main images for amd64 and arm64 with attestations, only when started by hand', () => {
@@ -84,12 +88,47 @@ describe('container images', () => {
     expect(dockerfile).toMatch(/npm ci --omit=dev --ignore-scripts && npm rebuild node-pty/);
   });
 
-  it('builds the native binary with the Rust release rust-toolchain.toml names', () => {
+  it('cross-compiles the native binary on the build machine with the toolchain CI uses', () => {
     const channel = /^channel = "([^"]+)"/m.exec(read('rust/rust-toolchain.toml'))?.[1];
     expect(channel).toMatch(/^\d+\.\d+\.\d+$/);
     expect(dockerfile).toContain(`\nARG RUST_VERSION=${channel}\n`);
-    expect(dockerfile).toMatch(/^FROM rust:\$\{RUST_VERSION\}-bookworm AS native$/m);
-    expect(dockerfile).toContain('RUSTUP_TOOLCHAIN=${RUST_VERSION} cargo build --release --locked -p aiws');
+    // No emulation: a static musl binary per target platform, linked by zig, as .github/workflows/rust.yml builds it.
+    expect(dockerfile).toMatch(/^FROM --platform=\$BUILDPLATFORM rust:\$\{RUST_VERSION\}-bookworm AS native$/m);
+    expect(dockerfile).toContain('export RUSTUP_TOOLCHAIN=${RUST_VERSION}');
+    expect(dockerfile).toContain('cargo zigbuild --release --locked --target "$target" -p aiws');
+    for (const triple of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl']) expect(dockerfile).toContain(`=${triple} ;;`);
+    const ci = read('.github/workflows/rust.yml');
+    for (const name of ['ZIG_VERSION', 'CARGO_ZIGBUILD_VERSION']) {
+      const version = new RegExp(`^\\s*${name}: (\\S+)$`, 'm').exec(ci)?.[1];
+      expect(version, name).toBeTruthy();
+      expect(dockerfile).toContain(`\nARG ${name}=${version}\n`);
+    }
+  });
+
+  it('builds the worker apart from the server: Node.js for the agent CLIs, the native binary first as aiws', () => {
+    const worker = dockerfile.slice(dockerfile.indexOf(' AS worker\n'), dockerfile.indexOf(' AS ui\n'));
+    expect(dockerfile).toMatch(/^FROM node:22-bookworm-slim AS worker$/m);
+    expect(worker).not.toMatch(/^COPY .*(docker-cli|control-ui|--from=deps )/m);
+    const { directory, name } = NATIVE_CONTRACT.nativeBinary;
+    expect(worker).toContain(`COPY --from=native /${name} ./${directory}/${name}`);
+    expect(worker).toContain(`RUN ln -s /app/${directory}/${name} /usr/local/bin/aiws`);
+    // The commands the binary hands over still run: the TypeScript CLI with dependencies installed without native builds.
+    expect(worker).toContain('COPY --from=cli-deps /app/node_modules ./node_modules');
+    expect(dockerfile).toMatch(/^FROM --platform=\$BUILDPLATFORM node:22-bookworm-slim AS cli-deps$/m);
+    expect(dockerfile).toContain('RUN npm ci --omit=dev --ignore-scripts && node scripts/stage-ui.mjs --prune node_modules\n');
+    expect(worker).toContain('git config --system user.name "AI Agent Workspace"');
+    expect(worker).toMatch(/^USER node$/m);
+  });
+
+  it('builds a UI image of the static native binary and the staged UI files alone', () => {
+    const ui = dockerfile.slice(dockerfile.indexOf(' AS ui\n'));
+    expect(dockerfile).toMatch(/^FROM gcr\.io\/distroless\/static-debian12:nonroot AS ui$/m);
+    expect(dockerfile).toContain('\nRUN node scripts/stage-ui.mjs /ui\n');
+    const { directory, name } = NATIVE_CONTRACT.nativeBinary;
+    expect(ui).toContain('COPY --from=build /ui /app');
+    expect(ui).toContain(`COPY --from=native /${name} /app/${directory}/${name}`);
+    expect(ui).toContain(`ENTRYPOINT ["/app/${directory}/${name}", "control", "ui"]`);
+    expect(ui).not.toMatch(/^RUN /m);
   });
 
   it('lets Docker workers mount task worktrees and join the network of any Compose project name', () => {
@@ -113,12 +152,11 @@ describe('container images', () => {
   it('runs the UI in a container of its own on request, forwarding to the service with the shared proxy secret', () => {
     const ui = compose.services.ui, control = compose.services.control;
     expect(ui.profiles).toEqual(['ui']);
-    // The service's image, which holds the UI server too; no data volume, no Docker socket.
-    expect(ui.image).toBe(control.image); expect(ui.build).toBeUndefined(); expect(ui.volumes).toBeUndefined();
-    expect(ui.command).toEqual(['node', 'dist/cli/index.js', 'control', 'ui']);
+    // The UI image runs `aiws control ui` itself; no data volume, no Docker socket, no shell for a health check.
+    expect(ui.build).toMatchObject({ dockerfile: dockerfilePath, target: 'ui' });
+    expect(ui.volumes).toBeUndefined(); expect(ui.command).toBeUndefined(); expect(ui.healthcheck).toBeUndefined();
     expect(ui.ports).toEqual([`127.0.0.1:\${AIWS_UI_PORT:-${DEFAULT_UI_PORT}}:${DEFAULT_UI_PORT}`]);
     expect(ui.environment).toMatchObject({ AIWS_UI_PORT: DEFAULT_UI_PORT, AIWS_UI_CONTROLLER_URL: `http://control:${control.environment.AIWS_CONTROL_PORT}` });
-    expect(ui.healthcheck.test.join(' ')).toContain(`:${DEFAULT_UI_PORT}${NATIVE_CONTRACT.uiServer.healthPath}`);
     expect(ui.environment.AIWS_CONTROL_PROXY_SECRET).toBe(control.environment.AIWS_CONTROL_PROXY_SECRET);
     expect(control.environment.AIWS_CONTROL_UI).toBe('${AIWS_CONTROL_UI:-}');
   });

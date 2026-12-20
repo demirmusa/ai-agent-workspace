@@ -3,8 +3,8 @@ name: aiws-control
 description: AI Agent Workspace control service that runs task turns as Kubernetes Jobs, for one controller serving many teams or one release per team
 type: application
 # The chart's own version; raise it with every change to the chart.
-version: 0.2.0
-# The server and worker image tag the chart uses by default; it equals src/package.json's version (a test checks it).
+version: 0.3.0
+# The server, worker and UI image tag the chart uses by default; it equals src/package.json's version (a test checks it).
 appVersion: "0.2.0"
 kubeVersion: ">=1.27.0-0"
 home: https://github.com/demirmusa/ai-agent-workspace

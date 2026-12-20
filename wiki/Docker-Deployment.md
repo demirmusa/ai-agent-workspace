@@ -2,16 +2,19 @@ You can run the control center as a container on a server and let each task run 
 
 ## What gets built
 
-`src/control-server/docker/Dockerfile.control` produces two images. Both are built from a source checkout, not from the npm package. Build them yourself as shown in [Start the service](#start-the-service); images are not published automatically for now (see [Published images](#published-images)).
+`src/control-server/docker/Dockerfile.control` produces three images. All are built from a source checkout, not from the npm package. Build them yourself as shown in [Start the service](#start-the-service); images are not published automatically for now (see [Published images](#published-images)).
 
 | Target | Local build | Published image | Contains | Role |
 |---|---|---|---|---|
 | `server` | `aiws-control:local` | `ghcr.io/demirmusa/aiws-control` | Control API and web UI (production UI bundle included) | The long-running service |
-| `worker` | `aiws-control-worker:local` | `ghcr.io/demirmusa/aiws-control-worker` | Codex, Claude Code, OpenCode, GitHub Copilot CLI and the `aiws` CLI | One container per task run, removed when the run ends |
+| `worker` | `aiws-control-worker:local` | `ghcr.io/demirmusa/aiws-control-worker` | Codex, Claude Code, OpenCode, GitHub Copilot CLI (on Node.js) and the `aiws` CLI; no server, control UI or docker CLI | One container per task run, removed when the run ends |
+| `ui` | `aiws-control-ui:local` | `ghcr.io/demirmusa/aiws-control-ui` | The static native `aiws` binary and the UI's files, on a distroless base without a shell | Optional: the [separate UI](#separate-ui) |
+
+In every image `aiws` is the native binary ([Native binary (Rust)](Development#native-binary-rust)). The server and the worker also carry the TypeScript CLI, which runs the commands the binary does not own; the UI image runs only `aiws control ui`.
 
 ## Published images
 
-The [Container images workflow](https://github.com/demirmusa/ai-agent-workspace/blob/main/.github/workflows/container-images.yml) publishes both images to the GitHub Container Registry for `linux/amd64` and `linux/arm64`.
+The [Container images workflow](https://github.com/demirmusa/ai-agent-workspace/blob/main/.github/workflows/container-images.yml) publishes the three images to the GitHub Container Registry for `linux/amd64` and `linux/arm64`.
 
 Automatic publishing is turned off for now: the workflow runs only when it is started by hand (see [Releasing the images](Development#releasing-the-images)), so the tags below exist only after such a run. Until then, build the images locally as shown in [Start the service](#start-the-service).
 
@@ -28,9 +31,10 @@ Pull a release:
 ```bash
 docker pull ghcr.io/demirmusa/aiws-control:0.2.0
 docker pull ghcr.io/demirmusa/aiws-control-worker:0.2.0
+docker pull ghcr.io/demirmusa/aiws-control-ui:0.2.0
 ```
 
-Use the same tag for the server and the worker: the worker carries the `aiws` CLI that talks back to the server.
+Use the same tag for all three: the worker carries the `aiws` CLI that talks back to the server, and the UI image serves the UI of its release.
 
 Each image carries an SBOM and a build provenance attestation, and images built from the public repository are signed with a keyless [Sigstore](https://www.sigstore.dev/) signature tied to the workflow:
 
@@ -77,15 +81,20 @@ The UI is then at `http://127.0.0.1:4317` on the host and asks for the token.
 
 ### Separate UI
 
-The `ui` profile runs the UI in a container of its own (`aiws control ui`, from the service's image) that forwards the
+The `ui` profile runs the UI in a container of its own (the `ui` image, which runs `aiws control ui`) that forwards the
 API to `control`, see [Separate UI](Configuration#separate-ui). Set `AIWS_CONTROL_UI=off` so the service serves no UI,
 and a shared `AIWS_CONTROL_PROXY_SECRET` so it counts each browser on its own, in `.env`:
 
 ```bash
 echo "AIWS_CONTROL_UI=off" >> .env
 echo "AIWS_CONTROL_PROXY_SECRET=$(openssl rand -hex 32)" >> .env
+docker compose -f src/control-server/docker/compose.control.yaml --profile ui build ui
 docker compose -f src/control-server/docker/compose.control.yaml --profile ui up -d control ui
 ```
+
+`AIWS_UI_IMAGE` names a published UI image instead of the local build (`ghcr.io/demirmusa/aiws-control-ui:<tag>`, pulled
+with `--profile ui pull ui`). The image has no shell, so Compose runs no health check in it; its `/healthz` answers
+while the UI server runs.
 
 The UI is then at `http://127.0.0.1:4318` (`AIWS_UI_PORT`); stop or restart the `ui` container without touching the
 service.

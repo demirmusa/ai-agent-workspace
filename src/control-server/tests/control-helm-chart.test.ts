@@ -312,8 +312,14 @@ describe('helm chart', () => {
     const service = plainEnv(manifests), env = plainEnv(manifests, 'ui');
     // The service serves no UI; the UI server forwards to the service's cluster address.
     expect(uiFromEnv(service.AIWS_CONTROL_UI)).toBe(false);
-    expect(container.command).toEqual(['node', 'dist/cli/index.js', 'control', 'ui']);
-    expect(container.image).toBe('ghcr.io/demirmusa/aiws-control:0.2.0');
+    // The UI image's static native binary, at the path the service's image holds it too.
+    const { directory, name } = NATIVE_CONTRACT.nativeBinary;
+    expect(container.command).toEqual([`/app/${directory}/${name}`, 'control', 'ui']);
+    expect(container.image).toBe('ghcr.io/demirmusa/aiws-control-ui:0.2.0');
+    expect(controlContainer(render('aiws-control', 'aiws', ...separate, '--set', 'ui.image.tag=edge'), 'ui').image).toBe('ghcr.io/demirmusa/aiws-control-ui:edge');
+    // The native server writes no files: no writable folder, and a small memory budget (it measured 6.5 to 10 MB).
+    expect(ui.spec.template.spec.volumes).toBeUndefined(); expect(container.volumeMounts).toBeUndefined();
+    expect(container.resources).toEqual({ requests: { cpu: '50m', memory: '16Mi' }, limits: { cpu: '1', memory: '64Mi' } });
     expect(env).toEqual({ AIWS_UI_HOST: '0.0.0.0', AIWS_UI_PORT: String(DEFAULT_UI_PORT), AIWS_UI_CONTROLLER_URL: service.AIWS_CONTROL_AGENT_URL, AIWS_CONTROL_TRUSTED_PROXIES: '10.244.0.0/16' });
     expect(container.ports).toEqual([{ name: 'http', containerPort: DEFAULT_UI_PORT, protocol: 'TCP' }]);
     expect(container.livenessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' }); expect(container.readinessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' });

@@ -31,6 +31,9 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
    docker build --target worker -t aiws-control-worker:local -f src/control-server/docker/Dockerfile.control .
    minikube -p aiws image load aiws-control:local
    minikube -p aiws image load aiws-control-worker:local
+   # Only for ui.mode=separate:
+   docker build --target ui -t aiws-control-ui:local -f src/control-server/docker/Dockerfile.control .
+   minikube -p aiws image load aiws-control-ui:local
    ```
 
 2. Put the code host token in a Secret of the release namespace. Reading it from standard input keeps it out of your shell history:
@@ -272,9 +275,12 @@ open connections, such as the event stream and the voice WebSocket, are not time
   `ui.proxySecret.existingSecret` (key `secret`, at least 32 characters). The UI pods resolve their own clients with
   `trustedProxies`, the ingress controller's range, so set it as in [Expose the UI](#expose-the-ui); without it every
   browser counts as the ingress controller.
-- **Images.** The UI pods run the service's image by default (it holds the UI server); `ui.image.repository` and
-  `ui.image.tag` name another. They mount no service account token and run as user 1000 with a read-only root file
-  system, like the service.
+- **Images.** The UI pods run the UI image, `<image.repository>-ui` with the service's tag
+  (`ghcr.io/demirmusa/aiws-control-ui`): the static native `aiws` binary and the UI's files, nothing else. They run
+  `/app/native/bin/aiws control ui`; the service's image holds the binary at the same path, so `ui.image.repository`
+  and `ui.image.tag` may name it or another image. They mount no service account token and run as user 1000 with a
+  read-only root file system and no writable folder. The native server stays at about 6.5 to 10 MB resident, so the
+  defaults request 16Mi and limit the pods to 64Mi.
 - **Network.** The service's NetworkPolicy lets the UI pods in; the UI's own policy opens only its port 4318, to
   `networkPolicy.controlIngressFrom` (anyone when it is empty).
 
@@ -343,7 +349,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
 | `ui.mode` | `combined` | Where the UI runs: in the service, in its own Deployment (`separate`) or nowhere (`none`), see [Separate UI](#separate-ui) |
-| `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, the service's image, `ClusterIP`, 4318, 50m / 96Mi requested, 1 CPU / 512Mi limits | The separate UI's pods and Service |
+| `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, `<image.repository>-ui` with the service's tag, `ClusterIP`, 4318, 50m / 16Mi requested, 1 CPU / 64Mi limits | The separate UI's pods and Service |
 | `ui.proxySecret.existingSecret` | empty (generated) | Secret with the key `secret` for `AIWS_CONTROL_PROXY_SECRET`, shared by the service and the separate UI |
 | `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName`, `.allowInsecure` | off | The UI at `host`; TLS required unless `allowInsecure`, see [Expose the UI](#expose-the-ui) |
 | `trustedProxies` | empty | Addresses or CIDR ranges of the proxies in front of the service, such as the ingress controller's pod range (`AIWS_CONTROL_TRUSTED_PROXIES`), see [Expose the UI](#expose-the-ui) |
