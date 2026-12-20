@@ -45,6 +45,18 @@ function sse(response: Response) {
 }
 
 describe('journal API', () => {
+  it('finds the exact system note for a completion in the same task and run', async () => {
+    const { server, project, task, get } = await setup(), journal = server.service.store.journal;
+    const other = server.service.createTask({ projectId: project.id, title: 'Other' });
+    journal.appendEvent(event('completed', task.id, { type: 'completed', runId: 'one', message: 'Result' }));
+    for (const [id, taskId, runId, text] of [
+      ['summary', task.id, 'one', 'Result'], ['later', task.id, 'one', 'Unrelated'], ['different', task.id, 'two', 'Result'], ['other', other.id, 'one', 'Result'],
+    ] as const) journal.appendMessage({ ...message(id, taskId), authorType: 'system', runId, text });
+    const notes = async (id: string) => (await get<{ items: TaskMessage[] }>(`/tasks/${id}/messages?completionId=completed&limit=1`)).body.items;
+    expect((await notes(task.id)).map((item) => item.id)).toEqual(['summary']);
+    expect(await notes(other.id)).toEqual([]);
+  });
+
   it('pages a task’s, a run’s and a project’s journal from the database and answers the whole list without paging', async () => {
     const { server, project, task, get } = await setup(), journal = server.service.store.journal;
     const other = server.service.createTask({ projectId: project.id, title: 'Quiet task' });
@@ -68,9 +80,19 @@ describe('journal API', () => {
     } while (cursor);
     expect(pages.map((page) => page.length)).toEqual([120, 120, 60]);
     expect(pages.reverse().flat()).toEqual(all);
+    const older = (await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?beforeId=message_4&limit=2`)).body;
+    expect(older.items.map((item) => item.id)).toEqual(['message_2', 'message_3']);
+    // A live client can resume before a held id only inside its own task.
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?beforeId=event_447`)).body.items).toEqual([]);
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?beforeId=event_449&limit=2`)).body.items).toEqual(all.slice(-3, -1));
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?authorType=agent&limit=1`)).body.items.map((item) => item.id)).toEqual(['message_4']);
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?authorType=user&limit=1`)).body.items).toEqual([]);
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?runId=other&limit=1`)).body.items).toEqual([]);
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?type=completed&limit=1`)).body.items).toEqual([]);
+    expect((await get(`/tasks/${task.id}/messages?authorType=bad`)).status).toBe(400);
     expect((await get<{ items: unknown[] }>(`/tasks/${task.id}/messages?cursor=999999`)).body.items).toHaveLength(5);
     expect((await get<{ items: ControlEvent[] }>(`/projects/${project.id}/events?type=github.sync,github.error&limit=1`)).body).toEqual({ items: [expect.objectContaining({ id: 'sync_2' })], nextCursor: expect.any(String) });
-    for (const query of ['limit=0', 'limit=1001', 'limit=x', 'cursor=abc']) expect((await get(`/tasks/${task.id}/events?${query}`)).status).toBe(400);
+    for (const query of ['limit=0', 'limit=1001', 'limit=x', 'cursor=abc', 'beforeId=', 'beforeId=any&cursor=2']) expect((await get(`/tasks/${task.id}/events?${query}`)).status).toBe(400);
 
     // The state carries the newest page of each journal and each task's summary (with ?all=1 every task's), and so does a page of tasks.
     const state = (await get<ControlState & { tasks: Array<Task & { journal?: { messages: number; events: ControlEvent[] } }> }>('/state?all=1')).body;

@@ -4,6 +4,11 @@ const consoleViews=new Map();
 const runClockReceivedAt=new Map();
 const projectSessionCache=new Map();
 const historyTranscriptCache=new Map();
+function rememberHistoryTranscript(key,entry){
+  historyTranscriptCache.delete(key);
+  if(historyTranscriptCache.size>=48)historyTranscriptCache.delete(historyTranscriptCache.keys().next().value);
+  historyTranscriptCache.set(key,entry);
+}
 const agentSourceCache=new Map();
 const runTranscriptCache=new Map();
 const liveSessions={items:[],managedTitles:{},warnings:[],loading:false,loaded:false,error:''};
