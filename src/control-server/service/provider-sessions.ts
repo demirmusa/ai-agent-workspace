@@ -44,12 +44,11 @@ export class ProviderSessions {
     const updated = [...before.keys()].flatMap((id) => { const run = this.ctx.records.run(id); return run && before.get(id) !== JSON.stringify(run.executionInfo) ? [run] : []; });
     if (updated.length) this.ctx.changed({ runs: updated });
     if (!external) return page;
-    const imported = (task: Task, project: Project): boolean => task.projectId === project.id && Boolean(task.externalHistory) && !task.currentRunId;
-    const importedTasks = this.ctx.records.tasks({ withField: 'externalHistory' });
-    for (const project of state.projects.filter((entry) => importedTasks.some((task) => imported(task, entry)))) {
+    const pages = this.ctx.store.pages();
+    for (const project of state.projects) {
       const sessions: HistoricalSession[] = [];
-      for (const task of importedTasks.filter((entry) => imported(entry, project)).slice(0, 100)) { try { sessions.push((await history.resolve(project, task.externalHistory!.sourceId)).session); } catch { /* A removed session file is reconciled as missing. */ } }
-      await historyImporter.reconcile(project, sessions);
+      for (const id of pages.importedSources(project.id, 100)) { try { sessions.push((await history.resolve(project, id)).session); } catch { /* A removed session file is reconciled as missing. */ } }
+      if (sessions.length) await historyImporter.reconcile(project, sessions);
     }
     return page;
   }
