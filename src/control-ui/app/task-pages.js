@@ -308,28 +308,42 @@ async function revealTask(id){
  * The dashboard's records: the open workspace's runs that started within `since`, their tasks and the tasks done since a
  * week ago; read once per workspace and day range, then kept current by the stream.
  */
-let dashboardRecordsKey='',dashboardRecordsLoading=false;
+let dashboardRecordsKey='',dashboardRecordsLoading=false,dashboardRetryAt=0;
 function loadDashboardRecords(projectIds,since){
   const day=new Date(since);day.setHours(0,0,0,0);
   const key=JSON.stringify([projectIds,day.getTime()]);if(key===dashboardRecordsKey||dashboardRecordsLoading||!projectIds.length)return dashboardRecordsKey===key;
+  if(Date.now()<dashboardRetryAt)return false;
   dashboardRecordsLoading=true;const epoch=recordCacheEpoch;
   void (async()=>{
     const runs=await readAllPages('/runs',{projectId:projectIds.join(','),startedSince:day.toISOString()});
+    if(epoch!==recordCacheEpoch)return;
     const done=await readAllPages('/tasks',{projectId:projectIds.join(','),status:'done',archived:'all',updatedSince:new Date(Date.now()-dashboardWeek).toISOString()});
     if(epoch!==recordCacheEpoch)return;
     mergeLoadedRecords({runs,tasks:done});
     await loadTasksById(runs.map(run=>run.taskId),{cards:false});
     if(epoch===recordCacheEpoch)dashboardRecordsKey=key;
-  })().catch(failure=>reportClientError(failure,'dashboard records')).finally(()=>{dashboardRecordsLoading=false;scheduleRender();});
+  })().catch(failure=>{
+    dashboardRetryAt=Date.now()+RECORD_RETRY_MS;
+    reportClientError(failure,'dashboard records');setTimeout(scheduleRender,RECORD_RETRY_MS);
+  }).finally(()=>{dashboardRecordsLoading=false;scheduleRender();});
   return false;
 }
 /** Runs that finished within the last day in the open workspace, with their tasks, for Live sessions' "finished today". */
-let recentRunsKey='',recentRunsLoading=false;
+const RECENT_SESSION_LIMIT=8,RECENT_SESSION_WINDOW=864e5;
+let recentRunsKey='',recentRunsLoading=false,recentRunsRetryAt=0;
 function loadRecentRuns(){
-  const projectIds=[...state.projects,...(state.generalWorkspace?[state.generalWorkspace]:[])].filter(item=>openWorkspaceFilter()(item.id)).map(item=>item.id);
+  if(recentRunsLoading||Date.now()<recentRunsRetryAt)return;
+  const shown=openWorkspaceFilter(),projectIds=[...state.projects,...(state.generalWorkspace?[state.generalWorkspace]:[])].filter(item=>shown(item.id)).map(item=>item.id);
   const hour=Math.floor(Date.now()/36e5),key=JSON.stringify([projectIds,hour]);
-  if(key===recentRunsKey||recentRunsLoading||!projectIds.length)return;
+  if(key===recentRunsKey||!projectIds.length)return;
   recentRunsLoading=true;const epoch=recordCacheEpoch;
-  void readAllPages('/runs',{projectId:projectIds.join(','),finishedSince:new Date((hour-24)*36e5).toISOString()}).then(async runs=>{if(epoch!==recordCacheEpoch)return;mergeLoadedRecords({runs});await loadTasksById(runs.map(run=>run.taskId),{cards:false});if(epoch===recordCacheEpoch)recentRunsKey=key;})
-    .catch(failure=>reportClientError(failure,'recent runs')).finally(()=>{recentRunsLoading=false;});
+  const params=new URLSearchParams({projectId:projectIds.join(','),finishedSince:new Date(Date.now()-RECENT_SESSION_WINDOW).toISOString(),recentTasks:String(RECENT_SESSION_LIMIT)});
+  void api(`/runs?${params}`).then(async({items:runs})=>{
+    if(epoch!==recordCacheEpoch)return;
+    await loadTasksById(runs.map(run=>run.taskId),{cards:false});
+    if(epoch===recordCacheEpoch){mergeLoadedRecords({runs});recentRunsKey=key;}
+  }).catch(failure=>{
+    recentRunsRetryAt=Date.now()+RECORD_RETRY_MS;
+    reportClientError(failure,'recent runs');setTimeout(scheduleRender,RECORD_RETRY_MS);
+  }).finally(()=>{recentRunsLoading=false;scheduleRender();});
 }

@@ -92,7 +92,7 @@ function dashboardLive(scope){
   const t=globalThis.AIWSI18n,questions=scope.questions,waiting=run=>questions.some(item=>item.runId===run.id)||run.status==='waiting';
   const live=scope.runs.filter(activeRun).sort((a,b)=>waiting(b)-waiting(a)||b.startedAt.localeCompare(a.startedAt));
   const rows=live.slice(0,dashboardLiveLimit).map(run=>{
-    const item=state.tasks.find(task=>task.id===run.taskId),place=state.projects.find(value=>value.id===item?.projectId)?.name,question=questions.find(value=>value.runId===run.id);
+    const item=taskById(run.taskId),place=state.projects.find(value=>value.id===item?.projectId)?.name,question=questions.find(value=>value.runId===run.id);
     const pill=question?window.AIWSUI.statusPill('needs',t.text(question.kind==='approval'?'Onay bekliyor':'Soru soruyor')):window.AIWSUI.statusPill(run.status,statuses[run.status]||run.status);
     return `<button type="button" class="dashboard-live-row" data-open-task="${esc(run.taskId)}">${terminalIcon(run.provider)}<span class="dashboard-live-text"><strong>${esc(runAgentName(run))}</strong><span>${esc(consoleTitle(run))}</span><small>${esc(place||'')}</small></span>${pill}<time data-run-timer="${esc(run.id)}" title="${esc(t.text('Çalışma süresi'))}"></time></button>`;
   }).join('');

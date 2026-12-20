@@ -4633,6 +4633,29 @@ describe('control center renderer with the real local API', () => {
     expect(server.service.snapshot().runs.find(value=>value.id===run.id)?.status).toBe('running');
     await server.service.stop(run.id);
   },20000);
+  it('reads only the latest eight distinct finished sessions for the overview', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    for(let i=0;i<10;i++){
+      const task=server.service.createTask({projectId,title:'Recent '+i,status:'done'});
+      for(let j=0;j<3;j++){
+        const at=new Date(Date.now()-(i*10+j+1)*1000).toISOString();
+        server.service.store.records.addRun({id:`recent_${i}_${j}`,taskId:task.id,provider:'codex',status:'completed',startedAt:at,
+          finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+      }
+    }
+    broadcastEdits();
+    await remountRenderer({'aiws.project':projectId});
+    const reads=vi.spyOn(server.service,'runPage');
+    click('#overview-nav');click('#overview-tab-sessions');
+    await wait(()=>expect(window.eval('recentRunsKey')).toBeTruthy());
+    await wait(()=>expect(window.document.querySelectorAll('.session-recent-row')).toHaveLength(8));
+    const recent=reads.mock.calls.filter(([query])=>query.finishedSince);
+    expect(recent).toHaveLength(1);
+    expect(recent[0]![0].recentTasks).toBe(8);
+    expect(window.eval('recentSessionRuns().map(run=>run.id)')).toEqual(Array.from({length:8},(_,i)=>`recent_${i}_0`));
+  });
+
   it('lists an AIWS-started run in the live sessions overview and opens it in a pane when its card is clicked', async () => {
     await createProject();click('#overview-nav');click('#overview-tab-sessions');
     expect(element<HTMLElement>('[data-session-overview]').hidden).toBe(false);expect(element('#overview-tab-sessions').getAttribute('aria-selected')).toBe('true');
