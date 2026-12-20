@@ -3668,7 +3668,9 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(window.eval('appliedStateRevision')).toBe(2));
       expect(window.eval('state.access.roles[projectId]')).toBe('member');
       expect(reads).toEqual(['/api/state?journal=0','/api/state']);
-      window.eval('discardSignedOutState()');
+      // The API-token creation dialog also has a token field. It must not block sign-in on expiry.
+      await window.eval('showApiTokenCreated({token:"private",view:{name:"test"}});showSignInDialog()');
+      expect(element<HTMLInputElement>('#modal[open] #field-token').type).toBe('password');
       expect(window.eval('[streamCursor,state.projects.length,projectEditors.size,monacoStub.editor.disposed]')).toEqual(['',0,0,true]);
     }finally{release?.();spy.mockRestore();}
   });

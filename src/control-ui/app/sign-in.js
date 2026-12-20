@@ -14,13 +14,14 @@ function takeSignInError(){
   return reason?globalThis.AIWSI18n.text(signInErrors[reason]||signInErrors.invalid):'';
 }
 let signInDialogOpening=false;
+// The API-token creation dialog also has a field-token, but its secret is read-only.
+const signInDialogOpen=()=>$('#modal[open] #field-token[type="password"],#modal[open] #sign-in-methods');
 /** Opens on a 401: the access token dialog, or on a multi-user service its sign-in choices. */
 async function showSignInDialog(){
-  discardSignedOutState();
-  if($('#field-token')||$('#sign-in-methods')||signInDialogOpening)return;
+  if(signInDialogOpening||signInDialogOpen())return;
   signInDialogOpening=true;
-  let config;try{config=await authSession();}finally{signInDialogOpening=false;}
-  if($('#field-token')||$('#sign-in-methods'))return;
+  let config;try{discardSignedOutState();config=await authSession();}finally{signInDialogOpening=false;}
+  if(signInDialogOpen())return;
   if(config.mode==='sign-in')showSignInChoices(config);else showAccessTokenDialog();
 }
 function showAccessTokenDialog(){showModal(globalThis.AIWSI18n.text('Kontrol merkezine bağlan'),globalThis.AIWSI18n.template`<form><p class="form-hint">Bu sunucu erişim anahtarı istiyor. Anahtar yalnız bu sekmenin oturumunda saklanır.</p>${field(globalThis.AIWSI18n.text('Erişim anahtarı'),'token','','password','required autofocus autocomplete="off"')}${formFooter(globalThis.AIWSI18n.text('Bağlan'))}</form>`,async data=>{const previous=token;token=String(data.get('token')).trim();try{await api('/state');}catch(cause){token=previous;throw cause;} sessionStorage.setItem('aiws.token',token); stream();});}
