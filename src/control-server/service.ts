@@ -377,7 +377,7 @@ export class ControlService extends EventEmitter {
   runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
   dashboard(query: DashboardQuery): Dashboard {
-    return this.store.pages().dashboard(query, [...aiProviders.list(), ...this.store.state.settings.customProviders, { id: 'command', name: 'Command' }]);
+    return this.store.pages().dashboard(query, [...aiProviders.list(), ...this.store.state.settings.customProviders]);
   }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }

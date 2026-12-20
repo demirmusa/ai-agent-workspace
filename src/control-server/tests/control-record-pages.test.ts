@@ -47,6 +47,7 @@ describe('record pages', () => {
     expect(page.body.days).toHaveLength(30);
     expect(page.body.total).toBe(1);
     expect((await get('/dashboard?projectId=other')).body).toMatchObject({ total: 0, agents: [], projects: [], chartUsage: null });
+    expect((await get('/dashboard?projectId=')).body).toMatchObject({ total: 0, nextExpiry: null, projects: [], chartUsage: null });
     expect((await get('/dashboard?days=365')).status).toBe(400);
     expect((await get('/dashboard?timeZone=Unknown/Unknown')).status).toBe(400);
     expect(server.service.store.state.runs).toHaveLength(0);

@@ -50,11 +50,15 @@ const daysInMonth = (year: number, month: number): number => new Date(Date.UTC(y
 /** The instant a wall-clock time has in a zone; a time skipped by a DST change moves forward with it. */
 export function zonedTime(year: number, month: number, day: number, hour: number, minute: number, timezone: string): number {
   const target = Date.UTC(year, month - 1, day, hour, minute);
-  let guess = target;
+  let guess = target, previous: number | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
     const seen = wall(guess, timezone), difference = target - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
     if (!difference) return guess;
-    guess += difference;
+    // During a spring-forward gap the guesses alternate across the missing time. Move
+    // forward by the gap whether the zone lies east or west of UTC.
+    const next = guess + difference;
+    if (next === previous) return Math.max(guess, next);
+    previous = guess; guess = next;
   }
   return guess;
 }

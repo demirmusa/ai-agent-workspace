@@ -10,13 +10,14 @@ type Usage = { totalTokens: number; costUsd: number | null; costComplete: boolea
 type Outcomes = { done: number; failed: number; running: number; other: number };
 type Project = { projectId: string; live: number; done: number; total: number; usage: Usage; chartTotal: number; chartTokens: number };
 export interface Dashboard {
+  nextExpiry: number | null;
   days: (Outcomes & { start: number; total: number; usage: Usage })[];
   outcomes: Outcomes; total: number; chartUsage: Usage;
   previous: { total: number; usage: Usage }; recent: { done: number; usage: Usage };
   projects: Project[];
   agents: { name: string; provider: string; live: number; done: number; failed: number; total: number; usage: Usage }[];
   providers: { provider: string; total: number; usage: Usage }[];
-  heatmap: number[][]; medianSeconds: number | null; failing: { name: string; total: number } | null;
+  heatmap: number[][]; medianSeconds: number | null; failing: { name: string; provider: string; total: number } | null;
 }
 interface Metric {
   kind: string; label: string | number; provider: string;
@@ -47,8 +48,8 @@ const totals = `COUNT(*) AS total, SUM(state = 'completed') AS done, SUM(state =
 const group = (kind: string, label: string, clause: string) =>
   `SELECT '${kind}' AS kind, ${label} AS label, provider, ${totals} FROM sample ${clause}`;
 
-/** Aggregate by UTC quarter hour. All current IANA offsets and clock transitions align with
- * these boundaries. The browser's local days and hours are derived once per occupied slot. */
+/** Quarter hours anchored to the first local midnight also cover fixed offsets and half-hour
+ * clock changes. The browser's local day and hour are derived once per occupied slot. */
 const SLOT = 15 * 60_000;
 export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: readonly { id: string; name: string }[], now = Date.now()): Dashboard {
   const { days, projectIds } = query;
@@ -58,7 +59,7 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
   const first = Date.UTC(today.year, today.month - 1, today.day - days + 1);
   const result: Dashboard = {
     days: Array.from({ length: days }, (_, index) => ({ start: start(index), ...outcomes(), total: 0, usage: null })),
-    outcomes: outcomes(), total: 0, chartUsage: null, previous: { total: 0, usage: null }, recent: { done: 0, usage: null },
+    outcomes: outcomes(), total: 0, chartUsage: null, nextExpiry: null, previous: { total: 0, usage: null }, recent: { done: 0, usage: null },
     projects: [], agents: [], providers: [], heatmap: Array.from({ length: 7 }, () => Array<number>(24).fill(0)), medianSeconds: null, failing: null,
   };
   if (projectIds && !projectIds.length) return result;
@@ -72,6 +73,7 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
   const bind = (key: string, value: string) => { params[key] = value; return key; };
   const visible = projectIds ? ` AND t.project_id IN (${projectIds.map((id, i) => bind('$project' + i, id)).join(',')})` : '';
   const names = labels.map(({ id, name }, i) => `WHEN ${bind('$id' + i, id)} THEN ${bind('$name' + i, name)}`).join(' ');
+  const label = names ? `CASE c.provider ${names} ELSE c.provider END` : 'c.provider';
   const candidates = (where: string) => `SELECT r.id, r.position, r.provider, r.status AS state, r.${ACTIVE_RUN} AS active,
     ROUND(unixepoch(r.started_at, 'subsec') * 1000) AS started, ROUND(unixepoch(r.finished_at, 'subsec') * 1000) AS finished,
     r.u_total_tokens AS tokens, r.u_cost_usd AS cost, t.project_id AS project
@@ -80,18 +82,20 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
       ${candidates('r.started_at >= $range')}
       UNION ALL ${candidates(`r.started_at < $range AND r.${ACTIVE_RUN}`)}
     ), sample AS MATERIALIZED (
-      SELECT c.*, COALESCE(NULLIF(s.agent_name, ''), CASE c.provider ${names} ELSE c.provider END) AS agent
+      SELECT c.position, c.project, c.provider, c.state, c.active, c.started, c.tokens, c.cost,
+        CASE WHEN c.started >= $chart AND c.finished >= c.started
+          THEN CAST((c.finished - c.started + 500) / 1000 AS INTEGER) END AS duration,
+        COALESCE(NULLIF(s.agent_name, ''), ${label}) AS agent
       FROM candidates c LEFT JOIN run_snapshots s ON s.run_id = c.id
       WHERE (c.started >= $previous OR active) AND c.started <= $now
     ), durations AS (
-      SELECT CAST((finished - started + 500) / 1000 AS INTEGER) AS seconds FROM sample
-      WHERE started >= $chart AND finished >= started
+      SELECT duration FROM sample WHERE duration IS NOT NULL
     ), completed AS (
       SELECT project_id, ROUND(unixepoch(updated_at, 'subsec') * 1000) AS updated,
         (archived_at IS NULL OR archived_at = '') AND COALESCE(session_continuation, 0) = 0 AS board
       FROM tasks t WHERE status = 'done' AND updated_at >= $taskRange${visible}
     )
-    ${group('slot', `CAST(started / ${SLOT} AS INTEGER) * ${SLOT}`, 'WHERE started >= $chart GROUP BY label')}
+    ${group('slot', `CAST((started - $chart) / ${SLOT} AS INTEGER) * ${SLOT} + $chart`, 'WHERE started >= $chart GROUP BY label')}
     UNION ALL ${group('previous', 'NULL', 'WHERE started >= $previous AND started < $chart')}
     UNION ALL ${group('recent', 'NULL', 'WHERE started >= $day')}
     UNION ALL ${group('provider', 'provider', 'WHERE started >= $chart GROUP BY provider')}
@@ -100,17 +104,23 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
     UNION ALL SELECT 'live', project, NULL, COUNT(*), 0, 0, 0, NULL, NULL, 0 FROM sample WHERE active GROUP BY project
     UNION ALL SELECT 'tasks', project_id, NULL, SUM(updated >= $day), SUM(board), 0, 0, NULL, NULL, 0
       FROM completed WHERE updated BETWEEN $week AND $now GROUP BY project_id
-    UNION ALL SELECT * FROM (
-      ${group('agent', 'agent', 'WHERE started >= $week OR active GROUP BY agent')}
-      ORDER BY live DESC, total DESC, agent LIMIT 6
+    UNION ALL SELECT 'expiry', MIN(deadline) + 1, NULL, 0, 0, 0, 0, NULL, NULL, 0 FROM (
+      SELECT MIN(started - CASE WHEN started >= $day THEN $day ELSE $week END + $now) AS deadline
+        FROM sample WHERE started >= $week
+      UNION ALL SELECT MIN(updated - CASE WHEN updated >= $day THEN $day ELSE $week END + $now)
+        FROM completed WHERE updated BETWEEN $week AND $now AND (board OR updated >= $day)
     )
     UNION ALL SELECT * FROM (
-      SELECT 'failing', agent, NULL, COUNT(*), 0, 0, 0, NULL, NULL, 0 FROM sample
+      ${group('agent', 'agent', 'WHERE started >= $week OR active GROUP BY agent')}
+      ORDER BY live DESC, total DESC, agent, MIN(position) LIMIT 6
+    )
+    UNION ALL SELECT * FROM (
+      SELECT 'failing', agent, provider, COUNT(*), 0, 0, 0, NULL, NULL, 0 FROM sample
       WHERE started >= $chart AND state = 'failed' GROUP BY agent ORDER BY COUNT(*) DESC, MIN(position) LIMIT 1
     )
     UNION ALL SELECT * FROM (
-      SELECT 'duration', seconds, NULL, 0, 0, 0, 0, NULL, NULL, 0 FROM durations
-      ORDER BY seconds LIMIT 1 OFFSET (SELECT COUNT(*) / 2 FROM durations)
+      SELECT 'duration', duration, NULL, 0, 0, 0, 0, NULL, NULL, 0 FROM durations
+      ORDER BY duration LIMIT 1 OFFSET (SELECT COUNT(*) / 2 FROM durations)
     )`;
   const projects = new Map<string, Project>();
   const project = (projectId: string) => {
@@ -121,9 +131,11 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
   for (const row of db.prepare(sql).iterate(params) as unknown as Iterable<Metric>) {
     const { total, done, failed, live, provider } = row, label = String(row.label);
     switch (row.kind) {
+      case 'expiry': result.nextExpiry = row.label === null ? null : Number(row.label); break;
       case 'slot': {
         const local = wall(Number(row.label), zone);
-        const day = result.days[(Date.UTC(local.year, local.month - 1, local.day) - first) / DAY]!;
+        const index = (Date.UTC(local.year, local.month - 1, local.day) - first) / DAY;
+        const day = result.days[Math.max(0, Math.min(days - 1, index))]!;
         const hours = result.heatmap[(local.weekday + 6) % 7]!;
         hours[local.hour] = hours[local.hour]! + total;
         addOutcome(day, row); addOutcome(result.outcomes, row); day.total += total; result.total += total;
@@ -138,7 +150,7 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
       case 'live': project(label).live = total; break;
       case 'tasks': project(label).done = done; result.recent.done += total; break;
       case 'agent': result.agents.push({ name: label, provider, live, done, failed, total, usage: usage(row) }); break;
-      case 'failing': result.failing = { name: label, total }; break;
+      case 'failing': result.failing = { name: label, provider, total }; break;
       case 'duration': result.medianSeconds = Number(row.label); break;
     }
   }

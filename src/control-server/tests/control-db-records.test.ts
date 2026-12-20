@@ -66,8 +66,28 @@ describe('relational records', () => {
       expect(page.agents).toMatchObject([{ name: 'Codex', total: 3, live: 2, failed: 1 }, { name: fixtures.agent.name, total: 1, done: 1 }]);
       expect(page.providers.find((provider) => provider.provider === 'codex')?.total).toBe(2);
       expect(page.medianSeconds).toBe(60);
-      expect(page.failing).toEqual({ name: 'Codex', total: 1 });
+      expect(page.nextExpiry).toBe(Date.parse(updatedAt) + 86_400_001);
+      expect(page.failing).toEqual({ name: 'Codex', provider: 'codex', total: 1 });
       expect(JSON.stringify(page)).not.toContain(fullRun.executionSnapshot!.context);
+    } finally { db.close(); }
+  });
+
+  it.each([
+    ['+00:01', '2026-11-01T23:59:00Z', '2026-11-08T10:00:00Z'],
+    ['America/Santiago', '2026-09-06T04:00:00Z', '2026-09-12T10:00:00Z'],
+    ['Africa/Cairo', '2026-04-23T22:00:00Z', '2026-04-30T10:00:00Z'],
+  ])('includes the first dashboard slot across unusual midnight boundaries in %s', (timeZone, startedAt, now) => {
+    const { db, repos } = open();
+    try {
+      repos.projects.put(fixtures.minimalProject); repos.tasks.put(fixtures.minimalTask);
+      repos.runs.put({ ...fixtures.liveRun, startedAt });
+      const earlier = new Date(Date.parse(startedAt) - 1).toISOString();
+      repos.runs.put({ ...fixtures.liveRun, id: 'prior', status: 'completed', startedAt: earlier, finishedAt: earlier });
+      const page = dashboard(db, { days: 7, timeZone, projectIds: undefined }, [], Date.parse(now));
+      expect(page.days[0]).toMatchObject({ start: Date.parse(startedAt), running: 1, total: 1 });
+      expect(page.heatmap.flat().reduce((sum, count) => sum + count, 0)).toBe(1);
+      expect(page.previous.total).toBe(1);
+      expect(page.nextExpiry).toBe(Date.parse(earlier) + 7 * 86_400_000 + 1);
     } finally { db.close(); }
   });
 
