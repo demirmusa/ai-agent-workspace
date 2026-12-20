@@ -118,5 +118,5 @@
     "rootOptions": { "-C": "value", "--cwd": "value", "-v": "flag", "--verbose": "flag" },
     "controlOptions": { "--url": "value", "--json": "flag" }
   },
-  "nativeCommands": ["control ask", "control reply", "control session", "control ui"]
+  "nativeCommands": ["control ask", "control reply", "control session", "control ui", "control complete", "control transfer", "control runs complete"]
 }

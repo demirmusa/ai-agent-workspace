@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { archivePath, readZipEntries, writeZipArchive } from '../core/zip-archive.js';
+import { archivePath, readZipEntries, writeZipArchive, type ArchiveFile, type ArchiveLimits } from '../core/zip-archive.js';
 
 const LIMITS = { files: 10, fileBytes: 1024, totalBytes: 2048 };
 const fail = (message: string): never => { throw new Error(message); };
@@ -22,5 +23,27 @@ describe('ZIP archives', () => {
     link.writeUInt32LE((0o120777 << 16) >>> 0, link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
     expect(() => read(link)).toThrow('symbolic link');
     expect(() => read(Buffer.from('not a zip'))).toThrow('not a ZIP');
+  });
+
+});
+
+/** The cases the native binary's run input reader runs too (rust/crates/aiws-worker/src/archive.rs). */
+describe('ZIP archives as the shared vectors say', () => {
+  const vectors = <T>(name: string): T => JSON.parse(readFileSync(new URL(`../contract/vectors/${name}`, import.meta.url), 'utf8')) as T;
+  it('turns entry names into paths inside the archive', () => {
+    for (const { value, path } of vectors<{ cases: Array<{ value: string; path: string | null }> }>('archive-paths.json').cases) expect(archivePath(value) ?? null, JSON.stringify(value)).toBe(path);
+  });
+  it('reads or refuses each archive', () => {
+    type Case = { name: string; limits: ArchiveLimits; archive: string; files?: Record<string, { content: string; executable: boolean }>; error?: string };
+    const rule = (name: string) => archivePath(name) ?? fail(`ZIP entry ${name} must stay inside the archive.`);
+    for (const entry of vectors<{ cases: Case[] }>('zip-archives.json').cases) {
+      const archive = Buffer.from(entry.archive, 'base64');
+      if (entry.error !== undefined) { expect(() => readZipEntries(archive, entry.limits, rule, fail), entry.name).toThrow(entry.error); continue; }
+      const files = readZipEntries(archive, entry.limits, rule, fail);
+      const expected = Object.entries(entry.files!).map(([path, file]): [string, ArchiveFile] => [path, { content: Buffer.from(file.content, 'base64'), ...(file.executable ? { executable: true } : {}) }]);
+      expect([...files], entry.name).toEqual(expected);
+      // What the writer makes of these files reads back the same.
+      expect([...readZipEntries(writeZipArchive(new Map(expected)), entry.limits, rule, fail)], entry.name).toEqual(expected);
+    }
   });
 });

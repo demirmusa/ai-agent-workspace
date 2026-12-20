@@ -19,6 +19,8 @@ aiws-worker = { path = "crates/aiws-worker" }
 # Pure Rust on Windows: the Windows GNU toolchain has no C compiler for build scripts (see AGENTS.md "Rust" for TLS).
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Inflating the run input archive and its CRC-32 check: miniz_oxide, never zlib (a C library).
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # Replies are printed in the order the service wrote their keys, as JSON.stringify does.
 serde_json = { version = "1", features = ["preserve_order"] }
 # A small blocking HTTP client: a worker command makes a few requests one after another, so no async runtime.

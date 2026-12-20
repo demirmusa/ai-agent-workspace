@@ -70,6 +70,7 @@ dependencies = [
  "aiws-contract",
  "base64",
  "clap",
+ "flate2",
  "serde_json",
 ]
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
@@ -9,9 +9,9 @@ import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchS
 import { commitTaskBranch } from '../worktrees.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
-import { downloadRunWorkspace, uploadRunResult, type TransferTarget } from '../../cli/commands/control/transfer.js';
 import { writeZipArchive } from '../../shared/core/zip-archive.js';
-import { createProgram } from '../../cli/program.js';
+import { SOURCE_HEADERS } from '../service/run-transfer-protocol.js';
+import { hasNativeBinary, runNative } from '../../shared/tests/helpers/native.js';
 import { removeTempRoot } from './helpers/temp-root.js';
 import { everyProvider } from './helpers/every-provider.js';
 
@@ -92,8 +92,7 @@ async function setup(options: { protectedPaths?: string[] } = {}) {
     const text = await response.text(); let body: any = text; try { body = JSON.parse(text); } catch { /* Not JSON. */ }
     return { status: response.status, body };
   };
-  const target = (spec: LaunchSpec): TransferTarget => ({ url: running.url, token: spec.options.token, runId: spec.run.id, timeoutMs: 30_000 });
-  return { root, origin, repository, running, service, project, host, call, target };
+  return { root, origin, repository, running, service, project, host, call };
 }
 
 /** Starts a task whose worker waits until `release` is called; returns its launch. */
@@ -106,10 +105,20 @@ async function waitingRun(context: Awaited<ReturnType<typeof setup>>, title = 'R
   return { task, run, spec, release };
 }
 
+/** The run's source as a worker gets it: a clone of the source download (the native binary's `transfer download` is tested below). */
+async function cloneSource(context: Awaited<ReturnType<typeof setup>>, spec: LaunchSpec, workspace: string): Promise<{ commit: string }> {
+  const response = await fetch(`${context.running.url}/api/runs/${spec.run.id}/workspace/source`, { headers: { authorization: `Bearer ${spec.options.token}` } });
+  expect(response.status).toBe(200);
+  const bundle = join(context.root, `source-${Math.random().toString(36).slice(2)}.bundle`);
+  writeFileSync(bundle, Buffer.from(await response.arrayBuffer()));
+  execFileSync('git', ['clone', '-q', '--branch', response.headers.get(SOURCE_HEADERS.branch)!, '--', bundle, workspace], { stdio: 'ignore' });
+  return { commit: response.headers.get(SOURCE_HEADERS.commit)! };
+}
+
 /** A worker's clone of the run's source with one more commit, and a bundle of it. */
 async function workerCommit(context: Awaited<ReturnType<typeof setup>>, spec: LaunchSpec, files: Record<string, string>, name = 'worker') {
   const workspace = join(context.root, name);
-  const downloaded = await downloadRunWorkspace(context.target(spec), { workspace });
+  const downloaded = await cloneSource(context, spec, workspace);
   const git = gitIn(workspace); git('config', 'user.name', 'Worker'); git('config', 'user.email', 'worker@example.test'); git('config', 'core.autocrlf', 'false');
   for (const [path, content] of Object.entries(files)) { mkdirSync(join(workspace, posix.dirname(path)), { recursive: true }); writeFileSync(join(workspace, path), content); }
   git('add', '--all'); git('commit', '-q', '-m', 'Worker change');
@@ -121,19 +130,17 @@ const bundleOf = (cwd: string, ...revisions: string[]): Buffer => {
 };
 
 describe('run workspace transfer', () => {
-  it('moves a run to a remote worker and delivers its result through the code host with the service\'s credentials', async () => {
+  it.skipIf(!hasNativeBinary)('moves a run to a remote worker with the native binary and delivers its result through the code host with the service\'s credentials', async () => {
     const context = await setup(), { service, host, call } = context;
-    let downloaded: any, completed: any, finished: any;
+    let downloaded: any, completed: any, finished: any, uploadedFirst = '';
     backend.work = async (spec, callbacks) => {
       const workspace = join(context.root, 'pod', 'workspace'), input = join(context.root, 'pod', 'input');
       // The worker has its run token and the control URL, nothing else.
-      vi.stubEnv('AIWS_CONTROL_TOKEN', spec.options.token!);
       const cli = async (...args: string[]) => {
-        let printed = ''; const write = vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed += String(value); return true; });
-        const error = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-        try { await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', context.running.url, ...args, '--run', spec.run.id]); }
-        finally { write.mockRestore(); error.mockRestore(); }
-        return JSON.parse(printed);
+        const result = await runNative(['control', '--url', context.running.url, ...args, '--run', spec.run.id], { AIWS_CONTROL_TOKEN: spec.options.token! });
+        if (result.code !== 0) throw new Error(`aiws ${args.join(' ')}: ${result.stderr}`);
+        if (args[0] === 'complete') uploadedFirst = result.stderr;
+        return JSON.parse(result.stdout);
       };
       // Init step: input and source.
       downloaded = await cli('transfer', 'download', '--workspace', workspace, '--input', input);
@@ -162,6 +169,7 @@ describe('run workspace transfer', () => {
     expect(backend.failures).toEqual([]);
     expect(downloaded).toMatchObject({ runId: run.id, branch, commit: main });
     expect(completed).toMatchObject({ id: run.id, status: 'completed' });
+    expect(uploadedFirst).toBe(`Uploaded the result to ${branch}: 2 new commits.\n`);
     expect(finished).toMatchObject({ runId: run.id, branch, commits: 1 });
     expect(service.run(run.id).status).toBe('completed');
     // The branch moved on the server, the host opened the pull request from it, and origin received it from the service.
@@ -222,7 +230,7 @@ describe('run workspace transfer', () => {
     expect((await call(`/api/runs/${run.id}/workspace/result?base=${downloaded.commit}`, { method: 'POST', token: spec.options.token, type: 'application/x-git-bundle', body: bundleOf(workspace, `${downloaded.commit}..refs/heads/${branch}`) })).status).toBe(403);
     // Other paths go through.
     git('reset', '-q', '--hard', downloaded.commit); writeFileSync(join(workspace, 'src.txt'), 'ok\n'); git('add', '.'); git('commit', '-q', '-m', 'allowed');
-    expect(await uploadRunResult(context.target(spec), workspace)).toMatchObject({ commits: 1 });
+    expect(await call(`/api/runs/${run.id}/workspace/result?base=${downloaded.commit}`, { method: 'POST', token: spec.options.token, type: 'application/x-git-bundle', body: bundleOf(workspace, `${downloaded.commit}..refs/heads/${branch}`) })).toMatchObject({ status: 200, body: { commits: 1 } });
     release();
   }, 60_000);
 
@@ -244,6 +252,17 @@ describe('run workspace transfer', () => {
       sent.end();
     });
     expect(streamed.status).toBe(413);
+    // A client that asks before sending (`Expect: 100-continue`, as the native binary does) gets the refusal without
+    // leave to send, and an accepted upload gets leave once its route reads it.
+    const asked = (length: number) => new Promise<{ continued: boolean; status: number }>((resolve, reject) => {
+      let continued = false;
+      const sent = httpRequest(new URL(path, context.running.url), { method: 'POST', headers: { authorization: `Bearer ${spec.options.token}`, 'content-type': 'application/x-git-bundle', 'content-length': String(length), expect: '100-continue' } }, (response) => {
+        response.resume(); response.on('end', () => resolve({ continued, status: response.statusCode! }));
+      });
+      sent.on('continue', () => { continued = true; sent.end(bundle.subarray(0, length)); }).on('error', reject);
+    });
+    expect(await asked(bundle.length)).toEqual({ continued: false, status: 413 });
+    expect(await asked(100)).toEqual({ continued: true, status: 422 });
     // The source is refused when it is larger than the limit, too.
     Object.assign(service.runTransfer.limits, { maxBytes: 100 });
     expect((await call(`/api/runs/${run.id}/workspace/source`, { token: spec.options.token })).status).toBe(413);
@@ -279,31 +298,102 @@ describe('run workspace transfer', () => {
   }, 60_000);
 });
 
-describe('run input on the worker', () => {
-  /** A control server stand-in that serves `archive` as the run input. */
-  async function serving(archive: Buffer): Promise<string> {
-    const server = createServer((_request, response) => { response.writeHead(200, { 'content-type': 'application/zip' }); response.end(archive); });
+describe.skipIf(!hasNativeBinary)('the worker side of the transfer (native binary) against a stand-in service', () => {
+  interface Source { bundle: Buffer; branch: string; commit: string }
+  const temporary = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-transfer-worker-')); roots.push(root); return root; };
+  /** A task branch with one commit and its bundle, as the source download sends it. */
+  function sourceBundle(): Source {
+    const repository = join(temporary(), 'source'); mkdirSync(repository); const git = gitIn(repository);
+    git('init', '-q', '-b', 'aiws/task_x'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+    writeFileSync(join(repository, 'README.md'), 'source\n'); git('add', '.'); git('commit', '-q', '-m', 'init');
+    const bundle = join(repository, '..', 'source.bundle'); git('bundle', 'create', '-q', bundle, 'refs/heads/aiws/task_x');
+    return { bundle: readFileSync(bundle), branch: 'aiws/task_x', commit: git('rev-parse', 'HEAD') };
+  }
+  /** A control service stand-in that serves `archive` as the run input and `source` as the source; `cut` breaks the source off. */
+  async function serving(archive: Buffer, source?: Source, cut = false): Promise<string> {
+    const server = createServer((request, response) => {
+      if (request.url?.endsWith('/workspace/input')) { response.writeHead(200, { 'content-type': 'application/zip', 'content-length': archive.length }); response.end(archive); return; }
+      if (request.url?.endsWith('/workspace/source') && source) {
+        response.writeHead(200, { 'content-type': 'application/x-git-bundle', 'content-length': source.bundle.length, [SOURCE_HEADERS.branch]: source.branch, [SOURCE_HEADERS.commit]: source.commit });
+        if (cut) { response.write(source.bundle.subarray(0, 64)); setTimeout(() => response.destroy(), 50); return; }
+        response.end(source.bundle); return;
+      }
+      response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: 'Not found.' }));
+    });
     fakes.push(server);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   }
-  const download = async (archive: Buffer) => {
-    const root = mkdtempSync(join(tmpdir(), 'aiws-transfer-input-')); roots.push(root);
-    const url = await serving(archive);
-    const result = await downloadRunWorkspace({ url, token: undefined, runId: 'run_x', timeoutMs: 5000 }, { workspace: join(root, 'workspace'), input: join(root, 'input') }).then(() => undefined, (error: Error) => error.message);
-    return { root, result };
+  /** Runs `aiws control transfer download` into a new folder with its own temporary folder, so leftovers show. */
+  const download = async (archive: Buffer, options: { source?: Source; cut?: boolean; skills?: boolean; prepare?: (root: string) => void } = {}) => {
+    const root = temporary(), temp = join(root, 'tmp'); mkdirSync(temp); options.prepare?.(root);
+    const url = await serving(archive, options.source, options.cut);
+    const args = ['control', '--url', url, 'transfer', 'download', '--run', 'run_x', '--workspace', join(root, 'workspace'), '--input', join(root, 'input'), ...(options.skills ? ['--skills', join(root, 'skills')] : []), '--timeout', '20'];
+    const result = await runNative(args, { TMP: temp, TEMP: temp, TMPDIR: temp });
+    return { root, result, temp };
   };
+  const input = writeZipArchive(new Map<string, Buffer | { content: Buffer; executable: boolean }>([
+    ['input/prompt.md', Buffer.from('Değişiklik yap 🚀\n')], ['input/run.sh', { content: Buffer.from('#!/bin/sh\n'), executable: true }],
+    ['input/görsel [1].png', Buffer.from([1, 2, 3])], ['skills/review/SKILL.md', Buffer.from('# Review\n')],
+  ]));
 
-  it('refuses entries that leave their folder, absolute paths and symbolic links', async () => {
+  it('writes the input and clones the task branch without a remote, and leaves no temporary file', async () => {
+    const source = sourceBundle();
+    const { root, result, temp } = await download(input, { source, skills: true });
+    expect(result).toMatchObject({ code: 0, stderr: '' });
+    expect(result.stdout).toBe(`${JSON.stringify({ runId: 'run_x', branch: source.branch, commit: source.commit, inputFiles: 4 }, null, 2)}\n`);
+    expect(readFileSync(join(root, 'input', 'prompt.md'), 'utf8')).toBe('Değişiklik yap 🚀\n');
+    expect(readFileSync(join(root, 'input', 'görsel [1].png'))).toEqual(Buffer.from([1, 2, 3]));
+    expect(readFileSync(join(root, 'skills', 'review', 'SKILL.md'), 'utf8')).toBe('# Review\n');
+    if (process.platform !== 'win32') expect(statSync(join(root, 'input', 'run.sh')).mode & 0o777).toBe(0o755);
+    const git = gitIn(join(root, 'workspace'));
+    expect([git('rev-parse', 'HEAD'), git('remote'), git('config', '--local', 'aiws.run'), git('config', '--local', 'aiws.branch'), git('config', '--local', 'aiws.base')])
+      .toEqual([source.commit, '', 'run_x', source.branch, source.commit]);
+    expect(readdirSync(temp)).toEqual([]);
+    // Without --skills its entries are checked but not written.
+    const second = await download(input, { source });
+    expect(JSON.parse(second.result.stdout).inputFiles).toBe(3);
+    expect(existsSync(join(second.root, 'skills'))).toBe(false);
+  }, 60_000);
+
+  it('fills only empty folders and checks its options first', async () => {
+    const { root, result } = await download(input, { source: sourceBundle(), prepare: (folder) => { mkdirSync(join(folder, 'workspace')); writeFileSync(join(folder, 'workspace', 'old.txt'), 'x'); } });
+    expect(result).toEqual({ code: 1, stdout: '', stderr: `✗ The workspace folder ${join(root, 'workspace')} must be empty.\n` });
+    const plain = temporary();
+    for (const [args, stderr] of [
+      [['transfer', 'download', '--workspace', plain, '--run', 'run_x', '--timeout', '0'], '✗ --timeout must be a whole number of seconds.\n'],
+      [['transfer', 'upload', '--workspace', plain], '✗ Use --run or AIWS_RUN_ID.\n'],
+      [['transfer', 'upload', '--workspace', plain, '--run', 'run_x'], `✗ ${plain} is not a workspace that "aiws control transfer download" created.\n`],
+    ] as const) expect(await runNative(['control', '--url', 'http://127.0.0.1:9', ...args]), args.join(' ')).toEqual({ code: 1, stdout: '', stderr });
+  }, 30_000);
+
+  it('refuses entries that leave their folder, absolute paths, symbolic links and damaged entries, and removes what it wrote', async () => {
     for (const name of ['../escape.txt', 'input/../../escape.txt', '/etc/escape.txt', 'C:/escape.txt', 'input/../skills/../../x', 'other/file.txt', 'input']) {
-      const { root, result } = await download(writeZipArchive(new Map([[name, Buffer.from('x')]])));
-      expect(result, name).toMatch(/outside its folders|must stay/);
+      const { root, result, temp } = await download(writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], [name, Buffer.from('x')]])));
+      expect(result, name).toEqual({ code: 1, stdout: '', stderr: `✗ The run input has an entry outside its folders: ${name}\n` });
       expect(existsSync(join(root, 'escape.txt'))).toBe(false);
+      expect([readdirSync(join(root, 'input')), readdirSync(temp)], name).toEqual([[], []]);
     }
-    const link = writeZipArchive(new Map([['input/link', Buffer.from('/etc/passwd')]]));
-    // Mark the entry as a symbolic link in its external attributes.
-    const central = link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    const link = writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], ['input/link', Buffer.from('/etc/passwd')]]));
+    // Mark the second entry as a symbolic link in its external attributes.
+    const central = link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 1);
     link.writeUInt32LE((0o120777 << 16) >>> 0, central + 38);
-    expect((await download(link)).result).toContain('symbolic link');
-  });
+    const linked = await download(link);
+    expect(linked.result.stderr).toBe('✗ ZIP entry input/link is a symbolic link.\n');
+    expect(readdirSync(join(linked.root, 'input'))).toEqual([]);
+    const damaged = writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], ['input/second.txt', Buffer.from('a'.repeat(100))]]));
+    damaged.writeUInt32LE(10, damaged.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
+    const broken = await download(damaged);
+    expect(broken.result.stderr).toBe('✗ ZIP entry input/second.txt is damaged.\n');
+    expect(readdirSync(join(broken.root, 'input'))).toEqual([]);
+  }, 60_000);
+
+  it('fails on a missing source and on a source that breaks off, and removes its temporary files', async () => {
+    const missing = await download(input);
+    expect(missing.result).toEqual({ code: 1, stdout: '', stderr: '✗ Not found.\n' });
+    const cut = await download(input, { source: sourceBundle(), cut: true });
+    expect(cut.result.code).toBe(1);
+    expect(cut.result.stderr).toMatch(/^✗ The connection to the AIWS control server at http:\/\/127\.0\.0\.1:\d+ broke off \(.+\)\.\n$/);
+    expect([readdirSync(join(cut.root, 'workspace')), readdirSync(cut.temp)]).toEqual([[], []]);
+  }, 60_000);
 });

@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
-import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
+import { CONTROL_DATA_DIR_ENV, CONTROL_DATA_ENV, CONTROL_TOKEN_ENV, DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
+import { defaultControlDataDir } from '../../shared/core/paths.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { registerAgentCommands } from './control/agents.js';
 import { registerAuditCommands } from './control/audit.js';
@@ -18,7 +18,6 @@ import { registerSettingsCommands } from './control/settings.js';
 import { registerSkillCommands } from './control/skills.js';
 import { registerTaskCommands } from './control/tasks.js';
 import { registerTokenCommands } from './control/tokens.js';
-import { registerTransferCommands } from './control/transfer.js';
 import { registerWorkflowCommands } from './control/workflows.js';
 import { registerWorkspaceCommands } from './control/workspaces.js';
 
@@ -39,13 +38,14 @@ export function registerControlCommands(program: Command): void {
   control.command('serve').description('Start the API and web UI; no GitHub account is required. With --no-ui the API alone (aiws control ui serves the UI on its own).')
     .option('--host <host>', 'listen address', process.env.AIWS_CONTROL_HOST ?? '127.0.0.1')
     .option('--port <port>', 'listen port', process.env.AIWS_CONTROL_PORT ?? String(DEFAULT_CONTROL_PORT))
-    .option('--data-dir <path>', 'persistent control data directory', process.env.AIWS_CONTROL_DATA_DIR ?? process.env.AIWS_CONTROL_DATA ?? resolve(homedir(), '.aiws', 'control'))
+    .option('--data-dir <path>', 'persistent control data directory', process.env[CONTROL_DATA_DIR_ENV] ?? process.env[CONTROL_DATA_ENV] ?? defaultControlDataDir())
     .option('--projects-root <path>', 'folder repositories cloned by URL go to (default: AIWS_CONTROL_PROJECTS_ROOT, else projects in the data directory)')
     .option('--worktrees-root <path>', 'folder new task worktrees go to (default: AIWS_CONTROL_WORKTREES_ROOT, else wt in the data directory)')
     .option('--no-ui', 'serve only the API, sign-in pages and plugin files, not the UI (default: AIWS_CONTROL_UI); the desktop app needs the UI, so connect it to a service with its UI or to the aiws control ui address')
     .action(async (options) => {
       const { startControlServer } = await import('../../control-server/server.js');
-      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.ui === false ? { ui: false } : {}), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(process.env.AIWS_CONTROL_TOKEN ? { token: process.env.AIWS_CONTROL_TOKEN } : {}) });
+      const token = process.env[CONTROL_TOKEN_ENV];
+      const running = await startControlServer({ host: options.host, port: Number(options.port), dataDir: resolve(options.dataDir), ...(options.ui === false ? { ui: false } : {}), ...(options.projectsRoot ? { projectsRoot: resolve(options.projectsRoot) } : {}), ...(options.worktreesRoot ? { worktreesRoot: resolve(options.worktreesRoot) } : {}), ...(token ? { token } : {}) });
       process.stdout.write(`AI Agent Workspace: ${running.url}\n`);
       // The token itself is never printed: it stays in its 0600 file until the first administrator has signed in.
       if (running.auth.signIn) process.stdout.write(`Sign-in: ${running.auth.methods().map((method) => method.name).join(', ')} at ${running.auth.publicUrl}\n`);
@@ -70,5 +70,4 @@ export function registerControlCommands(program: Command): void {
   registerScheduleCommands(control);
   registerRunCommands(control);
   registerQuestionCommands(control);
-  registerTransferCommands(control);
 }

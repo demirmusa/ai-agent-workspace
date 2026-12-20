@@ -1,6 +1,5 @@
 import type { Command } from 'commander';
 import { print, request, segment } from './client.js';
-import { uploadBeforeCompletion } from './transfer.js';
 
 /** Streams a PTY run to this terminal until Ctrl+] detaches or the run stops being interactive. */
 async function attachRun(command: Command, id: string): Promise<void> {
@@ -26,10 +25,10 @@ async function attachRun(command: Command, id: string): Promise<void> {
   } finally { process.stdin.off('data', input); process.stdout.off('resize', resize); process.off('SIGTERM', interrupt); if (process.stdin.isTTY) process.stdin.setRawMode(Boolean(raw)); process.stdin.pause(); }
 }
 
-const completion = (options: Record<string, any>) => ({ success: !options.failed, ...(options.summary ? { summary: options.summary } : {}), ...(options.reply ? { reply: options.reply } : {}) });
-const requireRun = (options: Record<string, any>): string => { if (!options.run) throw new Error('Use --run or AIWS_RUN_ID.'); return options.run; };
-
-/** Observing and steering runs, and completing one from inside it. `reply` and `session` are commands of the native binary. */
+/**
+ * Observing and steering runs. Completing one (`aiws control complete` from inside it, `aiws control runs complete <id>`),
+ * `reply` and `session` are commands of the native binary.
+ */
 export function registerRunCommands(control: Command): void {
   const runs = control.command('runs').description('Observe and control a particular agent run.');
   runs.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}`)));
@@ -48,15 +47,6 @@ export function registerRunCommands(control: Command): void {
   runs.command('resize <id> <cols> <rows>').action(async (id, cols, rows, _options, command) => print(await request(command, `/api/runs/${segment(id)}/resize`, 'POST', { cols: Number(cols), rows: Number(rows) })));
   runs.command('attach <id>').description('Attach stdin/stdout to the real PTY; Ctrl+] detaches without stopping the agent.')
     .action(async (id, _options, command) => attachRun(command, id));
-  runs.command('complete <id>').option('--summary <text>').option('--reply <text>', 'final answer for the requester; posted to a linked GitHub issue').option('--failed', 'mark the work failed', false).action(async (id, options, command) => print(await request(command, `/api/runs/${segment(id)}/complete`, 'POST', completion(options))));
   for (const action of ['pause', 'resume', 'stop']) runs.command(`${action} <id>`).action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/${action}`, 'POST', {})));
   runs.command('send <id> <message>').action(async (id, message, _options, command) => print(await request(command, `/api/runs/${segment(id)}/command`, 'POST', { message })));
-
-  control.command('complete').description('Explicitly complete the current task run. In a workspace a remote worker downloaded, its result is uploaded first.').option('--run <id>', 'run ID', process.env.AIWS_RUN_ID).option('--summary <text>').option('--reply <text>', 'final answer for the requester; posted to a linked GitHub issue').option('--failed', 'mark failed', false)
-    .option('--workspace <dir>', 'the run\'s workspace folder (default: the current folder)')
-    .action(async (options, command) => {
-      const run = requireRun(options);
-      await uploadBeforeCompletion(command, run, options.workspace ?? process.cwd());
-      print(await request(command, `/api/runs/${segment(run)}/complete`, 'POST', completion(options)));
-    });
 }

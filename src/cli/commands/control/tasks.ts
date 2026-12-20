@@ -1,6 +1,7 @@
 import { Option, type Command } from 'commander';
 import { aiProviders } from '../../../control-server/ai-providers/index.js';
 import { booleanOption, ids, inheritableBooleanOption, print, projectRef, request, segment } from './client.js';
+import { RUN_ID_ENV } from '../../../shared/core/control-endpoint.js';
 
 /** "claude:weekly:180" starts the ready task when the weekly window resets within 180 minutes; bucket windows add their length: gemini:bucket:pro:60:1440. */
 function parseUsageTrigger(spec: string): Record<string, unknown> {
@@ -79,6 +80,6 @@ export function registerTaskCommands(control: Command): void {
   tasks.command('delete <id>').option('--delete-issue', 'also delete the linked GitHub issue (requires repository admin access)').action(async (id, options, command) => print(await request(command, `/api/tasks/${segment(id)}${options.deleteIssue ? '?deleteIssue=true' : ''}`, 'DELETE')));
   tasks.command('run <id>').action(async (id, _options, command) => print(await request(command, `/api/tasks/${segment(id)}/run`, 'POST', {})));
   tasks.command('messages <id>').action(async (id, _options, command) => print(await request(command, `/api/tasks/${segment(id)}/messages`)));
-  tasks.command('message <id> <text>').option('--agent <id>', 'author agent ID', process.env.AIWS_AGENT_ID).option('--run <id>', 'author run ID', process.env.AIWS_RUN_ID)
+  tasks.command('message <id> <text>').option('--agent <id>', 'author agent ID', process.env.AIWS_AGENT_ID).option('--run <id>', 'author run ID', process.env[RUN_ID_ENV])
     .action(async (id, text, options, command) => print(await request(command, `/api/tasks/${segment(id)}/messages`, 'POST', { text, authorType: options.run || options.agent ? 'agent' : 'user', ...(options.agent ? { agentId: options.agent } : {}), ...(options.run ? { runId: options.run } : {}) })));
 }

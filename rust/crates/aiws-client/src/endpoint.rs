@@ -60,14 +60,48 @@ fn local_service_url(directory: &Path) -> Option<String> {
     lock.get("url")?.as_str().map(str::to_owned)
 }
 
-/// Whether a process with this ID runs. Linux answers through `/proc`; elsewhere a lock is trusted while it is fresh,
-/// since its owner touches it regularly and a lock left by a crash goes stale within `serviceLockStaleMs`.
+/// Whether a process with this ID runs, as Node.js's `process.kill(pid, 0)` tells the TypeScript CLI (a process of
+/// another user counts). Linux answers through `/proc`. The standard library has no such call elsewhere and this
+/// workspace has no unsafe code, so macOS and other Unix systems ask `ps -p`, Windows `tasklist`; this runs only when a
+/// command finds the address in a fresh lock. When neither answers, the lock is trusted while it is fresh: its owner
+/// touches it regularly and a lock left by a crash goes stale within `serviceLockStaleMs`.
 fn process_alive(pid: f64) -> bool {
     if pid.fract() != 0.0 || pid < 0.0 {
         return false;
     }
     let proc = Path::new("/proc");
-    !proc.join("self").exists() || proc.join(format!("{pid}")).exists()
+    if proc.join("self").exists() {
+        return proc.join(format!("{pid}")).exists();
+    }
+    process_listed(&format!("{pid}")).unwrap_or(true)
+}
+
+/// `tasklist` prints a CSV line with the quoted ID when the process exists, else a (translated) note.
+#[cfg(windows)]
+fn process_listed(pid: &str) -> Option<bool> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).contains(&format!("\",\"{pid}\",")))
+}
+
+/// `ps -p` exits with 0 exactly when the process exists, whoever owns it.
+#[cfg(not(windows))]
+fn process_listed(pid: &str) -> Option<bool> {
+    let status = std::process::Command::new("ps")
+        .args(["-p", pid, "-o", "pid="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    Some(status.success())
 }
 
 /// The credential the command sends: `AIWS_CONTROL_TOKEN`, else the content of the file `AIWS_CONTROL_TOKEN_FILE`
@@ -163,6 +197,17 @@ mod tests {
         std::fs::write(folder.join("service.lock"), r#"{"pid":"1","url":"http://127.0.0.1:9"}"#).unwrap();
         assert_eq!(control_url(None, &env), "http://127.0.0.1:4317");
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_lock_of_a_process_that_ended_names_no_service() {
+        assert!(process_alive(f64::from(std::process::id())));
+        let (shell, args) = if cfg!(windows) { ("cmd", ["/C", "exit"]) } else { ("sh", ["-c", "exit"]) };
+        let mut child = std::process::Command::new(shell).args(args).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!process_alive(f64::from(pid)));
+        assert!(!process_alive(1.5) && !process_alive(-1.0));
     }
 
     #[test]

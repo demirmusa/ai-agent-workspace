@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { arch, cpus, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { controlRequest } from '../../cli/commands/control/client.js';
-import { readServiceLock, serviceDataDir } from '../../shared/core/control-endpoint.js';
+import { CONTROL_TOKEN_ENV, readServiceLock, serviceDataDir } from '../../shared/core/control-endpoint.js';
 import { defaultControlDataDir, pathKey } from '../../shared/core/paths.js';
 import { CONTROL_DATABASE_FILE, databaseStatistics, type DatabaseStatistics } from '../../control-server/store.js';
 import type { MetricsReport, TimingSummary } from '../../control-server/metrics.js';
@@ -25,7 +25,7 @@ export interface PerfSnapshot {
 /** Reads the service's metrics; a service that is down, unreachable or older than the endpoint leaves a note instead. */
 async function serviceMetrics(lock: { pid: number; url?: string } | undefined): Promise<PerfSnapshot['service']> {
   if (!lock?.url) return { url: null, metrics: null, note: lock ? 'The control service is starting; service metrics are skipped.' : 'The control service is not running; service metrics are skipped.' };
-  try { return { url: lock.url, metrics: await controlRequest(lock.url, process.env.AIWS_CONTROL_TOKEN, '/api/system/metrics') as MetricsReport }; }
+  try { return { url: lock.url, metrics: await controlRequest(lock.url, process.env[CONTROL_TOKEN_ENV], '/api/system/metrics') as MetricsReport }; }
   catch (error) {
     const message = (error as Error).message;
     return { url: lock.url, metrics: null, note: message === 'API endpoint not found.' ? 'The running service is older than /api/system/metrics; restart the app on this build to collect service metrics.' : `Service metrics are unavailable: ${message}` };

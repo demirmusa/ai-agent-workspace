@@ -293,7 +293,7 @@ docker push registry.example.com/team-a/python-worker:3.13   # Kubernetes nodes 
 
 With the execution mode `kubernetes`, each provider turn of a task run is a `batch/v1` Job of one pod in a namespace of a Kubernetes cluster. The pod shares no disk with the service:
 
-1. Its init container `download` runs `aiws control transfer download`: the run's source (a Git bundle of the task branch) and input come through the [workspace transfer](HTTP-API#workspace-transfer) API into `emptyDir` volumes at `/workspace`, `/run/aiws/input` and `/run/aiws/skills`.
+1. Its init container `download` runs `aiws control transfer download`: the run's source (a Git bundle of the task branch) and input come through the [workspace transfer](HTTP-API#workspace-transfer) API into `emptyDir` volumes at `/workspace`, `/run/aiws/input` and `/run/aiws/skills`. `aiws` in the worker image is the native binary, so the init step starts no Node.js process and streams the archive and the bundle through files.
 2. Its container `agent` runs the provider in stream mode (pods have no interactive terminal), then `aiws control transfer upload`, which sends the new commits of the task branch back. A failed upload fails a turn that succeeded. The service delivers the branch (push, pull request) with its own code host credentials.
 3. Output comes from the pod log, the end and the exit code from the pod status. When the pod has ended, the service deletes the Job and the run's token Secret.
 
