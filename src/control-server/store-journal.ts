@@ -228,5 +228,12 @@ export class StoreJournal {
     for (const taskId of taskIds) { this.summaries.delete(taskId); this.deleting.add(taskId); }
   }
   /** The retention of the event journal: keeps the newest `count` events. */
-  keepNewestEvents(count: number): void { this.flush(); if (this.open() && this.tables.events.keepNewest(count)) this.summaries.clear(); }
+  keepNewestEvents(count: number): void {
+    this.flush();
+    if (!this.open()) return;
+    // An earlier batch may have committed even if a later one fails.
+    let changed = true;
+    try { changed = Boolean(this.tables.events.keepNewest(count)); }
+    finally { if (changed) this.summaries.clear(); }
+  }
 }

@@ -227,11 +227,10 @@ export class Records<T> extends StatementCache {
     for (const tables of this.subtrees) for (const table of [...tables].reverse()) this.statement(`DELETE FROM ${table.name} WHERE ${this.owner} = ?`).run(key);
     this.statement(`DELETE FROM ${root.name} WHERE ${keyColumn} = ?`).run(key);
   }
-  /** Deletes the records whose root row matches `where`, with their child rows; returns how many. */
+  /** A single statement deletes the matched journal entries. ON DELETE CASCADE removes the child
+   * rows atomically and avoids materializing a second list of every matching journal ID. */
   deleteWhere(where: string, params: readonly SqlValue[] = []): number {
-    const { root, keyColumn } = this.aggregate, selected = `SELECT ${keyColumn} FROM ${root.name} WHERE ${where}`;
-    for (const tables of this.subtrees) for (const table of [...tables].reverse()) this.statement(`DELETE FROM ${table.name} WHERE ${this.owner} IN (${selected})`).run(...(params as SQLInputValue[]));
-    return Number(this.statement(`DELETE FROM ${root.name} WHERE ${where}`).run(...(params as SQLInputValue[])).changes);
+    return Number(this.statement(`DELETE FROM ${this.aggregate.root.name} WHERE ${where}`).run(...(params as SQLInputValue[])).changes);
   }
   private upsertRoot(row: Row): void {
     const { root, keyColumn, order } = this.aggregate;
