@@ -1,38 +1,59 @@
 'use strict';
-// Provider transcripts of task runs.
-// A native terminal run journals only its lifecycle; its conversation lives in the provider transcript.
-// Ended runs other than the live one are read once, completely, and kept for the session.
+// The PTY conversation is read in pages from the provider. Retain one page per open run.
 function runTranscriptRecords(run){
-  if(run.terminalMode!=='pty'||!transcriptProviders.includes(run.provider)||['running','waiting','paused'].includes(run.status))return null;
-  let entry=runTranscriptCache.get(run.id);
-  if(!entry){if(runTranscriptCache.size>=64)runTranscriptCache.delete(runTranscriptCache.keys().next().value);entry={events:[],messages:[],loading:true,error:''};runTranscriptCache.set(run.id,entry);void loadRunTranscript(run,entry);}
-  return entry;
+  if(run.terminalMode!=='pty'||!transcriptProviders.includes(run.provider)||activeRun(run))return null;
+  const path=runAgentPath(run.id);
+  if(rootTranscriptPending(path,scheduleRender,run))return {loading:true};
+  const source=agentSourceCache.get(path),root=agentRoot(source);
+  return root?source.transcripts[root.id]:null;
 }
-async function loadRunTranscript(run,entry){
-  try{
-    const path=`/runs/${run.id}/agents`,tree=await api(path),root=tree.agentTree?.agents.find(agent=>agent.id===tree.agentTree.rootId);
-    let cursor=null,pages=0;
-    if(root?.transcriptAvailable)do{const page=await api(`${path}/${encodeURIComponent(root.id)}/transcript?${new URLSearchParams({limit:'200',...(cursor?{cursor}:{})})}`);entry.events.push(...page.events);entry.messages.push(...page.messages);cursor=page.nextCursor;}while(cursor&&++pages<200);
-  }catch(problem){entry.error=problem.message;}
-  finally{entry.loading=false;if(selectedTaskId===run.taskId&&detailTab!=='info')renderDetail();else if(childAgentSelection?.kind==='session')renderChildAgent();}
+function runTranscriptButtons(runs){
+  const text=globalThis.AIWSI18n.text,controls=[];
+  for(const run of runs){
+    if(run.terminalMode!=='pty')continue;
+    const source=agentSourceCache.get(runAgentPath(run.id)),root=agentRoot(source),entry=source?.transcripts[root?.id];
+    if(!entry)continue;
+    const button=(action,label)=>'<button class="button small" type="button" data-transcript-page="'+action+'" data-transcript-run="'+esc(run.id)+'"'+(entry.loading?' disabled':'')+'>'+esc(text(label))+(runs.length>1?' · '+esc(shortId(run.id)):'')+'</button>';
+    if(entry.error)controls.push(button('retry','Yeniden dene'));
+    else if(entry.nextCursor)controls.push(button('older','Önceki terminal kayıtları'));
+    if(entry.cursor)controls.push(button('latest','Son terminal kayıtları'));
+  }
+  return controls.join('');
 }
+document.addEventListener('click',event=>{
+  const button=event.target.closest?.('[data-transcript-run]');if(!button)return;
+  const path=runAgentPath(button.dataset.transcriptRun),source=agentSourceCache.get(path),root=agentRoot(source);
+  const entry=source?.transcripts[root?.id];if(!entry||entry.loading)return;
+  const action=button.dataset.transcriptPage;button.disabled=true;
+  void loadAgentTranscript(path,root,action==='older'?entry.nextCursor:action==='retry'?entry.cursor:null);
+});
 /** Whether a past run of the console's task is still reading its transcript; the chat waits behind a skeleton until it has. */
 const pastRunTranscriptsLoading=data=>data.runs.some(run=>run.taskId===data.taskId&&run.id!==data.terminalRun?.id&&runTranscriptRecords(run)?.loading);
 // Records of a resumed or copied session that predate this run belong to an earlier run.
 const runWindow=(run,items)=>{const start=Date.parse(run.startedAt)-5000;return Number.isFinite(start)?items.filter(item=>!(Date.parse(item.createdAt)<start)):items;};
 function withPastRunTranscripts(data,item){
-  const live=data.terminalRun?.id,events=[],messages=[],loaded=new Set();
-  for(const run of data.runs){
-    if(run.taskId!==item.id||run.id===live)continue;const entry=runTranscriptRecords(run);if(!entry||entry.loading||entry.error)continue;
-    loaded.add(run.id);events.push(...runWindow(run,entry.events).map(event=>({...event,runId:run.id,taskId:item.id})));messages.push(...runWindow(run,entry.messages).map(message=>({...message,runId:run.id,taskId:item.id})));
-  }
-  if(!loaded.size)return data;
-  const unique=(base,extra)=>{const ids=new Set(base.map(entry=>entry.id));return [...base,...extra.filter(entry=>!ids.has(entry.id)&&ids.add(entry.id))];};
-  return {...data,runs:data.runs.map(run=>loaded.has(run.id)?{...run,terminalMode:'stream'}:run),events:unique(data.events,events),messages:unique(data.messages,messages)};
+  return withTranscriptRecords(data,data.runs.filter(run=>run.taskId===item.id&&run.id!==data.terminalRun?.id),runTranscriptRecords);
 }
 function withRootTranscript(snapshot,source){
-  const transcript=source?.transcripts[source.agentTree?.rootId],run=snapshot.terminalRun;
-  if(!run||!transcript)return snapshot;
-  const merge=(base,extra)=>{const ids=new Set((base||[]).map(item=>item.id));return [...(base||[]),...runWindow(run,extra||[]).filter(item=>!ids.has(item.id)&&ids.add(item.id)).map(item=>({...item,runId:run.id,taskId:snapshot.taskId}))];};
-  return {...snapshot,runs:(snapshot.runs||[]).map(item=>item.id===run.id?{...item,terminalMode:'stream'}:item),events:merge(snapshot.events,transcript.events),messages:merge(snapshot.messages,transcript.messages)};
+  if(!snapshot.terminalRun)return snapshot;
+  return withTranscriptRecords(snapshot,[snapshot.terminalRun],()=>source?.transcripts[source.agentTree?.rootId]);
+}
+function withTranscriptRecords(data,runs,read){
+  const loaded=new Set(),records={};
+  for(const run of runs){
+    const transcript=read(run);
+    if(!transcript?.readOnly)continue;
+    loaded.add(run.id);
+    for(const kind of ['events','messages']){
+      if(!transcript[kind]?.length)continue;
+      const rows=records[kind]||=new Map((data[kind]||[]).map(row=>[row.id,row]));
+      for(const row of runWindow(run,transcript[kind])){
+        if(!rows.has(row.id))rows.set(row.id,{...row,runId:run.id,taskId:run.taskId||data.taskId});
+      }
+    }
+  }
+  if(!loaded.size)return data;
+  const result={...data,runs:(data.runs||[]).map(run=>loaded.has(run.id)?{...run,terminalMode:'stream'}:run)};
+  for(const kind in records)result[kind]=Array.from(records[kind].values());
+  return result;
 }

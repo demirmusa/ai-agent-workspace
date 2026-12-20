@@ -324,7 +324,7 @@ function trimTaskDetails(shown){
   let changed=false;
   for(const [id,entry] of taskRecordLoads){
     if(shown.has(id)&&taskById(id))continue;
-    entry.controller?.abort();taskRecordLoads.delete(id);
+    entry.controller?.abort();taskRecordLoads.delete(id);releaseRunSources(id);
     for(const kind of DETAIL_KINDS){
       if(!entry.extra[kind].size)continue;
       const current=kind==='runs'&&taskById(id)?.currentRunId,previous=state[kind];

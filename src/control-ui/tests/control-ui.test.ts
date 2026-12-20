@@ -968,7 +968,7 @@ describe('control center renderer with the real local API', () => {
         return realApi(path,...rest);
       };
       window.__ptyRun={id:'pty-run',taskId:state.tasks[0].id,provider:historyProviders[0],terminalMode:'pty',status:'running',startedAt:new Date(Date.now()-60000).toISOString(),events:[]};
-      window.__mountPty=()=>{if(!state.runs.includes(window.__ptyRun))state.runs.push(window.__ptyRun);detailTab='console';mountTaskConsole({...state.tasks[0],currentRunId:'pty-run'},window.__ptyHost);};
+      window.__mountPty=()=>{if(!state.runs.includes(window.__ptyRun)){state.runs.push(window.__ptyRun);stateVersion++;}detailTab='console';mountTaskConsole({...state.tasks[0],currentRunId:'pty-run'},window.__ptyHost);};
       window.__ptyHost=document.createElement('div');document.body.append(window.__ptyHost);window.__mountPty();
     })()`);
     const host = (window as any).__ptyHost as HTMLElement;
@@ -980,6 +980,44 @@ describe('control center renderer with the real local API', () => {
     window.eval('__mountPty()');
     expect(host.querySelector('.console-skeleton')).toBeNull();
     await wait(() => expect(host.textContent).toContain('Okunan sohbet'));
+  });
+  it('opens the newest PTY page, replaces earlier pages and stops polling completed runs', async () => {
+    await createProject(); await createTask('Window');
+    const task=server.service.snapshot().tasks[0]!;
+    window.eval(`(()=>{
+      const realApi=api;window.__requests=[];window.__latest='Recent entry';
+      window.api=async (path,...rest)=>{
+        if(path==='/runs/window/agents')return {agentTree:{rootId:'root',agents:[{id:'root',transcriptAvailable:true}]},sourceAvailable:true,warnings:[]};
+        if(path.startsWith('/runs/window/agents/root/transcript')){
+          const query=new URLSearchParams(path.split('?')[1]),cursor=query.get('cursor');
+          window.__requests.push([query.get('tail'),cursor]);
+          return {runs:[],events:[],messages:[{id:cursor?'old':'new',authorType:'user',authorName:'You',text:cursor?'Earlier entry':window.__latest,createdAt:'2026-11-01T00:00:30Z'}],nextCursor:cursor?null:'30'};
+        }
+        return realApi(path,...rest);
+      };
+    })()`);
+    server.service.store.state.runs.push({taskId:task.id,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'pty',
+      id:'window',provider:'codex',status:'completed',startedAt:'2026-11-01T00:00:00Z',finishedAt:'2026-11-01T00:01:00Z',exitCode:0,sessionId:'window-session'} as never);
+    Object.assign(server.service.store.state.tasks[0]!,{currentRunId:'window',provider:'codex'});
+    broadcastEdits();click('#detail-tab-console');
+    const timeline=()=>element('#task-panel .cv-timeline').textContent;
+    await wait(()=>expect(timeline()).toContain('Recent entry'));
+    expect(window.eval('window.__requests')).toEqual([['1',null]]);
+    click('[data-transcript-page="older"]');
+    await wait(()=>expect(timeline()).toContain('Earlier entry'));
+    expect(timeline()).not.toContain('Recent entry');
+    await wait(()=>expect(window.document.querySelector('[data-transcript-page="latest"]')).not.toBeNull());
+    click('[data-transcript-page="latest"]');
+    await wait(()=>expect(timeline()).toContain('Recent entry'));
+    expect(timeline()).not.toContain('Earlier entry');
+    window.eval('clearTimeout(agentSourceTimer);pollAgentSources()');
+    expect(window.eval('window.__requests')).toEqual([['1',null],['1','30'],['1',null]]);
+    window.eval(`window.__latest='Update entry';const path='/runs/window/agents';
+      rootTranscriptPending(path,scheduleRender,{taskId:selectedTaskId,status:'running'});
+      rootTranscriptPending(path,scheduleRender,{taskId:selectedTaskId,status:'completed'});`);
+    await wait(()=>expect(timeline()).toContain('Update entry'));
+    click('#close-panel');
+    await wait(()=>expect(window.eval("agentSourceCache.has('/runs/window/agents')")).toBe(false));
   });
   it('lets plugins extend the shell, pages, project tabs, task editor, task detail, cards, themes and the plugins settings page', async () => {
     await createProject();
@@ -1122,7 +1160,7 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('.task-final-status').textContent).toContain('Reply before first page'));
     click('[data-records-more]');
     await wait(()=>expect(held()).toEqual([53,53]));
-    expect(element('.run-history').textContent).toContain('Answer 0');
+    await wait(()=>expect(element('.run-history').textContent).toContain('Answer 0'));
     expect(window.document.querySelector('[data-records-more]')).toBeNull();
     click('#close-panel');
     expect(held()).toEqual([1,0]);

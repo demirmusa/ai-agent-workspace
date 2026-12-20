@@ -268,6 +268,10 @@ The task information panel, its console and earlier agent sessions share the new
 
 On Windows with Node 26.13, opening a synthetic journal with 10,000 events and 10,000 messages of 1 KiB each changed the first two response bodies from 23,137,782 to 694,262 bytes combined. Median store read and JSON round trip time across three fresh opens fell from 192.92 to 5.87 ms. With 30 entries of each kind, this took 1.05 and 0.94 ms respectively, with 69,282 and 69,302 bytes. These timings exclude HTTP and browser rendering.
 
+Each open PTY run starts with the newest transcript page (200 records) and its selected subagent with 100. Older and latest controls replace that page. Live polling pauses when reading older output and stops for hidden consoles and completed PTYs. Native logs are read in 64 KiB blocks from the end, using the same public record filters as forward reads. When a single malformed row spans the page budget the reader scans only for a newline, one block at a time, to keep earlier and later records accessible.
+
+With 10,000 synthetic 1 KiB user messages in a local JSONL file on Windows with Node 26.13, the initial transcript read went from 50 pages (12,010,978 bytes) to one (240,445 bytes). Median time to read and round-trip the JSON across three warm runs fell from 308.93 to 5.87 ms. At 30 messages the same measurement took 2.67 and 2.12 ms respectively, both 36,097 bytes. This measures the file reader and serialization, excluding agent discovery, HTTP and rendering.
+
 A save that cannot store something does not stop the others. A record or journal entry the tables refuse is undone on its own savepoint, stays in memory and is written again by every following save, with a delay that doubles from one second up to a minute while anything is still refused; a save that fails as a whole is retried the same way. Each distinct problem is reported once (a process warning that names the record), not at every retry.
 
 ### Relational storage layer
