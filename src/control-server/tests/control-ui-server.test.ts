@@ -20,6 +20,9 @@ import { MASTER, oidcOptions, openStream, signedIn, signInTestKit } from './help
 const { provider, boot, start, temporary } = signInTestKit();
 const SECRET = 'ui-proxy-secret-for-tests-0123456789abcdef';
 const UI_HEALTH_PATH = NATIVE_CONTRACT.uiServer.healthPath;
+// The Rust listener selects its network policy by exact spelling (http.loopbackHosts). Exercise that
+// policy on loopback only. macOS needs an alias for 127.0.0.2, so use the expanded spelling of ::1 there.
+const NETWORK_TEST_HOST = process.platform === 'darwin' ? '0:0:0:0:0:0:0:1' : '127.0.0.2';
 const binary = nativeBinary();
 /** A UI server process: its address, its controller's origin and the warnings it printed at start. */
 interface RunningUiServer { url: string; controller: string; warnings: string[]; close(): Promise<void> }
@@ -248,11 +251,12 @@ describe.skipIf(!existsSync(binary))('the UI server (needs the binary `npm run b
   });
   it('listens beyond loopback only in front of a controller that requires a credential', async () => {
     const local = await start(temporary(), null, undefined, { ui: false });
-    await expect(ui(local.url, { host: '0.0.0.0' })).rejects.toThrow(/without a credential/);
-    await expect(ui(await closedPort(), { host: '0.0.0.0' })).rejects.toThrow(/Start the controller first/);
+    await expect(ui(local.url, { host: NETWORK_TEST_HOST })).rejects.toThrow(/without a credential/);
+    await expect(ui(await closedPort(), { host: NETWORK_TEST_HOST })).rejects.toThrow(/Start the controller first/);
     const guarded = await start(temporary(), null, MASTER, { ui: false });
-    const open = await ui(guarded.url, { host: '0.0.0.0' });
-    expect((await fetch(`${open.url}/api/state`)).status).toBe(401);
+    const open = await ui(guarded.url, { host: NETWORK_TEST_HOST });
+    // Without a proxy secret the controller also checks Host. Use its loopback name as a browser would.
+    expect(await statusOf(`${open.url}/api/state`, { host: new URL(guarded.url).host })).toBe(401);
     // On loopback the UI server itself refuses a foreign Host (DNS rebinding).
     const loopback = await ui(local.url);
     expect(await statusOf(`${loopback.url}/`, { host: 'evil.example' })).toBe(403);
@@ -261,7 +265,7 @@ describe.skipIf(!existsSync(binary))('the UI server (needs the binary `npm run b
   it('reaches a loopback controller under the name people open the UI at, with the proxy secret', async () => {
     vi.stubEnv('AIWS_CONTROL_TRUSTED_PROXIES', ''); vi.stubEnv('AIWS_CONTROL_PROXY_SECRET', SECRET);
     const controller = await start(temporary(), null, MASTER, { ui: false });
-    const named = await ui(controller.url, { host: '0.0.0.0', proxySecret: SECRET });
+    const named = await ui(controller.url, { host: NETWORK_TEST_HOST, proxySecret: SECRET });
     expect(named.warnings).toEqual([]);
     const port = new URL(named.url).port, asked = { host: `box.lan:${port}`, authorization: `Bearer ${MASTER}` };
     // The UI server forwarded it: the controller does not compare the UI's name with its own (the UI guards its Host).
@@ -271,7 +275,7 @@ describe.skipIf(!existsSync(binary))('the UI server (needs the binary `npm run b
     expect(await statusOf(`${controller.url}/api/state`, { ...asked, host: 'box.lan', [PROXY_SECRET_HEADER]: `${SECRET}x` })).toBe(403);
     // Without the secret the operator is told at start: every browser is one client, and the controller refuses the UI's name.
     vi.stubEnv('AIWS_CONTROL_PROXY_SECRET', '');
-    const unnamed = await ui(controller.url, { host: '0.0.0.0' });
+    const unnamed = await ui(controller.url, { host: NETWORK_TEST_HOST });
     expect(unnamed.warnings.join('\n')).toMatch(new RegExp(`${PROXY_SECRET_ENV}[\\s\\S]*one client[\\s\\S]*AIWS_CONTROL_ALLOWED_HOSTS`));
     expect(await statusOf(`${unnamed.url}/api/state`, { ...asked, host: `box.lan:${new URL(unnamed.url).port}` })).toBe(403);
   });
@@ -281,7 +285,7 @@ describe.skipIf(!existsSync(binary))('the UI server (needs the binary `npm run b
     controller.listen(0, '127.0.0.1'); await once(controller, 'listening'); upstreams.push(controller);
     const address = controller.address(); if (!address || typeof address === 'string') throw new Error('No test server');
     // The answer holds for credentialCheckMs of the contract; a hidden option shortens it here.
-    const open = await ui(`http://127.0.0.1:${address.port}`, { host: '0.0.0.0', proxySecret: SECRET, credentialCheckMs: 300 });
+    const open = await ui(`http://127.0.0.1:${address.port}`, { host: NETWORK_TEST_HOST, proxySecret: SECRET, credentialCheckMs: 300 });
     expect((await fetch(`${open.url}/api/state`)).status).toBe(200);
     // Restarted without a credential: refused as soon as the last answer is older than that; the UI itself stays up.
     mode = 'none';
