@@ -272,7 +272,7 @@ Rules of the mapping:
 - Free-form data (plugin data, a connection's host fields, event data, audit details) is a value tree (`freeForm`): one row per value, array and object, at any depth, with its `node` number, its `parent` node, its `key` in an object or `position` in an array, its `type` (`null`, `boolean`, `number`, `string`, `array`, `object`) and `text_value` or `num_value`. It holds what JSON would: a number is a REAL (an f64, so every JavaScript number comes back exactly), a non-finite number is null, an undefined member is left out. An object is stored as its members; no rows is an empty object. A struct with known keys (`openStruct`) keeps them in typed columns and the rest, or a value that is not an object, in such a tree.
 - A value the mapping cannot hold (a field it does not know, a wrong type, a bigint or a value that contains itself) throws `UnstorableValueError` with its path; nothing is dropped. Add the field to the interface and the mapping in the same change.
 - A database created by this layer has a `records` view in place of the version 1 table, so a version that writes JSON records stops instead of running on the new tables.
-- Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`); the store writes them in the same transaction as the records.
+- Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`). The store writes them in the same transaction as the records. The hourly retention check seeks up to 500 replay IDs per page, reads screen sizes only for candidates and loads the resize history only for a cut. Database statistics combine each compressed row and any later chunks in SQL.
 
 `settings.json`, `auth.json` and `plugins.json` stay files.
 
@@ -407,6 +407,26 @@ and no runs or journal entries. Seed a temporary database one row at a time in o
 the connection and collect garbage. Time construction of `ControlStore` with the built-in plugin
 upgrades enabled, read `process.resourceUsage().maxRSS` and verify the task count in SQL. Peak RSS
 includes fixture setup. Disk speed, concurrent workloads and garbage collection affect both measures.
+
+### Replay maintenance and database statistics
+
+These measurements compare `3ab0268` with the paged retention check and SQL statistics. Each cell
+reports the median of three fresh Windows processes running Node 26.13.0 with
+`--max-semi-space-size=4 --expose-gc`. Seed an isolated relational database with one project, one task
+and the indicated number of completed runs. Give each run its own deflated one-character replay.
+Open the store, collect garbage and time either `databaseStatistics(path)` or a full pass calling
+`maintain()` until `more` is false. The heap delta is the change in `process.memoryUsage().heapUsed`
+between the start and end of the operation. It excludes SQLite's own memory.
+
+| Runs | Operation | Total time (ms) | Heap delta (MiB) |
+| ---: | --- | ---: | ---: |
+| 100 | Database statistics | 10.34 → 10.66 | 0.58 → 0.46 |
+| 100 | Maintenance | 0.90 → 0.80 | 0.15 → 0.03 |
+| 50,000 | Database statistics | 171.44 → 78.81 | 36.60 → 0.47 |
+| 50,000 | Maintenance | 142.65 → 28.62 | 48.00 → 0.17 |
+
+At 50,000 runs the longest maintenance call fell from 142.65 to 10.34 ms. This scenario measures
+checking stored replays. Rendering or compressing an individual replay can add time.
 
 ### Reference scenario
 
