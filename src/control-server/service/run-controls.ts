@@ -152,7 +152,7 @@ export class RunControls {
     if (!writeTerminalInput(handle, input) || input.reply !== undefined) return;
     run.lastActivityAt = now();
     // Typing changes the run, a dialog's selected option and a usage wait without publishing them; the next save and broadcast take them along.
-    this.ctx.store.changes.mark({ tasks: [run.taskId] });
+    this.ctx.store.markChanged({ tasks: [run.taskId] });
     // Native prompts are answered in their own TUI, preserving provider-specific choices.
     if (/^[1-9]$/.test(data)) this.deps.questions.chooseInTerminal(runId, Number(data));
     if (/[\r\n]/.test(data) || data === '\u001b') {
@@ -177,7 +177,7 @@ export class RunControls {
     // Resizes at the same offset collapse; keep the history bounded for long sessions.
     if (resizes.at(-1)!.offset === offset) resizes.pop();
     resizes.push({ offset, cols, rows }); if (resizes.length > 200) resizes.splice(1, resizes.length - 200);
-    run.cols = cols; run.rows = rows; this.ctx.store.changes.mark({ runs: [run] });
+    run.cols = cols; run.rows = rows; this.ctx.store.markChanged({ runs: [run] });
     this.deps.broadcaster.updateRun({ id: run.id, cols, rows });
     this.deps.broadcaster.scheduleOutput();
   }

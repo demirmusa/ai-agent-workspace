@@ -255,7 +255,7 @@ export class ControlStore implements AuditStorage {
   /** Finds, adds and removes tasks, runs and questions (work-records.ts). */
   readonly records = new WorkRecords(() => this.state);
   /** Which records changed since the previous save; see `state-changes.ts`. */
-  readonly changes = new StateChanges();
+  private readonly changes = new StateChanges();
   private readonly saveMarks = this.changes.consumer();
   private db: DatabaseSync | undefined;
   private tables!: Repositories;
@@ -666,15 +666,19 @@ export class ControlStore implements AuditStorage {
     this.retryAt = Date.now() + delay; this.dirty = true;
     this.schedule(delay);
   }
+  /** Mark an edit immediately, even when its caller defers scheduling a save until more work finishes. */
+  markChanged(change: StateChange): void {
+    // A marked record that left memory comes back, so that this save writes it.
+    this.records.adopt(change);
+    if (change.full || change.tasks?.length) this.records.tasksChanged();
+    this.changes.mark(change);
+  }
   /**
    * Records what changed (see `StateChange`; with `full`, anything may have) and coalesces bursts of mutations into one
    * write. The service's `changed()` comes here; the next broadcast commits the write first (`commitPending`).
    */
   scheduleSave(change: StateChange, delay = 150): void {
-    // A marked record that left memory comes back, so that this save writes it.
-    this.records.adopt(change);
-    if (change.full || change.tasks?.length) this.records.tasksChanged();
-    this.changes.mark(change); this.dirty = true; this.schedule(delay);
+    this.markChanged(change); this.dirty = true; this.schedule(delay);
   }
   private schedule(delay: number): void {
     if (this.closed) return;

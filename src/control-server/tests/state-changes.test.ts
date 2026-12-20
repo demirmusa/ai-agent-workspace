@@ -199,7 +199,7 @@ describe('marked saves', () => {
     // The blocked open tasks (kept outside the change check until tasks change).
     const priority = store.records.priorityTasks();
     expect(priority.map((item) => item.id)).toEqual(['blocked']);
-    const unblocked = store.records.task('blocked')!; unblocked.dependsOn = []; store.scheduleSave({ tasks: [unblocked] }); vi.advanceTimersByTime(200);
+    const unblocked = store.records.task('blocked')!; unblocked.dependsOn = []; store.markChanged({ tasks: [unblocked] });
     expect(store.records.priorityTasks()).toEqual([]);
   });
 
