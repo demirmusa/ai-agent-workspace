@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AGGREGATES, createSchema, ensureIndexes, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
 import { aggregate, integer, list, struct, text, union } from '../db/mapping.js';
 import { WorkQueries } from '../db/work-queries.js';
@@ -12,11 +12,17 @@ describe('relational schema', () => {
   it('restores sparse startup indexes and avoids scanning backlog, ended runs and task history', () => {
     const db = fresh();
     try {
-      db.exec('DROP INDEX tasks_scheduled; DROP INDEX runs_workspace');
+      db.exec('DROP INDEX tasks_scheduled; DROP INDEX runs_workspace; DROP INDEX tasks_pending_delivery');
       ensureIndexes(db);
       const plan = (table: string, where: string) => db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM ${table} WHERE ${where} ORDER BY position`)
         .all().map((row) => String(row.detail)).join('\n');
       expect(plan('tasks', LIVE_TASK)).toContain('tasks_scheduled');
+      const queries = new WorkQueries(db);
+      const prepared = vi.spyOn(db, 'prepare');
+      queries.taskIds({ statuses: ['done'], awaitingDelivery: true });
+      const delivery = db.prepare('EXPLAIN QUERY PLAN ' + prepared.mock.calls.at(-1)![0]).all('done', 'done').map(row => row.detail).join('\n');
+      expect(delivery).toMatch(/SEARCH tasks USING (?:COVERING )?INDEX tasks_pending_delivery/);
+      expect(delivery).toContain('SEARCH tasks USING INTEGER PRIMARY KEY');
       expect(plan('runs', PROJECT_TERMINALS)).toContain('runs_workspace');
       expect(plan('runs', `${TASK_RUNS} AND ${UNFINISHED_RUN}`)).toContain('runs_workspace');
     } finally { db.close(); }

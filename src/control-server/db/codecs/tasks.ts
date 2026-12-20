@@ -17,6 +17,9 @@ export const LIVE_TASK = `${UNARCHIVED_TASK} AND (status IN ('${[...LIVE_TASK_ST
 export const STATUS_GROUP = ['project_id', 'status'];
 export const TASKS_UPDATED_INDEX = 'tasks_updated';
 export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
+export const filled = (column: string): string => `COALESCE(${column}, '') <> ''`;
+export const VERIFIED_DELIVERY = `status = 'done' AND ${filled('delivery_verified_at')}`;
+export const PENDING_DELIVERY_TARGET = `(${filled('task_branch')} OR COALESCE(pr_number, 0) <> 0 OR COALESCE(wi_number, 0) <> 0) AND NOT (${VERIFIED_DELIVERY})`;
 
 export const tasks = aggregate<Task>({
   table: 'tasks', owner: 'task_id', prefix: 'task', key: { field: 'id' }, order: 'position',
@@ -77,6 +80,7 @@ export const tasks = aggregate<Task>({
     { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
     { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },
     { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
+    { name: 'tasks_pending_delivery', columns: ['status'], where: PENDING_DELIVERY_TARGET },
     { name: 'tasks_created', columns: ['created_at', 'id'] },
     { name: 'tasks_dependency', columns: ['project_id', 'created_at', 'id'], where: DEPENDENCY_CANDIDATE },
     { name: TASKS_UPDATED_INDEX, columns: ['updated_at', 'id'] },
