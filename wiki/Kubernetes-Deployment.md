@@ -395,11 +395,24 @@ budget for SQLite, Git, buffers and archive work. Each semi-space is capped at 4
 
 These defaults were checked in isolated Linux/amd64 containers with two CPUs, Node 22, one live task
 and 100 or 20,000 synthetic tasks, runs, questions, messages and events each. A five-second idle sample
-after warmup used 3–7m CPU and 108–133 MiB RSS. With 20,000 rows per collection the in-process HTTP
-client and server peaked at 321 MiB for a 29.7 MB full state response. The separate UI container used
-1.1 MiB at idle and 3.6 MiB after a page, JavaScript, CSS, terminal library and editor loader. These figures
+after warmup on the final images used 5.33m CPU and 112.4 MiB RSS at 100 rows per collection, and
+6.48m CPU and 114.2 MiB RSS at 20,000. At the larger size the in-process HTTP client and server peaked at
+322.2 MiB for a 29.7 MB full state response. Docker reported 1.39 MiB for the separate UI at idle and
+1.78 MiB after serving a page, JavaScript, CSS, terminal library and editor loader. These figures
 describe the test workloads. Size for concurrent exports, long replays, local builds and real provider loads.
 For a larger installation, keep the previous 4 GiB limit during upgrade and monitor peak memory.
+The December 2026 comparison used Linux/amd64 builds on the same local Docker 27.3.1 engine.
+The table uses `docker image inspect` with `{{.Size}}`, in decimal MB. Layer sharing, extraction
+and the image store affect actual disk use. The UI target already contained only the static
+files, native executable and distroless base. All four provider CLIs passed offline version checks
+in the worker. No provider job or Kubernetes cluster was used for these measurements.
+
+| Image | Baseline `1d894bc` | Revised `5e3e81f` |
+|---|---:|---:|
+| Control server | 180.47 | 150.16 |
+| Worker | 585.50 | 523.72 |
+| Separate UI | 10.53 | 10.57 |
+
 Set both `resources.limits.memory` and `env.NODE_OPTIONS` when raising the budget. For example, use
 `4Gi` with `--max-old-space-size=2048 --max-semi-space-size=4` so V8 can use more than 768 MiB.
 
