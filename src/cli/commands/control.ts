@@ -53,7 +53,8 @@ export function registerControlCommands(program: Command): void {
       const close = () => { void running.close().then(() => { process.exitCode = 0; }); };
       process.once('SIGINT', close); process.once('SIGTERM', close);
     });
-  control.command('state').action(async (_options, command) => print(await request(command, '/api/state')));
+  control.command('state').description('The live state: active tasks, live runs and pending questions. --all adds every task, run and question.').option('--all', 'every task, run and question as well', false)
+    .action(async (options, command) => print(await request(command, `/api/state${options.all ? '?all=1' : ''}`)));
   registerAgentCommands(control);
   registerWorkflowCommands(control);
   registerSkillCommands(control);

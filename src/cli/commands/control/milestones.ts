@@ -1,7 +1,7 @@
 import { Option, type Command } from 'commander';
 import { milestoneOrder } from '../../../control-server/milestones.js';
 import type { Project, ProjectMilestone } from '../../../control-server/types.js';
-import { ids, print, projectRef, request, segment } from './client.js';
+import { ids, pagedList, print, projectRef, request, segment } from './client.js';
 
 /** `none` clears a value; anything else is sent as is. */
 const nullable = (value: string): string | null => value === 'none' ? null : value;
@@ -14,10 +14,9 @@ function milestoneFields(options: Record<string, any>): Record<string, unknown> 
 
 /** The project's milestones in GitHub's order, marking the current one and counting its tasks. */
 async function listed(command: Command, projectId: string): Promise<{ project: Project; milestones: Array<ProjectMilestone & { current: boolean; taskCount: number }>; tasks: any[] }> {
-  const state = await request(command, '/api/state'), id = projectRef(projectId);
-  const project: Project | undefined = state.projects.find((entry: Project) => entry.id === id);
-  if (!project) throw new Error(`Project not found: ${projectId}`);
-  const tasks = state.tasks.filter((task: any) => task.projectId === id);
+  const id = projectRef(projectId), project: Project = await request(command, `/api/projects/${segment(id)}`);
+  // Every task of the project, archived ones too, read page by page.
+  const tasks = await pagedList(command, '/api/tasks', { projectId: id, archived: 'all' }) as any[];
   const milestones = [...(project.milestones ?? [])].sort(milestoneOrder)
     .map((milestone) => ({ ...milestone, current: project.currentMilestoneId === milestone.id, taskCount: tasks.filter((task: any) => task.milestoneId === milestone.id).length }));
   return { project, milestones, tasks };

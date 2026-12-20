@@ -1,6 +1,6 @@
 import { Option, type Command } from 'commander';
 import { aiProviders } from '../../../control-server/ai-providers/index.js';
-import { booleanOption, ids, inheritableBooleanOption, journalCommand, print, projectRef, request, segment } from './client.js';
+import { booleanOption, ids, inheritableBooleanOption, journalCommand, pagedList, pageOptions, print, projectRef, request, segment } from './client.js';
 import { RUN_ID_ENV } from '../../../shared/core/control-endpoint.js';
 
 /** "claude:weekly:180" starts the ready task when the weekly window resets within 180 minutes; bucket windows add their length: gemini:bucket:pro:60:1440. */
@@ -50,10 +50,9 @@ export function registerTaskCommands(control: Command): void {
       print(await request(command, `/api/tasks/search?${params}`));
     });
   tasks.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/tasks/${segment(id)}`)));
-  tasks.command('list').option('--project <id>').option('--status <status>', 'filter by task status').option('--milestone <id>', "filter by milestone ID; 'none' lists tasks without one").action(async (options, command) => {
-    const state = await request(command, '/api/state'), projectId = options.project && projectRef(options.project), milestoneId = options.milestone === 'none' ? undefined : options.milestone;
-    print(state.tasks.filter((task: any) => (!projectId || task.projectId === projectId) && (!options.status || task.status === options.status) && (options.milestone === undefined || task.milestoneId === milestoneId)));
-  });
+  pageOptions(tasks.command('list').option('--project <id>').option('--status <status>', 'filter by task status; comma-separated for several').option('--milestone <id>', "filter by milestone ID; 'none' lists tasks without one")
+    .option('--archived <which>', "'false' (not archived), 'true' (archived) or 'all'", 'all').option('--search <text>', 'title, description, task key, work item number or label'))
+    .action(async (options, command) => print(await pagedList(command, '/api/tasks', { projectId: options.project && projectRef(options.project), status: options.status, milestoneId: options.milestone, archived: options.archived, q: options.search }, options)));
   tasks.command('create <projectId> <title>').option('--description <text>', 'task instructions', '').option('--provider <provider>', `${aiProviders.ids().join(', ')} or command`)
     .option('--agent <id>', 'agent definition ID; inherit its provider and model').option('--skills <ids>', 'additional comma-separated skill IDs')
     .option('--model <model>').option('--account <id>', "provider account to run as (Claude Code: claude-swap account number); 'none' uses the default login").option('--status <status>', 'initial status', 'backlog').option('--priority <number>', 'High=3, Medium=2, Low=1; higher values run first', '2').option('--depends-on <ids>', 'comma-separated prerequisite task IDs').option('--auto-start', 'automatically run when ready', false)

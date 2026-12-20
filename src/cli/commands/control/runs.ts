@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { journalCommand, print, request, segment } from './client.js';
+import { journalCommand, pagedList, pageOptions, print, projectRef, request, segment } from './client.js';
 
 /** Streams a PTY run to this terminal until Ctrl+] detaches or the run stops being interactive. */
 async function attachRun(command: Command, id: string): Promise<void> {
@@ -32,11 +32,8 @@ async function attachRun(command: Command, id: string): Promise<void> {
 export function registerRunCommands(control: Command): void {
   const runs = control.command('runs').description('Observe and control a particular agent run.');
   runs.command('show <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}`)));
-  runs.command('list').option('--project <id>').option('--task <id>').option('--status <status>').action(async (options, command) => {
-    const state = await request(command, '/api/state');
-    const taskIds = new Set(state.tasks.filter((task: any) => task.projectId === options.project).map((task: any) => task.id));
-    print(state.runs.filter((run: any) => (!options.project || taskIds.has(run.taskId)) && (!options.task || run.taskId === options.task) && (!options.status || run.status === options.status)));
-  });
+  pageOptions(runs.command('list').option('--project <id>').option('--task <id>').option('--status <status>').option('--finished-since <time>', 'runs that ended at or after this time (ISO 8601)'))
+    .action(async (options, command) => print(await pagedList(command, '/api/runs', { projectId: options.project && projectRef(options.project), taskId: options.task, status: options.status, finishedSince: options.finishedSince }, options)));
   runs.command('worker <id>').description('Show the run\'s newest worker: its Kubernetes Job, pod, containers and recent events. Its output is `runs events`.')
     .action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/worker`)));
   control.command('workers').description('List the workers (Kubernetes Jobs and pods) of the active execution mode, leftover Jobs included. System administrators only.')
