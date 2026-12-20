@@ -105,9 +105,12 @@ function syncProjectSessions(id,entry){
 }
 // placement docks the new terminal on a side of a pane; otherwise it opens beside the focused one. path creates it elsewhere, such as a run session reopened in its workspace.
 async function openProjectTerminal(id,spec,placement=null,path=`/projects/${id}/terminals`){
+  if(!canDo('terminal',id))return;
   const entry=shellEntry(id);if(projectTerminalCount(entry)>=8){toast(globalThis.AIWSI18n.text('Yeni terminal açmadan önce birini kapat (proje başına en fazla 8).'));return;}
   const pending={id:`pending_${Date.now()}_${Math.random()}`,provider:spec.kind==='agent'||spec.kind==='login'?spec.provider:'command'};entry.pending.push(pending);entry.version++;updateShell(id);
-  try{const run=await api(path,'POST',spec);if(!entry.items.some(item=>item.id===run.id))entry.items.push(run);
+  try{const run=await api(path,'POST',spec);
+    if(projectShells.get(id)!==entry||!canDo('terminal',id))return;
+    if(!entry.items.some(item=>item.id===run.id))entry.items.push(run);
     insertTerminalPane(entry,run.id,placement);entry.loaded=true;entry.pending=entry.pending.filter(item=>item!==pending);selectProjectTerminal(id,run.id,{focus:true});return run;}
   catch(error){toast(error.message);return null;}
   finally{entry.pending=entry.pending.filter(item=>item!==pending);updateShell(id);}
@@ -157,7 +160,8 @@ function startTerminalRename(id,runId,workspace=shellEntry(id)){
   input.addEventListener('blur',()=>void finish(true));input.addEventListener('click',event=>event.stopPropagation());
 }
 function updateShell(id){
-  const entry=shellEntry(id),element=entry.element,project=state.projects.find(item=>item.id===id)||(isGeneralProject(id)?state.generalWorkspace:undefined);
+  const entry=projectShells.get(id);if(!entry||!canDo('terminal',id))return;
+  const element=entry.element,project=state.projects.find(item=>item.id===id)||(isGeneralProject(id)?state.generalWorkspace:undefined);
   syncProjectSessions(id,entry);
   // While only the All projects tab shows the terminals, this workspace keeps its data and draws no second set of views.
   if(allTerminalsVisible()&&!workspaceHasFloatingConsole(entry)){updateSessionTerminals();return;}

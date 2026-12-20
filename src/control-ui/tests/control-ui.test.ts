@@ -3620,6 +3620,93 @@ describe('control center renderer with the real local API', () => {
       expect(reads).toBe(2);
     }finally{release?.();spy.mockRestore();}
   });
+  it('forgets revoked project records and journal on reconnect before old reads can return, preserving an accessible draft', async () => {
+    await createProject();
+    await writeFile(join(directory,'keep.txt'),'keep');
+    installMonacoStub();
+    await window.eval('createProjectEditor(project()).open("keep.txt")');
+    window.eval('monacoStub.editor.model.setValue("unsaved draft");streamController.abort();streamLive=true');
+    const visible=server.service.publicState(false),allowed=visible.projects[0]!.id;
+    const snapshot={...visible,access:{roles:{[allowed]:'member'},actions:{view:'viewer',terminal:'member'}}};
+    const reads:string[]=[],transport=window.fetch;
+    let release:(()=>void)|undefined;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      if(!String(path).startsWith('/api/state'))return transport(path as never,init as never);
+      reads.push(String(path));
+      if(reads.length===1){
+        await new Promise<void>(resolve=>release=resolve);
+        return Response.json({...visible,revision:99});
+      }
+      return Response.json({...snapshot,events:[],messages:[],revision:2});
+    }) as never);
+    try{
+      const old=window.eval('refresh()') as Promise<void>;
+      await wait(()=>expect(release).toBeDefined());
+      window.eval(`(()=>{
+        const revoked={...project(),id:'lost'};
+        state.projects.push(revoked);
+        state.tasks.push({id:'lost-task',projectId:'lost',title:'Restricted'});
+        state.runs.push({id:'lost-run',taskId:'lost-task'});
+        state.questions.push({id:'lost-question',taskId:'lost-task'});
+        state.events.push({id:'lost-event',taskId:'lost-task'});
+        state.messages.push({id:'lost-message',taskId:'lost-task'});
+        taskJournals.set('lost-task',{events:[{id:'private'}]});
+        taskPages.set('lost',{filter:{projectIds:['lost']}});
+        selectedTaskId='lost-task';shellEntry('lost');deferredShellReads.add('lost');
+        const editor=createProjectEditor(revoked);
+        const slot=document.createElement('div');
+        document.body.append(slot);
+        AIWSPluginKit.mountView(slot,'restricted',{def:{render(root){root.textContent='Private plugin text'},unmount(){window.__unmounted=true;}}},{});
+        streamLive=false;appliedStateRevision=98;
+        handleStreamEvent({type:'state',revision:1,state:${JSON.stringify(snapshot)},delta:{events:[],messages:[]}});
+      })()`);
+      expect(window.eval('state.tasks.concat(state.runs,state.questions,state.events,state.messages).filter(item=>item.id.startsWith("lost-"))')).toEqual([]);
+      expect(window.eval('[taskJournals.has("lost-task"),taskPages.has("lost"),projectShells.has("lost"),deferredShellReads.has("lost")]')).toEqual([false,false,false,false]);
+      expect(window.eval('[projectEditors.size,monacoStub.editor.model.getValue(),window.__unmounted,selectedTaskId,appliedStateRevision]')).toEqual([1,'unsaved draft',true,null,1]);
+      expect(window.document.body.textContent).not.toContain('Private plugin text');
+      release!();await old;
+      await wait(()=>expect(window.eval('appliedStateRevision')).toBe(2));
+      expect(window.eval('state.access.roles[projectId]')).toBe('member');
+      expect(reads).toEqual(['/api/state?journal=0','/api/state']);
+      window.eval('discardSignedOutState()');
+      expect(window.eval('[streamCursor,state.projects.length,projectEditors.size,monacoStub.editor.disposed]')).toEqual(['',0,0,true]);
+    }finally{release?.();spy.mockRestore();}
+  });
+  it('does not reopen a revoked terminal tab when a pending open finishes', async () => {
+    await createProject();
+    const pending=window.eval(`(()=>{
+      streamController.abort();
+      const real=api;
+      window.api=(path,method,...args)=>method==='POST'&&path.endsWith('/terminals')
+        ?new Promise(resolve=>window.__finishShell=()=>resolve({id:'gone-shell',status:'running'})):real(path,method,...args);
+      localStorage.setItem('aiws.project-tab.'+projectId,'terminal');
+      const result=openProjectTerminal(projectId,{kind:'shell'});
+      applyState({access:{roles:{[projectId]:'viewer'},actions:{terminal:'member'}}});
+      window.__finishShell();
+      return result;
+    })()`) as Promise<unknown>;
+    expect(await pending).toBeUndefined();
+    expect(window.eval('[projectTab(),projectShells.has(projectId)]')).toEqual(['board',false]);
+  });
+  it('ignores a pre-restart response even if the previous controller had a higher revision', async () => {
+    await createProject();
+    window.eval('streamController.abort();streamLive=true');
+    const snapshot=server.service.publicState(false),transport=window.fetch;
+    let release:(()=>void)|undefined,reads=0;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      if(!String(path).startsWith('/api/state'))return transport(path as never,init as never);
+      if(++reads===1){await new Promise<void>(resolve=>release=resolve);return Response.json({...snapshot,revision:99,projects:[]});}
+      return Response.json({...snapshot,revision:2});
+    }) as never);
+    try{
+      const old=window.eval('refresh()') as Promise<void>;
+      await wait(()=>expect(release).toBeDefined());
+      window.eval(`streamLive=false;appliedStateRevision=98;handleStreamEvent({type:'state',revision:1,state:${JSON.stringify(snapshot)}})`);
+      release!();await old;
+      expect(window.eval('[state.projects.length,appliedStateRevision]')).toEqual([1,2]);
+      expect(reads).toBe(2);
+    }finally{release?.();spy.mockRestore();}
+  });
   it('shares periodic work by cadence and pauses timers and scheduled renders in hidden tabs', async () => {
     const interval=vi.spyOn(window,'setInterval'),clear=vi.spyOn(window,'clearInterval');
     const hidden=(value:boolean)=>{

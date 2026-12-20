@@ -48,7 +48,7 @@ function allTerminalTitles(items){
 }
 // A new terminal opens in the focused pane's project, then the open project.
 function allTerminalTarget(){
-  const entry=sessionTerminals(),projects=workspaceProjects(),known=id=>projects.some(item=>item.id===id)?id:null;
+  const entry=sessionTerminals(),projects=workspaceProjects().filter(item=>canDo('terminal',item.id)),known=id=>projects.some(item=>item.id===id)?id:null;
   return known(terminalItemProject(entry.items.find(item=>item.id===entry.selected)))||known(projectId)||projects[0]?.id||null;
 }
 function allTerminalMenuHtml(){

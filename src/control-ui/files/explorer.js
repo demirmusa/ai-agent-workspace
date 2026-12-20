@@ -32,9 +32,7 @@
 
     async function loadChanges() {
       try { changes = changeIndex((await api(`/projects/${encodeURIComponent(projectId)}/git/changes`)).files); }
-      catch { changes = changeIndex([]);
-    // The name box of a file being created: { folder, row, input, error, busy }. The same element is put back on every redraw, so typing is kept.
-    let pending = null, placing = false; }
+      catch { changes = changeIndex([]); }
       draw();
     }
 
@@ -277,11 +275,12 @@
       let next = pollMs;
       try {
         const lease = await api(`/projects/${encodeURIComponent(projectId)}/files/watch`, 'POST', {});
+        if (!visible()) { watchUntil = 0; return; }
         if (polling && !lease.watching) refresh(false);
         polling = !lease.watching; watchUntil = Date.now() + lease.leaseMs;
         if (lease.watching) next = lease.leaseMs / 2;
       } catch { polling = false; watchUntil = 0; }
-      watchTimer = setTimeout(() => void watch(), next);
+      if (visible()) watchTimer = setTimeout(() => void watch(), next);
     }
     function ensureWatch() { if (Date.now() >= watchUntil) void watch(); }
     /** A `files` event: reloads the open folders whose entries were created, deleted or renamed, the Git markers and the search. */
@@ -301,7 +300,11 @@
       if (renew) ensureWatch();
     }
     function show() { if (!loaded) { void load(''); void loadChanges(); ensureWatch(); } else refresh(); }
-    return { element, projectId, show, refresh, reveal, changed, refreshChanges: loadChanges };
+    function destroy() {
+      clearTimeout(watchTimer); clearTimeout(searchTimer); searchRound++;
+      element.remove(); folders.clear(); matches = null;
+    }
+    return { element, projectId, show, refresh, reveal, changed, destroy, refreshChanges: loadChanges };
   }
   Object.assign(window.AIWSFiles, { create });
 })();

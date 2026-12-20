@@ -16,6 +16,7 @@ function takeSignInError(){
 let signInDialogOpening=false;
 /** Opens on a 401: the access token dialog, or on a multi-user service its sign-in choices. */
 async function showSignInDialog(){
+  discardSignedOutState();
   if($('#field-token')||$('#sign-in-methods')||signInDialogOpening)return;
   signInDialogOpening=true;
   let config;try{config=await authSession();}finally{signInDialogOpening=false;}

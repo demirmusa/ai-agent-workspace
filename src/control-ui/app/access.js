@@ -14,6 +14,54 @@ function canDo(action,projectId){
 /** Service-wide changes (settings, plugins, providers, adding and removing projects) are for system administrators. */
 function canAdministerService(){return !state.access||state.access.system===true;}
 
+function visibleProjectIds(snapshot){
+  const ids=new Set(snapshot.projects.map(project=>project.id));
+  if(snapshot.generalWorkspace)ids.add(snapshot.generalWorkspace.id);
+  return ids;
+}
+/** A narrower snapshot cannot inherit pages or a journal cursor from a broader audience. */
+function narrowedReadScope(snapshot){
+  if(!state.schemaVersion||!snapshot.access||!snapshot.projects)return;
+  const visible=visibleProjectIds(snapshot);
+  if(!snapshot.schemaVersion||canAdministerService()&&!snapshot.access.system||state.projects.some(item=>!visible.has(item.id))||
+    state.generalWorkspace&&!visible.has(state.generalWorkspace.id))return visible;
+}
+/** Forget data outside the new project set before notifying plugins or rendering the next frame. */
+function releaseRestrictedViews(visible){
+  if(draggedIds.length)endBoardDrag();
+  releaseDashboard();releaseTimeline();
+  derivedCache.clear();
+  for(const views of [projectEditors,projectFileViews])for(const [key,view] of views)if(!visible.has(view.projectId)){
+    view.destroy();views.delete(key);
+  }
+  for(const [key,entry] of projectSessionCache)if(!visible.has(key)){
+    entry.controller?.abort();projectSessionCache.delete(key);historyImports.delete(key);
+  }
+  for(const [id,workspace] of aiWorkspaces)if(!visible.has(id)){
+    workspace.requestId=null;workspace.controller?.abort();workspace.resize?.disconnect();
+    clearTimeout(workspace.easeTimer);cancelAnimationFrame(workspace.linkFrame);
+    workspace.element?.remove();aiWorkspaces.delete(id);
+  }
+  if(projectSettingsView&&!visible.has(projectSettingsView.projectId))projectSettingsView=null;
+  historyTranscriptCache.clear();
+  for(const source of agentSourceCache.values())source.controller.abort();
+  agentSourceCache.clear();closeAgentScreen(false);closeChildAgent(false);
+  if(!canAdministerService()){
+    liveSessions.items=[];liveSessions.managedTitles={};liveSessions.warnings=[];liveSessions.loaded=false;
+    workersReport=null;workersError='';workersLoadedAt=0;
+  }
+  for(const id of runWorkers.keys())if(!runById(id))runWorkers.delete(id);
+  for(const id of taskRecordLoads.keys())if(!taskById(id))taskRecordLoads.delete(id);
+  for(const pending of [optimisticMoves,pendingTaskEdits])for(const id of pending.keys())if(!taskById(id))pending.delete(id);
+  if(selectedHistory&&(selectedHistory.external?!canAdministerService():!visible.has(selectedHistory.projectId)))selectedHistory=null;
+  if(selectedTaskId&&!taskById(selectedTaskId))selectedTaskId=null;
+  if(!selectedTaskId&&!selectedHistory)clearDetailFrame();
+  if(projectId&&!visible.has(projectId)){closeGitPanel();closeAISheet(false);}
+  const modal=$('#modal'),picker=$('#field-projectId',modal);
+  if(modal.open&&!visible.has(picker?.value||projectId))modal.close();
+  else if(picker)for(const option of [...picker.options])if(!visible.has(option.value))option.remove();
+}
+
 // The controls each action covers. `hide` removes a control that leads nowhere for the person (`data-access-hidden`, see
 // base.css); `disable` keeps it in place with the reason as its tooltip. Controls of a task card or of the open task act in that task's project.
 const ACCESS_CONTROLS=[

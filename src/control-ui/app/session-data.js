@@ -26,7 +26,7 @@ function historySourcePath(selection){return selection.external?`/live-sessions/
 function retitleManagedConsoles(){for(const view of consoleViews.values()){const managed=view.snapshot?.runs?.findLast(run=>liveSessions.managedTitles[run.id]);if(managed){view.snapshot={...view.snapshot,title:consoleTitle(managed)};if(view.element.isConnected)view.controller.update(view.snapshot);}}}
 // `managed` loads only the provider session names of AIWS's own runs; the full list also scans the machine for sessions started outside the app.
 async function loadLiveSessions(managed=false){
-  if(liveSessions.loading)return;liveSessions.loading=true;
+  if(!canAdministerService()||liveSessions.loading)return;liveSessions.loading=true;
   try{
     const response=await api(managed?'/live-sessions?scope=managed':'/live-sessions');
     if(managed)liveSessions.managedTitles=response.managedTitles;else Object.assign(liveSessions,response,{loaded:true,error:''});

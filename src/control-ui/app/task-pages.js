@@ -109,13 +109,19 @@ function dropMissingRecords(missing){
  * A full state replaces the live records; the records views loaded beside them stay. `recheck` (the page may have
  * missed broadcasts) reads them again by id and makes every page entry read its first page again.
  */
-function keepLoadedRecords(data,recheck){
+function keepLoadedRecords(data,recheck,visible){
   const held={};
+  let visibleTasks;
+  if(visible){
+    for(const [key,entry] of taskPages)if(entry.filter.projectIds.some(id=>!visible.has(id)))taskPages.delete(key);
+  }
   for(const kind of RECORD_KINDS){
     if(!Array.isArray(data[kind]))continue;
-    const ids=new Set(data[kind].map(item=>item.id)),loaded=(state[kind]||[]).filter(item=>!ids.has(item.id));
+    const ids=new Set(data[kind].map(item=>item.id)),loaded=(state[kind]||[]).filter(item=>!ids.has(item.id)&&
+      (!visible||(kind==='tasks'?visible.has(item.projectId):visibleTasks.has(item.taskId))));
     liveRecordIds[kind]=ids;
     held[kind]=loaded.map(item=>item.id);if(loaded.length)data[kind]=[...data[kind],...loaded];
+    if(visible&&kind==='tasks')visibleTasks=new Set(data.tasks.map(item=>item.id));
   }
   if(!recheck)return;
   resetRecordLoads();

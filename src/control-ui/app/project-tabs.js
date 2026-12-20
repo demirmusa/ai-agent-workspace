@@ -2,7 +2,7 @@
 // Project view tabs.
 const projectTabs=['board','editor','terminal','schedules','sessions','settings'];
 // The editor tab exists only while the project has files open in it.
-function projectTab(){const tab=projectId?localStorage.getItem(`aiws.project-tab.${projectId}`):null;if(tab==='settings'&&isGeneralProject(projectId)||tab==='editor'&&!projectEditor()?.hasFiles())return 'board';return projectTabs.includes(tab)||window.AIWSPlugins?.hasProjectTab(tab)?tab:'board';}
+function projectTab(){const tab=projectId?localStorage.getItem(`aiws.project-tab.${projectId}`):null;if(tab==='settings'&&(isGeneralProject(projectId)||!canDo('manage',projectId))||tab==='terminal'&&!canDo('terminal',projectId)||tab==='editor'&&!projectEditor()?.hasFiles())return 'board';return projectTabs.includes(tab)||window.AIWSPlugins?.hasProjectTab(tab)?tab:'board';}
 for(const tab of projectTabs)$(`#project-tab-${tab}`).onclick=()=>{localStorage.setItem(`aiws.project-tab.${projectId}`,tab);selectedTaskId=null;selectedHistory=null;render();};
 // The All projects tabs share the tab bar; the choice is remembered in this browser.
 const overviewTabs=['board','sessions','terminal'];
