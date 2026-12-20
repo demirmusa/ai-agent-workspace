@@ -1,0 +1,4 @@
+# cargo-deny: `cargo deny check advisories` in .github/workflows/rust.yml fails CI when a RustSec advisory (a
+# vulnerability, an unsound or unmaintained crate) names a crate in Cargo.lock, or when a locked release was yanked.
+[advisories]
+yanked = "deny"

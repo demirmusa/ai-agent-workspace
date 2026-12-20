@@ -33,7 +33,7 @@ import { authNavigation } from './http/routes/auth.js';
  * The local control server: wires the service, plugins and voice relay to HTTP, guards every request and dispatches /api routes.
  * `uiBundleDir` is the UI's production bundle; by default `dist/ui-bundle` of the package, unless `staticDir` names other UI files.
  * `ui: false` (AIWS_CONTROL_UI=off) runs the service without its UI: only the API, sign-in pages and plugin files, for a
- * separate UI server (ui-server.ts) or none at all.
+ * separate UI server (`aiws control ui`, rust/crates/aiws-ui) or none at all.
  * `signIn` turns on multi-user sign-in (by default from the AIWS_AUTH_* environment; `null` keeps single-user mode); `fetch` is
  * how sign-in reaches the identity provider.
  */

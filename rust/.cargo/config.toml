@@ -1,0 +1,5 @@
+# The Windows GNU host links with rust-lld against rust-mingw's own libraries: with the dlltool that
+# src/scripts/build-native.mjs sets up (-Cdlltool, see cargoEnv there), GNU ld places the raw-dylib imports of two crates
+# wrongly and the program crashes before main. Every other target keeps its default linker.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"

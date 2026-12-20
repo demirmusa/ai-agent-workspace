@@ -1,0 +1,21 @@
+{
+  "$comment": "The path a server works with for a request target: normalised as a URL parser does (backslashes as slashes, . and .. segments, also percent-encoded, resolved), then percent-decoded; path is null when the decoding fails (400 Invalid request path). requestPath (src/control-server/http/request.ts, with new URL) and request_path (rust/crates/aiws-ui/src/request.rs) both run these cases.",
+  "cases": [
+    { "target": "/", "path": "/" },
+    { "target": "/app/main.js?v=1a-2b", "path": "/app/main.js" },
+    { "target": "/a/../b.js", "path": "/b.js" },
+    { "target": "/a/./b.js", "path": "/a/b.js" },
+    { "target": "/a/%2e%2E/b.js", "path": "/b.js" },
+    { "target": "/a/.%2e/b.js", "path": "/b.js" },
+    { "target": "/../../etc/passwd", "path": "/etc/passwd" },
+    { "target": "/a/b/..", "path": "/a/" },
+    { "target": "/a/b/.", "path": "/a/b/" },
+    { "target": "/a\\..\\b.js", "path": "/b.js" },
+    { "target": "/a%2F..%2F..%2Fsecret", "path": "/a/../../secret" },
+    { "target": "/caf%C3%A9.js", "path": "/café.js" },
+    { "target": "/a%20b", "path": "/a b" },
+    { "target": "/%ff", "path": null },
+    { "target": "/%E0%A4%A", "path": null },
+    { "target": "/100%", "path": null }
+  ]
+}

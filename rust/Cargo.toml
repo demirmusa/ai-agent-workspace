@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 aiws-client = { path = "crates/aiws-client" }
 aiws-contract = { path = "crates/aiws-contract" }
+aiws-ui = { path = "crates/aiws-ui" }
 aiws-worker = { path = "crates/aiws-worker" }
 # Pure Rust on Windows: the Windows GNU toolchain has no C compiler for build scripts (see AGENTS.md "Rust" for TLS).
 base64 = { version = "0.23", default-features = false, features = ["std"] }

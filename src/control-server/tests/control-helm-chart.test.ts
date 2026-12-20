@@ -9,7 +9,8 @@ import { GITHUB_WEBHOOK_ENV } from '../../plugins/github/webhooks.js';
 import { GITHUB_HOST } from '../../plugins/github/api.js';
 import { publicOrigin, signInOptionsFromEnv } from '../auth/authentication.js';
 import { uiFromEnv } from '../server.js';
-import { DEFAULT_UI_PORT, UI_HEALTH_PATH } from '../ui-server.js';
+import { DEFAULT_UI_PORT } from '../../shared/core/control-endpoint.js';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { PROXY_SECRET_MIN_LENGTH } from '../http/request.js';
 
 // The Helm chart deploys the service with the Kubernetes execution backend; these checks keep it in step with the
@@ -315,7 +316,7 @@ describe('helm chart', () => {
     expect(container.image).toBe('ghcr.io/demirmusa/aiws-control:0.2.0');
     expect(env).toEqual({ AIWS_UI_HOST: '0.0.0.0', AIWS_UI_PORT: String(DEFAULT_UI_PORT), AIWS_UI_CONTROLLER_URL: service.AIWS_CONTROL_AGENT_URL, AIWS_CONTROL_TRUSTED_PROXIES: '10.244.0.0/16' });
     expect(container.ports).toEqual([{ name: 'http', containerPort: DEFAULT_UI_PORT, protocol: 'TCP' }]);
-    expect(container.livenessProbe.httpGet).toEqual({ path: UI_HEALTH_PATH, port: 'http' }); expect(container.readinessProbe.httpGet).toEqual({ path: UI_HEALTH_PATH, port: 'http' });
+    expect(container.livenessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' }); expect(container.readinessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' });
     // Both read the same generated proxy secret, long enough for the service to accept it.
     const secretOf = (item: { env: EnvVar[] }) => item.env.find((variable) => variable.name === 'AIWS_CONTROL_PROXY_SECRET')?.valueFrom?.secretKeyRef;
     expect(secretOf(container)).toEqual({ name: 'aiws-control-ui-proxy', key: 'secret' });

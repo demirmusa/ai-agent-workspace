@@ -71,6 +71,7 @@ or tell the user why.
 - Type check: `npm run typecheck` in `src`.
 - Server/CLI tests: `npx vitest run control-server/tests cli/tests shared/tests` and so on.
 - Rust (when `rust/` or `src/shared/contract/` changes): `cargo fmt --all --check`,
-  `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` in `rust`.
+  `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` in `rust`. On a Windows GNU host, set
+  the variable `node ../src/scripts/build-native.mjs --print-env` prints first (wiki/Development.md, "Windows GNU host").
 - UI tests (`src/control-ui/tests`) are slow; unless the user asks otherwise, run only the tests related to your
   change with the `-t "<test name>"` filter, not the whole UI suite.
