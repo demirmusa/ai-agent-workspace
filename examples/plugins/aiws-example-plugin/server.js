@@ -14,9 +14,15 @@ export function activate(context) {
 
   // GET /api/plugins/aiws.example/routes/stats?projectId=...
   routes.get('/stats', ({ query }) => {
-    const tasks = aiws.tasks().filter(task => !task.archivedAt && (!query.projectId || task.projectId === query.projectId));
-    const estimate = tasks.reduce((sum, task) => sum + (Number.isFinite(dataOf(task).estimate) ? dataOf(task).estimate : 0), 0);
-    return { tasks: tasks.length, estimate, generatedAt: new Date().toLocaleTimeString('tr-TR') };
+    // aiws.tasks.query() reads a page at a time; following nextCursor reads every task that is not archived once.
+    let tasks = 0, estimated = 0, estimate = 0;
+    for (let cursor; ;) {
+      const page = aiws.tasks.query({ projectId: query.projectId || undefined, sessionContinuation: false, limit: 200, cursor });
+      for (const task of page.items) { tasks++; const value = dataOf(task).estimate; if (Number.isFinite(value)) { estimated++; estimate += value; } }
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    return { tasks, estimated, estimate, generatedAt: new Date().toLocaleTimeString('tr-TR') };
   });
 
   // POST /api/plugins/aiws.example/routes/tasks/:taskId/estimate  { "estimate": 5 }

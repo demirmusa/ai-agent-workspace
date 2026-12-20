@@ -127,7 +127,8 @@ every board render.
 ### `aiws.tasks`
 | Method | Notes |
 |---|---|
-| `list({ projectId?, status? })` | Tasks from the current state (includes archived; check `task.archivedAt`). |
+| `query(filter?)` | A page of tasks from the server, newest created first: `{ items, nextCursor, total }`. Filters are those of `GET /api/tasks`: `projectId`, `status`, `ids` (a value or an array), `archived` (`false` default, `true`, `'all'`), `q`, `milestoneId`, `updatedSince`, `order` (`'updated'` pages by last update; a loop that follows `nextCursor` in that order can miss a task updated meanwhile), `cursor` (the previous page's `nextCursor`), `limit` (1-200, default 50). The tasks it reads join what `list()` and `get()` see. |
+| `list({ projectId?, status? })` | Tasks the page holds: the live ones (active work) and those its views or `query()` loaded, archived included (check `task.archivedAt`). Not every task: use `query()` for done, backlog or archived ones. |
 | `get(id)` / `getData(id)` | A task / a copy of your data on it. |
 | `create(input)` | `POST /api/tasks`, e.g. `{ projectId, title, description, status: 'backlog', priority: 2, pluginData: { [aiws.plugin.id]: {...} } }`. |
 | `update(id, input)` | `PATCH /api/tasks/:id` with the fields to change. |
@@ -172,7 +173,7 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 | Event | Payload |
 |---|---|
 | `state` | `{ state }` after each state update. |
-| `task:created` / `task:updated` / `task:deleted` | `{ task }` / `{ task }` / `{ taskId }` |
+| `task:created` / `task:updated` / `task:deleted` | `{ task }` / `{ task }` / `{ taskId }`. `task:created` fires only for a task the server reports as just created, so a task the page reads for the first time (a page, `query()`) is not one; `task:deleted` fires only when the server deleted the task |
 | `task:statusChanged` | `{ task, from, to }` |
 | `task:selected` | `{ task }` (`null` when the panel closes) |
 | `run:started` / `run:finished` | `{ run }` (`run.status`: completed, failed, cancelled, interrupted) |
@@ -181,7 +182,10 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 
 ### State and navigation
 `aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, agents, skills,
-workflows, schedules, settings, generalWorkspace, codeHosts`. Treat it as read-only and change data through the API.
+workflows, schedules, settings, generalWorkspace, codeHosts, projectStats`. Treat it as read-only and change data
+through the API. `tasks`, `runs` and `questions` hold the live work (active tasks, live runs, pending questions) plus the
+records the page loaded; `projectStats[projectId]` counts every task (`{ open, statuses, archived, latestUpdatedAt,
+runningAgents, milestones, labels }`), and a task's `runUsage` sums the usage of all its runs. Read other records with `aiws.tasks.query()` or `aiws.http.api('/runs?taskId=<id>')`.
 `events` and `messages` hold only the newest entries of the journal (200 when the page loaded, then every new one); each
 task's `journal` is `{ messages, events }`, its message count and newest three events. Read a task's, a run's or a
 project's whole journal page by page with `aiws.http.api('/tasks/<id>/events?limit=200')` and `nextCursor` (HTTP API,

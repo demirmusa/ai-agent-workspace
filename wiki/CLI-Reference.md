@@ -42,7 +42,7 @@ aiws control serve --projects-root /srv/projects   # where projects create --clo
 aiws control serve --worktrees-root /srv/projects/.aiws-worktrees   # where new task worktrees go
 aiws control serve --no-ui               # the API alone, without the web UI
 aiws control ui --controller http://127.0.0.1:4317 --port 4318   # the web UI alone, in front of a running service
-aiws control state                       # full local state
+aiws control state                       # live state (active tasks, live runs, pending questions); --all adds every record
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
 
@@ -116,7 +116,7 @@ aiws control projects list --workspace personal
 
 | Command | Purpose |
 |---|---|
-| `tasks list` / `show <id>` | `list` filters with `--project`, `--status`, `--milestone` |
+| `tasks list` / `show <id>` | `list` filters with `--project`, `--status` (comma-separated), `--milestone`, `--archived` (`false`, `true` or `all`, the default) and `--search`; it reads every page, or one page with `--limit`/`--cursor` (`{ items, nextCursor, total }`) |
 | `tasks create <projectId> <title>` | Create a task (options below) |
 | `tasks update <id>` | Change any field, including `--status`. Workers use the narrow `request` and `organize` commands below instead, which send only what their token allows |
 | `tasks delete <id>` | Delete the local task |
@@ -155,7 +155,7 @@ aiws control tasks update task_ID --status done
 
 | Command | Purpose |
 |---|---|
-| `runs list` / `show <id>` / `events <id>` | Inspect runs (`list --task <id> --status running`) |
+| `runs list` / `show <id>` / `events <id>` | Inspect runs (`list --task <id> --status running`, `--project`, `--finished-since <time>`; one page with `--limit`/`--cursor`) |
 | `runs worker <id>` / `workers` | A run's newest worker, or every worker of the active execution mode with leftover Jobs (system administrators): Kubernetes Job, pod, state, containers and recent events. See [Workers](HTTP-API#workers) |
 | `runs pause <id>` / `resume <id>` / `stop <id>` | Process control |
 | `runs send <id> <message>` | Queue a follow-up instruction |

@@ -67,6 +67,25 @@ aiws.sidebar.addItem({ id: 'running', label: 'Running', icon: 'clock', page: 'ru
   badge: () => aiws.state().runs.filter(run => run.status === 'running').length || '' });
 ```
 
+## Finished or backlog tasks (not in the live state)
+
+`aiws.state()` holds the active work only. Read other tasks a page at a time; the server does the filtering and search.
+
+```js
+// Browser: this week's done tasks of the open project, every page.
+async function doneThisWeek(projectId) {
+  const items = [], since = new Date(Date.now() - 7 * 864e5).toISOString();
+  for (let cursor; ;) {
+    const page = await aiws.tasks.query({ projectId, status: 'done', archived: 'all', updatedSince: since, limit: 200, cursor });
+    items.push(...page.items);
+    if (!page.nextCursor) return items;
+    cursor = page.nextCursor;
+  }
+}
+// server.js: the same from the database.
+context.routes.get('/failed', (request) => context.aiws.tasks.query({ status: 'failed', projectId: request.query.projectId, cursor: request.query.cursor }));
+```
+
 ## A custom field on tasks (editor + detail + card)
 
 ```js
