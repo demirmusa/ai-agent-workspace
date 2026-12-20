@@ -18,10 +18,11 @@ use hyper::header::{
 };
 use hyper::{Method, Response, StatusCode};
 use sha2::Digest as _;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const NOT_FOUND: &str = "UI asset not found. Build/install the control center assets.";
@@ -36,7 +37,7 @@ pub struct Assets {
     /// Where vendor libraries are looked up: the package and its parent folders, as Node.js looks up `node_modules`.
     package: PathBuf,
     bundle: Option<Bundle>,
-    compressed: Mutex<Compressed>,
+    compressed: RefCell<Compressed>,
 }
 
 /// A file's size and modification time, which tell whether a cached answer about it still holds.
@@ -51,14 +52,16 @@ impl Assets {
     pub fn new(package: &Path, bundle: bool) -> Self {
         let root = package.join("control-ui");
         let bundle = bundle.then(|| Bundle::new(package.join("dist").join("ui-bundle")));
-        Self { root, package: package.to_owned(), bundle, compressed: Mutex::default() }
+        Self { root, package: package.to_owned(), bundle, compressed: RefCell::default() }
     }
 
     /// A file of a vendor package, found in the first `node_modules` folder up from the package that has it.
     fn module_file(&self, relative: &str) -> PathBuf {
-        let candidates = self.package.ancestors().map(|folder| join(&folder.join("node_modules"), relative));
-        let candidates: Vec<PathBuf> = candidates.collect();
-        candidates.iter().find(|file| file.exists()).cloned().unwrap_or_else(|| candidates[0].clone())
+        self.package
+            .ancestors()
+            .map(|folder| join(&folder.join("node_modules"), relative))
+            .find(|file| file.exists())
+            .unwrap_or_else(|| join(&self.package.join("node_modules"), relative))
     }
 
     /// The file served for a page URL (a decoded request path).
@@ -105,10 +108,9 @@ impl Assets {
         let extension = file.extension().map(|extension| format!(".{}", extension.to_string_lossy().to_lowercase()));
         let extension = extension.unwrap_or_default();
         let compressible = contract::COMPRESSIBLE.contains(&extension.as_str());
-        let accepts = headers.get_all(ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok());
-        let compress = compressible
-            && size >= contract::cache_limits::COMPRESS_MIN
-            && GZIP.is_match(&accepts.collect::<Vec<_>>().join(", "));
+        let mut accepts = headers.get_all(ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok());
+        let compress =
+            compressible && size >= contract::cache_limits::COMPRESS_MIN && accepts.any(|value| GZIP.is_match(value));
         let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
         let millis = modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         // The page follows the files it names, so only its content validates it.
@@ -138,15 +140,17 @@ impl Assets {
         if fresh {
             return Ok(response.status(StatusCode::NOT_MODIFIED).body(Bytes::new()).expect("a valid response"));
         }
-        let body = match page_body {
-            Some(body) => body,
-            None => read(&file)?,
-        };
+        // The representation length of a plain HEAD is already in metadata. A gzip HEAD needs the
+        // compressed length, which the cache also knows after the first request for this version.
+        if method == Method::HEAD && !compress {
+            return Ok(response.header(CONTENT_LENGTH, size).body(Bytes::new()).expect("a valid response"));
+        }
+        let load = || page_body.map_or_else(|| read(&file), Ok);
         let body = if compress {
             response = response.header(CONTENT_ENCODING, "gzip");
-            self.compressed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&file, &tag, &body)
+            self.compressed.borrow_mut().get(&file, &tag, load)?
         } else {
-            body
+            load()?
         };
         let response = response.header(CONTENT_LENGTH, body.len()).status(StatusCode::OK);
         let body = if method == Method::HEAD { Bytes::new() } else { body };
@@ -220,21 +224,23 @@ struct Compressed {
 }
 
 impl Compressed {
-    fn get(&mut self, file: &Path, tag: &str, body: &Bytes) -> Bytes {
+    fn get(&mut self, file: &Path, tag: &str, load: impl FnOnce() -> Result<Bytes, Failure>) -> Result<Bytes, Failure> {
         self.clock += 1;
         if let Some((cached, gzip, used)) = self.entries.get_mut(file)
             && cached == tag
         {
             *used = self.clock;
-            return gzip.clone();
+            return Ok(gzip.clone());
         }
+        let body = load()?;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let gzip = Bytes::from(encoder.write_all(body).and_then(|()| encoder.finish()).expect("compressing in memory"));
+        let gzip =
+            Bytes::from(encoder.write_all(&body).and_then(|()| encoder.finish()).expect("compressing in memory"));
         if let Some((_, old, _)) = self.entries.remove(file) {
             self.bytes -= old.len() as u64;
         }
         if body.len() as u64 > contract::cache_limits::FILE_BYTES {
-            return gzip;
+            return Ok(gzip);
         }
         self.entries.insert(file.to_owned(), (tag.to_owned(), gzip.clone(), self.clock));
         self.bytes += gzip.len() as u64;
@@ -246,7 +252,7 @@ impl Compressed {
                 self.bytes -= old.len() as u64;
             }
         }
-        gzip
+        Ok(gzip)
     }
 }
 
@@ -254,8 +260,8 @@ impl Compressed {
 /// files it was built from, read again when their size or modification time changes.
 struct Bundle {
     directory: PathBuf,
-    manifest: Mutex<Option<(Stamp, Option<std::sync::Arc<Manifest>>)>>,
-    hashes: Mutex<HashMap<String, (Stamp, String)>>,
+    manifest: RefCell<Option<(Stamp, Option<std::sync::Arc<Manifest>>)>>,
+    hashes: RefCell<HashMap<String, (Stamp, String)>>,
 }
 
 struct Manifest {
@@ -267,15 +273,16 @@ struct Manifest {
 
 impl Bundle {
     fn new(directory: PathBuf) -> Self {
-        Self { directory, manifest: Mutex::default(), hashes: Mutex::default() }
+        Self { directory, manifest: RefCell::default(), hashes: RefCell::default() }
     }
 
     fn read(&self) -> Option<std::sync::Arc<Manifest>> {
         let file = self.directory.join(contract::BUNDLE_MANIFEST);
         let metadata = std::fs::metadata(&file).ok().filter(std::fs::Metadata::is_file)?;
         let key = stamp(&metadata);
-        let mut cached = self.manifest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cached = self.manifest.borrow_mut();
         if cached.as_ref().is_none_or(|(stamp, _)| *stamp != key) {
+            self.hashes.borrow_mut().clear();
             *cached = Some((key, parse_manifest(&file).map(std::sync::Arc::new)));
         }
         cached.as_ref().and_then(|(_, manifest)| manifest.clone())
@@ -309,7 +316,7 @@ impl Bundle {
     fn hash(&self, assets: &Assets, url: &str) -> Option<String> {
         let file = assets.file(url).ok()?;
         let key = stamp(&std::fs::metadata(&file).ok()?);
-        let mut hashes = self.hashes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hashes = self.hashes.borrow_mut();
         if let Some((stamp, hash)) = hashes.get(url)
             && *stamp == key
         {
@@ -373,6 +380,18 @@ mod tests {
     }
 
     #[test]
+    fn gzip_reads_only_once_per_version() {
+        let mut cache = Compressed::default();
+        let path = Path::new("app.js");
+        let first = cache.get(path, "v1", || Ok(Bytes::from_static(b"one"))).unwrap();
+        let again = cache.get(path, "v1", || panic!("reread the file")).unwrap();
+        assert_eq!(first.as_ptr(), again.as_ptr());
+        let changed = cache.get(path, "v2", || Ok(Bytes::from_static(b"two"))).unwrap();
+        assert_ne!(first, changed);
+        assert_eq!(cache.bytes, changed.len() as u64);
+    }
+
+    #[test]
     fn stamps_and_validators_follow_the_typescript_server() {
         assert_eq!(base36(0), "0");
         assert_eq!((base36(35), base36(36), base36(2000)), ("z".into(), "10".into(), "1jk".into()));
@@ -392,6 +411,13 @@ mod tests {
         let gzip = get(&assets, "/app.js", &[("accept-encoding", "br, gzip")]).unwrap();
         assert_eq!(header(&gzip, "content-encoding"), "gzip");
         assert_eq!(header(&gzip, "etag"), format!("{}-gz\"", tag.trim_end_matches('"')));
+        for (accept, reply) in [("identity", &plain), ("gzip", &gzip)] {
+            let mut headers = HeaderMap::new();
+            headers.insert(ACCEPT_ENCODING, HeaderValue::from_static(accept));
+            let head = assets.serve(&Method::HEAD, &headers, "/app.js", false).unwrap();
+            assert_eq!(head.headers(), reply.headers());
+            assert!(head.body().is_empty());
+        }
         let versioned = assets.serve(&Method::GET, &HeaderMap::new(), "/app.js", true).unwrap();
         assert_eq!(header(&versioned, "cache-control"), "public, max-age=31536000, immutable");
         let refused = assets.serve(&Method::POST, &HeaderMap::new(), "/app.js", false).unwrap_err();
