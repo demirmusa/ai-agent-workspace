@@ -149,6 +149,32 @@ describe('marked saves', () => {
     expect(store.records.runSessionIds().has('session-5')).toBe(false);
   });
 
+  it('find the tasks awaiting delivery in the database as in memory', () => {
+    vi.useFakeTimers();
+    const store = open();
+    const worktree = (fields: Partial<NonNullable<Task['worktree']>> = {}): Task['worktree'] => ({ path: '/wt', branch: 'b', mainBranch: 'main', repositoryPath: '/repo/p1', ...fields });
+    const cleaned = worktree({ mergedSha: 'abc', cleanedAt: at });
+    const tasks: Array<[string, Partial<Task>, boolean]> = [
+      ['nothing', { status: 'done' }, false],
+      ['branch', { status: 'review', taskBranch: 'b' }, true],
+      ['empty branch', { status: 'review', taskBranch: '' }, false],
+      ['pull request', { status: 'done', pullRequest: { number: 4, url: 'u' } as Task['pullRequest'] }, true],
+      ['pull request 0', { status: 'done', pullRequest: { number: 0, url: 'u' } as Task['pullRequest'] }, false],
+      ['work item', { status: 'done', workItem: { number: 7, url: 'u' } as Task['workItem'] }, true],
+      ['worktree', { status: 'completing', worktree: worktree() }, true],
+      ['verified', { status: 'done', deliveryVerifiedAt: at, taskBranch: 'b' }, false],
+      ['verified, not done', { status: 'review', deliveryVerifiedAt: at, worktree: cleaned }, true],
+      ['verified and cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: cleaned }, false],
+      ['verified, not cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: worktree({ mergedSha: 'abc' }) }, true],
+      ['verified, cleanup failed', { status: 'done', deliveryVerifiedAt: at, worktree: { ...cleaned!, cleanupError: 'busy' } }, true],
+    ];
+    Object.assign(store.state, { projects: [project('p1')], tasks: tasks.map(([id, fields]) => ({ ...task(id), ...fields })), runs: [], questions: [] });
+    store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 'pull request')).toBeUndefined();
+    const expected = tasks.filter(([, , awaiting]) => awaiting).map(([id]) => id);
+    expect(store.records.tasks({ awaitingDelivery: true }).map((item) => item.id)).toEqual(expected);
+  });
+
   it('pick up an unmarked change by their sweep, and an explicit save compares everything', () => {
     marksOnly(); vi.useFakeTimers();
     const store = open(), state = load(store);

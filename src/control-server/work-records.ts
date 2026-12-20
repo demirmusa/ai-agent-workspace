@@ -15,7 +15,7 @@
  * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
  */
 import type { ControlState, Question, Run, Task, TaskStatus } from './types.js';
-import { runEnded } from './service/common.js';
+import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import { batches, type WorkQueries } from './db/work-queries.js';
 import { latestRunIds, liveRecords, type RunStart, type UsageRun } from './service/state-view.js';
@@ -41,6 +41,8 @@ export interface TaskQuery {
   withField?: 'handoffRequest' | 'historyResume' | 'externalHistory' | 'usageTrigger' | 'worktree' | 'queuedContinuation' | 'queueOrder' | 'workItem' | undefined;
   /** Tasks blocked by any of these tasks. */
   dependsOnAny?: readonly string[] | undefined;
+  /** Tasks with something to deliver (service/common.ts hasMergeTarget) whose delivery is not settled (deliverySettled). */
+  awaitingDelivery?: true | undefined;
 }
 export interface RunQuery {
   ids?: readonly string[] | undefined;
@@ -71,7 +73,8 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.milestoneId === undefined || task.milestoneId === query.milestoneId)
   && (query.workflowId === undefined || task.workflowId === query.workflowId || (task.workflowProgress?.definition.id === query.workflowId && task.workflowProgress.status === 'running'))
   && (query.withField === undefined || task[query.withField] !== undefined)
-  && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)));
+  && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
+  && (query.awaitingDelivery === undefined || (hasMergeTarget(task) && !deliverySettled(task)));
 const matchesRun = (run: Run, query: RunQuery): boolean =>
   (query.ids === undefined || query.ids.includes(run.id))
   && (query.taskId === undefined || run.taskId === query.taskId)

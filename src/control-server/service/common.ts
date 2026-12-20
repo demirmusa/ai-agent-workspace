@@ -15,6 +15,15 @@ export const ACTIVE_TASK_STATUSES: readonly TaskStatus[] = ['running', 'waiting'
 const finishedRunStatuses = new Set<string>(NATIVE_CONTRACT.runs.endedStatuses);
 /** True once a run has ended; its process may still be exiting. */
 export const runEnded = (run: Pick<Run, 'status'>): boolean => finishedRunStatuses.has(run.status);
+/** A task delivers something: a worktree, a branch, a pull request or a work item to merge or close. */
+export const hasMergeTarget = (task: Task): boolean => !!(task.worktree || task.taskBranch || task.pullRequest?.number || task.workItem?.number);
+/**
+ * A done task whose delivery was verified and whose worktree, if any, was merged and cleaned up without an error:
+ * nothing is left to deliver (service/delivery.ts dependencySatisfied holds for it).
+ */
+export const deliverySettled = (task: Task): boolean => task.status === 'done' && !!task.deliveryVerifiedAt && worktreeSettled(task);
+/** The task has no worktree, or its worktree was merged and cleaned up without an error. */
+export const worktreeSettled = (task: Task): boolean => !task.worktree || !!(task.worktree.mergedSha && task.worktree.cleanedAt && !task.worktree.cleanupError);
 
 export class ExecutionCapacityError extends ControlError {}
 

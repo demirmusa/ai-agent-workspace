@@ -4,7 +4,7 @@ import { NoPullRequestChanges, PullRequestConflict, isTransientRemoteError, type
 import { deleteBranchAfterMerge } from '../repository-git.js';
 import { ControlError, DEFAULT_TASK_MERGE_MODE, type Project, type Task } from '../types.js';
 import { cleanupTaskWorktree, deleteMergedLocalBranch, deleteMergedRemoteBranches, assertMergedIntoTarget, detectExternalMerge, mergeTaskWorktree, prepareTaskWorktree, WorktreeMergeConflict } from '../worktrees.js';
-import { now, runEnded } from './common.js';
+import { hasMergeTarget, now, runEnded, worktreeSettled } from './common.js';
 import type { ControlContext } from './context.js';
 
 /** Agents resolve conflicts on the task branch and fast-forward main themselves; AIWS then verifies the merge. */
@@ -117,14 +117,12 @@ export class TaskDelivery {
       if (!this.remoteHosts.has(project.repositoryPath)) this.remoteHosts.set(project.repositoryPath, found);
     }));
   }
-  hasMergeTarget(task: Task): boolean {
-    return !!(task.worktree || task.taskBranch || task.pullRequest?.number || task.workItem?.number);
-  }
+  hasMergeTarget(task: Task): boolean { return hasMergeTarget(task); }
   dependencySatisfied(task: Task): boolean {
     // Done is only reached after the branch is merged into main and its worktree is cleaned up,
     // so a task in Review, with a merge conflict or a failed cleanup keeps its dependents blocked.
     return task.status === 'done' && (!(task.worktree || task.taskBranch || (task.currentRunId && this.hasMergeTarget(task))) || Boolean(task.deliveryVerifiedAt))
-      && (!task.worktree || Boolean(task.worktree.mergedSha && task.worktree.cleanedAt && !task.worktree.cleanupError))
+      && worktreeSettled(task)
       && (!(task.taskBranch || task.pullRequest) || Boolean(task.pullRequest?.merged || task.deliveryVerifiedAt) || !this.usesPullRequests(task));
   }
   taskPullRequestNeedsUpdate(task: Task): boolean {
@@ -150,7 +148,7 @@ export class TaskDelivery {
     for (const task of this.ctx.records.tasks({ statuses: ['completing'], withField: 'worktree' })) {
       if (task.worktree?.mergedSha && current - (this.lastMerge.get(task.id) ?? 0) >= this.retryDelay(task.id)) this.ctx.background(this.cleanupMergedTask(task));
     }
-    for (const task of this.ctx.records.tasks({ archived: false, statuses: ['review', 'completing', 'done'] })) {
+    for (const task of this.ctx.records.tasks({ archived: false, statuses: ['review', 'completing', 'done'], awaitingDelivery: true })) {
       if (!this.merging.has(task.id) && !this.waitsForUser(task) && current - (this.lastMerge.get(task.id) ?? 0) >= this.retryDelay(task.id) && this.shouldAutoMerge(task)) this.ctx.background(this.autoMerge(task));
     }
   }
