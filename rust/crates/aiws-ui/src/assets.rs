@@ -476,6 +476,8 @@ mod tests {
         assert_eq!(get(&assets, "/bundle/index.html", &[]).unwrap_err().0, 404);
         // An edited source file: the source page, unstamped.
         std::fs::write(ui.join("a.js"), "b()").unwrap();
+        // Same-size writes may land in one filesystem clock tick. Change the file stamp explicitly.
+        std::fs::File::options().write(true).open(ui.join("a.js")).unwrap().set_modified(UNIX_EPOCH).unwrap();
         assert_eq!(get(&assets, "/index.html", &[]).unwrap().body().as_ref(), b"<script src=\"/a.js\"></script>");
         // Without the bundle (AIWS_UI_BUNDLE=off) the source page too.
         std::fs::write(ui.join("a.js"), "a()").unwrap();
