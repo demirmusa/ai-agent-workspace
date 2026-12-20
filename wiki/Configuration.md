@@ -75,7 +75,11 @@ The upgrade reads, normalizes and checks tasks, runs and questions in bounded ba
 
 Progress, counts and elapsed time appear in `logs/errors.log`. The space the old tables used becomes available for reuse. Incremental vacuum returns free pages to the file system while the service is idle.
 
-**There is no downgrade.** An older version of AIWS refuses to start on the upgraded database (it fails when it creates its tables) instead of running on it. To go back to an older version, stop the service, delete `control.db-wal` and `control.db-shm`, replace `control.db` with `control.db.pre-v2` and `settings.json` with `settings.json.pre-v2`. Everything done after the upgrade is lost. Once the app works as expected, delete both copies.
+**Restoring a pre-upgrade copy.** Older versions refuse to open the upgraded database. The backup reflects the time of the upgrade, so it excludes all subsequent changes. Stop the service and keep the current data directory intact, including any SQLite WAL and shared memory files.
+
+1. Use a separate empty directory. Copy `control.db.pre-v2` there as `control.db` and, if present, `settings.json.pre-v2` as `settings.json`. Never pair those copies with the current database's `control.db-wal` or `control.db-shm`.
+2. Preserve the original `run-script-args.key` with any remembered run-script parameters. The automatic backup covers the database and settings only. Restore any required files such as `auth.json`, `plugins.json` and secrets from the matching installation.
+3. Start the intended version with the restored data directory and check the task history, journal, replays and settings. The current version upgrades this restored copy again. Keep the original files until the restored installation has been verified.
 
 ## Environment variables
 
