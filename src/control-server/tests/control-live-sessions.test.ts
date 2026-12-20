@@ -73,7 +73,7 @@ describe('external live provider sessions', () => {
     const { server, project, codex, request, workspace } = await setup(); const source = codex(undefined,true,[{type:'turn_context',payload:{model:'gpt-6.1-sol',effort:'medium'}}]);
     const task = server.service.createTask({ projectId: project.id, title: 'Business task title', description: '', status: 'backlog', provider: 'codex' });
     const run: Run = { id: 'run-managed', taskId: task.id, provider: 'codex', sessionId: source.id, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 };
-    server.service.store.state.runs.push(run); server.service.task(task.id).currentRunId = run.id;
+    server.service.store.state.runs.push(run); { const stored = server.service.task(task.id); stored.currentRunId = run.id; server.service.store.scheduleSave({ tasks: [stored], runs: [run] }); }
     const page = await request('live-sessions').then((r) => r.json()); expect(page.items).toEqual([]); expect(page.managedTitles[run.id]).toBe('Native console name'); expect(server.service.task(task.id).title).toBe('Business task title');
     expect(server.service.run(run.id).executionInfo).toMatchObject({model:'gpt-6.1-sol',reasoningEffort:'medium',modelSource:'reported',cwd:workspace});
     await server.service.store.flush(); expect(server.service.store.readPersisted().runs[0]!.executionInfo.model).toBe('gpt-6.1-sol');
@@ -115,7 +115,7 @@ describe('external live provider sessions', () => {
     const otherProject = server.service.createProject({ name: 'Other registered', repositoryPath: other });
     const task = server.service.createTask({ projectId: otherProject.id, title: 'Managed business task', status: 'backlog', provider: 'codex' });
     const run: Run = { id: 'run-other-context', taskId: task.id, provider: 'codex', sessionId: b.id, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 };
-    server.service.store.state.runs.push(run); server.service.task(task.id).currentRunId = run.id;
+    server.service.store.state.runs.push(run); { const stored = server.service.task(task.id); stored.currentRunId = run.id; server.service.store.scheduleSave({ tasks: [stored], runs: [run] }); }
     const initial = await request('live-sessions').then((r) => r.json()); expect(initial.items.map((entry: any) => entry.sessionId)).toEqual([a.id]); expect(initial.managedTitles[run.id]).toBe('Native console name');
     expect(await server.service.liveSessions.activity(project, 'codex', a.id)).toBe('working');
     const after = await request('live-sessions').then((r) => r.json()); expect(after).toEqual(initial);
@@ -128,7 +128,7 @@ describe('external live provider sessions', () => {
     const { server, project, request, codex, requested } = await setup(); const own = codex();
     const task = server.service.createTask({ projectId: project.id, title: 'Managed business task', status: 'backlog', provider: 'codex' });
     const run: Run = { id: 'run-own-process', taskId: task.id, provider: 'codex', sessionId: own.id, pid: 4242, status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 };
-    server.service.store.state.runs.push(run); server.service.task(task.id).currentRunId = run.id;
+    server.service.store.state.runs.push(run); { const stored = server.service.task(task.id); stored.currentRunId = run.id; server.service.store.scheduleSave({ tasks: [stored], runs: [run] }); }
     // The run's own lock is the only one: nothing is left to scan, so the native discovery is not called at all.
     const alone = await request('live-sessions').then((r) => r.json());
     expect(requested).toEqual([]); expect(alone).toEqual({ items: [], managedTitles: { [run.id]: 'Native console name' }, warnings: [] });
@@ -137,11 +137,11 @@ describe('external live provider sessions', () => {
     const page = await request('live-sessions').then((r) => r.json());
     expect(requested).toEqual([[outside.lock]]); expect(page.items.map((item: any) => item.sessionId)).toEqual([outside.id]);
     // Without the PID the same machine state goes through native evidence for both locks, with the same result.
-    delete run.pid; const native = await request('live-sessions').then((r) => r.json());
+    delete run.pid; server.service.store.scheduleSave({ runs: [run] }); const native = await request('live-sessions').then((r) => r.json());
     expect(requested.at(-1)).toEqual([own.lock, outside.lock].sort()); expect(native).toEqual(page);
     expect(await server.service.liveSessions.activity(project, 'codex', own.id)).toBe('working');
     // A Docker run's provider runs in its container, so its host PID explains nothing.
-    run.pid = 4242; run.executionMode = 'docker'; await request('live-sessions'); expect(requested.at(-1)).toEqual([own.lock, outside.lock].sort());
+    run.pid = 4242; run.executionMode = 'docker'; server.service.store.scheduleSave({ runs: [run] }); await request('live-sessions'); expect(requested.at(-1)).toEqual([own.lock, outside.lock].sort());
   });
 
   it('lists the Claude Code session of an AIWS agent terminal from its registry, as native evidence does, and rescans when the terminal starts or exits', async () => {
@@ -152,7 +152,7 @@ describe('external live provider sessions', () => {
     const native = await request('live-sessions').then((r) => r.json());
     expect(requested).toEqual([[]]); expect(native.items).toMatchObject([{ provider: 'claude', sessionId: id, processId: 34567, activity: 'idle', projectId: project.id }]);
     // The terminal starting changes what the service knows: the next request scans again, without native discovery.
-    const terminal = ownTerminal(project.id, id, 5151); server.service.store.state.terminals.push(terminal);
+    const terminal = ownTerminal(project.id, id, 5151); server.service.store.state.terminals.push(terminal); server.service.store.scheduleSave({});
     expect(await request('live-sessions').then((r) => r.json())).toEqual(native); expect(requested).toHaveLength(1);
     expect(await server.service.liveSessions.activity(project, 'claude', id)).toBe('idle');
     // A second registry naming the session (a stale file of an earlier process) leaves the decision to the system again.
@@ -161,7 +161,7 @@ describe('external live provider sessions', () => {
     rmSync(join(claudeHome, 'sessions', '45678.json')); server.service.liveSessions.invalidate();
     expect(await request('live-sessions').then((r) => r.json())).toEqual(native); expect(requested).toHaveLength(2);
     // The terminal exits: the next request asks the system, whose answer no longer lists the process.
-    terminal.status = 'completed'; delete terminal.pid; evidence.processes.pop();
+    terminal.status = 'completed'; delete terminal.pid; server.service.store.scheduleSave({ terminals: [terminal] }); evidence.processes.pop();
     expect((await request('live-sessions').then((r) => r.json())).items).toEqual([]); expect(requested).toHaveLength(3);
   });
 

@@ -24,7 +24,7 @@ async function fixture(settings: Record<string, unknown> = {}) {
   };
   /** Runs the task to a successful end; it then waits in review with an open pull request. */
   const reviewed = (task: { id: string }) => {
-    const run = service.startTask(task.id); service.run(run.id).sessionId = randomUUID(); end(service, run.id);
+    const run = service.startTask(task.id); { const stored = service.run(run.id); stored.sessionId = randomUUID(); service.store.scheduleSave({ runs: [stored] }); } end(service, run.id);
     const stored = service.task(task.id); expect(stored.status).toBe('review');
     stored.pullRequest = { number: 7, url: 'https://code.example/pr/7' };
   };
@@ -69,7 +69,7 @@ describe('execution slot of a task in review', () => {
     const first = make('First'); reviewed(first);
     const second = service.startTask(make('Second').id);
     // What delivery does when the code host reports the pull request as conflicting.
-    Object.assign(service.task(first.id), { status: 'ready', queuedContinuation: { instruction: 'Resolve the conflicts', confirmationRequired: false, mergeRecovery: true } });
+    Object.assign(service.task(first.id), { status: 'ready', queuedContinuation: { instruction: 'Resolve the conflicts', confirmationRequired: false, mergeRecovery: true } }); service.store.scheduleSave({ tasks: [service.task(first.id)] });
     (service as any).tick();
     await vi.waitFor(() => expect(service.task(first.id).queueReason).toMatch(/slots/));
     expect(running()).toEqual(['Second']);

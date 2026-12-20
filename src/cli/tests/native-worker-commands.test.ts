@@ -62,7 +62,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     const runOf = (id: string): Run => {
       const task = service.createTask({ projectId: project.id, title: `Work of ${id}` });
       const run = { id, taskId: task.id, provider: 'claude', status: 'waiting', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'stream' } as Run;
-      service.store.state.runs.push(run); return run;
+      service.store.state.runs.push(run); service.store.scheduleSave({ runs: [run] }); return run;
     };
     const own = runOf('run_native_own'), other = runOf('run_native_other');
     const token = service.runTokens.issue({ subject: own.id, runId: own.id, taskIds: new Set([own.taskId]), routes: RUN_TOKEN_ROUTES, active: () => true });
@@ -101,7 +101,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     const project = service.createProject({ name: 'Native tasks', repositoryPath: root });
     const task = service.createTask({ projectId: project.id, title: 'Ship it' });
     const run = { id: 'run_native_deploy', taskId: task.id, provider: 'claude', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0, terminalMode: 'stream' } as Run;
-    service.store.state.runs.push(run);
+    service.store.state.runs.push(run); service.store.scheduleSave({ runs: [run] });
     const runToken = service.runTokens.issue({ subject: run.id, runId: run.id, taskIds: new Set([task.id]), routes: RUN_TOKEN_ROUTES, active: () => true });
     const requested = await aiws(['control', 'request', 'deploy'], { AIWS_CONTROL_URL: server.url, AIWS_CONTROL_TOKEN: runToken, AIWS_RUN_ID: run.id });
     expect([requested.code, requested.stderr, JSON.parse(requested.stdout).requestedActions]).toEqual([0, '', ['deploy']]);

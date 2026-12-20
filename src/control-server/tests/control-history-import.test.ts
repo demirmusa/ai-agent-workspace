@@ -56,7 +56,7 @@ describe('explicit provider history to task import', () => {
     const { project, store, changed } = fixture(); const items = Array.from({ length: 4 }, (_, index) => session(index)); const history = fakeHistory(items);
     const base: Task = { id: 'managed', projectId: project.id, title: 'Existing app task', description: '', status: 'done', provider: items[1]!.provider, priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at };
     store.state.tasks.push({ ...base, id: 'resumed', historyResume: { sourceId: items[0]!.id, sessionId: items[0]!.sessionId.toUpperCase(), provider: items[0]!.provider, initialMessage: 'Continue' } }, base);
-    store.state.runs.push({ id: 'managed-run', taskId: base.id, provider: items[1]!.provider, sessionId: items[1]!.sessionId, status: 'completed', startedAt: at, finishedAt: at, exitCode: 0, executionMode: 'native', pendingCommands: [], continuation: 0 } as Run);
+    store.state.runs.push({ id: 'managed-run', taskId: base.id, provider: items[1]!.provider, sessionId: items[1]!.sessionId, status: 'completed', startedAt: at, finishedAt: at, exitCode: 0, executionMode: 'native', pendingCommands: [], continuation: 0 } as Run); store.scheduleSave({ tasks: ['resumed', 'managed'], runs: ['managed-run'] });
     const importer = new HistoryTaskImporter(history.value, store, changed);
     const [first, same] = await Promise.all([importer.import(project), importer.import(project)]);
     expect(first).toEqual(same); expect(first).toMatchObject({ imported: 2, skipped: 2, errors: [] }); expect(history.list).toHaveBeenCalledTimes(1);
@@ -99,7 +99,7 @@ describe('explicit provider history to task import', () => {
 
   it('reconciles linked source progress while preserving manually moved cards and ignoring disappearance', async () => {
     const { project, store, changed } = fixture(); const items = [session(0, 'running'), session(1, 'running'), session(2, 'completed')]; const history = fakeHistory(items); const importer = new HistoryTaskImporter(history.value, store, changed);
-    await importer.import(project); store.state.tasks[1]!.status = 'backlog';
+    await importer.import(project); store.state.tasks[1]!.status = 'backlog'; store.scheduleSave({ tasks: [store.state.tasks[1]!] });
     await importer.reconcile(project, [{ ...items[0]!, status: 'completed' }, { ...items[1]!, status: 'completed' }, { ...items[2]!, status: 'unknown' }]);
     expect(store.state.tasks.map((task) => task.status)).toEqual(['done', 'backlog', 'done']); expect(changed).toHaveBeenCalledTimes(2);
     await importer.reconcile(project, []); expect(store.state.tasks).toHaveLength(3); expect(changed).toHaveBeenCalledTimes(2);

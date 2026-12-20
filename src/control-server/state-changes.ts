@@ -33,6 +33,7 @@ export type StateChange = { readonly full?: boolean } & { readonly [K in RecordC
 /** Every Nth record is re-checked in each pass whatever its marks, starting at a different offset every pass. */
 export const SWEEP_SLICES = 32;
 
+const NO_IDS: ReadonlySet<string> = new Set();
 /** The records marked since a consumer last took its set. */
 export class DirtyRecords {
   private everything: boolean;
@@ -49,6 +50,8 @@ export class DirtyRecords {
       for (const ref of refs) ids.add(typeof ref === 'string' ? ref : ref.id);
     }
   }
+  /** The ids marked in one collection (empty when `all`). */
+  marked(collection: RecordCollection): ReadonlySet<string> { return this.ids.get(collection) ?? NO_IDS; }
   /** Whether the record must be serialized again; `taskId` is the task a run or question belongs to. */
   has(collection: string, id: string, taskId?: unknown): boolean {
     if (this.everything || this.ids.get(collection)?.has(id)) return true;
@@ -61,6 +64,8 @@ export class ChangeConsumer {
   /** The first pass compares everything: nothing is known about what was there before. */
   private pending = new DirtyRecords(true);
   mark(change?: StateChange): void { this.pending.add(change); }
+  /** The marks gathered so far, without taking them. */
+  peek(): DirtyRecords { return this.pending; }
   /** The marks gathered since the previous call; the consumer starts a new set. */
   take(): DirtyRecords { const taken = this.pending; this.pending = new DirtyRecords(); return taken; }
 }
@@ -82,7 +87,7 @@ export const checkingStateChanges = (): boolean => process.env.AIWS_DEBUG_STATE_
 
 /** A record that changed although no mark named it: a `changed()` call is missing its ids. */
 export class MissedChangeError extends Error {
-  constructor(readonly where: 'save', readonly collection: string, readonly id: string) {
+  constructor(readonly where: 'save' | 'query', readonly collection: string, readonly id: string) {
     super(`State change check: ${collection} record ${id} changed without a mark before the ${where}. Name it in the changed() call of the code that changed it.`);
     this.name = 'MissedChangeError';
   }

@@ -25,6 +25,7 @@ import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL 
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
+import { WorkQueries } from './db/work-queries.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
 import { backUpV1, isV1Database, migrateV1, readV1State } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
@@ -62,6 +63,7 @@ export function appendReplay(run: Run, previous: string, data: string): number {
 }
 /** The event journal's retention: the newest events the database keeps. */
 const STORED_EVENTS = 200_000;
+const NOTHING_UNSTORED: ReadonlySet<string> = new Set();
 /** A save that failed, or left a record the tables refused, is tried again after 1 s, then 2, 4, … up to a minute. */
 const SAVE_RETRY_MS = 1000, SAVE_RETRY_MAX_MS = 60_000;
 const lockHeartbeatMs = 10_000;
@@ -320,6 +322,17 @@ export class ControlStore implements AuditStorage {
       this.prepareStorage(fresh);
       this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
       this.recordPages = new RecordPages(db, this.tables);
+      const queries = new WorkQueries(db), stateTables = this.stateTables;
+      this.records.connect({
+        flushed: () => {
+          // Marked records are matched in memory, so only a mark of everything is committed first.
+          let marked = this.saveMarks.peek();
+          if (marked.all) { this.commitPending(); marked = this.saveMarks.peek(); }
+          return this.closed || (this.dirty && Date.now() < this.retryAt) ? undefined : { queries, marked };
+        },
+        mark: (change) => this.changes.mark(change),
+        unstored: () => stateTables.orphans.size || stateTables.refused.size ? new Set([...stateTables.orphans, ...stateTables.refused.keys()]) : NOTHING_UNSTORED,
+      });
     } catch (error) { this.closed = true; this.close(true); throw error; }
   }
   /**
@@ -567,6 +580,8 @@ export class ControlStore implements AuditStorage {
   private rollback(): void {
     try { this.db!.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
     this.stateTables.forget(); this.journal.rolledBack(); this.dirty = true;
+    // The marks the failed write took are gone: queries match everything in memory until a write succeeds (work-records.ts).
+    this.changes.mark();
   }
   /** The event journal is bounded: the database keeps the newest STORED_EVENTS. */
   private prune(): void {

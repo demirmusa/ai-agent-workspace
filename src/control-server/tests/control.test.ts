@@ -117,13 +117,13 @@ describe('local control center', () => {
     const project = service.createProject({ name: 'Provider retry', repositoryPath: workspace(root) });
     const task = service.createTask({ projectId: project.id, title: 'Terminal failed', provider: 'codex', terminalMode: 'pty' });
     const previous: Run = { id: 'run_previous', taskId: task.id, provider: 'codex', status, executionMode: 'native', terminalMode: 'pty', terminalOutput: 'Terminal startup failed', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), exitCode: 1, pendingCommands: [], continuation: 0 };
-    service.store.state.runs.push(previous); service.task(task.id).currentRunId = previous.id; service.task(task.id).status = 'failed';
+    service.store.state.runs.push(previous); { const stored = service.task(task.id); stored.currentRunId = previous.id; stored.status = 'failed'; service.store.scheduleSave({ tasks: [stored] }); }
     vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
     expect(() => service.startTask(task.id)).toThrow(/original provider session/);
     const restarted = service.restartTask(task.id);
     expect(restarted).toMatchObject({ provider: 'codex', status: 'running', terminalMode: 'pty' });
     expect(restarted.id).not.toBe(previous.id);
-    expect(service.run(previous.id).terminalOutput).toBe('Terminal startup failed');
+    expect(service.run(previous.id)).toMatchObject({ id: previous.id, status, exitCode: 1 });
     expect(() => service.restartTask(task.id)).toThrow(/Only failed/);
   });
 

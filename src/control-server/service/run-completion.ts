@@ -52,6 +52,8 @@ export class RunCompletion {
     // The session resumes in a new run of the current execution mode, which has to reach this machine's provider history.
     const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && executionBackends.capabilities(state.settings.executionMode).host && !waitingLimit);
     if (task) { task.status = waitingLimit ? 'waiting' : 'failed'; task.updatedAt = now(); }
+    // Marked before the question query below, which reads the database (work-records.ts).
+    this.ctx.store.scheduleSave({ runs: [run], tasks: task ? [task] : [] });
     this.deps.cancelQuestions(run.id);
     this.cleanup(run);
     this.ctx.event(run.id, run.taskId, 'interrupted', waitingLimit ? `${cause} Previous execution is interrupted; waiting until ${task!.handoffRequest!.resumeAt} to continue.` : resumable ? `${cause} Previous execution is interrupted; the agent resumes its session and continues.` : `${cause} Previous execution is interrupted; inspect the workspace before retrying.`);
@@ -72,6 +74,8 @@ export class RunCompletion {
     const task = this.ctx.task(run.taskId);
     const autoMerge = this.deps.autoMerge(task);
     task.status = status === 'completed' ? (autoMerge ? (this.deps.hasMergeTarget(task) ? 'completing' : 'done') : 'review') : status === 'cancelled' ? 'cancelled' : 'failed'; task.updatedAt = now();
+    // Marked before the question query below, which reads the database (work-records.ts).
+    this.ctx.store.scheduleSave({ runs: [run], tasks: [task] });
     this.deps.cancelQuestions(run.id);
     this.ctx.addMessage(task.id, 'system', message ?? `Execution ${status}.`, run);
     if (status === 'completed' && !task.workflowProgress && task.requestedActions?.includes('deploy')) {

@@ -76,8 +76,8 @@ describe('team and project limits on concurrent agents', () => {
     expect(a2).toMatchObject({ status: 'ready', queueReason: 'All execution slots of team Alpha are occupied (team limit 1).' });
     // A1 finishes into review and releases its slot: A2 takes the team's slot on the next tick.
     const a1 = service.snapshot().tasks.find(item => item.title === 'A1')!;
-    service.run(a1.currentRunId!).sessionId = randomUUID(); end(service, a1.currentRunId!);
-    service.task(a1.id).pullRequest = { number: 7, url: 'https://code.example/pr/7' };
+    { const run = service.run(a1.currentRunId!); run.sessionId = randomUUID(); service.store.scheduleSave({ runs: [run] }); } end(service, a1.currentRunId!);
+    { const stored = service.task(a1.id); stored.pullRequest = { number: 7, url: 'https://code.example/pr/7' }; service.store.scheduleSave({ tasks: [stored] }); }
     end(service, service.task(b1.id).currentRunId!);
     await tick(service);
     expect(running()).toEqual(['A2']);

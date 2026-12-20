@@ -104,6 +104,8 @@ export class ProjectManager {
     if (!value.autoStartWorkItems) delete project.autoStartWorkItems;
     if (!value.linkedUsersOnly) delete project.linkedUsersOnly;
     if (value.autoStartLabel === undefined) delete project.autoStartLabel;
+    // Marked before the task query below, which reads the database (work-records.ts).
+    this.ctx.store.scheduleSave({ projects: [project] });
     this.deps.refreshInheritedProviders(projectId);
     if (disconnected) {
       for (const task of this.ctx.records.tasks({ projectId, withField: 'workItem' })) delete task.workItem;
