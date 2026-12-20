@@ -126,7 +126,7 @@ The journal (events and task messages) is kept in the database, not in the state
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/tasks` | GET | Tasks newest first by `createdAt`, or by `updatedAt` with `order=updated` (see below). Filters: `projectId`, `status` and `id` (comma-separated lists, or the parameter repeated), `archived` (`false`, the default: not archived; `true`; `all`), `q` (the search the board uses: title, description, task key, work item number and labels, Turkish case folded), `milestoneId` (`none` for tasks without one), `sessionContinuation` (`false` leaves out tasks opened from a provider session, `true` keeps only those), `updatedSince` |
-| `/api/runs` | GET | Runs newest first by `startedAt`. Filter by `projectId`, `taskId`, `status`, `id` (lists), `startedSince`, `startedThrough`, `finishedSince` (inclusive times). `latest=1` requires 1–200 task ids and selects each task’s newest run and newest agent run before applying the remaining filters. |
+| `/api/runs` | GET | Runs newest first by `startedAt`. Filter by `projectId`, `taskId`, `status`, `id` (lists), `startedSince`, `startedThrough`, `finishedSince` (inclusive times). `latest=1` requires 1–200 task ids and selects each task’s newest run and newest agent run before applying the remaining filters. `recentTasks=N` (1–200) requires `finishedSince` and selects the last finished run of each of the N most recently finished tasks matching the filters. This list is ordered by `finishedAt` and paged within that cap. |
 | `/api/questions` | GET | Questions newest first by `createdAt`. Filters: `taskId`, `runId`, `status`, `id` (lists) |
 | `/api/projects/:id/session-tasks` | GET | `{ items: [{ provider, sessionId, taskId }] }`: the provider sessions the project's tasks and their runs hold, so a client can link history sessions to tasks it has not loaded |
 
@@ -232,7 +232,9 @@ The event journal and the task messages are read from the database, oldest first
 | `/api/runs/:id/events` | GET | A run's events |
 | `/api/projects/:id/events` | GET | A project's own events (those whose data names the project, such as code host syncs); `type` keeps only the given types (a comma-separated list, such as `github.sync,github.error`) |
 
-Without `limit` and `cursor` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With either, it is one page: `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
+Task journal pages accept `beforeId` in place of `cursor` when live updates have shifted the oldest entry held by the client. The id must belong to that task and journal. Task events can be filtered by `type` (comma-separated). Task messages accept `runId` and `authorType` (`agent`, `user`, `system`). `completionId` selects the system message that matches the completion event’s task, run and exact text.
+
+Without `limit`, `cursor` or `beforeId` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With a paging parameter, the server returns one page in the form `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
 
 ## Runs
 

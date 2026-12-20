@@ -53,7 +53,7 @@ function allTerminalTarget(){
 }
 function allTerminalMenuHtml(){
   const target=allTerminalTarget(),t=globalThis.AIWSI18n.text;if(!target)return `<p class="terminal-menu-empty">${esc(t('Başlamak için ilk projeni oluştur.'))}</p>`;
-  const projects=new Set(workspaceProjects().map(item=>item.id)),runs=sessionRuns().filter(run=>projects.has(state.tasks.find(task=>task.id===run.taskId)?.projectId));
+  const projects=new Set(workspaceProjects().map(item=>item.id)),runs=sessionRuns().filter(run=>projects.has(taskById(run.taskId)?.projectId));
   return terminalMenuHtml(terminalSessionItems(runs,sessionTerminals().open,true),projectTerminalItems());
 }
 // The terminals of the open workspace's projects; the ones not shown here are offered so the user can bring them back.

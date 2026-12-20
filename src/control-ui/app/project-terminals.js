@@ -49,7 +49,7 @@ function selectProjectTerminal(id,runId,options){selectTerminal(shellEntry(id),r
 // Project terminals and the panes of task sessions share the workspace; a session item is the task's run, the only kind with a taskId.
 const projectTerminalCount=entry=>entry.items.filter(item=>!item.taskId).length+entry.pending.length;
 const projectSessionsKey=id=>`aiws.terminal-sessions.${id}`;
-const projectSessionRuns=id=>sessionRuns().filter(run=>state.tasks.find(task=>task.id===run.taskId)?.projectId===id);
+const projectSessionRuns=id=>sessionRuns().filter(run=>taskById(run.taskId)?.projectId===id);
 // Runs that ended while the page was closed are not reopened.
 function savedProjectSessions(id){let saved=null;try{saved=JSON.parse(localStorage.getItem(projectSessionsKey(id))||'null');}catch{saved=null;}return Array.isArray(saved)?saved.filter(runId=>typeof runId==='string'&&activeRun(state.runs.find(run=>run.id===runId))):[];}
 function openProjectSession(id,runId){

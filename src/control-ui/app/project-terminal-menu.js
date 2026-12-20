@@ -43,7 +43,7 @@ function terminalMenuHtml(sessions,terminals=''){
 function terminalSessionItems(runs,open,withProject=false){
   const t=globalThis.AIWSI18n.text;
   if(!runs.length)return `<p class="terminal-menu-empty">${esc(t('Şu an çalışan oturum yok.'))}</p>`;
-  return runs.map(run=>{const item=state.tasks.find(task=>task.id===run.taskId),title=consoleTitle(run);return `<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="session:${esc(run.id)}" aria-current="${open.includes(run.id)}" title="${esc(title)}">${terminalIcon(run.provider)}<span><strong>${esc(title)}</strong><small>${esc([withProject?state.projects.find(value=>value.id===item.projectId)?.name:'',runAgentName(run)].filter(Boolean).join(' · '))}</small></span>${window.AIWSUI.statusPill(item.status,statuses[item.status]||item.status)}</button>`;}).join('');
+  return runs.map(run=>{const item=taskById(run.taskId),title=consoleTitle(run);return `<button type="button" role="menuitem" class="terminal-menu-item" data-terminal-open="session:${esc(run.id)}" aria-current="${open.includes(run.id)}" title="${esc(title)}">${terminalIcon(run.provider)}<span><strong>${esc(title)}</strong><small>${esc([withProject?state.projects.find(value=>value.id===item.projectId)?.name:'',runAgentName(run)].filter(Boolean).join(' · '))}</small></span>${window.AIWSUI.statusPill(item.status,statuses[item.status]||item.status)}</button>`;}).join('');
 }
 /** A provider's accounts as separate items once its account manager lists several; with one account the plain agent item is enough. The default login stays the plain item. */
 function terminalAccountItems(provider){

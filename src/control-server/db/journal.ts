@@ -4,7 +4,7 @@ import type { AuditFilter, AuditRecord } from '../audit-log.js';
 import type { ControlEvent, TaskJournalSummary, TaskMessage } from '../types.js';
 import { AUDIT_ACTOR, audit, events, messages } from './codecs/journal.js';
 import type { Aggregate, SqlValue } from './mapping.js';
-import { likeText, Records } from './records.js';
+import { likeText, parameters, Records } from './records.js';
 import { AUDIT_CUTOFF_META } from './schema.js';
 import { MetaValues } from './service-tables.js';
 
@@ -14,7 +14,15 @@ export interface JournalPage<T> { items: T[]; nextCursor: number | null }
  * Which entries a page holds: those of a task, a run or (events only) a project's events of some types, or all; older
  * than `before`. A page is the newest `limit` of them.
  */
-export interface JournalQuery { taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number }
+export interface JournalQuery {
+  taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number;
+  /** A live task view can discard an old page and resume before the first entry it still holds. */
+  beforeId?: string;
+  /** Message journal only. */
+  authorType?: TaskMessage['authorType'];
+  /** A system message matching the exact text and run of this task's completion event. */
+  completionId?: string;
+}
 
 /**
  * One journal on disk: entries are appended with the `seq` the store gave them (store.ts keeps the counter, so an entry
@@ -39,8 +47,18 @@ export class Journal<T extends ControlEvent | TaskMessage> {
     if (query.taskId !== undefined) { where.push('task_id = ?'); params.push(query.taskId); }
     if (query.runId !== undefined) { where.push('run_id = ?'); params.push(query.runId); }
     if (query.projectId !== undefined) { where.push('project_id = ?'); params.push(query.projectId); }
-    if (query.types?.length) { where.push(`type IN (${query.types.map(() => '?').join(', ')})`); params.push(...query.types); }
+    if (query.types?.length) { where.push(`type IN (${parameters(query.types)})`); params.push(...query.types); }
+    if (query.authorType) { where.push('author_type = ?'); params.push(query.authorType); }
+    if (query.completionId) {
+      where.push(`author_type = 'system' AND EXISTS (SELECT 1 FROM events e WHERE e.id = ? AND e.type = 'completed'
+        AND e.task_id = messages.task_id AND e.run_id IS messages.run_id AND e.message = messages.text)`);
+      params.push(query.completionId);
+    }
     if (query.before !== undefined) { where.push('seq < ?'); params.push(query.before); }
+    if (query.beforeId !== undefined && query.taskId !== undefined) {
+      where.push(`seq < (SELECT seq FROM ${this.records.aggregate.root.name} WHERE id = ? AND task_id = ?)`);
+      params.push(query.beforeId, query.taskId);
+    }
     const limit = Math.max(1, Math.trunc(query.limit));
     const rows = this.records.query({ ...(where.length ? { where: where.join(' AND '), params } : {}), descending: true, limit: limit + 1 });
     const items = rows.slice(0, limit).reverse();
@@ -95,8 +113,8 @@ export class AuditTable {
   query(filter: AuditFilter, limit: number): AuditRecord[] {
     const where: string[] = [], params: SqlValue[] = [];
     const add = (sql: string, ...values: SqlValue[]): void => { where.push(sql); params.push(...values); };
-    if (filter.categories?.length) add(`category IN (${filter.categories.map(() => '?').join(', ')})`, ...filter.categories);
-    if (filter.sources?.length) add(`source IN (${filter.sources.map(() => '?').join(', ')})`, ...filter.sources);
+    if (filter.categories?.length) add(`category IN (${parameters(filter.categories)})`, ...filter.categories);
+    if (filter.sources?.length) add(`source IN (${parameters(filter.sources)})`, ...filter.sources);
     if (filter.type) add("(type = ? OR type LIKE ? ESCAPE '\\')", filter.type, `${likeText(filter.type)}.%`);
     if (filter.actor) add(`${AUDIT_ACTOR} = ?`, filter.actor);
     if (filter.projectId) add('project_id = ?', filter.projectId);

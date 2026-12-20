@@ -6,7 +6,7 @@ const sessionGroups=[{state:'needs',label:'Seni bekliyor',dot:'needs'},{state:'r
 function sessionEntries(){
   const t=globalThis.AIWSI18n.text,questions=activeInputRequests();
   const runs=workspaceSessionRuns().map(run=>{
-    const item=state.tasks.find(task=>task.id===run.taskId),project=state.projects.find(value=>value.id===item?.projectId),question=questions.find(value=>value.runId===run.id);
+    const item=taskById(run.taskId),project=state.projects.find(value=>value.id===item?.projectId),question=questions.find(value=>value.runId===run.id);
     const group=question||run.status==='waiting'?'needs':run.status==='paused'?'other':'running';
     return {key:run.id,run,item,project,question,group,provider:run.provider,title:consoleTitle(run),place:project?.name||'',agent:runAgentName(run),
       tone:group==='other'?'idle':group,label:question?t(question.kind==='approval'?'Onay bekliyor':'Soru soruyor'):statuses[run.status]};
@@ -20,9 +20,16 @@ function sessionEntries(){
   return [...runs,...external];
 }
 const sessionMatches=(entry,value)=>!value||[entry.title,entry.place,entry.agent].some(text=>String(text||'').toLocaleLowerCase().includes(value));
-// The latest ended run of each task that finished in the last day.
-// Runs that ended are not live: the last day's are read from the server once an hour (app/task-pages.js).
-function recentSessionRuns(){loadRecentRuns();const since=Date.now()-864e5,seen=new Set(),shown=openWorkspaceFilter();return state.runs.filter(run=>!activeRun(run)&&shown(state.tasks.find(task=>task.id===run.taskId)?.projectId)&&run.finishedAt&&Date.parse(run.finishedAt)>=since).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)).filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,8);}
+// The server supplies the recent rows. Include runs which have ended since that read via the live stream.
+function recentSessionRuns(){
+  loadRecentRuns();
+  const since=Date.now()-RECENT_SESSION_WINDOW,seen=new Set(),shown=openWorkspaceFilter();
+  return state.runs.filter(run=>{
+    if(activeRun(run)||!run.finishedAt||Date.parse(run.finishedAt)<since)return false;
+    const task=taskById(run.taskId);return task&&shown(task.projectId);
+  }).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)||b.id.localeCompare(a.id))
+    .filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,RECENT_SESSION_LIMIT);
+}
 function sessionCard(entry,open){
   const t=globalThis.AIWSI18n,run=entry.run,external=entry.external,arrow=window.AIWSUI.icon('arrow-right');
   const body=entry.question?`<p class="session-card-question">${window.AIWSUI.icon('clock')}<span>${esc(entry.question.text)}</span></p>`:external?`<p class="session-card-activity is-path" title="${esc(external.cwd)}">${esc(external.cwd)}</p>`:`<p class="session-card-activity">${esc(entry.item?activity(entry.item):statuses[run.status])}</p>`;
@@ -44,12 +51,12 @@ function sessionOverviewHtml(entry,entries,open){
   const grid=items=>`<div class="session-grid">${items.map(item=>sessionCard(item,Boolean(item.run&&open.includes(item.run.id)))).join('')}</div>`;
   const groups=entry.filter==='all'?sessionGroups.map(group=>({...group,items:visible.filter(item=>item.group===group.state)})).filter(group=>group.items.length).map(group=>`<section class="session-group" aria-label="${esc(t.text(group.label))}"><h2>${group.dot?`<span class="column-dot ${group.dot}"></span>`:''}${t.text(group.label)}<span>${group.items.length}</span></h2>${grid(group.items)}</section>`).join(''):visible.length?grid(visible):'';
   const recent=entry.filter==='all'?recentSessionRuns().filter(run=>sessionMatches({title:consoleTitle(run),agent:providers[run.provider]},value)):[];
-  const recentHtml=recent.length?t.template`<section class="session-group" aria-label="Bugün biten"><h2><span class="column-dot done"></span>Bugün biten<span>${recent.length}</span></h2><div class="session-recent">${recent.map(run=>{const status=sessionStatus(run),item=state.tasks.find(task=>task.id===run.taskId),place=state.projects.find(project=>project.id===item?.projectId)?.name;return `<button type="button" class="session-recent-row" data-open-task="${esc(run.taskId)}">${terminalIcon(run.provider)}<span class="session-card-title"><strong>${esc(consoleTitle(run))}</strong><small>${esc([place,runAgentName(run)].filter(Boolean).join(' · '))}</small></span>${window.AIWSUI.statusPill(run.status,status.label)}<time data-run-timer="${esc(run.id)}"></time></button>`;}).join('')}</div></section>`:'';
+  const recentHtml=recent.length?t.template`<section class="session-group" aria-label="Bugün biten"><h2><span class="column-dot done"></span>Bugün biten<span>${recent.length}</span></h2><div class="session-recent">${recent.map(run=>{const status=sessionStatus(run),item=taskById(run.taskId),place=state.projects.find(project=>project.id===item?.projectId)?.name;return `<button type="button" class="session-recent-row" data-open-task="${esc(run.taskId)}">${terminalIcon(run.provider)}<span class="session-card-title"><strong>${esc(consoleTitle(run))}</strong><small>${esc([place,runAgentName(run)].filter(Boolean).join(' · '))}</small></span>${window.AIWSUI.statusPill(run.status,status.label)}<time data-run-timer="${esc(run.id)}"></time></button>`;}).join('')}</div></section>`:'';
   const empty=!entries.length&&!recent.length?t.template`<div class="session-empty"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div><h2>Çalışan oturum yok</h2><p>Bir agent görevi başladığında ya da Codex veya Claude Code terminalinde bir oturum açtığında burada görünür.</p></div>`
     :!groups&&!recentHtml?`<p class="session-filter-empty">${value?t.text('Aramaya uyan oturum yok.'):t.text('Bu filtrede oturum yok.')}</p>`:'';
   const notices=`${liveSessions.error?`<p class="history-error" role="alert">${esc(liveSessions.error)}</p>`:''}${liveSessions.warnings.length?t.template`<details class="history-warnings"><summary>Harici oturum keşfi</summary>${liveSessions.warnings.map(warning=>`<p>${esc(warning)}</p>`).join('')}</details>`:''}`;
   return stats+notices+groups+recentHtml+empty;
 }
-function sessionRuns(){return state.runs.filter(activeRun).sort((a,b)=>b.startedAt.localeCompare(a.startedAt));}
+function sessionRuns(){return derived('sessionRuns',stateVersion,()=>state.runs.filter(activeRun).sort((a,b)=>b.startedAt.localeCompare(a.startedAt)));}
 /** The active runs of the open workspace's projects (app/workspaces.js), which the All projects screen lists. */
-function workspaceSessionRuns(){const shown=openWorkspaceFilter();return sessionRuns().filter(run=>shown(state.tasks.find(task=>task.id===run.taskId)?.projectId));}
+function workspaceSessionRuns(){const shown=openWorkspaceFilter();return sessionRuns().filter(run=>shown(taskById(run.taskId)?.projectId));}
