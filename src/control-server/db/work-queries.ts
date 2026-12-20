@@ -3,12 +3,14 @@
  * stored records that match, in collection order (`position`). work-records.ts resolves the ids to the instances the
  * service edits. The conditions mirror work-records.ts `matchesTask`, `matchesRun` and `matchesQuestion`.
  */
-import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
+import { StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { RunStart, UsageRun } from '../service/state-view.js';
 import { LIVE_TASK_STATUSES } from '../service/state-view.js';
 import { TASK_RUNS } from './codecs/runs.js';
+import { sessionLinksSql } from './session-links.js';
 
 type Condition = [sql: string, params: SQLInputValue[]];
 const list = (values: readonly string[]): string => values.map(() => '?').join(', ');
@@ -62,6 +64,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   return conditions;
 }
 const ENDED = NATIVE_CONTRACT.runs.endedStatuses;
+const SESSION_LINKS = sessionLinksSql(true);
 function runConditions(query: RunQuery): Condition[] {
   const conditions: Condition[] = [[TASK_RUNS, []]];
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
@@ -81,13 +84,20 @@ function questionConditions(query: QuestionQuery): Condition[] {
   return conditions;
 }
 
-export class WorkQueries {
-  private readonly statements = new Map<string, StatementSync>();
-  constructor(private readonly db: DatabaseSync) {}
+export class WorkQueries extends StatementCache {
+  // No stored matches is the common answer to the service's one-second polls. Memory is always
+  // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
+  private readonly empty = new Map<string, Set<string>>();
+
+  changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
 
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
   questionIds(query: QuestionQuery): string[] { return this.ids('questions', questionConditions(query)); }
+  /** Matching task and run ids only. Session keys are provider UUIDs compared without case. */
+  sessionLinks(projectId: string, provider: string, sessionId: string): Array<{ taskId: string; runId: string | null }> {
+    return this.statement(SESSION_LINKS).all(projectId, provider, sessionId.toLowerCase()) as Array<{ taskId: string; runId: string | null }>;
+  }
   /** The provider session id of each task run that has one, lower case, with the run id. */
   runSessionIds(): Array<{ id: string; sessionId: string }> {
     return this.statement(`SELECT id, lower(session_id) AS sessionId FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string; sessionId: string }>;
@@ -128,13 +138,16 @@ export class WorkQueries {
     // A condition that matches nothing (an empty list) needs no statement.
     if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
-    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...conditions.flatMap(([, params]) => params)) as Array<{ id: string }>;
+    const params = conditions.flatMap(([, params]) => params);
+    const key = params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
+    if (key && this.empty.get(table)?.has(key)) return [];
+    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...params) as Array<{ id: string }>;
+    if (!rows.length && key) {
+      let absent = this.empty.get(table);
+      if (!absent) this.empty.set(table, absent = new Set());
+      if (absent.size >= 32) absent.delete(absent.values().next().value!);
+      absent.add(key);
+    }
     return rows.map((row) => row.id);
-  }
-  /** Statements are prepared once per shape; a list's length is part of the shape. */
-  private statement(sql: string): StatementSync {
-    let statement = this.statements.get(sql);
-    if (!statement) { if (this.statements.size > 500) this.statements.clear(); this.statements.set(sql, statement = this.db.prepare(sql)); }
-    return statement;
   }
 }

@@ -38,6 +38,35 @@ function fakeHistory(items: HistoricalSession[]) {
 afterEach(async () => { await Promise.all(servers.splice(0).map((server) => server.close())); vi.restoreAllMocks(); stores.splice(0).forEach((store) => store.close()); roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })); });
 
 describe('explicit provider history to task import', () => {
+  it('resolves only linked tasks, respects pending edits and does not sync a managed run to another imported session', async () => {
+    const { project, store, changed } = fixture(), imported = session(0), managed = session(2, 'failed');
+    const items = [imported, ...Array.from({ length: 30 }, (_, index) => session(index + 3))];
+    const result = await new HistoryTaskImporter(fakeHistory(items).value, store, changed).import(project);
+    const id = result.taskIds[0]!;
+    store.records.addRun({ id: 'managed-run', taskId: id, provider: managed.provider, sessionId: managed.sessionId.toUpperCase(),
+      status: 'completed', startedAt: at, finishedAt: at, exitCode: 0, executionMode: 'native', pendingCommands: [], continuation: 0 } as Run);
+    store.save(); store.close();
+    const reader = new ControlStore(store.directory); stores.push(reader);
+    const reconcile = new HistoryTaskImporter(fakeHistory(items).value, reader, vi.fn());
+    const links = await reconcile.reconcile(project, [managed, session(90)]);
+    expect([...links]).toEqual([[managed.id, { id, title: imported.title }]]);
+    expect(reader.state.tasks.map((task) => task.id)).toEqual([id]);
+    expect(reader.state.tasks[0]!.status).toBe('done');
+    expect(reader.state.runs).toHaveLength(0);
+    expect(reader.pages().importedSources(project.id, 2)).toEqual(items.slice(0, 2).map((item) => item.id));
+    expect(reader.pages().sessionTasks(project.id).at(-1)).toEqual({ provider: managed.provider, sessionId: managed.sessionId.toUpperCase(), taskId: id });
+    expect(reader.records.sessionTask('another-project', managed)).toBeUndefined();
+    expect(reader.records.sessionTask(project.id, { ...managed, provider: 'claude' })).toBeUndefined();
+    const run = reader.records.run('managed-run')!;
+    delete run.sessionId; reader.scheduleSave({ runs: [run] });
+    expect(reader.records.sessionTask(project.id, managed)).toBeUndefined();
+    run.historyResume = { provider: managed.provider, sessionId: managed.sessionId, sourceId: managed.id, initialMessage: 'Continue' };
+    expect(reader.records.sessionTask(project.id, managed)?.id).toBe(id);
+    reader.records.removeTasks(new Set([id]));
+    expect(reader.records.sessionTask(project.id, imported)).toBeUndefined();
+    expect(reader.records.sessionTask(project.id, managed)).toBeUndefined();
+  });
+
   it('imports every root page using canonical titles and first user messages without executable runs', async () => {
     const { project, store, changed } = fixture(); const items = Array.from({ length: 135 }, (_, index) => session(index)); const history = fakeHistory(items);
     const importer = new HistoryTaskImporter(history.value, store, changed, async (_project, _provider, uuid) => uuid === items[0]!.sessionId ? 'working' : null);

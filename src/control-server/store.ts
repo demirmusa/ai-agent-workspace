@@ -23,7 +23,7 @@ import { openRepositories, type Repositories } from './db/repositories.js';
 import { RecordPages } from './db/record-pages.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
 import { ProjectStatsQuery } from './db/project-stats.js';
-import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
+import { configureConnection, createSchema, ensureIndexes, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, SETTINGS_UPGRADE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
@@ -313,7 +313,7 @@ export class ControlStore implements AuditStorage {
       if (isV1Database(db)) this.upgradeV1();
       else if (version === 0) createSchema(db);
       // The replay tables keep the shape of version 1, which created them at every start: a database copied without them gets them back.
-      else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
+      else if (version === SCHEMA_VERSION) { db.exec(TERMINAL_TABLES_SQL); ensureIndexes(db); }
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
       this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables); this.queries = new WorkQueries(db);
       // A crash between committing the database and writing settings.json must not lose legacy settings.
@@ -573,6 +573,7 @@ export class ControlStore implements AuditStorage {
   /** `terminal`: a save of terminal output, whose run changes go out with the next broadcast instead of causing one. */
   private captured(terminal = false): void {
     const changes = this.capture?.take();
+    for (const table of ['tasks', 'runs', 'questions'] as const) if (changes?.records.has(table)) this.queries.changed(table);
     if (changes?.records.has('tasks') || changes?.records.has('runs')) this.stats = undefined;
     if (changes?.records.has('tasks')) this.records.tasksChanged();
     if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);

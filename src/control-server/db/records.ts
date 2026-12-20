@@ -58,15 +58,29 @@ class RowCursor {
   close(): void { (this.rows as { return?(): unknown }).return?.(); }
 }
 
-export class Records<T> {
+/** Each combination of filters and IN list lengths yields a different statement. Keep only a bounded working set. */
+export class StatementCache {
   private readonly statements = new Map<string, StatementSync>();
+  constructor(protected readonly db: DatabaseSync) {}
+  protected statement(sql: string): StatementSync {
+    const found = this.statements.get(sql);
+    if (found) return found;
+    const statement = this.db.prepare(sql);
+    if (this.statements.size >= 128) this.statements.delete(this.statements.keys().next().value!);
+    this.statements.set(sql, statement);
+    return statement;
+  }
+}
+
+export class Records<T> extends StatementCache {
   /** The tables of each child subtree of the root, parents first. */
   private readonly subtrees: TablePlan[][];
   private readonly owner: string;
   /** The fields that hold the id of a row of another table (a foreign key), with that table. */
   private readonly referenceFields: Array<{ field: string; table: string }>;
   /** `filter` limits the records to rows of the root table it matches, for record types that share a table. */
-  constructor(private readonly db: DatabaseSync, readonly aggregate: Aggregate<T>, private readonly filter?: string) {
+  constructor(db: DatabaseSync, readonly aggregate: Aggregate<T>, private readonly filter?: string) {
+    super(db);
     this.owner = aggregate.root.childKey[0]!.child;
     this.subtrees = aggregate.root.children.map((child) => aggregate.tables.filter((table) => { for (let item: TablePlan | undefined = table; item; item = item.parent) if (item === child) return true; return false; }));
     const { node, root } = aggregate, references = new Map(root.columns.filter((column) => column.references).map((column) => [column.name, column.references!]));
@@ -76,11 +90,6 @@ export class Records<T> {
   parents(value: T): Array<{ table: string; key: string }> {
     const record = value as Record<string, unknown>;
     return this.referenceFields.flatMap(({ field, table }) => typeof record[field] === 'string' && record[field] ? [{ table, key: record[field] }] : []);
-  }
-  private statement(sql: string): StatementSync {
-    let statement = this.statements.get(sql);
-    if (!statement) this.statements.set(sql, statement = this.db.prepare(sql));
-    return statement;
   }
   private rows(sql: string, params: readonly SqlValue[] = []): Row[] { return this.statement(sql).all(...(params as SQLInputValue[])) as Row[]; }
   /** The rows of `table` that `clauses` (its WHERE and ORDER BY) select, as a cursor. */
@@ -100,7 +109,7 @@ export class Records<T> {
   /** The keys of the root rows `where` matches (SQL on the root table's columns), in `orderBy`, at most `limit`. */
   keysWhere(where: string, params: readonly SqlValue[], orderBy: string, limit: number): string[] {
     const { root, keyColumn } = this.aggregate, conditions = [where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
-    return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ${Math.max(0, Math.trunc(limit))}`, params).map((row) => row.key as string);
+    return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ?`, [...params, Math.max(0, Math.trunc(limit))]).map((row) => row.key as string);
   }
   /** How many root rows `where` matches. */
   count(where: string, params: readonly SqlValue[]): number {
@@ -125,12 +134,13 @@ export class Records<T> {
     const { root, keyColumn, tables, order } = this.aggregate;
     const conditions = [query.where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
     const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '', params = query.params ?? [];
+    const bound = query.limit === undefined ? params : [...params, Math.max(0, Math.trunc(query.limit))];
     // The keys of the records read: those that match, or the first `limit` of them in collection order.
     const selected = query.limit !== undefined
-      ? `SELECT ${keyColumn} FROM ${root.name}${where} ORDER BY ${root.orderBy.map((column) => `${column}${query.descending ? ' DESC' : ''}`).join(', ')} LIMIT ${Math.max(0, Math.trunc(query.limit))}`
+      ? `SELECT ${keyColumn} FROM ${root.name}${where} ORDER BY ${root.orderBy.map((column) => `${column}${query.descending ? ' DESC' : ''}`).join(', ')} LIMIT ?`
       : where ? `SELECT ${keyColumn} FROM ${root.name}${where}` : undefined;
-    const roots = this.cursor(root, `${selected ? ` WHERE ${keyColumn} IN (${selected})` : ''} ORDER BY ${keyColumn}`, selected ? params : []);
-    const cursors = tables.filter((table) => table !== root).map((table) => this.cursor(table, `${selected ? ` WHERE ${this.owner} IN (${selected})` : ''} ORDER BY ${table.orderBy.join(', ')}`, selected ? params : []));
+    const roots = this.cursor(root, `${selected ? ` WHERE ${keyColumn} IN (${selected})` : ''} ORDER BY ${keyColumn}`, selected ? bound : []);
+    const cursors = tables.filter((table) => table !== root).map((table) => this.cursor(table, `${selected ? ` WHERE ${this.owner} IN (${selected})` : ''} ORDER BY ${table.orderBy.join(', ')}`, selected ? bound : []));
     const records: Array<StoredRecord<T>> = [];
     try {
       for (; roots.current; roots.next()) {

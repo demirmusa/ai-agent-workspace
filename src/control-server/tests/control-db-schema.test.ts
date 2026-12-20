@@ -1,11 +1,23 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { AGGREGATES, createSchema, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
+import { AGGREGATES, createSchema, ensureIndexes, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
 import { aggregate, integer, list, struct, text, union } from '../db/mapping.js';
 
 const fresh = (): DatabaseSync => { const db = new DatabaseSync(':memory:'); createSchema(db); return db; };
 
 describe('relational schema', () => {
+  it('installs missing page indexes on existing version 2 databases once', () => {
+    const db = fresh();
+    db.exec('DROP INDEX tasks_created');
+    ensureIndexes(db);
+    const version = db.prepare('PRAGMA schema_version').get();
+    ensureIndexes(db);
+    expect(db.prepare('PRAGMA schema_version').get()).toEqual(version);
+    const plan = db.prepare('EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT 50').all('now', 'last');
+    expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringContaining('SEARCH tasks USING COVERING INDEX tasks_created') }));
+    db.close();
+  });
+
   it('creates STRICT tables, the version and the guard in an empty database', () => {
     const db = fresh();
     expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION);
