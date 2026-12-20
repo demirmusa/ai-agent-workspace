@@ -36,7 +36,7 @@ describe('change capture', () => {
 
     const t1 = store.records.task('t1')!; t1.status = 'ready'; t1.updatedAt = '2026-01-02T00:00:00.000Z'; store.records.run('r1')!.status = 'completed';
     store.save();
-    expect(commits.pop()).toEqual({ tasks: { t1: { op: 'update', oldStatus: 'backlog', oldUpdatedAt: at } }, runs: { r1: { op: 'update', oldStatus: 'running' } } });
+    expect(commits.pop()).toEqual({ tasks: { t1: { op: 'update', oldStatus: 'backlog', oldUpdatedAt: at, oldProjectId: 'p1' } }, runs: { r1: { op: 'update', oldStatus: 'running', oldTaskId: 't1' } } });
 
     // A change in a child table (the task's tags) is the task's change; a reorder moves the records.
     store.records.task('t2')!.tags = ['a', 'b'];
@@ -50,7 +50,7 @@ describe('change capture', () => {
     const deleted = commits.pop()!;
     expect(deleted.projects!.p2).toMatchObject({ op: 'delete' });
     expect(deleted.tasks!.t3).toMatchObject({ op: 'delete' });
-    expect(deleted.questions).toEqual({ q1: { op: 'delete' } });
+    expect(deleted.questions).toEqual({ q1: { op: 'delete', oldTaskId: 't1' } });
     expect(commits).toEqual([]);
   });
 });

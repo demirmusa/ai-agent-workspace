@@ -14,6 +14,7 @@
  * record that becomes visible to an audience without being written cannot be missed.
  */
 
+import type { VisibleScope } from '../auth/permissions.js';
 import type { ServiceMetrics } from '../metrics.js';
 import { isRecordCollection } from '../state-changes.js';
 import { ORDERED_KINDS, type BroadcastChanges, type CapturedKind } from '../db/change-capture.js';
@@ -35,27 +36,33 @@ export class StatePatches {
 
   /**
    * The message for one broadcast: `{ state }` in full (the first one, and whenever the state carries the journal),
-   * otherwise `{ patch }` with what changed since the previous broadcast. A full state after the first holds the live
-   * records only, so it says which records went away and which were just created (`records`, the `remove` and
-   * `created` of each collection's patch): a client that keeps records it loaded drops the removed ones.
+   * otherwise `{ patch }` with what changed since the previous broadcast. A full state holds live records only. Alongside it,
+   * `records` identifies creations and removals and carries updates to records clients may have loaded separately.
+   * Even the first broadcast can follow an initial state sent when a stream opened.
    */
-  next(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown> = {}): { state: Record<string, unknown>; records?: Record<string, Pick<CollectionPatch, 'remove' | 'created'>> } | { patch: StatePatch } {
+  next(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown> = {}, scope?: VisibleScope): { state: Record<string, unknown>; records?: Record<string, Pick<CollectionPatch, 'remove' | 'created' | 'upsert'>> } | { patch: StatePatch } {
     const started = performance.now();
     try {
-      const first = !this.values, patch = this.diff(state, changes, outside);
+      const first = !this.values, patch = this.diff(state, changes, outside, scope);
       if (!first && !('events' in state) && !('messages' in state)) return { patch };
-      const records = Object.fromEntries(Object.entries(patch.collections ?? {}).map(([kind, { remove, created }]) => [kind, { ...(remove ? { remove } : {}), ...(created ? { created } : {}) }]).filter(([, value]) => Object.keys(value as object).length));
-      return { state: withOutside(state, outside), ...(!first && Object.keys(records).length ? { records } : {}) };
+      const records: Record<string, CollectionPatch> = {};
+      for (const [kind, change] of Object.entries(patch.collections ?? {})) {
+        const { remove, created } = change;
+        const ids = new Set(change.outside);
+        const upsert = ids.size ? change.upsert?.filter((item) => ids.has(recordId(item))) : undefined;
+        if (remove || created || upsert) records[kind] = { ...(remove && { remove }), ...(created && { created }), ...(upsert && { upsert }) };
+      }
+      return { state, ...(Object.keys(records).length ? { records } : {}) };
     } finally { this.metrics?.statePatches.record(performance.now() - started); }
   }
 
-  private diff(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown>): StatePatch {
+  private diff(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown>, scope?: VisibleScope): StatePatch {
     const sent = this.values ??= new Map(), values: Record<string, unknown> = {}, collections: Record<string, CollectionPatch> = {};
     const seen = new Set<string>();
     for (const [key, value] of Object.entries(state)) {
       if (JOURNAL.has(key)) continue;
       if (isRecordCollection(key) && Array.isArray(value)) {
-        const patch = collection(key, value as unknown[], changes, Array.isArray(outside[key]) ? outside[key] as unknown[] : []);
+        const patch = collection(key, value as unknown[], changes, Array.isArray(outside[key]) ? outside[key] as unknown[] : [], scope);
         if (patch) collections[key] = patch;
         continue;
       }
@@ -72,8 +79,8 @@ export class StatePatches {
   }
 }
 
-/** The patch of one collection: its changed records the audience sees, and the rest of the changed ids as removed. */
-function collection(kind: CapturedKind, records: unknown[], changes: BroadcastChanges, outside: unknown[]): CollectionPatch | null {
+/** The patch of one collection: its changed records the audience sees, and removals only for records it could previously see. */
+function collection(kind: CapturedKind, records: unknown[], changes: BroadcastChanges, outside: unknown[], scope?: VisibleScope): CollectionPatch | null {
   const captured = changes.captured.of(kind), refreshed = changes.refreshed.get(kind);
   if (!captured.size && !refreshed?.size) return null;
   const byId = new Map(records.map((record) => [recordId(record), record]));
@@ -82,7 +89,7 @@ function collection(kind: CapturedKind, records: unknown[], changes: BroadcastCh
   const upsert: unknown[] = [], remove: string[] = [], created: string[] = [], outsideIds: string[] = [];
   for (const id of new Set([...captured.keys(), ...(refreshed ?? [])])) {
     const live = byId.get(id), record = live ?? changedOutside.get(id);
-    if (record !== undefined) { upsert.push(record); if (live === undefined) outsideIds.push(id); if (captured.get(id)?.created) created.push(id); } else if (captured.has(id)) remove.push(id);
+    if (record !== undefined) { upsert.push(record); if (live === undefined) outsideIds.push(id); if (captured.get(id)?.created) created.push(id); } else if (captured.has(id) && (!scope || scope.removal(kind, id, changes.captured))) remove.push(id);
   }
   const patch: CollectionPatch = {};
   if (upsert.length) patch.upsert = upsert;
@@ -91,16 +98,4 @@ function collection(kind: CapturedKind, records: unknown[], changes: BroadcastCh
   if (remove.length) patch.remove = remove;
   if (ORDERED_KINDS.has(kind) && [...captured.values()].some((change) => change.moved)) patch.order = [...byId.keys()];
   return patch.upsert || patch.remove || patch.order ? patch : null;
-}
-
-/**
- * A full state with the changed records outside the live state appended to their collections: a client that keeps the
- * records it loaded receives their changes with a full state as with a patch.
- */
-function withOutside(state: Record<string, unknown>, outside: Record<string, unknown>): Record<string, unknown> {
-  const extra = Object.entries(outside).filter(([key, value]) => isRecordCollection(key) && Array.isArray(value) && value.length && Array.isArray(state[key]));
-  if (!extra.length) return state;
-  const result = { ...state };
-  for (const [key, value] of extra) { const ids = new Set((state[key] as unknown[]).map(recordId)); result[key] = [...state[key] as unknown[], ...(value as unknown[]).filter((record) => !ids.has(recordId(record)))]; }
-  return result;
 }

@@ -9,6 +9,7 @@ import type { ControlContext } from './context.js';
 import type { TaskFieldValidator } from './task-fields.js';
 
 export interface TaskDependencies {
+  publish(): void;
   fields: TaskFieldValidator;
   codeHosts: CodeHosts;
   /** The project's code host while its plugin is on: only then are work items read or deleted. */
@@ -210,6 +211,8 @@ export class TaskManager {
   /** Removes tasks with their runs, questions and journal entries. */
   private purge(ids: ReadonlySet<string>): void {
     const records = this.ctx.records;
+    // A run can finish and be deleted in the same broadcast interval. Publish it while listeners can still read it.
+    if (ids.size) this.deps.publish();
     records.removeTasks(ids);
     for (const task of records.tasks({ dependsOnAny: [...ids] })) {
       task.dependsOn = task.dependsOn.filter((id) => !ids.has(id));

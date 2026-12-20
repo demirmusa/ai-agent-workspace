@@ -82,7 +82,7 @@
     for (const plugin of plugins.values()) if (plugin.active) for (const listener of plugin.listeners.get(name) || []) guard(plugin, `${name} listener`, () => listener(payload));
   }
   let lastSnapshot = null;
-  /** Tasks task:created was emitted for, newest last; a few hundred are enough to never announce one twice. */
+  /** Tasks and runs whose creation was announced, newest last; a few hundred are enough to never announce one twice. */
   const announced = new Set();
   function announce(id) { announced.add(id); if (announced.size > 500) announced.delete(announced.values().next().value); }
   /**
@@ -105,7 +105,13 @@
     const removed = host.bridge.removedRecordIds?.() || new Set();
     for (const id of previous.tasks.keys()) if (!next.tasks.has(id) && removed.has(id)) emit('task:deleted', { taskId: id });
     // Likewise a run the page did not hold has started only when the server reports it as created.
-    for (const run of state.runs) { const before = previous.runs.get(run.id); if (!before) { if (created.runs.has(run.id)) emit('run:started', { run }); } else if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run }); }
+    for (const run of state.runs) {
+      const before = previous.runs.get(run.id);
+      // A page read can beat the creation broadcast, even for a run already over by then.
+      const started = created.runs.has(run.id) && !announced.has(run.id);
+      if (started) { announce(run.id); emit('run:started', { run }); }
+      if ((started || before && before !== run.status) && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run });
+    }
     emit('state', { state });
   }
   let lastScreen = null, lastSelectedTask = null;
