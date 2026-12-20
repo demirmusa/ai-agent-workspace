@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -93,6 +93,27 @@ function legacyData(root: string): V1Data {
 }
 
 describe('upgrade of a version 1 database', () => {
+  it('can restore the pre-upgrade files to a clean directory with the original data key', () => {
+    const source = directory(), target = directory();
+    writeFileSync(join(source, 'settings.json'), JSON.stringify({ maxConcurrent: 3 }));
+    writeV1Database(source, legacyData(source));
+    const upgraded = open(source);
+    const expected = { records: everyRecord(upgraded), events: storedEvents(upgraded), messages: storedMessages(upgraded),
+      history: new RunScriptMemory(upgraded).history('project_full', 'script_1') };
+    close(upgraded);
+    for (const file of ['control.db', 'settings.json']) copyFileSync(join(source, file + '.pre-v2'), join(target, file));
+    copyFileSync(join(source, 'run-script-args.key'), join(target, 'run-script-args.key'));
+    expect(version(join(target, 'control.db'))).toBe(0);
+    const restored = open(target);
+    expect(version(restored.path)).toBe(SCHEMA_VERSION);
+    expect(restored.state.settings.maxConcurrent).toBe(3);
+    expect(everyRecord(restored)).toEqual(expected.records);
+    expect(storedEvents(restored)).toEqual(expected.events);
+    expect(storedMessages(restored)).toEqual(expected.messages);
+    expect(new RunScriptMemory(restored).history('project_full', 'script_1')).toEqual(expected.history);
+    expect(restored.terminalOutput(restored.records.run('run_full')!)).toBe('replay of run_full');
+  });
+
   it('backs up, migrates normalized records and every meta value, and does it only once', () => {
     const root = directory();
     writeFileSync(join(root, 'settings.json'), JSON.stringify({ githubTrigger: '/bot', disabledProviders: ['claude'], maxConcurrent: 2 }));
