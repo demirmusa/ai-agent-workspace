@@ -64,7 +64,7 @@ import { RunOutput } from './service/run-output.js';
 import { RESTART_CONTINUE_MESSAGE, RunPromptBuilder, type PluginPrompt } from './service/run-prompt.js';
 import { RunReports } from './service/run-reports.js';
 import { SettingsManager } from './service/settings.js';
-import { liveRecords, runView, stateView, taskViews, type RecordViews } from './service/state-view.js';
+import { liveRecords, projectTerminalStatuses, runView, stateView, taskViews, type RecordViews } from './service/state-view.js';
 import type { Page, QuestionPageQuery, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 import type { Dashboard, DashboardQuery } from './db/dashboard.js';
 import { TaskFieldValidator } from './service/task-fields.js';
@@ -187,7 +187,8 @@ export class ControlService extends EventEmitter {
     const store = this.store;
     // Agents reach the service at AIWS_CONTROL_AGENT_URL when it is set (a Docker worker cannot use the service's loopback address).
     const connection = (): { url: string; token: string | undefined } => ({ url: configuredAgentUrl() ?? this.url, token: this.token });
-    this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
+    this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data),
+      (projectId) => this.emit('shells', { projectId, running: projectTerminalStatuses(store.state.terminals, projectId)[projectId] ?? null }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? connection() : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));

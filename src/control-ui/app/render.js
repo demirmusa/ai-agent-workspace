@@ -26,7 +26,7 @@ function render() {
     trimLoadedRecords();
     syncGitProject();
     const current=project();
-    for(const item of state.projects)prefetchProjectShells(item.id);
+    prefetchVisibleShells(current);
     renderBoardToolbar(current);
     renderSidebar();
     renderRunStatus();
@@ -38,7 +38,6 @@ function render() {
     const historyActive=activeScreen==='board'&&Boolean(current)&&['editor','sessions','terminal','settings','schedules'].includes(projectTab());
     $('#ai-create-task').hidden=!isTaskBoardPage()&&activeScreen!=='board'||!current||historyActive;updateAITab();syncAISheet();
     renderProjectTabBar();renderFilesPanel();
-    if(activeScreen==='board'&&current&&isGeneralProject(current.id))prefetchProjectShells(projectId);
     renderPageChrome(current);
     syncBoardSelection();
     refreshRunTimers();

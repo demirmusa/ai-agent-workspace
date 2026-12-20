@@ -86,9 +86,10 @@ function updateSessionTerminals(){
   const entry=sessionTerminals(),element=entry.element,before=JSON.stringify(entry.open),t=globalThis.AIWSI18n;
   entry.open=entry.open.filter(id=>state.runs.some(run=>run.id===id));if(JSON.stringify(entry.open)!==before)saveSessionTerminals(entry);
   // Only the open workspace's terminals show (app/workspaces.js); the others stay in the saved lists for when their workspace opens.
-  const shells=workspaceProjects().map(item=>projectShells.get(item.id)),inWorkspace=openWorkspaceFilter();
+  const shells=workspaceProjects().filter(item=>projectHasShells(item.id)).map(item=>projectShells.get(item.id)),inWorkspace=openWorkspaceFilter();
   // A shown terminal is forgotten once its project has loaded without it.
-  const shownBefore=entry.shown.length;entry.shown=entry.shown.filter(id=>terminalOwnerId(id)||state.projects.some(item=>{const shell=projectShells.get(item.id);return !shell||!shell.loaded;}));if(entry.shown.length!==shownBefore)saveShownTerminals(entry);
+  const pending=state.projects.some(item=>projectHasShells(item.id)&&!projectShells.get(item.id)?.loaded);
+  const shownBefore=entry.shown.length;entry.shown=entry.shown.filter(id=>pending||terminalOwnerId(id));if(entry.shown.length!==shownBefore)saveShownTerminals(entry);
   entry.items=[...shells.flatMap(shell=>shell?.items.filter(item=>!item.taskId&&entry.shown.includes(item.id))||[]),...entry.open.map(id=>state.runs.find(run=>run.id===id)).filter(run=>inWorkspace(terminalItemProject(run)))];
   for(const runId of [...entry.views.keys()])if(!entry.items.some(item=>item.id===runId)){const items=entry.items;forgetTerminalPane(entry,runId);entry.items=items;}
   // A saved layout also names terminals still loading; it is applied once every project has answered.

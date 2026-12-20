@@ -121,6 +121,17 @@ export function taskViews(tasks: Task[], journal: StateViewSources['journal'], u
 /** The views of tasks, runs and questions read outside the state view (pages, the changed records of a broadcast). */
 export interface RecordViews { tasks?: Task[]; runs?: Run[]; questions?: Question[] }
 
+/** Sparse terminal indicators for the sidebar and for a single project's shells event. */
+export function projectTerminalStatuses(terminals: ControlState['terminals'] = [], projectId?: string): Record<string, boolean> {
+  const statuses: Record<string, boolean> = Object.create(null);
+  for (const run of terminals) {
+    if (projectId !== undefined && projectId !== run.projectId) continue;
+    statuses[run.projectId] ||= run.status === 'running';
+    if (projectId !== undefined && statuses[projectId]) break;
+  }
+  return statuses;
+}
+
 /**
  * A JSON-ready view sharing objects with the live state: serialize it at once.
  * Terminal replays are never part of the state; they stream separately. Each task carries its journal summary
@@ -132,8 +143,9 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   const runs = records.runs.map((run) => runView(run, current));
   const tasks = taskViews(records.tasks, sources.journal, sources.runUsage(all ? undefined : records.tasks.map((task) => task.id)));
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
-  const { terminals: _terminals, ...rest } = state, claims = sources.claims();
-  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
+  const { terminals, ...rest } = state, claims = sources.claims();
+  const projectTerminalStatus = projectTerminalStatuses(terminals);
+  return { ...rest, projectTerminalStatus, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
     controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),

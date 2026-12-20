@@ -308,6 +308,7 @@ class ProjectScope implements VisibleScope {
     const { access } = this, filtered: Record<string, unknown> = { ...view };
     const set = <K extends keyof ControlState>(key: K, value: (current: NonNullable<ControlState[K]>) => unknown): void => { if (view[key] !== undefined) filtered[key] = value(view[key]!); };
     set('projects', (projects) => projects.filter((project) => access.sees(project.id)));
+    set('projectTerminalStatus', (statuses) => Object.fromEntries(Object.entries(statuses).filter(([id]) => access.can('terminal', id))));
     set('tasks', (tasks) => tasks.filter((task) => this.task(task.id)));
     set('runs', (runs) => runs.filter((run) => this.run(run.id)));
     set('questions', (questions) => questions.filter((question) => this.task(question.taskId)));
