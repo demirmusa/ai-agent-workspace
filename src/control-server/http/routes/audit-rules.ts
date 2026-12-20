@@ -1,5 +1,6 @@
 import type { AuditCategory, AuditLog } from '../../audit-log.js';
 import type { ControlState } from '../../types.js';
+import type { WorkRecords } from '../../work-records.js';
 import type { Route, RouteContext } from './context.js';
 import { routeKey } from './context.js';
 
@@ -218,14 +219,14 @@ export const missingAuditRules = (routes: readonly Pick<Route, 'method' | 'path'
 
 /** What a request acts on, read before the route runs (a deleted task has no title afterwards). */
 export interface AuditSubject { projectId?: string; taskId?: string; name?: string }
-export function auditSubject(state: ControlState, args: Readonly<Record<string, string>>): AuditSubject {
+export function auditSubject(state: ControlState, records: Pick<WorkRecords, 'task' | 'run' | 'question'>, args: Readonly<Record<string, string>>): AuditSubject {
   const taskOf = (taskId: string | undefined): AuditSubject => {
-    const task = taskId === undefined ? undefined : state.tasks.find((item) => item.id === taskId);
+    const task = taskId === undefined ? undefined : records.task(taskId);
     return task ? { projectId: task.projectId, taskId: task.id, name: task.title } : {};
   };
   if (args.task !== undefined) return taskOf(args.task);
-  if (args.run !== undefined) return taskOf(state.runs.find((run) => run.id === args.run)?.taskId);
-  if (args.question !== undefined) return taskOf(state.questions.find((question) => question.id === args.question)?.taskId);
+  if (args.run !== undefined) return taskOf(records.run(args.run)?.taskId);
+  if (args.question !== undefined) return taskOf(records.question(args.question)?.taskId);
   if (args.project !== undefined) {
     const project = state.projects.find((item) => item.id === args.project) ?? (state.generalWorkspace?.id === args.project ? state.generalWorkspace : undefined);
     return project ? { projectId: project.id, name: project.name } : { projectId: args.project };

@@ -4,6 +4,7 @@ import { actingUser, type Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
 import { TOKEN_SCOPES, type AuthUser, type TeamRole, type TokenScope } from './store.js';
 import type { CodeHostAccount } from '../code-hosts.js';
+import type { WorkRecords } from '../work-records.js';
 
 /**
  * Who may do what: the one owner of authorization. Every API route declares a Permission (http/routes/permissions.ts)
@@ -140,6 +141,8 @@ export const personOf = (principal: Principal): string | undefined => actingUser
 export interface PermissionDependencies {
   /** The live control state (with terminals), read for each check. */
   state(): ControlState;
+  /** Tasks, runs and questions, also those outside the live state (work-records.ts). */
+  records(): Pick<WorkRecords, 'task' | 'run' | 'question'>;
   /** Users, teams and roles; only with sign-in. */
   directory: Directory | undefined;
 }
@@ -207,7 +210,7 @@ export class Permissions implements ProjectLookup {
     if (permission === undefined) throw new ControlError('This API route has no permission rule.', 403);
     if (permission === 'public') return;
     if (principal.kind === 'run') {
-      const questionRun = (id: string): string | undefined => this.deps.state().questions.find((question) => question.id === id)?.runId;
+      const questionRun = (id: string): string | undefined => this.deps.records().question(id)?.runId;
       if (await tokenAllows(principal.grant, { method: request.method, parts: request.parts, body: () => request.body(), questionRun })) return;
       // A finishing worker may only upload its result; for everything else its token is no longer valid.
       throw principal.grant.active() ? new ControlError('A run token reaches only its own run.', 403) : new ControlError(INVALID_RUN_TOKEN, 401);
@@ -234,7 +237,7 @@ export class Permissions implements ProjectLookup {
     const state = this.deps.state();
     return state.projects.find((project) => project.id === id) ?? (state.generalWorkspace?.id === id ? state.generalWorkspace : undefined);
   }
-  taskProject(taskId: string): string | undefined { return this.deps.state().tasks.find((task) => task.id === taskId)?.projectId; }
+  taskProject(taskId: string): string | undefined { return this.deps.records().task(taskId)?.projectId; }
   workflowProject(workflowId: string): string | null | undefined { return this.deps.state().workflows.find((workflow) => workflow.id === workflowId)?.projectId; }
   settings(): ControlSettings { return this.deps.state().settings; }
   /** The project of the first record the path names (PROJECT_ARGS); undefined when that record does not exist. */
@@ -242,14 +245,14 @@ export class Permissions implements ProjectLookup {
     const state = this.deps.state();
     if (args.project !== undefined) return this.project(args.project)?.id;
     if (args.task !== undefined) return this.taskProject(args.task);
-    if (args.run !== undefined) { const run = state.runs.find((item) => item.id === args.run); return run && this.taskProject(run.taskId); }
-    if (args.question !== undefined) { const question = state.questions.find((item) => item.id === args.question); return question && this.taskProject(question.taskId); }
+    if (args.run !== undefined) { const run = this.deps.records().run(args.run); return run && this.taskProject(run.taskId); }
+    if (args.question !== undefined) { const question = this.deps.records().question(args.question); return question && this.taskProject(question.taskId); }
     if (args.schedule !== undefined) return state.schedules.find((item) => item.id === args.schedule)?.projectId;
     return undefined;
   }
 
   /** The records of the state the access lets one see, for the state endpoint and the event stream. */
-  scope(access: Access): VisibleScope { return access.everything ? EVERYTHING : new ProjectScope(access, this.deps.state()); }
+  scope(access: Access): VisibleScope { return access.everything ? EVERYTHING : new ProjectScope(access, this.deps.records(), this.deps.state()); }
   /** The state with only what the access lets one see; an unrestricted access gets it unchanged. */
   visibleState(state: ControlState, access: Access): ControlState { return this.scope(access).state(state); }
 }
@@ -264,23 +267,20 @@ export interface VisibleScope {
 const EVERYTHING: VisibleScope = { state: (view) => view, journal: (delta) => delta, message: (_type, value) => value };
 
 /**
- * What one restricted access sees. The visible tasks and runs are collected once (per broadcast); a task, run or
- * terminal created since is looked up in the live state, so its first output is not lost.
+ * What one restricted access sees (per broadcast). Each task and run is looked up once, when the scope first meets it,
+ * so one created since the scope was made is found too and its first output is not lost.
  */
 class ProjectScope implements VisibleScope {
   private readonly tasks = new Set<string>(); private readonly runs = new Set<string>();
-  constructor(private readonly access: Access, private readonly live: ControlState) {
-    for (const task of live.tasks) if (access.sees(task.projectId)) this.tasks.add(task.id);
-    for (const run of live.runs) if (this.tasks.has(run.taskId)) this.runs.add(run.id);
-  }
+  constructor(private readonly access: Access, private readonly records: Pick<WorkRecords, 'task' | 'run'>, private readonly live: Pick<ControlState, 'terminals'>) {}
   private task(taskId: string): boolean {
     if (this.tasks.has(taskId)) return true;
-    const task = this.live.tasks.find((item) => item.id === taskId);
+    const task = this.records.task(taskId);
     return Boolean(task && this.access.sees(task.projectId) && this.tasks.add(taskId));
   }
   private run(runId: string): boolean {
     if (this.runs.has(runId)) return true;
-    const run = this.live.runs.find((item) => item.id === runId);
+    const run = this.records.run(runId);
     return Boolean(run && this.task(run.taskId) && this.runs.add(runId));
   }
   private event = (event: ControlEvent): boolean => event.taskId ? this.task(event.taskId) : event.runId ? this.run(event.runId) : this.access.sees(eventProject(event));

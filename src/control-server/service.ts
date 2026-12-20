@@ -13,7 +13,7 @@ import { CodeHosts, type CodeHostAuthorization, type CodeHostAuthStatus, type Co
 import { ErrorLog } from './error-log.js';
 import { HistoryTaskImporter } from './history-import.js';
 import { SessionHistory, type HistoryOptions } from './history.js';
-import { LiveSessions, type LiveSessionOptions } from './live-sessions.js';
+import { LiveSessions, type LiveContext, type LiveSessionOptions } from './live-sessions.js';
 import { ServiceMetrics, type MetricsReport } from './metrics.js';
 import { openAbsolutePath, openProjectPath } from './project-files.js';
 import { ProjectFileWatches } from './project-file-watch.js';
@@ -195,7 +195,7 @@ export class ControlService extends EventEmitter {
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
     this.agentGraph = new AgentGraph(this.history);
-    this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.store.state, this.metrics.recorder);
+    this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.liveContext(), this.metrics.recorder);
     this.historyImporter = new HistoryTaskImporter(this.history, this.store, changed, (project, provider, sessionId) => this.liveSessions.activity(project, provider, sessionId));
     this.catalog = new ControlCatalog(this.store, changed);
     this.skillDiscovery = new SkillDiscovery({ ...(options.history?.claudeHome ? { claudeHome: options.history.claudeHome } : {}), ...(options.history?.codexHome ? { codexHome: options.history.codexHome } : {}), ...options.skills });
@@ -232,7 +232,7 @@ export class ControlService extends EventEmitter {
       sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input), resumeTaskSession: (taskId, input) => this.resumeTaskSession(taskId, input) });
     this.milestones = new MilestoneManager(ctx);
     this.workspaces = new WorkspaceCatalog(ctx);
-    const unlinked = new Permissions({ state: () => this.store.state, directory: undefined });
+    const unlinked = new Permissions({ state: () => this.store.state, records: () => this.store.records, directory: undefined });
     this.codeHostTrigger = (project, host, account, action) => unlinked.codeHostTrigger(project, host, account, action);
     this.codeHostSync = new CodeHostSync(ctx, this.codeHosts, { attachments: this.attachments, audit: this.auditLog, trigger: (project, host, account, action) => this.codeHostTrigger(project, host, account, action), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), applyMilestones: (project, before, result, host) => this.milestones.applySync(project, before, result, host), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task),
       answer: (questionId, input) => this.answer(questionId, input), answerNativePrompt: (question, reply) => this.controls.answerNativePrompt(question, reply), postMessage: (taskId, input) => this.postMessage(taskId, input), sendTaskMessage: (taskId, input) => this.sendTaskMessage(taskId, input),
@@ -274,17 +274,17 @@ export class ControlService extends EventEmitter {
     if (executionBackends.has(mode)) state.settings.executionMode = mode;
     if (process.env.AIWS_CONTROL_DOCKER_IMAGE) state.settings.dockerImage = process.env.AIWS_CONTROL_DOCKER_IMAGE;
     // An execution backend that keeps its agents working elsewhere attaches them again below; every other run lost its process with the service.
-    const unfinished = state.runs.filter((item) => !runEnded(item)), reattaching = unfinished.filter((run) => executionBackends.get(run.executionMode)?.reattach);
+    const unfinished = this.store.records.runs({ unfinished: true }), reattaching = unfinished.filter((run) => executionBackends.get(run.executionMode)?.reattach);
     for (const run of reattaching) delete run.pid;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
     const interruptedTasks = unfinished.filter((run) => !reattaching.includes(run)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
-    for (const task of state.tasks) {
-      if (task.status === 'done' && !this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
+    for (const task of this.store.records.tasks({ statuses: ['done'] })) {
+      if (!this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
     this.projects.ensureGeneralWorkspace();
     this.workspaces.ensureDefault();
     this.store.save();
-    const resuming = new Set(state.tasks.filter((task) => task.historyResume && task.status === 'ready').map((task) => task.projectId));
+    const resuming = new Set(this.store.records.tasks({ statuses: ['ready'], withField: 'historyResume' }).map((task) => task.projectId));
     for (const project of state.projects) if (resuming.has(project.id)) void this.history.list(project).catch(() => {});
     ctx.background(this.delivery.warmRemotes());
     // The base branch fetch when a task starts is synchronous: it uses the code host credentials resolved here.
@@ -367,13 +367,13 @@ export class ControlService extends EventEmitter {
   /** The state clients receive: the live state (state-view.ts liveRecords), or with `all` every task, run and question. */
   publicState(includeJournal = true, all = false): ControlState { return this.view(includeJournal, all); }
   /** A page of tasks, runs or questions read from the database (db/record-pages.ts), as clients receive them. */
-  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), usage = taskRunUsage(this.store.state.runs, new Set(page.items.map((task) => task.id))); return { ...page, items: page.items.map((task) => taskView(task, this.store.journal, usage)) }; }
+  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = taskRunUsage(this.store.records.runs({ taskIds: ids }), new Set(ids)); return { ...page, items: page.items.map((task) => taskView(task, this.store.journal, usage)) }; }
   runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
   /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */
-  allTasks(): Task[] { const usage = taskRunUsage(this.store.state.runs); return this.store.pages().allTasks().map((task) => taskView(task, this.store.journal, usage)); }
+  allTasks(): Task[] { const usage = taskRunUsage(this.store.records.runs()); return this.store.pages().allTasks().map((task) => taskView(task, this.store.journal, usage)); }
   allRuns(): Run[] { const current = Date.now(); return this.store.pages().allRuns().map((run) => runView(run, current)); }
   /**
    * The views of changed records that are not part of the live state (a task that was just done, a run that ended), so
@@ -382,20 +382,20 @@ export class ControlService extends EventEmitter {
   changedRecords(ids: { tasks: Iterable<string>; runs: Iterable<string>; questions: Iterable<string> }): RecordViews {
     const wanted = { tasks: new Set(ids.tasks), runs: new Set(ids.runs), questions: new Set(ids.questions) };
     if (!wanted.tasks.size && !wanted.runs.size && !wanted.questions.size) return {};
-    const state = this.store.state, live = liveRecords(state, this.ctx.handles), current = Date.now();
-    const outside = <T extends { id: string }>(items: readonly T[], liveItems: readonly T[], want: Set<string>): T[] => {
+    const records = this.store.records, live = liveRecords(this.store.state, this.ctx.handles), current = Date.now();
+    const outside = <T extends { id: string }>(read: (ids: string[]) => T[], liveItems: readonly T[], want: Set<string>): T[] => {
       if (!want.size) return [];
       for (const item of liveItems) want.delete(item.id);
-      return want.size ? items.filter((item) => want.has(item.id)) : [];
+      return want.size ? read([...want]) : [];
     };
-    const tasks = outside(state.tasks, live.tasks, wanted.tasks), usage = tasks.length ? taskRunUsage(state.runs, new Set(tasks.map((task) => task.id))) : undefined;
-    return { tasks: tasks.map((task) => taskView(task, this.store.journal, usage)), runs: outside(state.runs, live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside(state.questions, live.questions, wanted.questions) };
+    const tasks = outside((ids) => records.tasks({ ids }), live.tasks, wanted.tasks), usage = tasks.length ? taskRunUsage(records.runs({ taskIds: tasks.map((task) => task.id) }), new Set(tasks.map((task) => task.id))) : undefined;
+    return { tasks: tasks.map((task) => taskView(task, this.store.journal, usage)), runs: outside((ids) => records.runs({ ids }), live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside((ids) => records.questions({ ids }), live.questions, wanted.questions) };
   }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
   /** The service's rolling measurements with the PTYs running now: project terminals and task runs in a native terminal. */
   metricsReport(): MetricsReport {
-    const runs = this.store.state.runs.filter((run) => run.terminalMode === 'pty' && this.ctx.handles.has(run.id)).length;
+    const runs = this.store.records.runs({ ids: [...this.ctx.handles.keys()] }).filter((run) => run.terminalMode === 'pty').length;
     return this.metrics.report({ terminals: this.projectTerminals.running(), runs });
   }
   project(projectId: string): Project { return this.ctx.project(projectId); }
@@ -607,7 +607,7 @@ export class ControlService extends EventEmitter {
     await this.projectTerminals.close();
     ptyHosts.off('problem', this.ptyProblem);
     this.assistant.close(); this.completion.close(); this.liveSessions.close();
-    for (const run of this.store.state.runs.filter((item) => !runEnded(item))) {
+    for (const run of this.store.records.runs({ unfinished: true })) {
       // An agent that works on without the service is attached again when it starts.
       const handle = ctx.handles.get(run.id);
       if (handle?.detach && executionBackends.get(run.executionMode)?.reattach) { handle.detach(); ctx.handles.delete(run.id); continue; }
@@ -621,10 +621,14 @@ export class ControlService extends EventEmitter {
   private view(includeJournal = true, all = false): ControlState {
     return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats() }, includeJournal, all);
   }
+  /** What live session discovery knows of the service's own work: its unfinished runs with their tasks (live-sessions.ts). */
+  private liveContext(): LiveContext {
+    const { state, records } = this.store, runs = records.runs({ unfinished: true });
+    return { projects: state.projects, terminals: state.terminals, runs, tasks: records.tasks({ ids: runs.map((run) => run.taskId) }) };
+  }
   private hasDrainingWork(): boolean {
-    const state = this.store.state;
     // Delivery never advances an archived task, so one left 'completing' must not hold the drain open forever.
-    return state.tasks.some((task) => task.status === 'completing' && !task.archivedAt) || this.assistant.busy() || this.ctx.handles.size > 0 || state.runs.some((run) => !runEnded(run)) || this.settings.workflowDraining();
+    return this.store.records.anyTask({ statuses: ['completing'], archived: false }) || this.assistant.busy() || this.ctx.handles.size > 0 || this.store.records.runs({ unfinished: true }).length > 0 || this.settings.workflowDraining();
   }
   private tick(): void {
     if (this.ctx.closing) return;

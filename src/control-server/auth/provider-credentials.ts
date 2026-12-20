@@ -8,6 +8,7 @@ import { jsonObject } from '../validation.js';
 import { actorOf, SIGN_IN_SECRET_ENV, type Principal } from './authentication.js';
 import { PROXY_SECRET_ENV } from '../http/request.js';
 import type { AuthStore, Team, TeamCredential, TeamRole } from './store.js';
+import type { WorkRecords } from '../work-records.js';
 
 /**
  * Provider credentials per team: the one owner of which API keys a run of a project gets. A team admin stores the
@@ -64,7 +65,9 @@ export interface ProviderCredentialsDependencies {
   directory: string;
   audit(type: string, message: string, data?: Record<string, unknown>): void;
   /** The live control state: runs, tasks and projects for usage reports. */
-  state(): Pick<ControlState, 'runs' | 'tasks' | 'projects' | 'generalWorkspace'>;
+  state(): Pick<ControlState, 'projects' | 'generalWorkspace'>;
+  /** Runs and their tasks (work-records.ts). */
+  records(): Pick<WorkRecords, 'runs' | 'tasks'>;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
 }
@@ -171,10 +174,10 @@ export class ProviderCredentials {
     if (!Number.isInteger(count) || count < 1 || count > MAX_DAYS) throw new ControlError(`days must be a whole number from 1 to ${MAX_DAYS}.`);
     const since = new Date(this.now() - count * DAY_MS).toISOString(), state = this.deps.state();
     const projects = new Map([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].map((project) => [project.id, project]));
-    const taskProjects = new Map(state.tasks.map((task) => [task.id, task.projectId]));
+    const records = this.deps.records(), runs = records.runs({ startedSince: since });
+    const taskProjects = new Map(records.tasks({ ids: [...new Set(runs.map((run) => run.taskId))] }).map((task) => [task.id, task.projectId]));
     const rows = new Map<string, UsageTotals & { provider: string; source: CredentialSource }>(), total = emptyTotals();
-    for (const run of state.runs) {
-      if (run.startedAt < since) continue;
+    for (const run of runs) {
       const project = projects.get(taskProjects.get(run.taskId) ?? '');
       const teamId = run.credentialSource?.teamId ?? (project ? this.roles.teamOf(project) : undefined);
       if (teamId !== team.id) continue;
