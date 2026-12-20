@@ -7,6 +7,30 @@
   // in that stream, so a view can join at any time: it loads the replay (which
   // ends at a known offset) and then applies only the live data after it.
   const views = new Set();
+  // Serialize changes to this connection. A mount waits for its subscription
+  // before reading the replay so output cannot fall between the two requests.
+  let subscriptionFeed;
+  function subscribe(send) {
+    subscriptionFeed = send && { send, last: null, tail: Promise.resolve() };
+    if (subscriptionFeed) syncFeed();
+    // A reconnect can miss the final output even if no later chunk reports a gap.
+    if (send !== null) for (const view of views) if (view.interactive()) view.reload();
+  }
+  function syncFeed() {
+    const current = subscriptionFeed;
+    if (!current) return;
+    if (!current.pending) {
+      current.pending = current.tail = current.tail.then(() => {
+        current.pending = null;
+        if (current !== subscriptionFeed) return;
+        const ids = [...new Set(Array.from(views, view => view.runId))].sort();
+        if (current.last && ids.length === current.last.length && ids.every((id, i) => id === current.last[i])) return;
+        current.last = ids;
+        return current.send(ids);
+      });
+    }
+    return current.pending;
+  }
   // Several views can show one PTY, but only one may decide its size. The view
   // the user touched last (or the newest visible one) owns the dimensions.
   const sizeOwners = new Map();
@@ -159,6 +183,12 @@
     host.append(element);
     let current = run, replay = '', revision = 0, destroyed = false, frame = null, fitTimer = null, resizeTimer = null;
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
+    let queuedSize = 0, missedUntil = 0;
+    function takeQueue() {
+      const pending = queued;
+      queued = []; queuedSize = 0;
+      return pending;
+    }
     let inputQueue = Promise.resolve(), outgoing = [], sending = false, lastSent = '';
     // Input latency (see `latency`): the last keydown, and the keys sent since the last live output.
     let keyDown = null, keys = [];
@@ -167,19 +197,12 @@
     let sized = true, measured = !window.ResizeObserver, held = [], heldSize = 0, heldReload = false;
     const shown = () => sized && !host.closest('[hidden]');
     const listeners = new Set(), subscriptions = [];
-    const terminal = window.Terminal ? new window.Terminal({
-      cursorBlink: true, convertEol: run.terminalMode !== 'pty',
-      fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
-      ...themeOptions(host),
-    }) : null;
+    let terminal = null, fit = null, themeObserver, fallbackResizes, fallbackTrimmed = false;
     // Theme switches and plugin themes repaint the terminal without touching its contents; the GPU renderer also redraws
     // the glyphs it cached in the old colors. A view off the page (a hidden tab, a minimized pane) has no theme tokens to
     // read, so it takes the new colors when it is shown again.
     let themeStale = false;
     const applyTheme = () => { themeStale = !host.isConnected; if (themeStale) return; Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); };
-    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
-    themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
-    const fit = terminal && window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
     const interactive = () => current.terminalMode === 'pty' && ['running', 'waiting'].includes(current.status);
     const visible = () => !destroyed && sized && element.isConnected && !element.closest('[hidden]');
     const viewport = () => {
@@ -312,7 +335,17 @@
       inputQueue = inputQueue.then(() => { if (!destroyed && interactive()) return onInput(text); }).catch(onError);
     };
     host.addEventListener('dragover', dragOver, true); host.addEventListener('dragleave', dragLeave, true); host.addEventListener('drop', dropPath, true);
-    if (terminal) {
+    const openTerminal = () => {
+      if (destroyed || !window.Terminal) return;
+      element.replaceChildren();
+      terminal = new window.Terminal({
+        cursorBlink: true, convertEol: run.terminalMode !== 'pty',
+        fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
+        ...themeOptions(host),
+      });
+      themeObserver = window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
+      themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
+      fit = window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
       if (fit) terminal.loadAddon(fit);
       terminal.open(element);
       // Let the browser dispatch copy and paste to xterm's clipboard handlers.
@@ -332,7 +365,8 @@
         if (interactive()) scheduleSize();
       }));
       subscriptions.push(terminal.onScroll?.(publish), terminal.onWriteParsed?.(publish));
-    }
+      gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
+    };
     // A terminal without a layout box (a hidden tab, a cached console) holds its writes: xterm redraws every row on
     // each scroll and, at zero width, re-measures every glyph with a forced layout of the whole page. The held work
     // runs in order once the terminal is shown again (its next size report, write or update); past HELD_LIMIT characters a
@@ -385,7 +419,7 @@
       revision++;
       const arrived = performance.now();
       if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, reply, written, arrived); else { pieces.push({ data, written, reply, arrived }); if (!feeding) feed(); } }, data.length);
-      else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
+      else { const limit = 1_000_000; fallbackTrimmed ||= replay.length + data.length > limit; replay = (replay + data).slice(-limit); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
     const replayWithSizes = (output, start, resizes) => {
@@ -409,6 +443,7 @@
       }, output.length);
     };
     const reset = (output, endOffset, resizes) => {
+      if (!terminal) { fallbackResizes = resizes; fallbackTrimmed = false; }
       replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
       if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
@@ -420,7 +455,15 @@
     const receive = (offset, data) => {
       if (destroyed || !data) return;
       if (!Number.isFinite(offset)) { position += data.length; writeLive(data); return; }
-      if (loading) { queued.push([offset, data]); return; }
+      if (loading) {
+        // Include a per-entry allowance so many tiny writes cannot hold millions of tuples.
+        queuedSize += data.length + 64;
+        if (queuedSize > HELD_LIMIT) {
+          takeQueue();
+          missedUntil = Math.max(missedUntil, offset + data.length);
+        } else queued.push([offset, data]);
+        return;
+      }
       const finish = offset + data.length;
       if (finish <= position) return; // Already part of the replay.
       if (offset > position) { reload(); return; } // A chunk was missed: start over from the replay.
@@ -429,15 +472,17 @@
     };
     const reload = () => {
       if (!load || destroyed) return;
-      const request = loading = Promise.resolve().then(load).then(snapshot => {
+      const request = loading = (subscriptionFeed?.tail || Promise.resolve()).then(() => !destroyed && loading === request ? load() : null).then(snapshot => {
         if (destroyed || loading !== request) return;
         loading = null; recorded = Number.isInteger(snapshot.cols) && Number.isInteger(snapshot.rows) ? { cols: snapshot.cols, rows: snapshot.rows } : null;
         element.classList.toggle('terminal-recorded', Boolean(recorded) && !interactive());
         if (recorded && !interactive()) resize();
         reset(snapshot.output || '', snapshot.end, snapshot.resizes);
-        const pending = queued; queued = [];
+        const pending = takeQueue();
+        if (missedUntil > position) { missedUntil = 0; reload(); return; }
+        missedUntil = 0;
         for (const [offset, data] of pending) receive(offset, data);
-      }).catch(error => { if (loading === request) { loading = null; queued = []; onError(error); } });
+      }).catch(error => { if (loading === request) { loading = null; takeQueue(); missedUntil = 0; onError(error); } });
       if (!terminal) renderFallback();
     };
     const update = (next) => {
@@ -454,7 +499,7 @@
     const api = {
       // resize() is batched to the next frame and throttled while a layout is animating.
       // Output written from outside ends where the stream stands now; replayed output (`replayed`) is never answered.
-      element, terminal, fit, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
+      element, get terminal() { return terminal; }, get fit() { return fit; }, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
       typeText(text) { settle(); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
       lastInput: () => unsettled || lastSent,
@@ -464,7 +509,7 @@
       onViewportChange(listener) { listeners.add(listener); listener(viewport()); return () => listeners.delete(listener); },
       destroy() {
         if (destroyed) return;
-        destroyed = true; views.delete(api); gpu.remove(api); removePreview?.();
+        destroyed = true; views.delete(api); syncFeed(); gpu.remove(api); removePreview?.();
         if (sizeOwners.get(current.id) === api) sizeOwners.delete(current.id);
         if (frame !== null) cancelAnimationFrame(frame);
         clearTimeout(fitTimer); clearTimeout(resizeTimer);
@@ -476,7 +521,20 @@
       },
     };
     views.add(api);
-    if (terminal) gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
+    syncFeed();
+    const resources = window.AIWSUI?.loadVendors?.('terminal-assets', window.Terminal);
+    if (!resources) openTerminal();
+    else resources.then(() => {
+      if (destroyed) return;
+      openTerminal();
+      if (!terminal) throw new Error();
+      // The existing replay and stream stay connected while the libraries load.
+      // If the bounded fallback already trimmed output, read a complete screen.
+      if (load && fallbackTrimmed) reload();
+      else reset(replay, position, fallbackResizes);
+      fallbackResizes = null;
+      update(current);
+    }).catch(() => { if (!destroyed) onError(new Error(globalThis.AIWSI18n.text('Terminal açılamadı.'))); });
     if (load) { loading = null; reload(); } else reset(output, end);
     update(run);
     // The newest console takes over the PTY size unless the user is typing elsewhere.
@@ -485,5 +543,5 @@
   }
   /** The live terminal view that a focused element belongs to and accepts input, if any. */
   const inputOf = element => [...views].find(view => view.element.contains(element) && view.interactive()) || null;
-  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
+  window.AIWSTerminal = { create, receive, subscribe, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
 })();

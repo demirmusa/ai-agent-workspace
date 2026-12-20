@@ -29,7 +29,7 @@ import { readTextHead } from './source-files.js';
 import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } from './skill-discovery.js';
 import { ControlStore } from './store.js';
 import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
-import { ControlError, type ContextWindowResult, type ControlEvent, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
+import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
 import type { StateChange } from './state-changes.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
@@ -64,8 +64,9 @@ import { RunOutput } from './service/run-output.js';
 import { RESTART_CONTINUE_MESSAGE, RunPromptBuilder, type PluginPrompt } from './service/run-prompt.js';
 import { RunReports } from './service/run-reports.js';
 import { SettingsManager } from './service/settings.js';
-import { liveRecords, runView, stateView, taskRunUsage, taskView, type RecordViews } from './service/state-view.js';
+import { liveRecords, projectTerminalStatuses, runView, stateView, taskViews, type RecordViews } from './service/state-view.js';
 import type { Page, QuestionPageQuery, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
+import type { Dashboard, DashboardQuery } from './db/dashboard.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
 import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './service/run-transfer.js';
@@ -186,7 +187,8 @@ export class ControlService extends EventEmitter {
     const store = this.store;
     // Agents reach the service at AIWS_CONTROL_AGENT_URL when it is set (a Docker worker cannot use the service's loopback address).
     const connection = (): { url: string; token: string | undefined } => ({ url: configuredAgentUrl() ?? this.url, token: this.token });
-    this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data), (projectId) => this.emit('shells', { projectId }), () => store.state.settings,
+    this.projectTerminals = new ProjectTerminals((runId, offset, data) => this.broadcaster.terminal(runId, offset, data),
+      (projectId) => this.emit('shells', { projectId, running: projectTerminalStatuses(store.state.terminals, projectId)[projectId] ?? null }), () => store.state.settings,
       { get terminals() { return store.state.terminals; }, appendTerminal: (run, data) => store.appendTerminal(run, data), terminalOutput: (run) => store.terminalOutput(run), scheduleSave: (change) => store.scheduleSave(change) }, () => this.connected ? connection() : undefined);
     this.url = options.controlUrl ?? DEFAULT_CONTROL_URL; this.token = options.token;
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
@@ -197,7 +199,7 @@ export class ControlService extends EventEmitter {
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder, (ids) => this.changedRecords(ids));
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
-    this.agentGraph = new AgentGraph(this.history);
+    this.agentGraph = new AgentGraph(this.history, (id, limit) => this.store.journal.runOutput(id, limit));
     this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.liveContext(), this.metrics.recorder);
     this.historyImporter = new HistoryTaskImporter(this.history, this.store, changed, (project, provider, sessionId) => this.liveSessions.activity(project, provider, sessionId));
     this.catalog = new ControlCatalog(this.store, changed);
@@ -282,7 +284,8 @@ export class ControlService extends EventEmitter {
     for (const run of reattaching) delete run.pid;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
     const interruptedTasks = unfinished.filter((run) => !reattaching.includes(run)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
-    for (const task of this.store.records.tasks({ statuses: ['done'] })) {
+    // Only unfinished deliveries can need recovery. An archived task may still need its worktree cleaned up.
+    for (const task of this.store.records.tasks({ statuses: ['done'], awaitingDelivery: true })) {
       if (!this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
     this.projects.ensureGeneralWorkspace();
@@ -371,13 +374,16 @@ export class ControlService extends EventEmitter {
   /** The state clients receive: the live state (state-view.ts liveRecords), or with `all` every task, run and question. */
   publicState(includeJournal = true, all = false): ControlState { return this.view(includeJournal, all); }
   /** A page of tasks, runs or questions read from the database (db/record-pages.ts), as clients receive them. */
-  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = taskRunUsage(this.store.records.usageRuns(ids), new Set(ids)); return { ...page, items: page.items.map((task) => taskView(task, this.store.journal, usage)) }; }
+  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = this.store.records.runUsage(ids); return { ...page, items: taskViews(page.items, this.store.journal, usage) }; }
   runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
+  dashboard(query: DashboardQuery): Dashboard {
+    return this.store.pages().dashboard(query, [...aiProviders.list(), ...this.store.state.settings.customProviders]);
+  }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
   /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */
-  allTasks(): Task[] { const usage = taskRunUsage(this.store.records.usageRuns()); return this.store.pages().allTasks().map((task) => taskView(task, this.store.journal, usage)); }
+  allTasks(): Task[] { return taskViews(this.store.pages().allTasks(), this.store.journal, this.store.records.runUsage()); }
   allRuns(): Run[] { const current = Date.now(); return this.store.pages().allRuns().map((run) => runView(run, current)); }
   /**
    * The views of changed records that are not part of the live state (a task that was just done, a run that ended), so
@@ -392,8 +398,8 @@ export class ControlService extends EventEmitter {
       for (const item of liveItems) want.delete(item.id);
       return want.size ? read([...want]) : [];
     };
-    const tasks = outside((ids) => records.tasks({ ids }), live.tasks, wanted.tasks), usage = tasks.length ? taskRunUsage(records.usageRuns(tasks.map((task) => task.id)), new Set(tasks.map((task) => task.id))) : undefined;
-    return { tasks: tasks.map((task) => taskView(task, this.store.journal, usage)), runs: outside((ids) => records.runs({ ids }), live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside((ids) => records.questions({ ids }), live.questions, wanted.questions) };
+    const tasks = outside((ids) => records.tasks({ ids }), live.tasks, wanted.tasks), usage = tasks.length ? records.runUsage(tasks.map((task) => task.id)) : undefined;
+    return { tasks: taskViews(tasks, this.store.journal, usage), runs: outside((ids) => records.runs({ ids }), live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside((ids) => records.questions({ ids }), live.questions, wanted.questions) };
   }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
@@ -405,8 +411,6 @@ export class ControlService extends EventEmitter {
   project(projectId: string): Project { return this.ctx.project(projectId); }
   task(taskId: string): Task { return this.ctx.task(taskId); }
   run(runId: string): Run { return this.ctx.run(runId); }
-  /** A run's events (the agent graph finds its session in them), read from the journal. */
-  runEvents(runId: string): ControlEvent[] { return this.store.journal.eventsOf({ runId }); }
   /** The workers (Jobs and pods) of the active execution mode, leftovers included; 409 when it has none to show. */
   workers(): Promise<WorkersReport> { return executionBackends.workloads(this.store.state.settings.executionMode); }
   /** The newest worker of a run, from the execution mode that runs it; 409 when that mode has no workers to show. */
@@ -514,8 +518,7 @@ export class ControlService extends EventEmitter {
   async runContext(runId: string, agentId?: string): Promise<ContextWindowResult> {
     const run = this.run(runId);
     if (!aiProviders.isHistoryProvider(run.provider)) return { agents: [], agentId: '', snapshot: null, warnings: [] };
-    const context = { run, events: this.runEvents(run.id) };
-    const source = await this.agentGraph.source(this.runProject(run), context, agentId);
+    const source = await this.agentGraph.source(this.runProject(run), { run }, agentId);
     const snapshot = source.pointer ? await this.contextWindows.read(source.pointer.path, aiProviders.require(source.node.provider)).catch(() => null) : null;
     return { agents: source.result.agentTree.agents, agentId: source.node.id, snapshot, warnings: source.result.warnings };
   }
@@ -624,7 +627,7 @@ export class ControlService extends EventEmitter {
   }
   private view(includeJournal = true, all = false): ControlState {
     return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats(),
-      usageRuns: (taskIds) => this.store.records.usageRuns(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
+      runUsage: (taskIds) => this.store.records.runUsage(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
   }
   /** What live session discovery knows of the service's own work: its unfinished runs with their tasks (live-sessions.ts). */
   private liveContext(): LiveContext {

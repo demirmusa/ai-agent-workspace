@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import type { ControlService } from '../service.js';
 import type { ServiceMetrics } from '../metrics.js';
-import type { ControlState } from '../types.js';
+import { ControlError, type ControlState } from '../types.js';
+import { jsonObject } from '../validation.js';
 import type { RecordViews } from '../service/state-view.js';
 import { formatJournalCursor, JOURNAL_DELTA, parseJournalCursor, type JournalCursor, type JournalEntries } from '../store-journal.js';
 import type { BroadcastChanges } from '../db/change-capture.js';
@@ -10,8 +12,8 @@ import type { Permissions, VisibleScope } from '../auth/permissions.js';
 import { EventStreams } from './event-stream.js';
 import { StatePatches } from './state-patches.js';
 
-interface Listener { principal: Principal; key: string }
-interface Audience { scope: VisibleScope; streams: ServerResponse[] }
+interface Listener { principal: Principal; key: string; subscription: string; terminals?: Set<string> }
+interface Audience { scope: VisibleScope; streams: Set<ServerResponse> }
 export interface StateStreamDependencies { service: ControlService; permissions: Permissions; auth: Authentication; metrics?: ServiceMetrics | undefined }
 
 /**
@@ -21,7 +23,13 @@ export interface StateStreamDependencies { service: ControlService; permissions:
  * role, a project moved to another team); its EventSource reconnects and receives a full state of what it now sees.
  */
 export class StateStream {
-  private readonly streams = new EventStreams<Listener>();
+  private readonly streams = new EventStreams<Listener>((stream, { key }) => {
+    const audience = this.audiences.get(key);
+    if (audience?.streams.delete(stream) && !audience.streams.size) {
+      this.audiences.delete(key);
+      this.baselines.delete(key);
+    }
+  });
   private readonly baselines = new Map<string, StatePatches>();
   /** The listeners by access key, as of the latest broadcast or connection. */
   private audiences = new Map<string, Audience>();
@@ -40,9 +48,30 @@ export class StateStream {
     const missed = resume && journal.since(resume, JOURNAL_DELTA.entries);
     const initial = missed ? { type: 'state', state: scope.state(service.publicState(false)), revision: service.stateRevision(), delta: scope.journal(missed.entries) }
       : { type: 'state', state: scope.state(service.publicState()), revision: service.stateRevision() };
-    this.streams.open(request, response, initial, { principal, key: access.key }, formatJournalCursor(missed ? missed.cursor : journal.cursor()));
+    const subscription = randomUUID();
+    this.streams.open(request, response, { ...initial, subscription }, { principal, key: access.key, subscription }, formatJournalCursor(missed ? missed.cursor : journal.cursor()));
     const audience = this.audiences.get(access.key);
-    if (audience) audience.streams.push(response); else this.audiences.set(access.key, { scope, streams: [response] });
+    if (audience) audience.streams.add(response); else this.audiences.set(access.key, { scope, streams: new Set([response]) });
+  }
+
+  /** Optional per-connection narrowing. It cannot extend access and expires with the stream. */
+  subscribe(key: string, body: unknown): void {
+    const { subscription, terminals } = jsonObject(body);
+    if (typeof subscription !== 'string' || !Array.isArray(terminals) || terminals.length > 512 ||
+      terminals.some(id => typeof id !== 'string' || !id.length || id.length > 256)) throw new ControlError('Invalid terminal subscription.');
+    for (const [, listener] of this.streams.entries()) {
+      if (listener.key !== key || subscription !== listener.subscription) continue;
+      listener.terminals = new Set(terminals);
+      return;
+    }
+    throw new ControlError('Event stream expired.', 404);
+  }
+
+  private *watching(streams: Set<ServerResponse>, runId: string) {
+    for (const stream of streams) {
+      const filter = this.streams.listener(stream)?.terminals;
+      if (!filter || filter.has(runId)) yield stream;
+    }
   }
 
   /**
@@ -53,7 +82,6 @@ export class StateStream {
    */
   change(state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor?: JournalCursor, records: RecordViews = {}): void {
     this.regroup();
-    for (const key of [...this.baselines.keys()]) if (!this.audiences.has(key)) this.baselines.delete(key);
     for (const [key, { scope, streams }] of this.audiences) {
       let baseline = this.baselines.get(key);
       if (!baseline) this.baselines.set(key, baseline = new StatePatches(this.deps.metrics));
@@ -69,7 +97,7 @@ export class StateStream {
     if (!this.streams.size) return;
     for (const { scope, streams } of this.audiences.values()) {
       const visible = scope.message(type, value);
-      if (visible) this.streams.send(type, visible, streams, cursor && formatJournalCursor(cursor));
+      if (visible) this.streams.send(type, visible, type === 'terminal' ? this.watching(streams, (visible as { runId: string }).runId) : streams, cursor && formatJournalCursor(cursor));
     }
   }
 
@@ -82,8 +110,8 @@ export class StateStream {
       const principal = this.deps.auth.current(listener.principal), access = principal && this.deps.permissions.access(principal);
       if (!access || access.key !== listener.key) { this.streams.end(stream); continue; }
       let audience = audiences.get(access.key);
-      if (!audience) audiences.set(access.key, audience = { scope: this.deps.permissions.scope(access), streams: [] });
-      audience.streams.push(stream);
+      if (!audience) audiences.set(access.key, audience = { scope: this.deps.permissions.scope(access), streams: new Set() });
+      audience.streams.add(stream);
     }
     this.audiences = audiences;
   }

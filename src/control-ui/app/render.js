@@ -26,7 +26,7 @@ function render() {
     trimLoadedRecords();
     syncGitProject();
     const current=project();
-    for(const item of state.projects)prefetchProjectShells(item.id);
+    prefetchVisibleShells(current);
     renderBoardToolbar(current);
     renderSidebar();
     renderRunStatus();
@@ -38,7 +38,6 @@ function render() {
     const historyActive=activeScreen==='board'&&Boolean(current)&&['editor','sessions','terminal','settings','schedules'].includes(projectTab());
     $('#ai-create-task').hidden=!isTaskBoardPage()&&activeScreen!=='board'||!current||historyActive;updateAITab();syncAISheet();
     renderProjectTabBar();renderFilesPanel();
-    if(activeScreen==='board'&&current){if(projectTab()!=='terminal')ensureProjectSessions(current);prefetchProjectShells(projectId);}
     renderPageChrome(current);
     syncBoardSelection();
     refreshRunTimers();
@@ -53,9 +52,9 @@ function render() {
 const scheduledRenderGap=100;
 let renderFrame=null,renderTimer=null,lastRenderAt=-Infinity;
 function queueRenderFrame(){renderFrame=typeof requestAnimationFrame==='function'?requestAnimationFrame(()=>{renderFrame=null;render();}):setTimeout(()=>{renderFrame=null;render();},16);}
-function scheduleRender(){if(renderFrame!==null||renderTimer!==null)return;const wait=lastRenderAt+scheduledRenderGap-performance.now();if(wait>16){renderTimer=setTimeout(()=>{renderTimer=null;queueRenderFrame();},wait-16);return;}queueRenderFrame();}
+function scheduleRender(){if(document.hidden||renderFrame!==null||renderTimer!==null)return;const wait=lastRenderAt+scheduledRenderGap-performance.now();if(wait>16){renderTimer=setTimeout(()=>{renderTimer=null;queueRenderFrame();},wait-16);return;}queueRenderFrame();}
 // A frame ID is not a timer ID: clearing it as a timer would stop whichever timer has the same number (the first one is the live-session poll).
 function cancelScheduledRender(){clearTimeout(renderTimer);renderTimer=null;if(renderFrame===null)return;if(typeof requestAnimationFrame==='function')cancelAnimationFrame(renderFrame);else clearTimeout(renderFrame);renderFrame=null;}
 window.addEventListener('pagehide',cancelScheduledRender);
 // Clocks and relative times went stale while the page was hidden.
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleRender();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelScheduledRender();else scheduleRender();});

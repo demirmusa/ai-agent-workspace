@@ -1,15 +1,28 @@
 'use strict';
 // The project Sessions tab: provider history search, import and conversion.
+// Keep search preferences, but release the loaded pages and any in-flight reads when leaving Sessions.
+function releaseProjectSessions(){
+  const active=activeScreen==='board'&&projectTab()==='sessions'?projectId:null;
+  const visible=visibleProjectIds(state);
+  for(const [id,entry] of projectSessionCache){
+    if(id===active)continue;
+    if(entry.loading||entry.loaded){
+      entry.controller?.abort();entry.request++;entry.controller=null;
+      entry.items=[];entry.expanded.clear();entry.loaded=false;entry.loading=false;entry.stale=false;entry.nextCursor=null;
+    }
+    if(!visible.has(id)){projectSessionCache.delete(id);historyImports.delete(id);}
+  }
+}
 function projectSessionEntry(current){
   let entry=projectSessionCache.get(current.id);if(!entry||entry.repositoryPath!==current.repositoryPath){entry?.controller?.abort();entry={repositoryPath:current.repositoryPath,items:[],nextCursor:null,total:0,counts:null,warnings:[],loading:false,loaded:false,stale:false,error:'',provider:'',query:'',draft:'',sort:'recent',request:0,controller:null,converting:new Set(),expanded:new Set()};projectSessionCache.set(current.id,entry);}
   return entry;
 }
 // A changed search/filter/sort supersedes the in-flight request; only the newest response may land.
 function ensureProjectSessions(current,{force=false,more=false,reset=false}={}){
-  if(!current)return;const entry=projectSessionEntry(current);
+  if(!current||current.id!==projectId||activeScreen!=='board'||projectTab()!=='sessions')return;const entry=projectSessionEntry(current);
   if(more&&(!entry.nextCursor||entry.loading||entry.stale))return;if(!reset&&!more&&(entry.loading||(!force&&entry.loaded)))return;
   entry.controller?.abort();const controller=new AbortController(),request=++entry.request;entry.controller=controller;entry.loading=true;entry.error='';if(reset)entry.stale=Boolean(entry.items.length);
-  const params={limit:'30',...(force?{refresh:'1'}:{}),...(entry.provider?{provider:entry.provider}:{}),...(entry.query?{q:entry.query}:{}),...(entry.sort!=='recent'?{sort:entry.sort}:{}),...(more?{cursor:entry.nextCursor}:{})};
+  const params={limit:'30',links:'1',...(force?{refresh:'1'}:{}),...(entry.provider?{provider:entry.provider}:{}),...(entry.query?{q:entry.query}:{}),...(entry.sort!=='recent'?{sort:entry.sort}:{}),...(more?{cursor:entry.nextCursor}:{})};
   void api(`/projects/${current.id}/sessions?${new URLSearchParams(params)}`,'GET',undefined,{signal:controller.signal}).then(response=>{if(projectSessionCache.get(current.id)!==entry||entry.request!==request)return;entry.items=more?[...new Map([...entry.items,...response.items].map(item=>[item.id,item])).values()]:response.items;entry.nextCursor=response.nextCursor;entry.total=typeof response.total==='number'?response.total:entry.items.length;entry.counts=response.counts||null;entry.warnings=response.warnings||[];entry.loaded=true;entry.stale=false;if(selectedHistory&&!selectedHistory.external&&selectedHistory.projectId===current.id){const selected=entry.items.find(item=>item.id===selectedHistory.id);if(selected)selectedHistory.session={...selectedHistory.session,...selected};}}).catch(error=>{if(entry.request!==request||error?.name==='AbortError')return;entry.error=error.message;entry.loaded=true;entry.stale=false;}).finally(()=>{if(entry.request!==request)return;entry.loading=false;entry.controller=null;if(activeScreen==='board'&&projectId===current.id&&projectTab()==='sessions')render();});
 }
 function renderProjectSessions(){
@@ -34,8 +47,6 @@ function renderProjectSessions(){
     else if(filtered)results=emptyState({className:'history-empty',mark:window.AIWSUI.icon('search'),level:3,title:esc(t.text('Eşleşen oturum bulunamadı.')),text:entry.query?t.template`“${esc(entry.query)}” başlıkta, ilk mesajda veya oturum kimliğinde geçmiyor.`:esc(t.text('Bu sağlayıcıya ait oturum yok.')),action:t.text('<button type="button" class="button small" data-history-clear>Filtreleri temizle</button>')});
     else results=emptyState({className:'history-empty',level:3,title:esc(t.text('Bu klasörde henüz oturum bulunamadı.')),text:esc(t.text('Codex veya Claude Code ile bu proje klasöründe yapılan yerel konuşmalar burada görünür.'))});
   }else{
-    // Sessions of tasks the page does not hold (done, archived) still link to them (app/task-pages.js).
-    loadSessionTasks(current?.id);
     const context={terms,tasks:historySessionTasks(),active:historyActiveKeys(),converting:entry.converting,expanded:entry.expanded},groups=[];
     for(const item of entry.items){const label=historyDateGroup(entry.sort==='created'?item.createdAt:item.updatedAt),last=groups.at(-1);if(last?.label===label)last.items.push(item);else groups.push({label,items:[item]});}
     results=`<div class="history-session-list${entry.stale?' is-stale':''}" ${entry.stale?'aria-busy="true"':''}>${groups.map(group=>`<section class="history-group"><h3 class="history-group-heading"><span>${group.label}</span><small>${group.items.length}</small></h3><div role="list">${group.items.map(item=>historySessionNode(current.id,item,context)).join('')}</div></section>`).join('')}</div>${entry.nextCursor&&!entry.stale?`<button type="button" class="button history-more" id="more-project-sessions" ${entry.loading?'disabled':''}>${entry.loading?globalThis.AIWSI18n.text('Yükleniyor…'):globalThis.AIWSI18n.template`Daha fazla oturum yükle (${entry.total-entry.items.length})`}</button>`:''}`;
@@ -73,7 +84,7 @@ function bindProjectSessions(root){
     if(action)action.closest('details').open=false;
     if(action?.dataset.historyAction==='resume'){void resumeHistorySession(value.id,session);return;}
     if(action?.dataset.historyAction==='compact'){compactHistoryModal(value.id,session);return;}
-    if(action?.dataset.historyAction==='task'){openTask(action.dataset.taskId);if(task()?.sessionContinuation&&state.runs.find(run=>run.id===task().currentRunId)?.terminalMode==='pty'){detailTab='terminal';render();}return;}
+    if(action?.dataset.historyAction==='task'){void openLinkedSessionTask(value.id,action.dataset.taskId);return;}
     if(action?.dataset.historyAction==='convert'){void convertHistorySession(value,session);return;}
     openHistorySession(value.id,session.id);
   });
@@ -92,6 +103,18 @@ function bindProjectSessions(root){
     list[event.key==='Home'?0:event.key==='End'?list.length-1:Math.min(list.length-1,index+(event.key==='ArrowDown'?1:-1))]?.focus();
   });
 }
+async function openLinkedSessionTask(id,taskId){
+  const held=taskById(taskId);
+  try{
+    if(!held)await loadTasksById([taskId]);
+    else if(held.sessionContinuation&&held.currentRunId&&!runById(held.currentRunId))mergeLoadedRecords({runs:await readMissingCurrentRuns([held])});
+  }catch(failure){error(failure.message);return;}
+  if(projectId!==id||activeScreen!=='board'||projectTab()!=='sessions')return;
+  const item=taskById(taskId);
+  if(item?.projectId!==id){ensureProjectSessions(project(),{reset:true});return;}
+  openTask(taskId);
+  if(item.sessionContinuation&&runById(item.currentRunId)?.terminalMode==='pty'){detailTab='terminal';render();}
+}
 async function convertHistorySession(current,session){
   const entry=projectSessionEntry(current);if(entry.converting.has(session.id))return;entry.converting.add(session.id);renderProjectSessions();
   try{const result=await api(`/projects/${current.id}/sessions/${encodeURIComponent(session.id)}/import`,'POST',{});await refresh();if(result.errors?.length)error(result.errors[0].message);else toast(result.imported?globalThis.AIWSI18n.text('Oturum göreve dönüştürüldü; Pano sekmesinde görünür.'):globalThis.AIWSI18n.text('Bu oturum zaten bir göreve bağlı.'));}
@@ -100,7 +123,7 @@ async function convertHistorySession(current,session){
 }
 async function importProjectHistory(current){
   if(historyImports.get(current.id)?.pending)return;historyImports.set(current.id,{pending:true});renderProjectSessions();
-  try{const result=await api(`/projects/${current.id}/sessions/import`,'POST',{});historyImports.set(current.id,{pending:false,result});await refresh();ensureProjectSessions(current,{force:true,reset:true});}
+  try{const {taskIds,...result}=await api(`/projects/${current.id}/sessions/import`,'POST',{});historyImports.set(current.id,{pending:false,result});await refresh();ensureProjectSessions(current,{force:true,reset:true});}
   catch(error){historyImports.set(current.id,{pending:false,error:error.message});}
   finally{if(projectId===current.id&&activeScreen==='board'&&projectTab()==='sessions')renderProjectSessions();}
 }

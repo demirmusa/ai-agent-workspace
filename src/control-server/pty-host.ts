@@ -25,7 +25,7 @@ const OUTPUT_INTERVAL_MS = 10, OUTPUT_BATCH = 64 * 1024, OUTPUT_LIMIT = 256 * 10
 /** How long a POSIX process group has after SIGTERM before SIGKILL, and how long the host waits for kills before it exits. */
 const TERMINATE_GRACE_MS = 3_000, EXIT_GRACE_MS = 4_000;
 
-interface Session { id: string; terminal: IPty; startedAt: number; ended: boolean; killing?: Promise<void>; cursor: { row: number; col: number } | undefined; output: string; timer?: NodeJS.Timeout | undefined; writing: boolean; held: boolean }
+interface Session { id: string; terminal: IPty; startedAt: number; ended: boolean; killing?: Promise<void>; cursor: { row: number; col: number } | undefined; output: string; nextOutputAt: number; timer?: NodeJS.Timeout | undefined; writing: boolean; held: boolean }
 type Message = Record<string, any> & { type: string; id: string };
 
 const sessions = new Map<string, Session>(), kills = new Set<Promise<void>>();
@@ -44,9 +44,17 @@ function output(session: Session, data: string): void {
 }
 /** Sends a PTY's output unless its previous message is still being written, or its interval has not passed and little collected. */
 function pump(session: Session): void {
-  if (session.writing || !session.output || !process.connected || session.timer && session.output.length < OUTPUT_BATCH) return;
+  if (session.writing || !session.output || !process.connected) return;
+  const now = performance.now();
+  // The common case is a single echo or a whole batch. Neither needs a timer
+  // until more output actually arrives inside the batching interval.
+  if (session.output.length < OUTPUT_BATCH && now < session.nextOutputAt) {
+    session.timer ??= setTimeout(() => { session.timer = undefined; pump(session); }, Math.ceil(session.nextOutputAt - now));
+    return;
+  }
+  if (session.timer) { clearTimeout(session.timer); session.timer = undefined; }
   const data = session.output; session.output = ''; session.writing = true;
-  clearTimeout(session.timer); session.timer = setTimeout(() => { session.timer = undefined; pump(session); }, OUTPUT_INTERVAL_MS);
+  session.nextOutputAt = now + OUTPUT_INTERVAL_MS;
   process.send!({ type: 'output', id: session.id, data }, () => {
     session.writing = false; pump(session);
     if (session.held && session.output.length < OUTPUT_LIMIT) { session.held = false; if (!session.ended) session.terminal.resume(); }
@@ -85,7 +93,7 @@ function start(message: Message): void {
   // The bundled ConPTY (not the system's) honours ClearPseudoConsole, which the console's clear button relies on. The
   // service always sends the size (terminalSize in types.ts); this host imports nothing from the server.
   const terminal = spawnPty(command.executable, command.args, { name: 'xterm-256color', cols: message.cols as number, rows: message.rows as number, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
-  const session: Session = { id, terminal, startedAt: Date.now(), ended: false, cursor, output: '', writing: false, held: false };
+  const session: Session = { id, terminal, startedAt: Date.now(), ended: false, cursor, output: '', nextOutputAt: 0, writing: false, held: false };
   sessions.set(id, session);
   terminal.onData((data) => {
     if (session.cursor && data.includes('\x1b[6n')) { terminal.write(`\x1b[${session.cursor.row};${session.cursor.col}R`); session.cursor = undefined; data = data.replace('\x1b[6n', ''); }

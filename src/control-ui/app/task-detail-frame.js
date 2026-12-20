@@ -24,12 +24,12 @@ function detailFrame({title,titleControl='',status,statusKey='',time='',actions=
       // An open inline editor keeps its DOM (and unsaved text); the info view catches up once it closes.
       if(detailTab==='info'&&detailSignatures.get('info')!==info&&!infoEditorBusy(panel)){
         const scrollTop=panel.querySelector('.detail-information').scrollTop;
-        for(const target of panel.querySelectorAll('.detail-workspace form,.detail-workspace [data-info-row="model"]'))target.dispatchEvent(new Event('modalreset'));
+        resetDetailEditors(panel.querySelector('.detail-workspace'));
         panel.querySelector('.detail-workspace').replaceWith(parse(workspace));detailSignatures.set('info',info);
         panel.querySelector('.detail-information').scrollTop=scrollTop;
       }
     }else{
-      for(const target of panel.querySelectorAll('form,[data-info-row="model"]'))target.dispatchEvent(new Event('modalreset'));
+      resetDetailEditors(panel);
       for(const child of [...panel.childNodes])if(child!==detailResizeHandle)child.remove();
       const content=document.createElement('template');content.innerHTML=header+tabs+workspace;
       // A rebuilt frame (another task or tab) fades its workspace in; a panel that is opening already slides in, so fading too would flicker.
@@ -57,6 +57,17 @@ function detailFrame({title,titleControl='',status,statusKey='',time='',actions=
 const detailSignatures=new Map();
 let pendingConsoleMount=null;
 const consoleMountCallbacks=[];
+function resetDetailEditors(root){
+  for(const target of root.querySelectorAll('form,[data-info-row="model"]'))target.dispatchEvent(new Event('modalreset'));
+}
+/** An inaccessible task must also leave the cached, hidden frame and its pending mounts. */
+function clearDetailFrame(){
+  const panel=$('#task-panel');
+  resetDetailEditors(panel);
+  panel.hidden=true;panel.replaceChildren();delete panel.dataset.mounted;delete panel.dataset.selection;
+  detailSignatures.clear();pendingConsoleMount=null;consoleMountCallbacks.length=0;detailReturnFocus=null;
+  infoEdit.taskId=null;infoEdit.description=null;
+}
 // The console is mounted once its conversation is in the host; until then (first frame, or a transcript still loading behind the skeleton) callbacks wait.
 const consoleReady=host=>Boolean(host&&!host.dataset.loading&&!host.querySelector(':scope > .console-skeleton'));
 function flushConsoleMount(host){if(consoleReady(host))for(const callback of consoleMountCallbacks.splice(0))callback();}

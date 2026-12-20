@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, fsyncSync, readdirSync, chmodSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, readdirSync, chmodSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -11,24 +11,26 @@ import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
-import { replayCut } from './replay-cut.js';
+import { replayCut, type ReplayRun } from './replay-cut.js';
 import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, StateChanges, type StateChange } from './state-changes.js';
 import { liveRecords } from './service/state-view.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { transaction } from './db/records.js';
+import { backupDatabase, BACKUP_RESERVE, MB, megabytes, writeAtomically } from './db/backup.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
-import { RecordPages } from './db/record-pages.js';
+import { RecordPages, visibleBatches } from './db/record-pages.js';
+import { runView, taskViews } from './service/state-view.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
 import { ProjectStatsQuery } from './db/project-stats.js';
-import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
-import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
+import { configureConnection, createSchema, ensureIndexes, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
+import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, SETTINGS_UPGRADE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
-import { WorkQueries } from './db/work-queries.js';
+import { BATCH, WorkQueries } from './db/work-queries.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
-import { backUpV1, isV1Database, migrateV1, readV1State } from './db/migrate-v1.js';
+import { backUpV1, isV1Database, migrateV1, readV1Catalog } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
 import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
@@ -50,12 +52,16 @@ export function decodeReplay(encoding: string, data: Uint8Array): string {
   if (encoding !== REPLAY_ENCODING) throw new Error(`Unknown terminal replay encoding: ${encoding}`);
   return inflateSync(data).toString('utf8');
 }
-/** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
-/** What the replay checks read of a run's stored row (`replayOwner`, `replayOwners`). */
-const REPLAY_OWNER_COLUMNS = 'runs.id AS id, runs.terminal_kind IS NOT NULL AS terminal, runs.status AS status, runs.started_at AS startedAt, runs.finished_at AS finishedAt';
-type ReplayOwnerRow = { id: string; terminal: number; status: Run['status']; startedAt: string; finishedAt: string | null };
-const replayOwner = (row: ReplayOwnerRow): { run: Run; terminal: boolean } => ({ run: { id: row.id, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt } as Run, terminal: Boolean(row.terminal) });
-const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
+/** The maintenance pass needs a run's timing and screen geometry. Only a cut needs its resize history. */
+const REPLAY_OWNER_COLUMNS = 'id, terminal_kind IS NOT NULL AS terminal, status, started_at AS startedAt, finished_at AS finishedAt, cols, rows, terminal_mode AS terminalMode';
+type ReplayOwner = Pick<Run, 'id' | 'status' | 'startedAt' | 'finishedAt'> & ReplayRun;
+type ReplayOwnerRow = Omit<ReplayOwner, 'terminalResizes'> & { terminal: number };
+type ReplayCheck = { run: ReplayOwner; terminal: boolean; stored?: boolean };
+const replayFinished = (run: ReplayOwner): boolean => Boolean(run.finishedAt) || runEnded(run);
+/** These are hints. Evicting one can repeat a trim or warning, but never discards replay data. */
+function limitReplayCache(cache: Set<string> | Map<string, number>): void {
+  if (cache.size > BATCH) cache.delete(cache.keys().next().value!);
+}
 /** Appends a PTY chunk to the run's in-memory replay and returns the chunk's offset in the run's terminal stream. */
 export function appendReplay(run: Run, previous: string, data: string): number {
   const offset = run.terminalLength ?? previous.length;
@@ -74,13 +80,14 @@ const EVICTION_MS = 1000;
 /** A save that failed, or left a record the tables refused, is tried again after 1 s, then 2, 4, … up to a minute. */
 const SAVE_RETRY_MS = 1000, SAVE_RETRY_MAX_MS = 60_000;
 const lockHeartbeatMs = 10_000;
+/** Distinguishes a live start from a lock left by an earlier process with this PID (common in containers). */
+const startupOwner = randomUUID();
 
 /**
  * Replays: a live run appends its PTY output as chunks (terminal_chunks). Once it has finished, the maintenance below
  * rewrites its replay as one compressed row (terminal_replays: the stream offset and length of the text, its encoding
  * and the data). A run that starts again (a restarted terminal, a resumed run) appends new chunks after that row.
  */
-const MB = 1024 * 1024;
 /** Wait after a run finishes before its replay is compacted: a closing PTY may still flush output. */
 const COMPACT_GRACE_MS = 60_000;
 /** How often stored replays are checked against their owner and the retention setting. */
@@ -122,7 +129,6 @@ export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requ
  */
 export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
 export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
-const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 /** The SQLite database of a control data directory. */
 export const CONTROL_DATABASE_FILE = 'control.db';
@@ -162,6 +168,34 @@ export interface DatabaseStatistics {
   replays: { count: number; runs: number; terminals: number; orphaned: number; chunks: number; compressed?: number; bytes: number; largest: { id: string; owner: 'runs' | 'terminals' | null; chunks: number; bytes: number } | null };
 }
 
+/** Count a resumed run's compressed row and subsequent chunks as one replay. The only MAX in the
+ * aggregate makes SQLite take the ungrouped id, owner and chunk count from the largest replay. */
+function replayStatistics(db: DatabaseSync, relational: boolean, hasCompressed: boolean): DatabaseStatistics['replays'] {
+  const compressed = hasCompressed ? 'SELECT run_id, length(data) AS bytes FROM terminal_replays' : 'SELECT NULL AS run_id, 0 AS bytes WHERE 0';
+  const owners = relational
+    ? "SELECT id, CASE WHEN terminal_kind IS NULL THEN 'runs' ELSE 'terminals' END AS owner FROM runs"
+    : "SELECT id, collection AS owner FROM records WHERE collection IN ('runs', 'terminals')";
+  const row = db.prepare(`WITH
+    compressed AS NOT MATERIALIZED (${compressed}),
+    chunks AS (SELECT run_id, COUNT(*) AS n, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id),
+    stored AS (
+      SELECT run_id, n, chunks.bytes + COALESCE(compressed.bytes, 0) AS size, compressed.bytes IS NOT NULL AS zipped
+      FROM chunks LEFT JOIN compressed USING (run_id)
+      UNION ALL
+      SELECT run_id, 0, bytes, 1 FROM compressed
+      WHERE NOT EXISTS (SELECT 1 FROM terminal_chunks WHERE terminal_chunks.run_id = compressed.run_id)
+    )
+    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE owner = 'runs') AS runs,
+      COUNT(*) FILTER (WHERE owner = 'terminals') AS terminals, COUNT(*) FILTER (WHERE owner IS NULL) AS orphaned,
+      COALESCE(SUM(n), 0) AS chunks, COALESCE(SUM(zipped), 0) AS compressed, COALESCE(SUM(size), 0) AS bytes,
+      run_id AS id, owner, n AS largestChunks, MAX(size) AS largestBytes
+    FROM stored LEFT JOIN (${owners}) ON id = stored.run_id`).get() as unknown as Omit<DatabaseStatistics['replays'], 'largest'> & {
+      id: string | null; owner: 'runs' | 'terminals' | null; largestChunks: number; largestBytes: number;
+    };
+  const { id, owner, largestChunks, largestBytes, ...totals } = row;
+  return { ...totals, largest: id === null ? null : { id, owner, chunks: largestChunks, bytes: largestBytes } };
+}
+
 /** Statistics of a control database, read in one read-only transaction: safe while the service runs, and it takes no lock. */
 export function databaseStatistics(path: string): DatabaseStatistics {
   const db = openDatabase(path, true), size = (file: string): number => existsSync(file) ? statSync(file).size : 0;
@@ -176,36 +210,17 @@ export function databaseStatistics(path: string): DatabaseStatistics {
       .map(({ name }) => ({ name, rows: number(`SELECT COUNT(*) FROM "${name.replaceAll('"', '""')}"`), bytes: bytes(name, true), indexBytes: bytes(name, false) }));
     // A database an older version wrote (not upgraded yet) has no record tables to count.
     const relational = number('PRAGMA user_version') === SCHEMA_VERSION, repos = relational ? openRepositories(db) : undefined;
+    const counts = new Map(tables.map(({ name, rows }) => [name, rows]));
     const collections = repos ? RECORD_COLLECTIONS.map((name) => {
-      const aggregate = repos[name].aggregate, rows = repos[name].keys().length;
-      const shared = name === 'runs' || name === 'terminals' || name === 'projects' ? number(`SELECT COUNT(*) FROM ${aggregate.root.name}`) : rows;
+      const aggregate = repos[name].aggregate, shared = counts.get(aggregate.root.name)!;
+      const rows = name === 'runs' || name === 'terminals' || name === 'projects' ? repos[name].count('', []) : shared;
       const size = aggregate.tables.reduce((total, table) => total + (bytes(table.name, true) ?? 0) + (bytes(table.name, false) ?? 0), 0);
       return { name, rows, bytes: shared ? Math.round(size * rows / shared) : 0 };
     }).sort((a, b) => b.bytes - a.bytes) : [];
-    const owners = new Map(relational ? (db.prepare('SELECT id, terminal_kind IS NOT NULL AS terminal FROM runs').all() as Array<{ id: string; terminal: number }>).map((row) => [row.id, row.terminal ? 'terminals' as const : 'runs' as const]) : []);
-    // A database no service of this version has opened yet has no compressed replays.
-    const stored = new Map<string, { id: string; chunks: number; bytes: number }>();
-    for (const replay of db.prepare('SELECT run_id AS id, COUNT(*) AS chunks, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id').all() as Array<{ id: string; chunks: number; bytes: number }>) stored.set(replay.id, replay);
-    let compressed = 0;
-    if (tables.some((table) => table.name === 'terminal_replays')) for (const replay of db.prepare('SELECT run_id AS id, length(data) AS bytes FROM terminal_replays').all() as Array<{ id: string; bytes: number }>) {
-      compressed++; const known = stored.get(replay.id);
-      if (known) known.bytes += replay.bytes; else stored.set(replay.id, { id: replay.id, chunks: 0, bytes: replay.bytes });
-    }
-    const replays: DatabaseStatistics['replays'] = { count: 0, runs: 0, terminals: 0, orphaned: 0, chunks: 0, compressed, bytes: 0, largest: null };
-    for (const replay of stored.values()) {
-      const owner = owners.get(replay.id) ?? null;
-      replays.count++; replays[owner ?? 'orphaned']++; replays.chunks += replay.chunks; replays.bytes += replay.bytes;
-      if (!replays.largest || replay.bytes > replays.largest.bytes) replays.largest = { ...replay, owner };
-    }
+    const replays = replayStatistics(db, relational, counts.has('terminal_replays'));
     const autoVacuum = (['none', 'full', 'incremental'] as const)[number('PRAGMA auto_vacuum')] ?? 'none';
     return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, autoVacuum, tables, collections, replays };
   } finally { db.close(); }
-}
-function writeAtomically(path: string, data: string): void {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  const fd = openSync(temporary, 'wx', 0o600);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(temporary, path);
 }
 function normalizeSettings(settings: Partial<ControlSettings> | undefined): ControlSettings {
   const normalized = { ...emptyControlState().settings, ...settings } as ControlSettings;
@@ -225,8 +240,8 @@ function normalizeSettings(settings: Partial<ControlSettings> | undefined): Cont
 /** What the store does besides storing: the built-in plugins' upgrade of legacy fields (see `upgrade`). */
 export interface ControlStoreOptions {
   /**
-   * Moves fields older AIWS versions stored into their current place. It runs once, on data written before the
-   * relational schema: a database being upgraded (db/migrate-v1.ts) or the JSON state imported from state.json.
+   * Moves fields older AIWS versions stored into their current place. The v1 database upgrade passes the catalog
+   * first and each batch of work records separately. The older state.json import passes the whole state once.
    */
   upgrade?(state: ControlState): void;
 }
@@ -283,8 +298,9 @@ export class ControlStore implements AuditStorage {
   private capture: ChangeCapture | undefined;
   private statsQuery: ProjectStatsQuery | undefined;
   private recordPages: RecordPages | undefined;
-  /** The project statistics as of the last commit that changed tasks or runs; read again after the next one. */
+  /** The first read enables tracking. After that, consume the temporary task deltas on every commit. */
   private stats: Record<string, ProjectStats> | undefined;
+  private refreshRunning = false;
   private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
   private maintenanceTimer: NodeJS.Timeout | undefined;
   private evictionTimer: NodeJS.Timeout | undefined;
@@ -293,8 +309,8 @@ export class ControlStore implements AuditStorage {
   private replaysWritable = false;
   /** The run whose chunks the maintenance looked at last; the next step continues after it, so a restart simply starts over. */
   private chunkCursor = '';
-  /** Compressed replays left to check against their owner and the retention, and when the next check starts. */
-  private replayChecks: string[] = [];
+  /** Last compressed replay checked this pass. Undefined between hourly passes. */
+  private replayCursor: string | undefined;
   private replayCheckDue = 0;
   /** Replays that could not be decoded; they are left as they are. */
   private damagedReplays = new Set<string>();
@@ -318,19 +334,26 @@ export class ControlStore implements AuditStorage {
       if (isV1Database(db)) this.upgradeV1();
       else if (version === 0) createSchema(db);
       // The replay tables keep the shape of version 1, which created them at every start: a database copied without them gets them back.
-      else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
+      else if (version === SCHEMA_VERSION) { db.exec(TERMINAL_TABLES_SQL); ensureIndexes(db); }
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
       this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables); this.queries = new WorkQueries(db);
+      // A crash between committing the database and writing settings.json must not lose legacy settings.
+      if (this.tables.meta.get(SETTINGS_UPGRADE_META)) {
+        const recovery = { ...emptyControlState(), settings: normalizeSettings(this.readSettings()?.value) };
+        this.options.upgrade?.(recovery);
+        writeAtomically(this.settingsPath, JSON.stringify(recovery.settings, null, 2));
+        this.tables.meta.delete(SETTINGS_UPGRADE_META);
+      }
       this.journal = new StoreJournal(db, this.tables, (entries) => this.refusedEntries(entries), () => Boolean(this.db) && !this.closed);
       this.journal.onAppend((kind) => { if (kind === 'events') this.insertsSincePrune++; this.schedule(1000); });
       this.prepare();
       if (fresh && existsSync(this.legacyPath)) this.state = this.importLegacy();
-      else { this.state = this.load(); this.normalize((projectId) => this.tables.tasks.query({ where: 'project_id = ?', params: [projectId] }).map((item) => item.value)); }
+      else { this.state = this.load(); this.normalize(); this.adoptLabels(db); }
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
       this.prepareStorage(fresh);
-      this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
-      this.recordPages = new RecordPages(db, this.tables);
+      this.capture = new ChangeCapture(db);
+      this.recordPages = new RecordPages(db, this.tables, (query) => this.stats && this.statsQuery?.pageTotal(this.stats, query));
       const queries = this.queries, stateTables = this.stateTables;
       this.records.connect({
         flushed: () => this.closed || !this.db ? undefined : { queries, marked: this.saveMarks.peek() },
@@ -341,6 +364,7 @@ export class ControlStore implements AuditStorage {
         position: (name, id) => stateTables.position(name, id),
         compare: (name, item) => stateTables.compare(name, item as unknown as { id: string } & Record<string, unknown>),
         removed: (name, id) => stateTables.removed(name, id),
+        removedIds: (name) => stateTables.removedIds(name),
         evicted: (name, id) => stateTables.evict(name, id),
         release: (name, id) => stateTables.release(name, id),
         loaded: () => this.scheduleEviction(),
@@ -356,32 +380,41 @@ export class ControlStore implements AuditStorage {
    */
   private upgradeV1(): void {
     const db = this.db!, log = (message: string): void => this.log(message);
-    let backup: string;
+    let backup: ReturnType<typeof backUpV1>;
     try { backup = backUpV1(db, this.path, this.settingsPath, () => storageMaintenance.freeDiskBytes(this.directory), log); }
     catch (error) { log((error as Error).message); throw error; }
     try {
-      this.state = { ...emptyControlState(), ...readV1State(db), settings: this.readSettings()?.value ?? emptyControlState().settings };
+      this.state = { ...emptyControlState(), ...readV1Catalog(db), settings: this.readSettings()?.value ?? emptyControlState().settings };
       this.normalize(); this.options.upgrade?.(this.state);
-      migrateV1(db, this.state, runScriptSealer(this.directory), log);
+      migrateV1(db, this.state, runScriptSealer(this.directory), log, {
+        backup, upgrade: (name, items) => this.options.upgrade?.({ ...emptyControlState(), [name]: items }),
+        adoptLabels: () => this.adoptLabels(db),
+        checkSource: () => {
+          if (!this.ownsLock()) throw new Error('the service lost its data directory lock during upgrade');
+          if (this.readSettings()?.raw !== backup.settings) throw new Error('settings.json changed during backup or upgrade');
+        },
+      });
     } catch (error) {
-      const message = `Upgrading ${CONTROL_DATABASE_FILE} to the new storage failed, so it stays as it was (its backup ${backup} is kept): ${(error as Error).message}`;
+      const message = `Upgrading ${CONTROL_DATABASE_FILE} to the new storage failed, so it stays as it was (its backup ${backup.path} is kept): ${(error as Error).message}`;
       log(message);
       throw new Error(message, { cause: error });
     }
-    // The settings as the upgrade left them (legacy fields moved); settings.json.pre-v2 keeps the file as it was.
-    writeAtomically(this.settingsPath, JSON.stringify(this.state.settings, null, 2));
   }
+  private ownsLock(): boolean { return (JSON.parse(readFileSync(this.lockPath, 'utf8')) as { id: string }).id === this.lockId; }
   private acquire(): void {
     try {
       const fd = openSync(this.lockPath, 'wx', 0o600);
-      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, id: this.lockId })); } finally { closeSync(fd); }
+      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, id: this.lockId, starting: startupOwner })); } finally { closeSync(fd); }
       this.lockTimer = setInterval(() => { try { const now = new Date(); utimesSync(this.lockPath, now, now); } catch { /* Lock gone; close() handles it. */ } }, lockHeartbeatMs);
       this.lockTimer.unref();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
-        const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { pid: number };
-        if (!processAlive(lock.pid) || Date.now() - statSync(this.lockPath).mtimeMs > SERVICE_LOCK_STALE_MS) { unlinkSync(this.lockPath); this.acquire(); return; }
+        const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { pid: number; starting?: string };
+        // Synchronous startup (VACUUM INTO and the schema upgrade) may outlast a heartbeat lease. The
+        // advertised lock no longer has this flag, so a reused PID still ages out as usual.
+        const starting = lock.starting && (lock.pid !== process.pid || lock.starting === startupOwner);
+        if (!processAlive(lock.pid) || (!starting && Date.now() - statSync(this.lockPath).mtimeMs > SERVICE_LOCK_STALE_MS)) { unlinkSync(this.lockPath); this.acquire(); return; }
       } catch { /* An unreadable lock must be inspected, never silently stolen. */ }
       throw new ControlError(`Control data directory is already in use: ${this.directory}`, 409);
     }
@@ -394,7 +427,10 @@ export class ControlStore implements AuditStorage {
     const db = this.db!;
     this.statements = {
       insertChunk: db.prepare('INSERT OR REPLACE INTO terminal_chunks (run_id, offset, data) VALUES (?, ?, ?)'),
-      trimChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ? AND offset + length(data) <= ?'),
+      // Offsets count UTF-16 units. SQLite length(TEXT) counts code points up to the first NUL.
+      // Keep the chunk spanning the boundary and use the primary key to find its predecessors.
+      trimChunks: db.prepare(`DELETE FROM terminal_chunks WHERE run_id = ? AND offset <
+        (SELECT MAX(offset) FROM terminal_chunks WHERE run_id = ? AND offset <= ?)`),
       deleteChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ?'),
       readChunks: db.prepare('SELECT offset, data FROM terminal_chunks WHERE run_id = ? ORDER BY offset'),
       // The next run with chunks after a given one: a seek on the primary key, never a scan of the chunk text.
@@ -405,9 +441,16 @@ export class ControlStore implements AuditStorage {
       writeReplay: db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET offset = excluded.offset, length = excluded.length, encoding = excluded.encoding, data = excluded.data'),
       trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
       deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
-      replayLengths: db.prepare('SELECT run_id, length FROM terminal_replays'),
       replayOwner: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM runs WHERE id = ?`),
-      replayOwners: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM terminal_replays JOIN runs ON runs.id = terminal_replays.run_id`),
+      replayResizes: db.prepare('SELECT offset, cols, rows FROM run_terminal_resizes WHERE run_id = ? ORDER BY position'),
+      // Seek one page, skipping short replays with an owner. Always return the last id so even an
+      // entire page of skipped replays advances the cursor and yields when the time budget expires.
+      replayPage: db.prepare(`WITH page AS MATERIALIZED (
+          SELECT run_id, length FROM terminal_replays WHERE run_id > ? ORDER BY run_id LIMIT ?
+        ), candidates AS MATERIALIZED (
+          SELECT run_id, length FROM page WHERE length > ? OR run_id = (SELECT MAX(run_id) FROM page)
+            OR NOT EXISTS (SELECT 1 FROM runs WHERE id = page.run_id)
+        ) SELECT run_id, length, ${REPLAY_OWNER_COLUMNS} FROM candidates LEFT JOIN runs ON id = run_id ORDER BY run_id`),
     };
   }
   /** The settings file and its text; undefined when there is none. */
@@ -433,7 +476,7 @@ export class ControlStore implements AuditStorage {
     if (state.schemaVersion !== 1 || !['projects', 'tasks', 'runs', 'questions'].every((key) => Array.isArray((state as unknown as Record<string, unknown>)[key]))) {
       throw new Error('Unsupported or damaged control state');
     }
-    this.state = state; this.normalize(); this.options.upgrade?.(state);
+    this.state = state; this.normalize(); this.adoptLabels(); this.options.upgrade?.(state);
     // Older versions duplicated every PTY chunk as an event.
     for (const event of state.events ?? []) if (event.type !== 'terminal.output') this.journal.appendEvent(event);
     for (const message of state.messages ?? []) this.journal.appendMessage(message);
@@ -456,15 +499,32 @@ export class ControlStore implements AuditStorage {
     // Interrupted JSON saves of older versions.
     for (const name of readdirSync(this.directory)) if (/^\.state-.*\.tmp$/.test(name)) { try { unlinkSync(join(this.directory, name)); } catch { /* Keep. */ } }
   }
-  /** `projectTasks`: where a project's tasks are read (the stored ones, when memory holds only the working set). */
-  private normalize(projectTasks = (projectId: string) => (this.state.tasks ?? []).filter((item) => item.projectId === projectId)): void {
+  /** Projects from before labels existed adopt their task tags in order, without loading historical tasks. */
+  private adoptLabels(db?: DatabaseSync): boolean {
+    const state = this.state;
+    function* tags(projectId: string): Iterable<string> {
+      if (db) {
+        const rows = db.prepare('SELECT name FROM task_tags JOIN tasks ON tasks.id = task_tags.task_id WHERE tasks.project_id = ? ORDER BY tasks.position, task_tags.position');
+        for (const row of rows.iterate(projectId)) yield row.name as string;
+      } else for (const task of state.tasks) if (task.projectId === projectId) yield* task.tags ?? [];
+    }
+    function* labels(projectId: string): Iterable<ProjectLabel> {
+      for (const name of tags(projectId)) {
+        try { yield validateLabel({ name }); } catch { /* Not a valid label name. */ }
+      }
+    }
+    let changed = false;
+    for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
+      if (!project.labels) { project.labels = mergeLabels([], labels(project.id)).labels; changed = true; }
+    }
+    return changed;
+  }
+  private normalize(): void {
     const state = this.state;
     state.settings = normalizeSettings(state.settings);
     for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
       if (project.providerSettings) { delete (project.providerSettings as Record<string, unknown>).providerEnv; migrateProjectProviders(project.providerSettings as Record<string, unknown>, state.settings); }
       project.useWorktree ??= false; project.mainBranch ??= 'main';
-      // Projects from before labels existed adopt the tags their tasks already use.
-      if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of projectTasks(project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
     }
     state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
     if (!Array.isArray(state.agents) || !Array.isArray(state.skills)) throw new Error('Damaged control agent or skill catalog');
@@ -508,9 +568,15 @@ export class ControlStore implements AuditStorage {
     let text = '', end = 0, damaged = false;
     if (replay) {
       try { text = decodeReplay(replay.encoding, replay.data); end = replay.offset + replay.length; }
-      catch (error) { damaged = true; if (!this.damagedReplays.has(runId)) { this.damagedReplays.add(runId); process.emitWarning(`AIWS terminal replay of ${runId} could not be read: ${(error as Error).message}`); } }
+      catch (error) {
+        damaged = true;
+        if (!this.damagedReplays.has(runId)) {
+          this.damagedReplays.add(runId); limitReplayCache(this.damagedReplays);
+          process.emitWarning(`AIWS terminal replay of ${runId} could not be read: ${(error as Error).message}`);
+        }
+      }
     }
-    for (const chunk of this.statements.readChunks!.all(runId) as Array<{ offset: number; data: string }>) { text += chunk.data; end = chunk.offset + chunk.data.length; }
+    for (const chunk of this.statements.readChunks!.iterate(runId) as Iterable<{ offset: number; data: string }>) { text += chunk.data; end = chunk.offset + chunk.data.length; }
     return { text, end, damaged };
   }
   /** Appends a PTY chunk and returns its offset in the run's terminal stream. */
@@ -545,8 +611,19 @@ export class ControlStore implements AuditStorage {
   /** `terminal`: a save of terminal output, whose run changes go out with the next broadcast instead of causing one. */
   private captured(terminal = false): void {
     const changes = this.capture?.take();
-    if (changes?.records.has('tasks') || changes?.records.has('runs')) this.stats = undefined;
-    if (changes?.records.has('tasks')) this.records.tasksChanged();
+    for (const table of ['tasks', 'runs', 'questions'] as const) if (changes?.records.has(table)) this.queries.changed(table);
+    if (changes?.records.has('tasks')) {
+      this.records.tasksChanged();
+      this.recordPages?.searchIndex?.schedule();
+      if (this.statsQuery) {
+        try { this.stats = this.statsQuery.read(this.stats); this.refreshRunning = false; }
+        catch (error) {
+          // The write was committed. A failed refresh must rebuild from SQL, never replay half a delta.
+          this.stats = undefined;
+          this.report([`AIWS could not refresh project statistics: ${(error as Error).message}`]);
+        }
+      }
+    } else if (changes?.records.has('runs')) this.refreshRunning = true;
     if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);
   }
   /**
@@ -555,8 +632,12 @@ export class ControlStore implements AuditStorage {
    * middle of an operation whose changes are not marked yet.
    */
   projectStats(): Record<string, ProjectStats> {
-    if (this.closed || !this.db || !this.statsQuery) return this.stats ?? {};
-    return this.stats ??= this.statsQuery.read();
+    if (this.closed || !this.db || this.db.isTransaction) return this.stats ?? {};
+    this.statsQuery ??= new ProjectStatsQuery(this.db);
+    if (!this.stats) this.stats = this.statsQuery.read();
+    else if (this.refreshRunning) this.stats = this.statsQuery.withRunning(this.stats);
+    this.refreshRunning = false;
+    return this.stats;
   }
   /**
    * Pages of tasks, runs and questions read from the tables (db/record-pages.ts). A scheduled save is committed first,
@@ -567,6 +648,23 @@ export class ControlStore implements AuditStorage {
     this.commitPending();
     return this.recordPages;
   }
+  /** One WAL snapshot for an entire export. Never hold a read transaction on the writer while the network drains. */
+  *exportRecords(projects?: readonly string[]) {
+    const db = openDatabase(this.path, true);
+    try {
+      db.exec('PRAGMA temp_store=FILE; BEGIN');
+      const tables = openRepositories(db), queries = new WorkQueries(db), now = Date.now();
+      const journal = new StoreJournal(db, tables, () => {}, () => true);
+      yield { name: 'tasks' };
+      for (const page of visibleBatches(tables.tasks, 'tasks', projects)) {
+        yield { items: taskViews(page, journal, queries.runUsage(page.map(task => task.id), [])) };
+      }
+      yield { name: 'runs' };
+      for (const page of visibleBatches(tables.runs, 'runs', projects)) yield { items: page.map(run => runView(run, now)) };
+      yield { name: 'questions' };
+      for (const page of visibleBatches(tables.questions, 'questions', projects)) yield { items: page };
+    } finally { db.close(); }
+  }
   /**
    * Writes every change since the previous save in one transaction, comparing every record, also those that left memory
    * while something still holds them (work-records.ts adopt).
@@ -574,35 +672,60 @@ export class ControlStore implements AuditStorage {
   save(): void { if (!this.closed && this.db) this.records.adopt({ full: true }); this.write(false); }
   /**
    * Writes every change since the previous save in one transaction. A scheduled save (`marked`) encodes only the records
-   * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts).
+   * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts). A save of terminal
+   * output or journal entries alone writes only the runs whose streams grew.
    */
   private write(marked: boolean): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.closed || !this.db) return;
+    const light = marked && !this.dirty && !this.journal.deletesPending, terminal = this.terminalPending.size > 0;
+    if (light && !terminal && !this.journal.pending) return;
     const started = performance.now();
-    this.dirty = false;
-    const marks = this.saveMarks.take();
-    this.db.exec('BEGIN IMMEDIATE');
+    let removed: ReadonlySet<string> | undefined, began = false;
     try {
-      const removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null);
-      // A deleted run or terminal takes its replay with it.
-      this.journal.write(true);
-      for (const runId of removed.runs) { this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
-      this.writeTerminal();
-      this.db.exec('COMMIT');
-      this.stateTables.committed();
-      this.journal.committed();
+      transaction(this.db, () => {
+        began = true;
+        if (!light) {
+          this.dirty = false;
+          const marks = this.saveMarks.take();
+          removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null).runs;
+        }
+        this.journal.write(!light);
+        this.writeTerminal(removed);
+        if (light && terminal) for (const name of ['runs', 'terminals'] as const) this.stateTables.writeRecords(this.state, name, this.terminalPending);
+      });
     } catch (error) {
-      this.rollback();
+      // A failed BEGIN leaves the digests intact. After a rollback the next save must compare
+      // every record again and repeat any trims. Pending terminal chunks still include this write.
+      if (began) { this.stateTables.forget(); this.journal.rolledBack(); this.terminalTrimmed.clear(); }
+      this.dirty = true;
+      this.changes.mark({ full: true });
       throw error;
     }
-    this.captured();
-    this.evict();
-    const settings = JSON.stringify(this.state.settings, null, 2);
-    if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
+    this.stateTables.committed();
+    this.journal.committed();
+    this.terminalPending.clear();
+    for (const runId of removed ?? []) {
+      this.terminalTrimmed.delete(runId); this.damagedReplays.delete(runId);
+      if (this.cut?.runId === runId) this.cut = undefined;
+    }
+    // A finished run's replay can now be read from the database.
+    if (!light || terminal) for (const collection of [this.state.runs, this.state.terminals]) {
+      for (const run of collection) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
+    }
+    this.captured(light);
+    if (!light) {
+      this.evict();
+      const settings = JSON.stringify(this.state.settings, null, 2);
+      if (settings !== this.persistedSettings) {
+        try { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
+        catch (error) { this.dirty = true; throw error; }
+      }
+    }
     this.refusedRecords();
     if (this.insertsSincePrune > 5000) this.prune();
-    this.metrics?.saves.record(performance.now() - started);
+    if (!light) this.metrics?.saves.record(performance.now() - started);
+    else if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /**
    * Drops the tasks, runs and questions that are neither live nor taken this turn from memory (work-records.ts evict);
@@ -629,13 +752,6 @@ export class ControlStore implements AuditStorage {
       const expected = new Set(live[name].map((item) => item.id)), actual = new Set(this.state[name].map((item) => item.id));
       for (const id of new Set([...expected, ...actual])) if (expected.has(id) !== actual.has(id)) reportMissedChange(new MissedChangeError('query', name, id));
     }
-  }
-  /** After a failed write: nothing of it was kept, so the next save writes everything again. */
-  private rollback(): void {
-    try { this.db!.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
-    this.stateTables.forget(); this.journal.rolledBack(); this.dirty = true;
-    // The marks the failed write took are gone: queries match everything in memory until a write succeeds (work-records.ts).
-    this.changes.mark({ full: true });
   }
   /** The event journal is bounded: the database keeps the newest STORED_EVENTS. */
   private prune(): void {
@@ -691,7 +807,7 @@ export class ControlStore implements AuditStorage {
   }
   /** A save of what was marked; a failure is reported and tried again later. */
   private scheduledSave(): void {
-    try { if (!this.dirty && !this.journal.deletesPending) this.saveLight(); else this.write(true); }
+    try { this.write(true); }
     catch (error) { this.report([`AIWS control state could not be saved, so it is kept in memory and saved again later: ${(error as Error).message}`]); this.retry(); }
   }
   /**
@@ -704,44 +820,21 @@ export class ControlStore implements AuditStorage {
     this.scheduledSave();
   }
   /**
-   * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about
-   * one replay of history, trimmed in quarter-replay steps; a compressed row that falls out of it goes too. The cached
-   * replay of a finished run is dropped: it is read from the database when needed.
+   * Writes pending PTY chunks without consuming them until COMMIT. A run keeps about one replay of history,
+   * trimmed in quarter-replay steps. A deleted run or terminal takes its replay with it.
    */
-  private writeTerminal(): string[] {
-    const statements = this.statements, written = [...this.terminalPending.keys()];
+  private writeTerminal(removed?: ReadonlySet<string>): void {
+    const statements = this.statements;
+    for (const id of removed ?? []) { statements.deleteChunks!.run(id); statements.deleteReplay!.run(id); }
     for (const [runId, chunk] of this.terminalPending) {
+      if (removed?.has(runId)) continue;
       statements.insertChunk!.run(runId, chunk.offset, chunk.data);
       const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
-      if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) { statements.trimChunks!.run(runId, keepFrom); statements.trimReplay!.run(runId, keepFrom); this.terminalTrimmed.set(runId, keepFrom); }
+      if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) {
+        statements.trimChunks!.run(runId, runId, keepFrom); statements.trimReplay!.run(runId, keepFrom);
+        this.terminalTrimmed.set(runId, keepFrom); limitReplayCache(this.terminalTrimmed);
+      }
     }
-    this.terminalPending.clear();
-    for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
-    return written;
-  }
-  /**
-   * Writes waiting journal entries, pending terminal chunks and the rows of their runs (the stream length) without
-   * encoding unrelated records.
-   */
-  private saveLight(): void {
-    if (this.closed || !this.db || (!this.terminalPending.size && !this.journal.pending)) return;
-    const started = performance.now(), terminal = this.terminalPending.size > 0;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.journal.write();
-      // The chunk belongs to a task run or a project terminal; its row carries the new stream length.
-      const runs = new Set(this.writeTerminal());
-      for (const name of ['runs', 'terminals'] as const) this.stateTables.writeRecords(this.state, name, runs);
-      this.db.exec('COMMIT');
-      this.journal.committed();
-    } catch (error) {
-      this.rollback();
-      throw error;
-    }
-    this.captured(true);
-    this.refusedRecords();
-    if (this.insertsSincePrune > 5000) this.prune();
-    if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /** Writes pending changes now. */
   flush(): Promise<void> {
@@ -779,53 +872,53 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db) return step;
     const started = performance.now(), spent = (): boolean => performance.now() - started >= budgetMs, statements = this.statements;
     if (this.replaysWritable) {
-      // A replay's run: the instance in memory, else what the checks read of the stored one (a project terminal is always
-      // in memory); a stored run is read whole only for the replay it compacts.
-      const terminals = new Map(this.state.terminals.map((run) => [run.id, run]));
-      const owner = (runId: string): { run: Run; terminal: boolean; stored?: boolean } | undefined => {
+      // Look up owners only for actual candidates. Idle ticks without any replay need no map of terminals.
+      let terminals: Map<string, Run> | undefined;
+      const owner = (runId: string, stored?: ReplayOwnerRow): ReplayCheck | undefined => {
+        terminals ??= new Map(this.state.terminals.map((run) => [run.id, run]));
         const terminal = terminals.get(runId);
         if (terminal) return { run: terminal, terminal: true };
         const run = this.records.peek('runs', runId) as Run | undefined;
         if (run) return { run, terminal: false };
-        const row = statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
-        return row ? { ...replayOwner(row), stored: true } : undefined;
+        const row = stored ?? statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
+        return row?.id != null ? { run: row, terminal: Boolean(row.terminal), stored: true } : undefined;
       };
       this.pass.started ||= now;
-      const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
-        const found = owner(runId);
-        if (!found) return 'removed';
+      const handle = (runId: string, stored?: ReplayOwnerRow & { length: number }): 'removed' | ReturnType<ControlStore['compact']> => {
+        const found = owner(runId, stored);
+        if (!found) { this.damagedReplays.delete(runId); return 'removed'; }
+        const limit = this.replayLimit(found, now);
+        if (stored && stored.length <= limit) return 'skipped';
         if (!this.settled(found.run, now)) return 'skipped';
-        const run = found.stored ? this.tables.runs.get(runId) as Run | undefined : found.run;
-        return run ? this.compact(run, this.replayLimit(found, now)) : 'removed';
+        return this.compact(found.run, limit, found.stored);
       };
-      while (!step.more) {
+      while (!step.more && this.replayCursor === undefined) {
         const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
-        if (runId === undefined) { this.chunkCursor = ''; break; }
+        if (runId === undefined) {
+          this.chunkCursor = '';
+          if (now >= this.replayCheckDue) this.replayCursor = '';
+          break;
+        }
         this.chunkCursor = runId;
         const result = handle(runId);
         // The walk goes on from this replay once its cut is ready.
         if (result === 'waiting') { this.chunkCursor = cursor; step.waiting = this.cut!.ready; step.more = true; break; }
         if (result === 'removed') { statements.deleteChunks!.run(runId); step.removed++; }
         else if (result === 'compacted') step.compacted++;
-        else continue;
         step.more = spent();
       }
-      if (!step.more && !this.replayChecks.length && now >= this.replayCheckDue) {
-        this.replayCheckDue = now + REPLAY_CHECK_MS;
-        // What the limits read of each run, from the stored rows; a run in memory may be newer.
-        const stored = new Map((statements.replayOwners!.all() as ReplayOwnerRow[]).map((row) => [row.id, replayOwner(row)]));
-        const limits = (runId: string): { run: Run; terminal: boolean } | undefined => { const memory = terminals.get(runId) ?? this.records.peek('runs', runId) as Run | undefined; return memory ? { run: memory, terminal: terminals.has(runId) } : stored.get(runId); };
-        this.replayChecks = (statements.replayLengths!.all() as Array<{ run_id: string; length: number }>)
-          .filter(({ run_id: runId, length }) => { const found = limits(runId); return !found || length > this.replayLimit(found, now); }).map((row) => row.run_id);
-      }
-      while (!step.more && this.replayChecks.length) {
-        const runId = this.replayChecks.at(-1)!, result = handle(runId);
-        if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
-        this.replayChecks.pop();
-        if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
-        else if (result === 'compacted') step.trimmed++;
-        else continue;
-        step.more = spent();
+      while (!step.more && this.replayCursor !== undefined) {
+        const minimum = this.state.settings.replayRetentionDays > 0 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
+        const page = statements.replayPage!.all(this.replayCursor, BATCH, minimum) as Array<ReplayOwnerRow & { run_id: string; length: number }>;
+        if (!page.length) { this.replayCursor = undefined; this.replayCheckDue = now + REPLAY_CHECK_MS; break; }
+        for (const item of page) {
+          const runId = item.run_id, result = handle(runId, item);
+          if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
+          this.replayCursor = runId;
+          if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
+          else if (result === 'compacted') step.trimmed++;
+          if (spent()) { step.more = true; break; }
+        }
       }
       const pass = this.pass; pass.compacted += step.compacted; pass.trimmed += step.trimmed; pass.removed += step.removed;
       if (!step.more) {
@@ -841,12 +934,12 @@ export class ControlStore implements AuditStorage {
     return step;
   }
   /** A finished run whose output has settled: a closing PTY had time to flush, and nothing waits to be saved. */
-  private settled(run: Run, now: number): boolean {
+  private settled(run: ReplayOwner, now: number): boolean {
     const finished = Date.parse(run.finishedAt ?? '');
     return replayFinished(run) && !this.terminalPending.has(run.id) && !this.damagedReplays.has(run.id) && (Number.isNaN(finished) || now - finished >= COMPACT_GRACE_MS);
   }
   /** Characters a replay keeps: the full limit, or the retained tail for a task run that finished longer than replayRetentionDays ago (0 keeps every replay whole). */
-  private replayLimit({ run, terminal }: { run: Run; terminal: boolean }, now: number): number {
+  private replayLimit({ run, terminal }: ReplayCheck, now: number): number {
     const days = this.state.settings.replayRetentionDays, finished = Date.parse(run.finishedAt ?? run.startedAt);
     return !terminal && days > 0 && replayFinished(run) && now - (Number.isNaN(finished) ? 0 : finished) > days * 86_400_000 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
   }
@@ -856,7 +949,7 @@ export class ControlStore implements AuditStorage {
    * until the cut is ready this returns 'waiting', and a later call writes it, unless the stored replay grew or the limit
    * changed meanwhile. A replay that cannot be decoded is left alone.
    */
-  private compact(run: Run, limit: number): 'compacted' | 'waiting' | 'skipped' {
+  private compact(run: ReplayOwner, limit: number, stored = false): 'compacted' | 'waiting' | 'skipped' {
     const cut = this.cut;
     if (cut && cut.replay === undefined) return 'waiting';
     this.cut = undefined;
@@ -864,6 +957,7 @@ export class ControlStore implements AuditStorage {
     const { text, end, damaged } = this.storedReplay(run.id);
     if (damaged) return 'skipped';
     if (text.length <= limit) return this.writeReplay(run.id, text, end);
+    if (stored) run.terminalResizes = this.statements.replayResizes!.all(run.id) as NonNullable<Run['terminalResizes']>;
     const next: NonNullable<ControlStore['cut']> = { runId: run.id, end, limit, ready: Promise.resolve() };
     next.ready = replayCut(text, end - text.length, limit, run).then((replay) => { next.replay = replay; });
     this.cut = next;
@@ -956,22 +1050,17 @@ export class ControlStore implements AuditStorage {
   }
   /** Copies the database, without its free pages, to control.db.pre-compaction. Returns whether the copy exists; without one, stored replays stay as they are. */
   private backUp(): boolean {
-    const target = `${this.path}.pre-compaction`, temporary = `${target}.tmp`, info = this.pageInfo(), needed = (info.pageCount - info.freelistCount) * info.pageSize + 64 * MB;
+    const target = `${this.path}.pre-compaction`, info = this.pageInfo(), needed = (info.pageCount - info.freelistCount) * info.pageSize + BACKUP_RESERVE;
     let free = Infinity;
     try { free = storageMaintenance.freeDiskBytes(this.directory); } catch { /* Unknown: a full disk fails the copy instead. */ }
     if (free < needed) { this.log(`Stored terminal replays are not compacted yet: the backup of ${CONTROL_DATABASE_FILE} taken first needs about ${megabytes(needed)} of free disk space. It is tried again at the next start.`); return false; }
-    const started = performance.now(), partial = [temporary, `${temporary}-journal`];
+    const started = performance.now();
     try {
-      // What an interrupted copy left behind.
-      for (const file of partial) rmSync(file, { force: true });
-      this.db!.prepare('VACUUM INTO ?').run(temporary);
-      try { chmodSync(temporary, 0o600); } catch { /* A file system without POSIX modes. */ }
-      renameSync(temporary, target);
+      backupDatabase(this.db!, target);
       this.update((tables) => { tables.meta.set(REPLAY_BACKUP_AT_META, new Date().toISOString()); tables.meta.set(REPLAY_BACKUP_FILE_META, basename(target)); });
       this.log(`Backed up ${CONTROL_DATABASE_FILE} to ${basename(target)} (${megabytes(statSync(target).size)} in ${((performance.now() - started) / 1000).toFixed(1)} s) before compacting the stored terminal replays. Delete it once the app works as expected.`);
       return true;
     } catch (error) {
-      try { for (const file of partial) rmSync(file, { force: true }); } catch { /* Removed at the next attempt. */ }
       this.log(`Stored terminal replays are not compacted yet: backing up ${CONTROL_DATABASE_FILE} failed (${(error as Error).message}). It is tried again at the next start.`);
       return false;
     }
@@ -1016,11 +1105,11 @@ export class ControlStore implements AuditStorage {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.maintenanceTimer) { clearTimeout(this.maintenanceTimer); this.maintenanceTimer = undefined; }
     if (this.evictionTimer) { clearTimeout(this.evictionTimer); this.evictionTimer = undefined; }
+    this.recordPages?.searchIndex?.close();
     try { this.db?.close(); } catch { /* Already closed. */ }
     this.db = undefined;
     try {
-      const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { id: string };
-      if (lock.id === this.lockId) unlinkSync(this.lockPath);
+      if (this.ownsLock()) unlinkSync(this.lockPath);
     } catch { /* Already released. */ }
   }
 }

@@ -894,6 +894,32 @@ describe('control center renderer with the real local API', () => {
     expect(checkbox().checked).toBe(false);
     expect(element<HTMLElement>('#system-control .ui-spinner').hidden).toBe(true);
   });
+  it('reads only card runs on the board, then loads timeline and task history on demand', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    const task=server.service.createTask({projectId,title:'Timeline history',status:'done'});
+    const at=(offset:number)=>new Date(Date.now()-offset*1000).toISOString();
+    const stored=server.service.task(task.id);
+    for(const [id,seconds] of [['past',300],['current',200],['recent',100]] as const){
+      server.service.store.records.addRun({id,taskId:task.id,provider:'codex',status:'completed',startedAt:at(seconds),
+        finishedAt:at(seconds-2),exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+    }
+    stored.currentRunId='current';broadcastEdits();
+    await wait(()=>expect(window.eval("Boolean(runById('recent'))")).toBe(true));
+    await remountRenderer({'aiws.project':projectId});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Timeline history'));
+    expect(window.eval('state.runs.map(run=>run.id).sort()')).toEqual(['current','recent']);
+    const reads=vi.spyOn(server.service,'runPage');
+    click('#timeline-view');
+    await wait(()=>expect(element('.timeline-bar[data-run="past"]').textContent).toContain('Timeline history'));
+    expect(reads.mock.calls.some(([query])=>query.finishedSince)).toBe(true);
+    click('#board-view');
+    expect(window.eval("timelineHistory")).toBeNull();
+    expect(window.eval("runById('past')")).toBeUndefined();
+    click('.task-card');
+    await wait(()=>expect(window.eval('state.runs.map(run=>run.id).sort()')).toEqual(['current','past','recent']));
+  });
+
   it('shows titles on the timeline, zooms it and opens the shared task detail from a bar', async () => {
     const project = server.service.createProject({ name: 'Timeline QA', repositoryPath: directory });
     const task = server.service.createTask({ projectId: project.id, title: 'Timeline work', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
@@ -942,7 +968,7 @@ describe('control center renderer with the real local API', () => {
         return realApi(path,...rest);
       };
       window.__ptyRun={id:'pty-run',taskId:state.tasks[0].id,provider:historyProviders[0],terminalMode:'pty',status:'running',startedAt:new Date(Date.now()-60000).toISOString(),events:[]};
-      window.__mountPty=()=>{if(!state.runs.includes(window.__ptyRun))state.runs.push(window.__ptyRun);detailTab='console';mountTaskConsole({...state.tasks[0],currentRunId:'pty-run'},window.__ptyHost);};
+      window.__mountPty=()=>{if(!state.runs.includes(window.__ptyRun)){state.runs.push(window.__ptyRun);stateVersion++;}detailTab='console';mountTaskConsole({...state.tasks[0],currentRunId:'pty-run'},window.__ptyHost);};
       window.__ptyHost=document.createElement('div');document.body.append(window.__ptyHost);window.__mountPty();
     })()`);
     const host = (window as any).__ptyHost as HTMLElement;
@@ -954,6 +980,44 @@ describe('control center renderer with the real local API', () => {
     window.eval('__mountPty()');
     expect(host.querySelector('.console-skeleton')).toBeNull();
     await wait(() => expect(host.textContent).toContain('Okunan sohbet'));
+  });
+  it('opens the newest PTY page, replaces earlier pages and stops polling completed runs', async () => {
+    await createProject(); await createTask('Window');
+    const task=server.service.snapshot().tasks[0]!;
+    window.eval(`(()=>{
+      const realApi=api;window.__requests=[];window.__latest='Recent entry';
+      window.api=async (path,...rest)=>{
+        if(path==='/runs/window/agents')return {agentTree:{rootId:'root',agents:[{id:'root',transcriptAvailable:true}]},sourceAvailable:true,warnings:[]};
+        if(path.startsWith('/runs/window/agents/root/transcript')){
+          const query=new URLSearchParams(path.split('?')[1]),cursor=query.get('cursor');
+          window.__requests.push([query.get('tail'),cursor]);
+          return {runs:[],events:[],messages:[{id:cursor?'old':'new',authorType:'user',authorName:'You',text:cursor?'Earlier entry':window.__latest,createdAt:'2026-11-01T00:00:30Z'}],nextCursor:cursor?null:'30'};
+        }
+        return realApi(path,...rest);
+      };
+    })()`);
+    server.service.store.state.runs.push({taskId:task.id,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'pty',
+      id:'window',provider:'codex',status:'completed',startedAt:'2026-11-01T00:00:00Z',finishedAt:'2026-11-01T00:01:00Z',exitCode:0,sessionId:'window-session'} as never);
+    Object.assign(server.service.store.state.tasks[0]!,{currentRunId:'window',provider:'codex'});
+    broadcastEdits();click('#detail-tab-console');
+    const timeline=()=>element('#task-panel .cv-timeline').textContent;
+    await wait(()=>expect(timeline()).toContain('Recent entry'));
+    expect(window.eval('window.__requests')).toEqual([['1',null]]);
+    click('[data-transcript-page="older"]');
+    await wait(()=>expect(timeline()).toContain('Earlier entry'));
+    expect(timeline()).not.toContain('Recent entry');
+    await wait(()=>expect(window.document.querySelector('[data-transcript-page="latest"]')).not.toBeNull());
+    click('[data-transcript-page="latest"]');
+    await wait(()=>expect(timeline()).toContain('Recent entry'));
+    expect(timeline()).not.toContain('Earlier entry');
+    window.eval('clearTimeout(agentSourceTimer);pollAgentSources()');
+    expect(window.eval('window.__requests')).toEqual([['1',null],['1','30'],['1',null]]);
+    window.eval(`window.__latest='Update entry';const path='/runs/window/agents';
+      rootTranscriptPending(path,scheduleRender,{taskId:selectedTaskId,status:'running'});
+      rootTranscriptPending(path,scheduleRender,{taskId:selectedTaskId,status:'completed'});`);
+    await wait(()=>expect(timeline()).toContain('Update entry'));
+    click('#close-panel');
+    await wait(()=>expect(window.eval("agentSourceCache.has('/runs/window/agents')")).toBe(false));
   });
   it('lets plugins extend the shell, pages, project tabs, task editor, task detail, cards, themes and the plugins settings page', async () => {
     await createProject();
@@ -1073,6 +1137,85 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector('.EasyMDEContainer')).toBeNull());
     click('#create-task');expect((element('.CodeMirror') as any).CodeMirror.getValue()).toBe('');click('#close-modal');
   });
+  it('pages earlier task runs and questions, aborts stale reads and releases only panel rows', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id,task=server.service.createTask({projectId,title:'Attempts',status:'done'});
+    const records=server.service.store.records;
+    for(let i=0;i<53;i++){
+      const at=new Date(Date.UTC(2026,0,1,0,0,i)).toISOString(),runId='attempt_'+i;
+      records.addRun({id:runId,taskId:task.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,
+        exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,...(i===0?{reply:'Reply before first page'}:{})});
+      records.addQuestion({id:'answer_'+i,taskId:task.id,runId,kind:'question',status:'answered',text:'Question '+i,
+        answer:'Answer '+i,createdAt:at,answeredAt:at});
+    }
+    server.service.store.journal.appendEvent({id:'historic-completion',taskId:task.id,runId:'attempt_0',type:'completed',message:'Finished',createdAt:new Date().toISOString()});
+    broadcastEdits();
+    await wait(()=>expect(window.eval("Boolean(runById('attempt_52'))")).toBe(true));
+    await remountRenderer({'aiws.project':projectId});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Attempts'));
+    const held=()=>window.eval('[state.runs.length,state.questions.length]');
+    expect(held()).toEqual([1,0]);
+    click('.task-card');
+    await wait(()=>expect(held()).toEqual([50,50]));
+    await wait(()=>expect(element('.task-final-status').textContent).toContain('Reply before first page'));
+    click('[data-records-more]');
+    await wait(()=>expect(held()).toEqual([53,53]));
+    await wait(()=>expect(element('.run-history').textContent).toContain('Answer 0'));
+    expect(window.document.querySelector('[data-records-more]')).toBeNull();
+    click('#close-panel');
+    expect(held()).toEqual([1,0]);
+    expect(window.eval('state.runs[0].id')).toBe('attempt_52');
+    // A pending page has no right to repopulate a closed panel.
+    click('.task-card');
+    window.eval('window.__detailSignal=taskRecordLoads.get(selectedTaskId).controller.signal');
+    click('#close-panel');
+    expect(window.eval('window.__detailSignal.aborted')).toBe(true);
+    expect(held()).toEqual([1,0]);
+  });
+
+  it('pages task journals on demand, retains live updates across cursors and releases expanded pages', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id,task=server.service.createTask({projectId,title:'Long journal',status:'done'});
+    const journal=server.service.store.journal;
+    const append=(i:number)=>{
+      const base={taskId:task.id,runId:null,createdAt:new Date(Date.UTC(2026,0,1,0,0,i)).toISOString()};
+      journal.appendEvent({...base,id:'e'+i,type:i===0?'completed':'stdout',message:'event '+i});
+      journal.appendMessage({...base,id:'m'+i,agentId:null,authorType:i===0?'agent':i<3?'system':'user',authorName:'Agent',text:i===1?'event 0':'message '+i});
+    };
+    for(let i=0;i<309;i++)append(i);
+    await server.service.store.flush();
+    await remountRenderer({'aiws.project':projectId});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Long journal'));
+    window.eval(`(()=>{
+      const original=api;
+      window.api=async(path,...rest)=>{
+        if(path.includes('completionId=')){window.api=original;throw new Error('Temporary summary failure');}
+        return original(path,...rest);
+      };
+    })()`);
+    click('.task-card');
+    const ids=(kind:string)=>window.eval(`taskJournals.get(selectedTaskId)?.${kind}.map(item=>item.id)`);
+    await wait(()=>expect(ids('events')).toHaveLength(300));
+    expect(ids('messages')).toHaveLength(300);
+    expect(ids('events')[0]).toBe('e9');
+    await wait(()=>expect(element('.task-final-status').textContent).toContain('message 0'));
+    await wait(()=>expect(window.eval('[...taskJournals.get(selectedTaskId).lookups.values()].some(item=>item.retryAt)')).toBe(true));
+    window.eval('for(const item of taskJournals.get(selectedTaskId).lookups.values())if(item.retryAt)item.retryAt=1;renderDetail()');
+    await wait(()=>expect(element('.task-final-status').textContent).toContain('event 0'));
+    expect(element('[data-journal-more]').textContent).toBe('Önceki kayıtları yükle');
+    append(309);server.service.updateTask(task.id,{priority:3});
+    await wait(()=>expect(ids('events').at(-1)).toBe('e309'));
+    expect(ids('events')[0]).toBe('e10');
+    click('[data-journal-more]');
+    await wait(()=>expect(ids('messages')).toHaveLength(310));
+    expect(ids('events')).toEqual(Array.from({length:310},(_,i)=>'e'+i));
+    expect(window.document.querySelector('[data-journal-more]')).toBeNull();
+    window.eval("openActivityEntries.add('e1');openRunSummaries.add('run_1');openCopyFields.add('field')");
+    click('#close-panel');
+    expect(window.eval(`taskJournals.has('${task.id}')`)).toBe(false);
+    expect(window.eval('openActivityEntries.size+openRunSummaries.size+openCopyFields.size')).toBe(0);
+  });
+
   it('shows the full task activity history across runs in chronological order and updates it live', async () => {
     await createProject();await createTask('Activity history');click('[data-detail-tab="info"]');
     expect(element('.task-activity-history').textContent).toContain('henüz işlem kaydı yok');
@@ -1127,7 +1270,7 @@ describe('control center renderer with the real local API', () => {
     for(const entry of [completed('e2','Özet metni','run_summary')])journal.appendEvent(entry as never);
     refresh(2);
     await wait(()=>expect(finalStatus()).toBe('Özet metni'));
-    state.runs.push({...structuredClone(state.runs[0]??{}),id:'run_reply',taskId:task.id,provider:'claude',status:'completed',startedAt:createdAt,reply:'Ajanın yanıtı'});
+    state.runs.push({id:'run_reply',taskId:task.id,provider:'claude',status:'completed',startedAt:createdAt,finishedAt:createdAt,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,reply:'Ajanın yanıtı'});
     for(const entry of [message('m5','system','Başka özet','run_reply')])journal.appendMessage(entry as never);
     for(const entry of [completed('e3','Başka özet','run_reply')])journal.appendEvent(entry as never);
     refresh(3);
@@ -1180,6 +1323,9 @@ describe('control center renderer with the real local API', () => {
   });
   it('starts from the production bundle with the board, plugins and plugin themes working', async () => {
     const bundle=join(directory,'ui-bundle');await buildUiBundle(fileURLToPath(new URL('../',import.meta.url)),bundle);
+    const builtHtml=await readFile(join(bundle,'index.html'),'utf8');
+    expect(builtHtml).toMatch(/<template id="terminal-assets">[\s\S]*?src="\/vendor\/xterm\.js\?v=/);
+    expect(builtHtml).toMatch(/<template id="markdown-assets">[\s\S]*?src="\/vendor\/purify\.js\?v=/);
     vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer();
     // The page runs the minified bundle, not the separate files.
     expect(window.eval('String(applyState)')).not.toContain('\n');
@@ -2355,6 +2501,32 @@ describe('control center renderer with the real local API', () => {
     expect([...window.document.querySelectorAll('#task-panel .cv-run-header')].map(header => header.textContent)).not.toContainEqual(expect.stringContaining('Geçmiş oturum'));
   });
 
+  it.each([false,true])('loads session cards only on demand and opens an archived linked task (held task %s)', async (held) => {
+    const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
+    const list=vi.spyOn(server.service.history,'list'),links=vi.spyOn(server.service,'projectSessionTasks');
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    expect(list).not.toHaveBeenCalled();
+    const task=server.service.createTask({projectId,title:'Archived linked task',status:'done'}),at=new Date().toISOString();
+    Object.assign(server.service.task(task.id),{archivedAt:at,currentRunId:'old-session',sessionContinuation:true});
+    server.service.store.records.addRun({id:'old-session',taskId:task.id,provider:'codex',sessionId:family.rootId,status:'completed',terminalMode:'pty',
+      startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+    broadcastEdits();await wait(()=>expect(window.eval(`taskById('${task.id}')?.archivedAt`)).toBe(at));
+    await remountRenderer({'aiws.project':projectId});
+    click('#project-tab-sessions');
+    await wait(()=>expect(element('[data-history-action="task"]').getAttribute('data-task-id')).toBe(task.id));
+    expect(links).not.toHaveBeenCalled();
+    expect(window.eval(`taskById('${task.id}')`)).toBeUndefined();
+    // Visiting an overview can leave the task loaded but not its historical PTY.
+    if(held)await window.eval(`loadTasksById(['${task.id}'],{cards:false})`);
+    expect(window.eval("runById('old-session')")).toBeUndefined();
+    click('[data-history-action="task"]');
+    await wait(()=>expect(element('#task-detail-title').textContent).toContain('Archived linked task'));
+    expect(window.eval('detailTab')).toBe('terminal');
+    click('#close-panel');click('#project-tab-board');
+    expect(window.eval('projectSessionCache.get(projectId).items.length')).toBe(0);
+  });
+
   it('shows history loading errors and retry/empty states while retaining the project-scoped tab preference', async () => {
     const read=vi.spyOn(server.service.history,'list').mockRejectedValueOnce(new Error('History folder temporarily unavailable'));
     await createProject();const first=server.service.snapshot().projects[0]!;click('#project-tab-sessions');await wait(()=>expect(element('.history-error').textContent).toContain('temporarily unavailable'));expect(server.service.snapshot().tasks).toHaveLength(0);read.mockRestore();click('#refresh-project-sessions');await wait(()=>expect(element('.history-empty').textContent).toContain('henüz oturum bulunamadı'));expect(window.localStorage.getItem('aiws.project-tab.'+first.id)).toBe('sessions');
@@ -2549,7 +2721,10 @@ describe('control center renderer with the real local API', () => {
     const transport=window.fetch,reads:string[]=[];
     vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
     // Browsers number frames and timers separately; a pending frame can carry the poll timer's number.
-    window.eval('renderFrame=liveSessionsTimer;cancelScheduledRender()');
+    const clear=vi.spyOn(window,'clearTimeout');
+    window.eval('cancelScheduledRender();renderFrame=987654;cancelScheduledRender()');
+    expect(clear).not.toHaveBeenCalledWith(987654);
+    clear.mockRestore();
     await wait(()=>expect(reads).toContain('/api/live-sessions'));
   });
 
@@ -3429,6 +3604,130 @@ describe('control center renderer with the real local API', () => {
     expect(server.service.task(child.id).status).toBe(server.service.task(blocker.id).status);
   });
 
+  it('shares refresh bursts and keeps a subsequent read for writes during a request', async () => {
+    await createProject();
+    const transport=window.fetch;let reads=0,release:(()=>void)|undefined;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      const response=await transport(path as never,init as never);
+      if(String(path).startsWith('/api/state')&&++reads===1)await new Promise<void>(resolve=>release=resolve);
+      return response;
+    }) as never);
+    const burst=()=>window.eval('Promise.all(Array.from({length:50},()=>refresh()))') as Promise<void>;
+    try{
+      const first=burst();await wait(()=>expect(release).toBeDefined());
+      const second=burst();expect(reads).toBe(1);
+      release!();await Promise.all([first,second]);
+      expect(reads).toBe(2);
+    }finally{release?.();spy.mockRestore();}
+  });
+  it('forgets revoked project records and journal on reconnect before old reads can return, preserving an accessible draft', async () => {
+    await createProject();
+    await writeFile(join(directory,'keep.txt'),'keep');
+    installMonacoStub();
+    await window.eval('createProjectEditor(project()).open("keep.txt")');
+    window.eval('monacoStub.editor.model.setValue("unsaved draft");streamController.abort();streamLive=true');
+    const visible=server.service.publicState(false),allowed=visible.projects[0]!.id;
+    const snapshot={...visible,access:{roles:{[allowed]:'member'},actions:{view:'viewer',terminal:'member'}}};
+    const reads:string[]=[],transport=window.fetch;
+    let release:(()=>void)|undefined;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      if(!String(path).startsWith('/api/state'))return transport(path as never,init as never);
+      reads.push(String(path));
+      if(reads.length===1){
+        await new Promise<void>(resolve=>release=resolve);
+        return Response.json({...visible,revision:99});
+      }
+      return Response.json({...snapshot,events:[],messages:[],revision:2});
+    }) as never);
+    try{
+      const old=window.eval('refresh()') as Promise<void>;
+      await wait(()=>expect(release).toBeDefined());
+      window.eval(`(()=>{
+        const revoked={...project(),id:'lost'};
+        state.projects.push(revoked);
+        state.tasks.push({id:'lost-task',projectId:'lost',title:'Restricted'});
+        state.runs.push({id:'lost-run',taskId:'lost-task'});
+        state.questions.push({id:'lost-question',taskId:'lost-task'});
+        state.events.push({id:'lost-event',taskId:'lost-task'});
+        state.messages.push({id:'lost-message',taskId:'lost-task'});
+        taskJournals.set('lost-task',{events:[{id:'private'}]});
+        taskPages.set('lost',{filter:{projectIds:['lost']}});
+        selectedTaskId='lost-task';shellEntry('lost');deferredShellReads.add('lost');
+        const editor=createProjectEditor(revoked);
+        const slot=document.createElement('div');
+        document.body.append(slot);
+        AIWSPluginKit.mountView(slot,'restricted',{def:{render(root){root.textContent='Private plugin text'},unmount(){window.__unmounted=true;}}},{});
+        streamLive=false;appliedStateRevision=98;
+        handleStreamEvent({type:'state',revision:1,state:${JSON.stringify(snapshot)},delta:{events:[],messages:[]}});
+      })()`);
+      expect(window.eval('state.tasks.concat(state.runs,state.questions,state.events,state.messages).filter(item=>item.id.startsWith("lost-"))')).toEqual([]);
+      expect(window.eval('[taskJournals.has("lost-task"),taskPages.has("lost"),projectShells.has("lost"),deferredShellReads.has("lost")]')).toEqual([false,false,false,false]);
+      expect(window.eval('[projectEditors.size,monacoStub.editor.model.getValue(),window.__unmounted,selectedTaskId,appliedStateRevision]')).toEqual([1,'unsaved draft',true,null,1]);
+      expect(window.document.body.textContent).not.toContain('Private plugin text');
+      release!();await old;
+      await wait(()=>expect(window.eval('appliedStateRevision')).toBe(2));
+      expect(window.eval('state.access.roles[projectId]')).toBe('member');
+      expect(reads).toEqual(['/api/state?journal=0','/api/state']);
+      // The API-token creation dialog also has a token field. It must not block sign-in on expiry.
+      await window.eval('showApiTokenCreated({token:"private",view:{name:"test"}});showSignInDialog()');
+      expect(element<HTMLInputElement>('#modal[open] #field-token').type).toBe('password');
+      expect(window.eval('[streamCursor,state.projects.length,projectEditors.size,monacoStub.editor.disposed]')).toEqual(['',0,0,true]);
+    }finally{release?.();spy.mockRestore();}
+  });
+  it('does not reopen a revoked terminal tab when a pending open finishes', async () => {
+    await createProject();
+    const pending=window.eval(`(()=>{
+      streamController.abort();
+      const real=api;
+      window.api=(path,method,...args)=>method==='POST'&&path.endsWith('/terminals')
+        ?new Promise(resolve=>window.__finishShell=()=>resolve({id:'gone-shell',status:'running'})):real(path,method,...args);
+      localStorage.setItem('aiws.project-tab.'+projectId,'terminal');
+      const result=openProjectTerminal(projectId,{kind:'shell'});
+      applyState({access:{roles:{[projectId]:'viewer'},actions:{terminal:'member'}}});
+      window.__finishShell();
+      return result;
+    })()`) as Promise<unknown>;
+    expect(await pending).toBeUndefined();
+    expect(window.eval('[projectTab(),projectShells.has(projectId)]')).toEqual(['board',false]);
+  });
+  it('ignores a pre-restart response even if the previous controller had a higher revision', async () => {
+    await createProject();
+    window.eval('streamController.abort();streamLive=true');
+    const snapshot=server.service.publicState(false),transport=window.fetch;
+    let release:(()=>void)|undefined,reads=0;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      if(!String(path).startsWith('/api/state'))return transport(path as never,init as never);
+      if(++reads===1){await new Promise<void>(resolve=>release=resolve);return Response.json({...snapshot,revision:99,projects:[]});}
+      return Response.json({...snapshot,revision:2});
+    }) as never);
+    try{
+      const old=window.eval('refresh()') as Promise<void>;
+      await wait(()=>expect(release).toBeDefined());
+      window.eval(`streamLive=false;appliedStateRevision=98;handleStreamEvent({type:'state',revision:1,state:${JSON.stringify(snapshot)}})`);
+      release!();await old;
+      expect(window.eval('[state.projects.length,appliedStateRevision]')).toEqual([1,2]);
+      expect(reads).toBe(2);
+    }finally{release?.();spy.mockRestore();}
+  });
+  it('shares periodic work by cadence and pauses timers and scheduled renders in hidden tabs', async () => {
+    const interval=vi.spyOn(window,'setInterval'),clear=vi.spyOn(window,'clearInterval');
+    const hidden=(value:boolean)=>{
+      Object.defineProperty(window.document,'hidden',{value,configurable:true});
+      window.document.dispatchEvent(new window.Event('visibilitychange') as unknown as Event);
+    };
+    try{
+      window.eval('window.__stopTimers=[AIWSUI.visibleInterval(()=>{},12345),AIWSUI.visibleInterval(()=>{},12345)]');
+      expect(interval.mock.calls.filter(args=>args[1]===12345)).toHaveLength(1);
+      const timer=interval.mock.results[0]!.value;
+      hidden(true);
+      expect(clear).toHaveBeenCalledWith(timer);
+      window.eval('scheduleRender()');
+      expect(window.eval('[renderTimer,renderFrame]')).toEqual([null,null]);
+      hidden(false);
+      expect(interval.mock.calls.filter(args=>args[1]===12345)).toHaveLength(2);
+      window.eval('window.__stopTimers.forEach(stop=>stop())');
+    }finally{if(window.document.hidden)hidden(false);interval.mockRestore();clear.mockRestore();}
+  });
   it('keeps a new card on the board when a state read older than the live stream arrives', async () => {
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
     const transport=window.fetch;let reads=0,release:(()=>void)|undefined;
@@ -3492,7 +3791,17 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element<HTMLSelectElement>('#detail-status').value).toBe('review'));
     expect(card.textContent).toContain('Interrupted drag');
     if(recovery==='Escape')window.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}) as unknown as Event);
-    else if(recovery==='hidden'){Object.defineProperty(window.document,'hidden',{configurable:true,value:true});window.document.dispatchEvent(new window.Event('visibilitychange'));}
+    else if(recovery==='hidden'){
+      const visibility=(hidden:boolean)=>{
+        Object.defineProperty(window.document,'hidden',{configurable:true,value:hidden});
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+      };
+      visibility(true);
+      expect(card.classList.contains('dragging')).toBe(false);
+      expect(window.document.querySelector('.drop-placeholder,.drag-over,.blocker-drop-target')).toBeNull();
+      expect(window.eval('renderFrame===null&&renderTimer===null')).toBe(true);
+      visibility(false);
+    }
     else if(recovery==='detached source'){card.remove();dragEvent('dragend',card);}
     else window.dispatchEvent(new window.Event(recovery,{bubbles:true}));
     await wait(()=>expect(element('[data-drop-status="review"]').textContent).toContain('Updated during drag'));
@@ -3553,14 +3862,28 @@ describe('control center renderer with the real local API', () => {
     expect(window.document.querySelectorAll('.swimlane-head [data-select-column]')).toHaveLength(6);expect(window.document.querySelectorAll('.overview-stat')).toHaveLength(0);expect(window.document.querySelector('.dashboard-grid')).toBeNull();
     expect(window.document.querySelectorAll('.project-board-group')).toHaveLength(2);expect(window.document.querySelector(`[data-drop-project="${projectId}"][data-drop-status="review"] [data-open-task]`)).not.toBeNull();
     click(`[data-lane-toggle="${quiet.id}"]`);expect(window.document.querySelector(`[data-drop-project="${quiet.id}"]`)).toBeNull();click(`[data-lane-toggle="${quiet.id}"]`);expect(window.document.querySelector(`[data-drop-project="${quiet.id}"]`)).not.toBeNull();
+    const summaries=vi.spyOn(server.service,'dashboard'),runs=vi.spyOn(server.service,'runPage');
     click('#dashboard-nav');expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(window.document.querySelectorAll('.overview-stat')).toHaveLength(5);expect(window.document.querySelectorAll('.dashboard-table tbody tr')).toHaveLength(2);expect(element(`.dashboard-projects [data-project="${quiet.id}"]`).textContent).toContain('Quiet workspace');
+    await wait(()=>expect(window.eval('dashboardSummary.metrics?.total')).toBe(0));
+    expect(summaries).toHaveBeenCalledTimes(1);
+    expect(summaries.mock.calls[0]![0]).toMatchObject({days:14,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+    expect(runs.mock.calls.some(([query])=>query.startedSince)).toBe(false);
+    window.eval("renderDashboard();renderDashboard();applyActivityUpdate({events:[],messages:[],runs:[]})");
+    expect(window.eval('dashboardSummary.timer')).toBe(0);
+    window.eval("dashboardSummary.until=Date.now()-1;renderDashboard();renderDashboard()");
+    await wait(()=>expect(summaries).toHaveBeenCalledTimes(2));
     expect(element('.dashboard-now').textContent).toContain('Şu an çalışan agent yok');
     const reviewTask=server.service.snapshot().tasks.find(task=>task.title==='Needs review')!,at=new Date().toISOString(),usage={inputTokens:1000,outputTokens:500,cacheReadTokens:0,cacheWriteTokens:0,totalTokens:1500,costUsd:0.25,recordedAt:at};
     for(const [id,status] of [['run_dashboard_done','completed'],['run_dashboard_failed','failed']])server.service.store.state.runs.push({id,taskId:reviewTask.id,provider:'claude',status,startedAt:at,finishedAt:at,exitCode:status==='completed'?0:1,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',usage} as never);
     broadcastEdits();
     await wait(()=>expect(element('.dashboard-summary').textContent).toContain('3K'));expect(window.document.querySelectorAll('.dashboard-heat-cell')).toHaveLength(168);expect(element('.dashboard-insights').textContent).toContain('2 çalışma');expect(element('.dashboard-insights').textContent).toContain('1 başarısız');expect(element('.dashboard-summary').textContent).toContain('%50');expect(element('.dashboard-summary').textContent).toContain('$0.500');
     expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(14);expect(element('.dashboard-day.is-today').getAttribute('title')).toContain('2 çalışma · 1 tamamlandı · 1 başarısız');
-    expect(element('.dashboard-agent').textContent).toContain('2 çalışma');expect(element(`.dashboard-projects tbody tr:first-child [data-project="${projectId}"]`)).not.toBeNull();click('[data-dashboard-range="7"]');expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(7);click('[data-dashboard-range="14"]');click('#overview-nav');expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token · $0.500');server.service.store.state.runs[0]!.usage={...usage,cacheReadTokens:300,costUsd:null};server.service.store.state.runs[1]!.usage={...usage,costUsd:null};broadcastEdits();await wait(()=>expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token'));
+    expect(element('.dashboard-agent').textContent).toContain('2 çalışma');expect(element(`.dashboard-projects tbody tr:first-child [data-project="${projectId}"]`)).not.toBeNull();click('[data-dashboard-range="7"]');
+    await wait(()=>expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(7));
+    click('[data-dashboard-range="14"]');window.eval('window.__rangeSignal=dashboardSummary.controller.signal');click('#overview-nav');
+    expect(window.eval('window.__rangeSignal.aborted')).toBe(true);
+    expect(window.eval('dashboardSummary')).toBeNull();
+    expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token · $0.500');server.service.store.state.runs[0]!.usage={...usage,cacheReadTokens:300,costUsd:null};server.service.store.state.runs[1]!.usage={...usage,costUsd:null};broadcastEdits();await wait(()=>expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token'));
     click(`[data-open-task="${reviewTask.id}"]`);click('[data-detail-tab="info"]');
     await wait(()=>expect(element('#issue-usage-title').closest('.issue-panel')?.textContent).toContain('2 çalışma'));
     const breakdown=[...element('#issue-usage-title').closest('.issue-panel')!.querySelectorAll('.usage-breakdown-row')].map(row=>row.textContent);
@@ -3569,6 +3892,57 @@ describe('control center renderer with the real local API', () => {
     click('#dashboard-nav');
     click(`.dashboard-projects [data-overview-new-task="${quiet.id}"]`);
     expect(element('#modal').hasAttribute('open')).toBe(true);expect(element<HTMLSelectElement>('#field-projectId').value).toBe(quiet.id);
+  });
+  it('windows large lists and columns while retaining keyboard access, selections and plugin badges', async () => {
+    await createProject();
+    const source=server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Window base',status:'review'});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Window base'));
+    // Drain the real project's state and page reads before switching to a synthetic live feed.
+    // The 900 review tasks must belong to the live set so view changes do not evict them as old pages.
+    await window.eval('streamController.abort();queuedRefresh||pendingRefresh');
+    await wait(()=>expect(pageIdle()).toBe(true));
+    await window.eval(`AIWSPlugins.activate({id:'acme.rows'},{activate(aiws){aiws.taskCard.addBadge({id:'row',label:'Row',render:item=>'Badge '+item.id});}})`);
+    window.eval(`const source=taskById(${JSON.stringify(source.id)});
+      const rows=Array.from({length:900},(_,i)=>({...source,id:'row'+i,title:'Example '+i,createdAt:new Date(1700000000000+i).toISOString(),updatedAt:new Date(1700000000000+i).toISOString()}));
+      handleStreamEvent({type:'state',patch:{collections:{tasks:{remove:[source.id],upsert:rows}}}});render();`);
+    const mounted=()=>window.document.querySelectorAll('#board [data-open-task]').length;
+    expect(mounted()).toBeLessThan(40);
+    expect(window.eval('visibleBoardTaskIds().length')).toBe(900);
+    const column=element('[data-board-column="review"]');
+    column.scrollTop=50000;column.dispatchEvent(new window.Event('scroll') as unknown as Event);
+    await wait(()=>expect(element('[data-open-task="row400"]').textContent).toContain('Badge row400'));
+    click('[data-board-column="review"] [data-select-column]');
+    expect(window.eval('selectedBoardTasks.size')).toBe(900);
+    click('#list-view');
+    expect(element('.task-list').getAttribute('aria-rowcount')).toBe('901');
+    expect(mounted()).toBeLessThan(48);
+    expect(element('[data-open-task="row0"]').getAttribute('aria-pressed')).toBe('true');
+    click('#clear-task-selection');selectTask('row0');
+    const board=element('#board');board.scrollTop=15200;board.dispatchEvent(new window.Event('scroll') as unknown as Event);
+    await wait(()=>expect(element('[data-open-task="row400"]').getAttribute('aria-rowindex')).toBe('402'));
+    const row=element('[data-open-task="row400"]');
+    row.dispatchEvent(new window.MouseEvent('click',{shiftKey:true,bubbles:true}) as unknown as Event);
+    expect(window.eval('selectedBoardTasks.size')).toBe(401);
+    row.focus();row.dispatchEvent(new window.KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(window.document.activeElement?.getAttribute('data-open-task')).toBe('row899');
+    const last=element('[data-open-task="row899"]');
+    last.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(window.document.activeElement?.getAttribute('data-open-task')).toBe('row898');
+    expect(mounted()).toBeLessThan(48);
+    input('#search','Example 345');element('#search').dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);
+    expect(mounted()).toBe(1);expect(window.eval('[...selectedBoardTasks]')).toEqual(['row345']);
+    // Dragging to a different part of the ready queue keeps the drag source connected
+    // and includes every unmounted task in the reorder request.
+    window.eval(`query='';view='board';listSort=null;
+      state.tasks.forEach(item=>item.status='ready');stateVersion++;renderBoard();
+      reorderReadyTasks=async ids=>{window.__readyOrder=ids;};showTaskRow('row400');`);
+    const card=element('[data-open-task="row400"]'),ready=element('[data-board-column="ready"]');
+    dragEvent('dragstart',card);window.eval("showTaskRow('row850')");
+    expect(card.isConnected).toBe(true);
+    dragEvent('dragover',ready);dragEvent('drop',ready);
+    expect(window.eval('window.__readyOrder?.length')).toBe(900);
+    expect(window.eval('window.__readyOrder.at(-1)')).toBe('row400');
+    expect(window.eval('window.__readyOrder[400]')).toBe('row401');
   });
   it('sorts the list view from its headers, toggles direction and remembers the choice', async () => {
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
@@ -4538,6 +4912,29 @@ describe('control center renderer with the real local API', () => {
     expect(server.service.snapshot().runs.find(value=>value.id===run.id)?.status).toBe('running');
     await server.service.stop(run.id);
   },20000);
+  it('reads only the latest eight distinct finished sessions for the overview', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    for(let i=0;i<10;i++){
+      const task=server.service.createTask({projectId,title:'Recent '+i,status:'done'});
+      for(let j=0;j<3;j++){
+        const at=new Date(Date.now()-(i*10+j+1)*1000).toISOString();
+        server.service.store.records.addRun({id:`recent_${i}_${j}`,taskId:task.id,provider:'codex',status:'completed',startedAt:at,
+          finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+      }
+    }
+    broadcastEdits();
+    await remountRenderer({'aiws.project':projectId});
+    const reads=vi.spyOn(server.service,'runPage');
+    click('#overview-nav');click('#overview-tab-sessions');
+    await wait(()=>expect(window.eval('recentRunsKey')).toBeTruthy());
+    await wait(()=>expect(window.document.querySelectorAll('.session-recent-row')).toHaveLength(8));
+    const recent=reads.mock.calls.filter(([query])=>query.finishedSince);
+    expect(recent).toHaveLength(1);
+    expect(recent[0]![0].recentTasks).toBe(8);
+    expect(window.eval('recentSessionRuns().map(run=>run.id)')).toEqual(Array.from({length:8},(_,i)=>`recent_${i}_0`));
+  });
+
   it('lists an AIWS-started run in the live sessions overview and opens it in a pane when its card is clicked', async () => {
     await createProject();click('#overview-nav');click('#overview-tab-sessions');
     expect(element<HTMLElement>('[data-session-overview]').hidden).toBe(false);expect(element('#overview-tab-sessions').getAttribute('aria-selected')).toBe('true');
@@ -4822,6 +5219,45 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('.run-script-card').textContent).toContain('Renamed'));click('[data-remove-run-script]');
     await wait(()=>expect(server.service.snapshot().projects.find(item=>item.id===project.id)?.runScripts).toEqual([]));
   },15000);
+  it('reads only requested project terminals, coalesces shell events and keeps sidebar dots without offscreen panes', async () => {
+    await createProject();
+    expect(server.service.publicState(false).projectTerminalStatus).toEqual({});
+    window.eval(`(()=>{
+      const real=api;window.__requests=0;
+      window.api=async(path,...args)=>{
+        if(!/^\\/projects\\/[^/]+\\/terminals$/.test(path))return real(path,...args);
+        window.__requests++;
+        if(window.__requests===1)await new Promise(resolve=>{window.__release=resolve;});
+        return [];
+      };
+      const original=state.projects;
+      state.projects=[...original,...Array.from({length:500},(_,i)=>({...original[0],id:'extra'+i}))];
+      state.projectTerminalStatus={extra15:true,extra25:false};
+      prefetchVisibleShells(project());
+      handleStreamEvent({type:'shells',projectId:'extra16',running:true});
+      window.__checks=[projectTerminalsRunning('extra15'),projectTerminalsRunning('extra25'),projectTerminalsRunning('extra16'),projectShells.size];
+      handleStreamEvent({type:'shells',projectId:'extra16',running:null});
+      window.__checks.push(projectHasShells('extra16'));
+      state.projects=original;state.projectTerminalStatus={};
+    })()`);
+    expect(window.eval('window.__checks')).toEqual([true,false,true,0,false]);
+    expect(window.eval('window.__requests')).toBe(0);
+    window.eval("for(let i=0;i<10;i++)handleStreamEvent({type:'shells',projectId})");
+    expect(window.eval('window.__requests')).toBe(1);
+    window.eval('window.__release()');
+    await wait(()=>expect(window.eval('window.__requests')).toBe(2));
+    await wait(()=>expect(window.eval('projectShells.get(projectId).loading')).toBe(false));
+    expect(window.eval('window.__requests')).toBe(2);
+    window.eval(`(()=>{
+      const access=state.access;
+      state.access={roles:{[projectId]:'viewer'},actions:{terminal:'member'}};
+      dropRemovedTaskConsoles();
+      handleStreamEvent({type:'shells',projectId});
+      state.access=access;
+    })()`);
+    expect(window.eval('projectShells.size')).toBe(0);
+    expect(window.eval('window.__requests')).toBe(2);
+  });
   it('opens a project shell, sends input, preserves it across tabs, and isolates and closes terminals', async () => {
     await loadFloatingConsoleStyles();
     let onInput!: (value:string)=>void, onResize!: (size:{cols:number;rows:number})=>void;
@@ -4836,7 +5272,8 @@ describe('control center renderer with the real local API', () => {
       onResize(callback:typeof onResize){onResize=callback;}
       dispose(){} focus(){}
     }
-    (window as unknown as {Terminal:unknown}).Terminal=ShellProbe;
+    const useShellProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=ShellProbe;};
+    useShellProbe();
     await usePtyHelper();
     await createProject();click('#project-tab-terminal');
     expect(element('#project-tab-terminal').getAttribute('aria-selected')).toBe('true');
@@ -4846,6 +5283,7 @@ describe('control center renderer with the real local API', () => {
     const project=server.service.snapshot().projects[0]!;
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
     await wait(()=>expect(element('.project-shell-host .terminal-instance')).toBeTruthy());
+    expect(server.service.publicState(false).projectTerminalStatus).toEqual({[project.id]:true});
     const run=server.service.projectTerminals.list(project.id)[0]!;
     const instance=element('.project-shell-host .terminal-instance');
     click('[data-terminal-float]');const floating=element('.floating-console');
@@ -4872,10 +5310,9 @@ describe('control center renderer with the real local API', () => {
     expect((await fetch(server.url+path+'/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:'bad'})})).status).toBe(404);
     const invalid=await fetch(`${server.url}/api/projects/${project.id}/terminals/${run.id}/resize`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cols:0,rows:30})});expect(invalid.status).toBe(400);
     await closeWindow(window, pageIdle);
-    await mountRenderer({['aiws.project-tab.'+project.id]:'terminal'});
+    await mountRenderer({['aiws.project-tab.'+project.id]:'terminal'},useShellProbe);
     await wait(()=>expect(element('.project-shell-host').textContent).toContain('PROJECT_SHELL_OK'));
     expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);
-    (window as unknown as {Terminal:unknown}).Terminal=ShellProbe;
     click('[data-shell-close]');await wait(()=>expect(element('#modal').textContent).toContain('Tüm terminaller kapatılsın mı?'));click('#modal [data-action="close-modal"]');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);click('[data-shell-close]');await confirmDialog();await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(0));
     await wait(()=>expect(window.document.querySelector('.project-shell-host .terminal-instance')).toBeNull());
     click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));

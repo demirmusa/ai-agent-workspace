@@ -90,8 +90,13 @@
    * events. A task the page stops holding (a reconnect drops what it loaded) is not deleted: only one a broadcast removed is.
    */
   function recordsLoaded() { if (host.bridge && lastSnapshot) lastSnapshot = taskSnapshot(); }
-  function stateChanged() {
+  function stateChanged(narrowed = false) {
     if (!host.bridge) return;
+    // A plugin view may have rendered an earlier state without implementing update().
+    if (narrowed) for (const [container, view] of [...views]) {
+      unmountView(container);
+      view.root.remove();
+    }
     const state = host.bridge.state(), next = taskSnapshot(), previous = lastSnapshot, created = host.bridge.createdRecordIds?.() || { tasks: new Set(), runs: new Set() }; lastSnapshot = next;
     if (!previous || ![...plugins.values()].some(plugin => plugin.active && plugin.listeners.size)) return;
     for (const task of state.tasks) {

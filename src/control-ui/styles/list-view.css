@@ -2,8 +2,10 @@
 .task-list{width:100%;border-collapse:collapse;font-size:13px;min-width:650px}
 .task-list th{text-align:left;color:var(--muted);font-weight:600;font-size:12px;text-transform:none;letter-spacing:0;padding:8px 13px}
 .task-list td{border-top:1px solid var(--line);padding:10px 12px}
-.task-list tbody tr{cursor:pointer}
-.task-list tbody tr:hover{background:var(--surface-hover)}
+.task-list tbody tr[data-open-task]{cursor:pointer}
+.task-list tbody tr[data-open-task]:hover{background:var(--surface-hover)}
+.task-list .task-window-space td{padding:0;border:0}
+.board:has(>.task-list [data-task-window]){overflow-anchor:none}
 .task-list td:nth-child(3){width:45%}
 .task-list th[aria-sort]{padding:0}
 .list-sort{display:inline-flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;text-align:left;padding:8px 12px;cursor:pointer}

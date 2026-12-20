@@ -111,7 +111,7 @@ System administrators only (single-user mode: the local user and the control tok
 | `state` | First message: full [live state](#live-state). A collection patch's `outside` lists the ids in `upsert` that are not live; a client may ignore those it does not hold. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. `upsert` also carries changed tasks, runs and questions that are not live (a task that was just done, a new backlog task), so a client that loaded them keeps them current. Full snapshots contain only live records. The accompanying `records: { [collection]: { remove?, created?, upsert? } }` lists removed and created ids and supplies changed non-live records for clients that hold them. A collection patch's `created` lists the ids in `upsert` that were created since the previous message, which tells a new record from one the client simply had not loaded. Keep records in arrival order and append new ones; only `projects`, `agents`, `skills`, `workflows` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }`: `open` as the sidebar counts (not archived, done, cancelled or a session continuation), `statuses` the board's tasks by status (not archived, not a session continuation), `archived` the archived tasks, `milestones` each milestone's `{ open, closed }` tasks (done and cancelled are closed; archived ones count, session continuations do not), `labels` the tasks that are not archived of each label (lower case). Every task carries `runUsage` (`{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd, costComplete, runs }`) once a run of it reported usage: its runs' usage summed, since the state holds only some of its runs |
 | `update` | Batched run output with its journal entries: `{ events, messages, runs, tasks }`; `tasks` holds the new `journal` summary of each task an entry belongs to |
 | `terminal` | `{ runId, offset, data }` PTY output |
-| `shells` | `{ projectId }`: the project terminal list changed |
+| `shells` | `{ projectId, running }` signals a change to that project's terminal list. `running` is true when any terminal runs, false when all have exited and null when none remain. |
 | `draft`, `organize` | Progress of AI drafting and the backlog organizer |
 | `plugins` | `{ id }`: a plugin was installed, updated or removed |
 
@@ -121,12 +121,14 @@ The journal (events and task messages) is kept in the database, not in the state
 
 ## Live state
 
+`projectTerminalStatus` maps each project with terminals to a boolean indicating whether any terminal runs. Only callers with terminal access to a project receive its entry or its `shells` events. The key disappears when the last terminal closes. Read `GET /api/projects/:id/terminals` for the actual list.
+
 `GET /api/state` and the stream's full state hold the live work: tasks that are not archived and are `ready`, `running`, `waiting`, `paused`, `review` or `completing`, backlog tasks waiting for their scheduled start (`scheduledAt`), and the latest task of each schedule; runs that have not ended or still have a process, and the latest run (and latest agent run) of each live task; pending questions; and the tasks and runs those runs and questions belong to. Catalogs, settings, projects and `projectStats` are complete. Every other task, run and question is read a page at a time from the database:
 
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/tasks` | GET | Tasks newest first by `createdAt`, or by `updatedAt` with `order=updated` (see below). Filters: `projectId`, `status` and `id` (comma-separated lists, or the parameter repeated), `archived` (`false`, the default: not archived; `true`; `all`), `q` (the search the board uses: title, description, task key, work item number and labels, Turkish case folded), `milestoneId` (`none` for tasks without one), `sessionContinuation` (`false` leaves out tasks opened from a provider session, `true` keeps only those), `updatedSince` |
-| `/api/runs` | GET | Runs newest first by `startedAt`. Filters: `projectId`, `taskId`, `status`, `id` (lists), `startedSince`, `finishedSince` |
+| `/api/runs` | GET | Runs newest first by `startedAt`. Filter by `projectId`, `taskId`, `status`, `id` (lists), `startedSince`, `startedThrough`, `finishedSince` (inclusive times). `latest=1` requires 1–200 task ids and selects each task’s newest run and newest agent run before applying the remaining filters. `recentTasks=N` (1–200) requires `finishedSince` and selects the last finished run of each of the N most recently finished tasks matching the filters. This list is ordered by `finishedAt` and paged within that cap. |
 | `/api/questions` | GET | Questions newest first by `createdAt`. Filters: `taskId`, `runId`, `status`, `id` (lists) |
 | `/api/projects/:id/session-tasks` | GET | `{ items: [{ provider, sessionId, taskId }] }`: the provider sessions the project's tasks and their runs hold, so a client can link history sessions to tasks it has not loaded |
 
@@ -140,6 +142,7 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
 | `/api/state` | GET | The [live state](#live-state) with the newest 200 events and messages (see [Live updates](#live-updates-sse)); `?journal=0` leaves them out, `?all=1` adds every task, run and question. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
+| `/api/dashboard` | GET | Aggregates for visible projects, narrowed by comma-separated or repeated `projectId`. An empty `projectId=` selects none. Choose `days=7`, `14` (default) or `30` and an IANA `timeZone` (default UTC). Returns daily outcomes and token/cost usage, previous-period and rolling 24-hour totals, Monday-first hourly heatmap, median runtime in seconds, provider and weekly agent summaries, and per-project counts. Usage is null when no runs reported tokens. `costComplete` distinguishes partial costs. `nextExpiry` is the first rolling daily or weekly expiry in epoch milliseconds, or null when none is due. |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/system/workers` | GET | The [workers](#workers) of the active execution mode, leftover Jobs included (system administrators; `aiws control workers`). 409 when the mode has no workers to show (`capabilities.workloads` of `executionBackends` in the state) |
@@ -163,7 +166,7 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 | `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
 | `/api/questions` | GET | A page of questions (see [Live state](#live-state)) |
-| `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | Question record; answer with `{ "answer": "..." }` |
+| `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | GET returns the question. Add `?poll=1` for `{ status, answer }` plus `runStatus` while pending. POST answers with `{ "answer": "..." }` |
 
 ## Library
 
@@ -202,7 +205,7 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 | `/api/projects/:id/git/fetch`, `/pull`, `/push`, `/commit`, `/merge` | POST | Git actions |
 | `/api/projects/:id/files`, `/files/search`, `/files/content`, `/files/open` | GET / GET, PUT / POST | File tree, search, editor read/save, open in the OS |
 | `/api/projects/:id/terminals[/:terminalId]` | GET, POST, PATCH, DELETE | Project terminals, plus `/input`, `/resize`, `/restart`, `/account` (continue an agent terminal's session as `{ account }`) |
-| `/api/projects/:id/sessions[/:sessionId]` | GET | Provider session history of the project folder. Each item carries the provider's current title (a native `/rename` first, then the provider's own generated title, then the first message) and `subagentCount` when the session spawned subagents |
+| `/api/projects/:id/sessions[/:sessionId]` | GET | Provider session history of the project folder. The list accepts `links=1` to include a matching `linkedTask` summary (`id`, `title`, optional `sessionContinuation`) on each item of this page. Each item carries the provider's current title (a native `/rename` first, then the provider's own generated title, then the first message) and `subagentCount` when the session spawned subagents |
 | `/api/projects/:id/sessions/:sessionId/agents` | GET | The session's subagent tree (`agentTree.agents` with `parentId`) |
 | `/api/projects/:id/sessions/:sessionId/resume`, `/import` | POST | Continue the original session; convert it to a task |
 | `/api/projects/:id/sessions/:sessionId/compact` | POST | Compact the session with `summaryModel` (and optional `summaryProvider`) and continue in a new task with `provider`, `model`, `message`, `terminalMode` |
@@ -232,7 +235,9 @@ The event journal and the task messages are read from the database, oldest first
 | `/api/runs/:id/events` | GET | A run's events |
 | `/api/projects/:id/events` | GET | A project's own events (those whose data names the project, such as code host syncs); `type` keeps only the given types (a comma-separated list, such as `github.sync,github.error`) |
 
-Without `limit` and `cursor` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With either, it is one page: `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
+Task journal pages accept `beforeId` in place of `cursor` when live updates have shifted the oldest entry held by the client. The id must belong to that task and journal. Task events can be filtered by `type` (comma-separated). Task messages accept `runId` and `authorType` (`agent`, `user`, `system`). `completionId` selects the system message that matches the completion event’s task, run and exact text.
+
+Without `limit`, `cursor` or `beforeId` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With a paging parameter, the server returns one page in the form `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
 
 ## Runs
 
@@ -240,7 +245,7 @@ Without `limit` and `cursor` the answer is the list itself, at most the newest 2
 |---|---|---|
 | `/api/runs` | GET | A page of runs (see [Live state](#live-state)) |
 | `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events (see [Journal](#journal)), the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
-| `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
+| `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts. With `tail=1`, a transcript starts at the newest page, in chronological order. Use the same option and pass `nextCursor` as `cursor` for the preceding page. The cursor is exclusive and opaque. A null cursor marks the oldest page. `limit` defaults to 100 with a maximum of 200. Without `tail=1`, the existing forward read is unchanged. |
 | `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |
 | `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input `{ "data": "..." }`, size. A console sends its answers to the program's terminal questions as `{ "data", "reply": <offset> }`, where `reply` is the output offset after the output it answered; only the first answer for that output reaches the PTY. Project terminal `/input` takes the same body |
 | `/api/runs/:id/pause`, `/resume`, `/stop`, `/interrupt` | POST | Process control |

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +28,7 @@ afterEach(async () => {
 const folder = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-native-worker-')); roots.push(root); return root; };
 
 const aiws = runNative;
+const pollPath = (id: string): string => `/api/questions/${id}?${NATIVE_CONTRACT.runs.questionPollQuery}=1`;
 
 interface Seen { method: string; path: string; headers: IncomingHttpHeaders; body: any }
 /** A stand-in control service: records every request and answers with `reply(request, count)`, a status and a body. */
@@ -75,6 +76,19 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     expect(question).toMatchObject({ runId: own.id, kind: 'question', status: 'pending' });
     expect(question.text).toMatch(/^Hangi sürüm\? 🚀\n\n!\[ekran görüntüsü 1\.png\]\(\/api\/attachments\/[^)]+\.png\)$/);
     expect(asked.stdout).toBe(`${JSON.stringify(question, null, 2)}\n`);
+
+    const headers = { Authorization: `Bearer ${token}` };
+    const full = await fetch(`${server.url}/api/questions/${question.id}`, { headers });
+    expect(await full.json()).toEqual(question);
+    const page = vi.spyOn(service, 'questionPage');
+    const poll = await fetch(server.url + pollPath(question.id), { headers });
+    expect(await poll.json()).toEqual({ status: 'pending', answer: null, runStatus: 'waiting' });
+    expect(page).not.toHaveBeenCalled();
+    page.mockRestore();
+    const foreign = service.ask(other.id, { text: 'Other' });
+    const refused = await fetch(server.url + pollPath(foreign.id), { headers });
+    expect(refused.status).toBe(403);
+    await refused.body?.cancel();
 
     const waiting = aiws(['control', 'ask', 'Onay?', '--approval'], env);
     await vi.waitFor(() => expect(service.store.records.questions().some((entry) => entry.text === 'Onay?' && entry.kind === 'approval')).toBe(true), { timeout: 10_000, interval: 50 });
@@ -158,7 +172,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     const replies: Record<string, (path: string) => [number, unknown]> = {
       dismissed: (path) => path.endsWith('/questions') ? [201, { question: { id: 'q_1' } }] : [200, { status: 'dismissed', answer: null }],
       ended: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : path.startsWith('/api/questions/') ? [200, { status: 'pending', answer: null }] : [200, { status: 'cancelled' }],
-      waiting: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : [200, { status: 'pending', answer: null }],
+      waiting: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : [200, { status: 'pending', answer: null, runStatus: 'waiting' }],
     };
     const expected = {
       dismissed: '✗ Question q_1 was dismissed: the operator replied in the terminal or with a new instruction.\n',
@@ -169,12 +183,31 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
       const { url, seen } = await standIn((request) => reply(request.path));
       expect(await aiws(['control', 'ask', 'x', '--run', 'run_a', '--url', url, '--timeout', '1.5'])).toEqual({ code: 1, stdout: '', stderr: expected[name as keyof typeof expected] });
       expect(seen[0]).toMatchObject({ method: 'POST', path: '/api/runs/run_a/questions', body: { text: 'x', kind: 'question' } });
-      expect(seen[1]).toMatchObject({ method: 'GET', path: '/api/questions/q_1' });
+      expect(seen[1]).toMatchObject({ method: 'GET', path: pollPath('q_1') });
+      expect(seen.some((entry) => entry.path === '/api/runs/run_a')).toBe(name === 'ended');
     }
   }, 30_000);
 
+  it('detects the end of a run in one compact poll', async () => {
+    const { url, seen } = await standIn(({ path }) => path.endsWith('/questions') ? [201, { id: 'q_2' }] : [200, { status: 'pending', answer: null, runStatus: 'cancelled' }]);
+    expect((await aiws(['control', 'ask', 'x', '--run', 'run_a', '--url', url, '--timeout', '1'])).stderr)
+      .toBe('✗ Run run_a ended before the question was answered.\n');
+    expect(seen.map(({ path }) => path)).toEqual(['/api/runs/run_a/questions', pollPath('q_2')]);
+  });
+
+  it('preserves base64 across image reads and escapes the name in JSON', async () => {
+    const name = 'şekil [1].png', file = join(folder(), name), bytes = Buffer.alloc(16_385, 0xff);
+    writeFileSync(file, bytes);
+    const { url, seen } = await standIn(({ path }) => path === '/api/attachments' ? [201, { id: 'ok.png', url: '/ok.png' }] : [201, { id: 'q' }]);
+    expect((await aiws(['control', 'ask', 'x', '--image', file, '--url', url, '--no-wait', '--run', 'run_a'])).code).toBe(0);
+    expect(seen[0]?.body).toEqual({ data: bytes.toString('base64'), name });
+    expect(seen[1]?.body).toEqual({ text: 'x\n\n![şekil 1.png](/ok.png)', kind: 'question' });
+  });
+
   it('checks the run, the timeout, the images and the session before sending anything', async () => {
     const root = folder(), text = join(root, 'notes.txt'); writeFileSync(text, 'not an image');
+    const large = join(root, 'oversized.png'), limit = NATIVE_CONTRACT.attachments.maxImageBytes;
+    writeFileSync(large, ''); truncateSync(large, limit + 1);
     const { url, seen } = await standIn((request) => request.path === '/api/attachments' ? [201, { id: 'a_1.txt', url: '/api/attachments/a_1.txt' }] : [500, 'unexpected']);
     const cases: Array<[string[], Record<string, string>, string]> = [
       [['control', 'ask', 'x'], {}, '✗ Use --run or AIWS_RUN_ID when asking a question.\n'],
@@ -183,6 +216,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
       [['control', 'ask', 'x', '--timeout', 'soon'], { AIWS_RUN_ID: 'run_a' }, '✗ --timeout must be positive.\n'],
       [['control', 'ask', 'x', ...Array.from({ length: 21 }, () => ['--image', text]).flat()], { AIWS_RUN_ID: 'run_a' }, '✗ At most 20 images can be attached to one question.\n'],
       [['control', 'ask', 'x', '--image', join(root, 'missing.png')], { AIWS_RUN_ID: 'run_a' }, `✗ Cannot read image ${join(root, 'missing.png')} (ENOENT).\n`],
+      [['control', 'ask', 'x', '--image', large], { AIWS_RUN_ID: 'run_a' }, `✗ Image ${large} exceeds ${limit / 1024 / 1024} MiB.\n`],
       [['control', 'ask', 'x', '--image', root], { AIWS_RUN_ID: 'run_a' }, `✗ Cannot read image ${root} (EISDIR).\n`],
       [['control', 'session'], { AIWS_RUN_ID: 'run_a' }, '✗ No provider session ID was detected. Pass it as an argument: aiws control session <sessionId>.\n'],
       [['control', 'session'], { AIWS_RUN_ID: 'run_a', CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: 'thread' }, '✗ No provider session ID was detected. Pass it as an argument: aiws control session <sessionId>.\n'],

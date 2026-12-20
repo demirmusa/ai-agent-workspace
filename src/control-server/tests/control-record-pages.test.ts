@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import type { ControlState, Question, Run, Task } from '../types.js';
 import { everyProvider } from './helpers/every-provider.js';
+import { liveRun } from './fixtures/db-records.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 afterEach(async () => {
@@ -36,6 +37,107 @@ async function setup() {
 interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 
 describe('record pages', () => {
+  it('streams complete collections in one authorized snapshot across concurrent commits', async () => {
+    const { server, project, task, get } = await setup();
+    const example = task('before', { status: 'done' }), store = server.service.store;
+    const copies = Array.from({ length: 125 }, (_, i) => ({ ...example, id: 'copy' + (i + 1) }));
+    store.state.tasks.push(...copies);
+    store.markChanged({ tasks: copies });
+    store.save();
+    const iterator = store.exportRecords([project.id]);
+    expect(iterator.next().value).toEqual({ name: 'tasks' });
+    const first = iterator.next().value!.items!;
+    expect(first.length).toBeLessThan(126);
+    const last = server.service.task('copy125');
+    last.title = 'after';
+    store.markChanged({ tasks: [last] });
+    store.save();
+    const rest = Array.from(iterator).flatMap(part => part.items ?? []);
+    expect(rest.at(-1)).toMatchObject({ id: 'copy125', title: 'before' });
+    const all = (await get<ControlState>('/state?all=true&journal=0')).body;
+    expect(all.tasks).toHaveLength(126);
+    expect(all.tasks.at(-1)).toMatchObject({ id: 'copy125', title: 'after' });
+    expect(all).not.toHaveProperty('events');
+    expect(Array.from(store.exportRecords([])).filter(part => part.items)).toEqual([]);
+    const abandoned = store.exportRecords();
+    abandoned.next(); abandoned.next(); abandoned.return();
+    expect(store.pages().tasks({ limit: 1 }).total).toBe(126);
+  });
+
+  it('returns dashboard aggregates without hydrating history and validates the calendar', async () => {
+    const { server, task, project, get } = await setup();
+    const owner = task('Dashboard', { status: 'done' });
+    server.service.store.update((tables) => tables.runs.insertNew({ ...liveRun, taskId: owner.id, status: 'completed', startedAt: new Date(Date.now() - 60_000).toISOString(), finishedAt: new Date().toISOString() }, 0));
+    const path = `/dashboard?days=30&projectId=${project.id}&timeZone=Europe%2FIstanbul`;
+    const page = await get<{ days: unknown[]; total: number }>(path);
+    expect(page.status).toBe(200);
+    expect(page.body.days).toHaveLength(30);
+    expect(page.body.total).toBe(1);
+    expect((await get('/dashboard?projectId=other')).body).toMatchObject({ total: 0, agents: [], projects: [], chartUsage: null });
+    expect((await get('/dashboard?projectId=')).body).toMatchObject({ total: 0, nextExpiry: null, projects: [], chartUsage: null });
+    expect((await get('/dashboard?days=365')).status).toBe(400);
+    expect((await get('/dashboard?timeZone=Unknown/Unknown')).status).toBe(400);
+    expect(server.service.store.state.runs).toHaveLength(0);
+  });
+
+  it('counts Unicode labels once per task and updates run-only counts without mutating old statistics', async () => {
+    const { server, project, task, run } = await setup();
+    const item = task('Labels', { tags: ['Üye', 'üYE', '__proto__', 'constructor'] });
+    const stats = () => server.service.store.projectStats()[project.id]!;
+    const before = stats();
+    expect(before.labels).toEqual({ 'üye': 1, ['__proto__']: 1, constructor: 1 });
+    const running = run('r1', item.id, { status: 'running', finishedAt: null });
+    const during = stats();
+    expect([before.runningAgents, during.runningAgents]).toEqual([0, 1]);
+    expect(before.labels).toBe(during.labels);
+    running.status = 'completed'; running.finishedAt = at(5);
+    server.service.store.markChanged({ runs: [running] }); server.service.store.save();
+    expect([during.runningAgents, stats().runningAgents]).toEqual([1, 0]);
+  });
+
+  it('reads the recent finished task list by end time with one run per visible task', async () => {
+    const { task, run, get, project } = await setup();
+    const first = task('First', { status: 'done' }), next = task('Next', { status: 'done' }), old = task('Old', { status: 'done' });
+    run('ended-before', old.id, { startedAt: at(0), finishedAt: at(1) });
+    run('last-started', first.id, { startedAt: at(8), finishedAt: at(9) });
+    run('last-ended', first.id, { startedAt: at(2), finishedAt: at(10) });
+    run('next', next.id, { startedAt: at(6), finishedAt: at(7) });
+    run('still-active', next.id, { status: 'running', startedAt: at(8), finishedAt: null });
+    const path = `/runs?finishedSince=${at(2)}&recentTasks=8`;
+    const page = (await get<Page<Run>>(`${path}&projectId=${project.id}`)).body;
+    expect(page.total).toBe(2);
+    expect(page.items.map((item) => item.id)).toEqual(['last-ended', 'next']);
+    expect((await get<Page<Run>>(`${path}&projectId=other`)).body.total).toBe(0);
+    const subset = (await get<Page<Run>>(`${path}&limit=1`)).body;
+    expect((await get<Page<Run>>(`${path}&cursor=${subset.nextCursor}`)).body.items.map((item) => item.id)).toEqual(['next']);
+    for (const query of ['recentTasks=8', 'recentTasks=0', 'recentTasks=201', 'recentTasks=bad']) {
+      expect((await get(`/runs?${query}${query.endsWith('=8') ? '' : `&finishedSince=${at(0)}`}`)).status, query).toBe(400);
+    }
+  });
+
+  it('limits board runs by task, keeps the latest agent and applies project and time filters', async () => {
+    const { task, run, get, project } = await setup();
+    const first = task('One', { status: 'done' }), second = task('Two', { status: 'done' });
+    run('earlier', first.id, { startedAt: at(1), finishedAt: at(2) });
+    run('agent', first.id, { startedAt: at(2), finishedAt: at(5) });
+    run('tied-agent', first.id, { startedAt: at(2), finishedAt: at(5) });
+    run('command', first.id, { provider: 'command', startedAt: at(6), finishedAt: at(7) });
+    run('second', second.id, { startedAt: at(3), finishedAt: at(4) });
+    const path = `/runs?latest=1&taskId=${first.id},${second.id}`;
+    const page = (await get<Page<Run>>(`${path}&limit=2`)).body;
+    expect(page.total).toBe(3);
+    expect(page.items.map((item) => item.id)).toEqual(['command', 'second']);
+    expect((await get<Page<Run>>(`${path}&cursor=${page.nextCursor}`)).body.items.map((item) => item.id)).toEqual(['agent']);
+    expect((await get<Page<Run>>(`${path}&projectId=other`)).body.total).toBe(0);
+    expect((await get<Page<Run>>(`${path}&projectId=${project.id}`)).body.total).toBe(3);
+    expect((await get<Page<Run>>(`${path}&projectId=`)).body.total).toBe(0);
+    expect((await get<Page<Run>>(`/runs?taskId=${first.id}`)).body.total).toBe(4);
+    expect((await get<Page<Run>>(`/runs?taskId=${first.id}&startedThrough=${at(2)}&finishedSince=${at(3)}`)).body.total).toBe(2);
+    for (const query of ['latest=1', 'latest=maybe', 'startedThrough=bad', `latest=1&taskId=${'t,'.repeat(201)}`]) {
+      expect((await get(`/runs?${query}`)).status, query).toBe(400);
+    }
+  });
+
   it('serves the live state, every record with ?all=1, and the rest a page at a time', async () => {
     const { server, project, get, task, run } = await setup();
     const backlog = task('Waiting idea'), ready = task('Ready work', { status: 'ready' }), done = task('Finished', { status: 'done' });

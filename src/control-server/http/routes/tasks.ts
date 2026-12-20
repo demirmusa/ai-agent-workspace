@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
+import { INVALID_RUN_TOKEN } from '../../run-tokens.js';
 import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import { BUNDLE_CONTENT_TYPE, RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer-protocol.js';
 import { receiveFile, sendFile } from '../request.js';
@@ -64,6 +65,21 @@ const TERMINAL_ACTIONS: Record<string, (c: RouteContext, runId: string) => Promi
   resize: async (c, runId) => { c.service.resize(runId, await c.body()); },
 };
 
+const holdsRunToken = (c: RouteContext): boolean => c.principal.kind !== 'run' || c.service.runTokens.holds(c.principal.grant);
+function downloadWorkspace(kind: 'input' | 'source'): Route {
+  return route('GET', `runs/:run/workspace/${kind}`, async (c) => {
+    const transfer = c.service.runTransfer;
+    const file = await transfer[kind](run(c));
+    try {
+      if (!holdsRunToken(c)) throw new ControlError(INVALID_RUN_TOKEN, 401);
+      const headers: Record<string, string> = file.source
+        ? { 'Content-Type': BUNDLE_CONTENT_TYPE, [SOURCE_HEADERS.branch]: file.source.branch, [SOURCE_HEADERS.commit]: file.source.commit }
+        : { 'Content-Type': 'application/zip' };
+      await sendFile(c.response, file.path, file.size, headers, transfer.limits.timeoutMs);
+    } finally { file.remove(); }
+  });
+}
+
 const runRoutes: Route[] = [
   route('POST', 'runs/:run/images', async (c) => {
     const { service } = c, item = service.run(run(c));
@@ -73,8 +89,8 @@ const runRoutes: Route[] = [
     await service.attachments.materialize(image.url, item.inputDirectory, paths);
     return c.send(201, { ...image, path: agentImagePath(paths, image.id) });
   }),
-  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) })); }),
-  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) }, c.args.agent!, c.params())); }),
+  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item })); }),
+  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item }, c.args.agent!, c.params())); }),
   route('GET', 'runs/:run/context', async (c) => c.send(200, await c.service.runContext(run(c), c.query.get('agent') || undefined))),
   route('POST', 'runs/:run/context', async (c) => c.send(200, await c.service.openRunContextFile(run(c), await c.body()))),
   /** A page of runs, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */
@@ -89,20 +105,12 @@ const runRoutes: Route[] = [
     return c.send(200, { runId: item.id, path, text });
   }),
   // Workspace transfer of remote workers (service/run-transfer.ts): the run input, the source and the result.
-  route('GET', 'runs/:run/workspace/input', (c) => {
-    const archive = c.service.runTransfer.input(run(c));
-    c.response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': String(archive.length), 'Cache-Control': 'no-store' }); c.response.end(archive);
-  }),
-  route('GET', 'runs/:run/workspace/source', async (c) => {
-    const transfer = c.service.runTransfer, bundle = await transfer.source(run(c));
-    try { await sendFile(c.response, bundle.path, bundle.size, { 'Content-Type': BUNDLE_CONTENT_TYPE, [SOURCE_HEADERS.branch]: bundle.branch, [SOURCE_HEADERS.commit]: bundle.commit }, transfer.limits.timeoutMs); }
-    finally { bundle.remove(); }
-  }),
+  downloadWorkspace('input'),
+  downloadWorkspace('source'),
   route('POST', 'runs/:run/workspace/result', async (c) => {
-    const transfer = c.service.runTransfer, principal = c.principal;
+    const transfer = c.service.runTransfer;
     // A worker's run token must still be valid when the branch moves, not only when the upload started.
-    const holds = principal.kind === 'run' ? () => c.service.runTokens.holds(principal.grant) : () => true;
-    return c.send(200, await transfer.receiveResult(run(c), c.query.get('base'), (path) => receiveFile(c.request, c.response, path, { maximum: transfer.limits.maxBytes, timeoutMs: transfer.limits.timeoutMs, types: RESULT_BUNDLE_TYPES }), holds));
+    return c.send(200, await transfer.receiveResult(run(c), c.query.get('base'), (path) => receiveFile(c.request, c.response, path, { maximum: transfer.limits.maxBytes, timeoutMs: transfer.limits.timeoutMs, types: RESULT_BUNDLE_TYPES }), () => holdsRunToken(c)));
   }),
   route('GET', 'runs/:run/terminal', (c) => c.send(200, c.service.terminal(run(c)))),
   ...Object.entries(TERMINAL_ACTIONS).flatMap(([action, perform]) => [`runs/:run/${action}`, `runs/:run/terminal/${action}`].map((path) => route('POST', path, async (c) => { await perform(c, run(c)); return c.ok(); }))),

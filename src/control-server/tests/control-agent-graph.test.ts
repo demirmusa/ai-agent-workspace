@@ -149,7 +149,7 @@ describe('actual provider subagent graph and lazy transcripts', () => {
 
   it('serves a run prompt file so the console can show what the agent was given', async () => {
     const { server, project, request, root } = await setup(); const task = server.service.createTask({ projectId: project.id, title: 'Prompt viewer', provider: 'claude' });
-    const run: Run = { id: 'run_prompt_view', taskId: task.id, provider: 'claude', status: 'completed', startedAt: new Date().toISOString(), executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'pty', inputDirectory: join(root, 'prompt-input') }; server.service.store.state.runs.push(run);
+    const run: Run = { id: 'run_prompt_view', taskId: task.id, finishedAt: new Date().toISOString(), exitCode: 0, provider: 'claude', status: 'completed', startedAt: new Date().toISOString(), executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'pty', inputDirectory: join(root, 'prompt-input') }; server.service.store.state.runs.push(run);
     expect((await request(`runs/${run.id}/prompt`)).status).toBe(404);
     mkdirSync(run.inputDirectory!); writeFileSync(join(run.inputDirectory!, 'prompt.md'), 'Task:\nPROMPT_BODY');
     const prompt = await request(`runs/${run.id}/prompt`).then((r) => r.json()); expect(prompt).toEqual({ runId: run.id, path: join(run.inputDirectory!, 'prompt.md'), text: 'Task:\nPROMPT_BODY' });

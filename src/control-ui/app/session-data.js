@@ -4,8 +4,12 @@ const consoleViews=new Map();
 const runClockReceivedAt=new Map();
 const projectSessionCache=new Map();
 const historyTranscriptCache=new Map();
+function rememberHistoryTranscript(key,entry){
+  historyTranscriptCache.delete(key);
+  if(historyTranscriptCache.size>=48)historyTranscriptCache.delete(historyTranscriptCache.keys().next().value);
+  historyTranscriptCache.set(key,entry);
+}
 const agentSourceCache=new Map();
-const runTranscriptCache=new Map();
 const liveSessions={items:[],managedTitles:{},warnings:[],loading:false,loaded:false,error:''};
 const historyImports=new Map();
 let historySearchTimer=null;
@@ -22,7 +26,7 @@ function historySourcePath(selection){return selection.external?`/live-sessions/
 function retitleManagedConsoles(){for(const view of consoleViews.values()){const managed=view.snapshot?.runs?.findLast(run=>liveSessions.managedTitles[run.id]);if(managed){view.snapshot={...view.snapshot,title:consoleTitle(managed)};if(view.element.isConnected)view.controller.update(view.snapshot);}}}
 // `managed` loads only the provider session names of AIWS's own runs; the full list also scans the machine for sessions started outside the app.
 async function loadLiveSessions(managed=false){
-  if(liveSessions.loading)return;liveSessions.loading=true;
+  if(!canAdministerService()||liveSessions.loading)return;liveSessions.loading=true;
   try{
     const response=await api(managed?'/live-sessions?scope=managed':'/live-sessions');
     if(managed)liveSessions.managedTitles=response.managedTitles;else Object.assign(liveSessions,response,{loaded:true,error:''});
@@ -44,10 +48,10 @@ function pollLiveSessions(){
   if(selectedHistory?.external&&selectedHistory.session.active!==false)void loadSelectedHistory(true);
   if(current?.externalHistory&&activeRun(current))taskHistory(current,true,true);
 }
-const liveSessionsTimer=setInterval(pollLiveSessions,2000);
+window.AIWSUI.visibleInterval(pollLiveSessions,2000);
 document.addEventListener('click',event=>{
   const target=event.target.closest('button,[data-open-task]');if(!target)return;
   if(target.dataset.externalSession)openExternalSession(target.dataset.externalSession);
   else if(target.hasAttribute('data-refresh-live'))void loadLiveSessions();
 });
-window.addEventListener('pagehide',()=>{clearInterval(liveSessionsTimer);for(const view of consoleViews.values())view.controller.destroy();consoleViews.clear();});
+window.addEventListener('pagehide',()=>{for(const view of consoleViews.values())view.controller.destroy();consoleViews.clear();});

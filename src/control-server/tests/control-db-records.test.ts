@@ -1,9 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AGGREGATES, createSchema } from '../db/schema.js';
 import { openRepositories, type Repositories } from '../db/repositories.js';
-import { encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
+import { blankRow, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
+import { dashboard } from '../db/dashboard.js';
+import { WorkQueries } from '../db/work-queries.js';
+import { StateTables } from '../db/state-tables.js';
+import { emptyControlState } from '../store.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
 import { CHANGE_FEED } from '../db/codecs/code-host.js';
@@ -34,6 +38,154 @@ const digestParts = (digest: string): string[] => digest.match(/[\s\S]{8}/g) ?? 
 const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
 
 describe('relational records', () => {
+  it('finds the last stored position only on the first insert, including rows outside the working set', () => {
+    const { db, repos } = open();
+    try {
+      repos.projects.insertNew(fixtures.minimalProject, 0);
+      repos.tasks.insertNew(fixtures.minimalTask, 500);
+      const max = vi.spyOn(repos.tasks, 'maxPosition'), tables = new StateTables(repos);
+      const state = { ...emptyControlState(), ...tables.read(true, { tasks: [], runs: [], questions: [] }) };
+      expect(max).not.toHaveBeenCalled();
+      state.tasks.push({ ...fixtures.minimalTask, id: 'first' }, { ...fixtures.minimalTask, id: 'second' });
+      transaction(db, () => tables.write(state, null));
+      expect(max).toHaveBeenCalledTimes(1);
+      expect(tables.position('tasks', 'first')).toBe(501);
+      expect(tables.position('tasks', 'second')).toBe(502);
+    } finally { db.close(); }
+  });
+
+  it('aggregates the workspace dashboard by local date, including repeated DST hours and partial prices', () => {
+    const { db, repos } = open();
+    try {
+      const { minimalProject, minimalTask, fullRun, liveRun, terminal } = fixtures;
+      const taskId = minimalTask.id, projectId = minimalProject.id, now = Date.parse('2026-11-02T10:00:00Z');
+      const updatedAt = '2026-11-02T04:30:00Z';
+      repos.projects.put(minimalProject);
+      repos.tasks.put({ ...minimalTask, status: 'done', updatedAt });
+      repos.tasks.put({ ...minimalTask, id: 'archived', status: 'done', archivedAt: updatedAt, updatedAt });
+      repos.tasks.put({ ...minimalTask, id: 'continuation', status: 'done', sessionContinuation: true, updatedAt });
+      repos.runs.put({ ...fullRun, taskId, startedAt: '2026-11-01T01:30:00-04:00', finishedAt: '2026-11-01T05:30:10Z' });
+      repos.runs.put({ ...liveRun, taskId, status: 'failed', startedAt: '2026-11-01T01:30:00-05:00', finishedAt: '2026-11-01T06:31:00Z' });
+      repos.runs.put({ ...liveRun, id: 'last_day', taskId, startedAt: updatedAt, usage: { ...liveRun.usage!, totalTokens: 5 } });
+      repos.runs.put({ ...liveRun, id: 'still_live', taskId, startedAt: '2026-08-01T00:00:00Z' });
+      repos.runs.put({ ...fullRun, id: 'previous', taskId, startedAt: '2026-10-23T00:00:00Z' });
+      repos.terminals.put({ ...terminal, startedAt: updatedAt, projectId });
+      const page = dashboard(db, { days: 7, timeZone: 'America/New_York', projectIds: [projectId] }, [{ id: 'codex', name: 'Codex' }], now);
+      expect(page.days).toHaveLength(7);
+      expect(page.days[6]!.start - page.days[5]!.start).toBe(25 * 3600_000);
+      expect(page.days[5]).toMatchObject({ total: 3, done: 1, failed: 1, running: 1 });
+      expect(page.days[6]!.total).toBe(0);
+      expect(page.heatmap[6]![1]).toBe(2);
+      expect(page.heatmap[6]![23]).toBe(1);
+      expect(page.total).toBe(3);
+      expect(page.chartUsage).toEqual({ totalTokens: 51_205, costUsd: 0.4125, costComplete: false });
+      expect(page.previous).toEqual({ total: 1, usage: { totalTokens: 51_200, costUsd: 0.4125, costComplete: true } });
+      expect(page.recent).toEqual({ done: 3, usage: { totalTokens: 5, costUsd: null, costComplete: false } });
+      expect(page.projects).toEqual([{ projectId, live: 2, done: 1, total: 3, usage: page.chartUsage, chartTotal: 3, chartTokens: 51_205 }]);
+      expect(page.agents).toMatchObject([{ name: 'Codex', total: 3, live: 2, failed: 1 }, { name: fixtures.agent.name, total: 1, done: 1 }]);
+      expect(page.providers.find((provider) => provider.provider === 'codex')?.total).toBe(2);
+      expect(page.medianSeconds).toBe(60);
+      expect(page.nextExpiry).toBe(Date.parse(updatedAt) + 86_400_001);
+      expect(page.failing).toEqual({ name: 'Codex', provider: 'codex', total: 1 });
+      expect(JSON.stringify(page)).not.toContain(fullRun.executionSnapshot!.context);
+    } finally { db.close(); }
+  });
+
+  it('separates previous-period usage from chart rows across offsets, the rolling week and project scope', () => {
+    const { db, repos } = open();
+    try {
+      const { minimalProject, minimalTask, liveRun } = fixtures;
+      const now = Date.parse('2026-12-08T12:30:00Z');
+      for (const projectId of ['visible', 'hidden']) {
+        repos.projects.put({ ...minimalProject, id: projectId });
+        repos.tasks.put({ ...minimalTask, id: projectId, projectId, status: 'done', updatedAt: '2026-12-07T23:00:00-02:00' });
+        for (const [name, startedAt] of [
+          ['before', '2026-11-25T00:00:00+01:00'], ['prior', '2026-11-25T00:00:00Z'],
+          ['week', '2026-12-01T14:00:00Z'], ['chart', '2026-12-01T23:30:00-02:00'],
+          ['future', '2026-12-08T10:00:00-04:00'],
+        ] as const) {
+          repos.runs.put({ ...liveRun, id: projectId + name, taskId: projectId, startedAt,
+            status: name === 'prior' ? 'running' : 'completed', usage: { ...liveRun.usage!, totalTokens: 3 } });
+        }
+      }
+      const result = dashboard(db, { days: 7, timeZone: 'UTC', projectIds: ['visible'] }, [], now);
+      expect(result.previous).toMatchObject({ total: 2, usage: { totalTokens: 6 } });
+      expect(result.days[0]).toMatchObject({ total: 1, done: 1, usage: { totalTokens: 3 } });
+      expect(result.total).toBe(1);
+      expect(result.recent).toEqual({ done: 1, usage: null });
+      expect(result.projects).toMatchObject([{ projectId: 'visible', total: 2, done: 1, live: 1, chartTotal: 1, chartTokens: 3 }]);
+      expect(result.agents).toMatchObject([{ total: 3, live: 1, done: 2 }]);
+      expect(result.nextExpiry).toBe(Date.parse('2026-12-08T14:00:00Z') + 1);
+    } finally { db.close(); }
+  });
+
+  it.each([
+    ['+00:01', '2026-11-01T23:59:00Z', '2026-11-08T10:00:00Z'],
+    ['America/Santiago', '2026-09-06T04:00:00Z', '2026-09-12T10:00:00Z'],
+    ['Africa/Cairo', '2026-04-23T22:00:00Z', '2026-04-30T10:00:00Z'],
+  ])('includes the first dashboard slot across unusual midnight boundaries in %s', (timeZone, startedAt, now) => {
+    const { db, repos } = open();
+    try {
+      repos.projects.put(fixtures.minimalProject); repos.tasks.put(fixtures.minimalTask);
+      repos.runs.put({ ...fixtures.liveRun, startedAt });
+      const earlier = new Date(Date.parse(startedAt) - 1).toISOString();
+      repos.runs.put({ ...fixtures.liveRun, id: 'prior', status: 'completed', startedAt: earlier, finishedAt: earlier });
+      const page = dashboard(db, { days: 7, timeZone, projectIds: undefined }, [], Date.parse(now));
+      expect(page.days[0]).toMatchObject({ start: Date.parse(startedAt), running: 1, total: 1 });
+      expect(page.heatmap.flat().reduce((sum, count) => sum + count, 0)).toBe(1);
+      expect(page.previous.total).toBe(1);
+      expect(page.nextExpiry).toBe(Date.parse(earlier) + 7 * 86_400_000 + 1);
+    } finally { db.close(); }
+  });
+
+  it('keeps a bounded usage page independent of working copies, writes and rollbacks', () => {
+    const { db, repos } = open();
+    try {
+      transaction(db, () => seed(repos));
+      const query = new WorkQueries(db), run = fixtures.fullRun, id = run.taskId!;
+      const read = (skip: string[] = []) => query.runUsage([id], skip).get(id);
+      const first = read()!, original = first.totalTokens;
+      expect(original).toBeGreaterThan(0);
+      first.totalTokens = 0;
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('BEGIN; UPDATE runs SET u_total_tokens = 0;');
+      expect(read()!.totalTokens).toBe(0);
+      db.exec('ROLLBACK;');
+      expect(read()!.totalTokens).toBe(original);
+      expect(read([run.id])?.totalTokens ?? 0).toBe(0);
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('UPDATE runs SET u_total_tokens = 0');
+      query.changed('runs');
+      expect(read()!.totalTokens).toBe(0);
+    } finally { db.close(); }
+  });
+
+  it('reads only the matching owners and children of shared tables in caller order', () => {
+    const { db, repos } = open();
+    try {
+      transaction(db, () => seed(repos));
+      const { liveRun, terminal, fullRun, fullProject, generalWorkspace } = fixtures;
+      const mixed = [liveRun.id, terminal.id, 'unknown', fullRun.id, liveRun.id];
+      expect(repos.runs.getMany(mixed)).toStrictEqual([liveRun, fullRun, liveRun]);
+      expect(repos.terminals.getMany(mixed)).toStrictEqual([terminal]);
+      expect(repos.runs.get(terminal.id)).toBeUndefined();
+      expect(repos.projects.getMany([generalWorkspace.id, fullProject.id])).toStrictEqual([fullProject]);
+      expect(repos.runs.byKey([], true)).toEqual([]);
+      const digests = (items: Array<{ key: string; digest?: string }>) => new Map(items.map((item) => [item.key, item.digest]));
+      expect(digests(repos.runs.byKey(mixed, true))).toEqual(digests(repos.runs.query({}, { digests: true })));
+    } finally { db.close(); }
+  });
+
+  it('keeps scalar row defaults independent across encodes and reads', () => {
+    for (const aggregate of AGGREGATES) for (const table of aggregate.tables) {
+      const first = blankRow(table), reference = blankRow(table);
+      expect(first).not.toBe(reference);
+      expect(Object.values(first).every((value) => value === null || value === 0)).toBe(true);
+      for (const column of table.columns) first[column.name] = 'edited';
+      expect(blankRow(table)).toEqual(reference);
+    }
+  });
+
   it('read back every record type exactly as written, absent and null kept apart', () => {
     const { db, repos } = open();
     transaction(db, () => seed(repos));
@@ -155,6 +307,34 @@ describe('relational records', () => {
     // An entry written again keeps its place.
     repos.messages.append({ ...fixtures.messages[0]!, text: 'düzeltildi' });
     expect(repos.messages.records.all().map((message) => message.text)).toEqual(['düzeltildi', '', 'Başladı']);
+  });
+
+  it('resumes interrupted event retention across sequence gaps without losing recent rows or children', () => {
+    const { db, repos } = open();
+    try {
+      db.exec(`WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<20000)
+        INSERT INTO events(seq,id,type,message,created_at) SELECT n*2, 'event'||n, 'sample', 'test', 'at' FROM s`);
+      repos.events.append(fixtures.events[4]!);
+      const last = repos.events.last();
+      db.exec('BEGIN');
+      expect(repos.events.keepNewest(0)).toBe(20001);
+      db.exec('ROLLBACK');
+      expect(repos.events.records.count('', [])).toBe(20001);
+      db.exec(`CREATE TEMP TRIGGER refuse_retention BEFORE DELETE ON events WHEN OLD.seq = 30000
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+      expect(() => repos.events.keepNewest(2)).toThrow('interrupted');
+      const left = repos.events.records.count('', []);
+      expect(left).toBeLessThan(20001);
+      expect(left).toBeGreaterThan(2);
+      db.exec('DROP TRIGGER refuse_retention');
+      expect(repos.events.keepNewest(2)).toBe(left - 2);
+      expect(repos.events.records.keys()).toEqual(['event20000', fixtures.events[4]!.id]);
+      expect(repos.events.records.get(fixtures.events[4]!.id)).toStrictEqual(fixtures.events[4]);
+      expect(repos.events.keepNewest(2)).toBe(0);
+      expect(repos.events.keepNewest(0)).toBe(2);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM event_data_fields').get()).toEqual({ n: 0 });
+      expect(repos.events.last()).toBe(last);
+    } finally { db.close(); }
   });
 
   it('keeps the audit log append-only and filters it', () => {

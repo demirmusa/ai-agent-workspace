@@ -5,8 +5,10 @@
 //! (`src/shared/contract/native-contract.json`) and printed by the hidden `aiws __native-commands`. Every other
 //! command line goes to the TypeScript CLI (`forward.rs`), so `aiws` can be this binary on an agent's `PATH`.
 
+mod diff;
 mod dispatch;
 mod forward;
+mod history;
 
 use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
@@ -67,8 +69,24 @@ enum Control {
     Organize(Organize),
     #[command(subcommand)]
     Transfer(Transfer),
+    /// Offline controller inspections, with input on stdin.
+    #[command(subcommand)]
+    Inspect(Inspect),
     #[command(subcommand)]
     Runs(Runs),
+}
+
+#[derive(Subcommand)]
+enum Inspect {
+    /// Parse NUL-delimited raw and numeric Git changes, untracked paths and conflicts.
+    #[command(name = aiws_contract::inspection::DIFF_COMMAND)]
+    Diff,
+    /// Count lines in Git numstat output without collecting changed paths.
+    #[command(name = aiws_contract::inspection::TOTALS_COMMAND)]
+    Totals,
+    /// Summarize verified session files from a JSON Lines manifest.
+    #[command(name = aiws_contract::inspection::HISTORY_COMMAND)]
+    History,
 }
 
 fn main() -> ExitCode {
@@ -110,19 +128,14 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         }
     };
     let Command::Control { url, command, .. } = cli.command;
-    let command = match command {
-        // The UI server talks to the controller its own options name, not to the control URL.
-        Control::Ui(ui) => {
-            return ui.run(forward::package_folder()).map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS);
-        }
-        other => other,
-    };
-    let mut stdout = std::io::stdout().lock();
-    let mut context = Context {
+    // The UI has its own controller and ZIP packing is offline. Neither needs the local service
+    // lock or the process lookup (tasklist on Windows) used to construct a worker client.
+    let mut stdout = std::io::stdout();
+    let mut context = std::cell::LazyCell::new(|| Context {
         client: Client::new(control_url(url.as_deref(), &process_vars), &process_vars),
         vars: &process_vars,
         out: &mut stdout,
-    };
+    });
     let result = match command {
         Control::Ask(ask) => ask.run(&mut context),
         Control::Reply(reply) => reply.run(&mut context),
@@ -130,9 +143,16 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Complete(complete) => complete.run(&mut context),
         Control::Request(request) => request.run(&mut context),
         Control::Organize(organize) => organize.run(&mut context),
-        Control::Transfer(transfer) => transfer.run(&mut context),
+        Control::Transfer(Transfer::Download(download)) => download.run(&mut context),
+        Control::Transfer(Transfer::Upload(upload)) => upload.run(&mut context),
+        Control::Transfer(Transfer::Pack) => aiws_worker::pack_zip(),
+        Control::Transfer(Transfer::Unpack(command)) => command.run(),
+        Control::Inspect(Inspect::History) => history::run().map_err(|error| Error(error.to_string())),
+        Control::Inspect(mode @ (Inspect::Diff | Inspect::Totals)) => {
+            diff::run(matches!(mode, Inspect::Totals)).map_err(|error| Error(error.to_string()))
+        }
         Control::Runs(runs) => runs.run(&mut context),
-        Control::Ui(_) => unreachable!("the UI server runs above"),
+        Control::Ui(ui) => ui.run(forward::package_folder()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

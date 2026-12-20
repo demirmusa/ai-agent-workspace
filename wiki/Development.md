@@ -69,6 +69,10 @@ The UI needs no build step while you edit it: change a file in `src/control-ui` 
 
 Vendor files (`/vendor/`: xterm, Monaco, EasyMDE, DOMPurify), plugin files and plugin themes stay separate. A vendor file, an inline style or a tag with other attributes ends a run of local files, so a page that interleaves them gets more than one bundle (`ui-2.js`), each where its first file was. Only `index.html` lists the files; the build and the UI tests read it through `scripts/ui-bundle.ts`.
 
+The terminal and Markdown libraries live in inert templates so version stamps still follow the build. Their first use loads the group once. A terminal keeps receiving its replay and live output while it loads. A description remains editable and transfers its text and selection to EasyMDE. Monaco loads only when opening a text file. The loader in `ui-common.js` lets pending scripts finish before installing Monaco's AMD loader and asks AMD for subsequent libraries.
+
+Opening the board without a terminal or editor skips seven requests. Together these files measure 1,115,057 bytes on disk and 314,264 bytes using Node 26.13 gzip defaults per file. This comparison excludes HTTP headers and assumes an empty browser cache.
+
 The service (`npm run control`, the desktop app, the Docker image) and the separate UI server (`aiws control ui`, in Rust) serve the bundles and their source maps under `/bundle/` from `dist/ui-bundle` and apply one rule to the page, without parsing it (`control-server/http/ui-bundle.ts`): the built `index.html` is served as it is at `/` while `manifest.json` has the version the server knows (`staticAssets.bundleManifestVersion` of the shared contract) and every file named in its `hashes` still has that hash; otherwise the source `index.html`, which names the separate files. An edited file, an updated icon or vendor file, any edit of `index.html` (a file added or moved there included) or a missing built page makes the next page load name the separate files again until the next build. So editing stays build-free, and a stale bundle is never served; `/bundle/index.html` and other files there the manifest does not list answer 404, so a stale built page cannot be fetched either. A stamped URL is cached for good, an unstamped one is revalidated (`no-cache`) at every load. Only the source page, in that fallback, is stamped at serve time: the Node.js server stamps it with each file's size and modification time. The Rust UI server applies the same rule from the same files (it hashes each file the manifest names and compares) and in the fallback serves the source page unstamped: every file is then revalidated at each load, slower but never stale. `AIWS_UI_BUNDLE=off` serves the separate files even when the bundle is current. `startControlServer` with its own `staticDir`, as the tests use it, serves a bundle only when it is also given `uiBundleDir`.
 
 ### CLI bundle
@@ -88,10 +92,15 @@ The commands workers and agents run inside a task run (`aiws control transfer`, 
 - `crates/aiws`: the binary. It takes the same command lines as the TypeScript CLI. `aiws --version` prints the version of `src/package.json`; the hidden `aiws __native-commands` prints the commands it implements. Every other command line goes to the TypeScript CLI (below).
 - `crates/aiws-contract`: the shared constants, generated at build time from `src/shared/contract/native-contract.json` and `src/package.json` (its version and `bin.aiws`, the TypeScript CLI's entry).
 - `crates/aiws-client`: how the binary reaches the service: the control URL (`--url`, `AIWS_CONTROL_URL`, the local service lock, the default), the credential (`AIWS_CONTROL_TOKEN`, or the file `AIWS_CONTROL_TOKEN_FILE` names, waited on for a new token after a 401), the requests with the `x-aiws-client: cli` header and the error messages of the TypeScript client. The operator commands keep the TypeScript copy (`control-endpoint.ts`, `cli/commands/control/client.ts`) until they move; both take their names, limits and timeouts from the contract.
-- `crates/aiws-worker`: the worker commands the binary owns: `aiws control ask`, `reply`, `session`, `complete` (with the operator's `runs complete <id>`, which sends the same completion) and `transfer download|upload`. `complete` in a workspace `transfer download` filled uploads the result first.
+- `crates/aiws-worker`: the worker commands the binary owns: `aiws control ask`, `reply`, `session`, `complete` (with the operator's `runs complete <id>`, which sends the same completion) and `transfer download|upload`. `complete` in a workspace `transfer download` filled uploads the result first. `ask --image` checks the size before reading and while encoding base64 directly into a single retryable JSON buffer. On Windows GNU with a release build, posting an image to a loopback test service used 7 MiB peak working set for 1 KiB in both versions and 20.3 MiB for 10 MiB (57.1 MiB on `1d894bc`).
   - The transfer streams everything through files in a private temporary folder, removed when the command ends however it ends: the run input archive and the source bundle are written while they arrive, the result bundle is sent from its file with its length. Bundles, the clone and the worker's last commit use the `git` program, as the TypeScript CLI did, with the settings that always hold (no hooks, no fsmonitor, no `ext::` transport, no submodule recursion, no prompts); the service's fuller guard (`git-safety.ts`) protects rights a worker's Git does not have, since it runs as the agent.
-  - The run input reader (`archive.rs`) keeps the rules and messages of `readZipEntries` in `shared/core/zip-archive.ts` in the same order, reading from the file: declared sizes are checked against `transfer.runInputLimits` before an entry is inflated, inflation (miniz_oxide through `flate2`, no zlib) stops at the declared size and checks the CRC-32, and entries go straight into their folder as new files (`create_new`, never through an existing file or link; every folder on the way must be a real folder). A refused or damaged entry removes what the download wrote. The shared vectors `archive-paths.json` and `zip-archives.json` run against both readers.
+  - The ZIP writer in `archive/write.rs` serves both run input downloads and offline plugin packing. The hidden `control transfer pack` command takes checked file metadata from `shared/core/zip-archive.ts` on standard input. Both this command and the UI skip local service discovery. With a fresh synthetic service lock, packing an empty ZIP on Windows took 7 ms (median of five calls, formerly 336 ms with the process lookup). The writer reads and deflates one file at a time, writing CRC and size descriptors after each entry. The service redirects standard output to a private temporary ZIP and only starts sending once the writer succeeds and the run and its credential are checked again. Completion, cancellation, disconnect and packing errors remove that file. The offline plugin command still returns its archive as a buffer.
+  - For four random 32 MiB files in a synthetic run, preparing the ZIP took 2,395 ms on `1d894bc` and 759 ms with the native writer. Node peak RSS was 489 and 73 MiB respectively, with a separate sample of the native process peaking at 6.6 MiB. Maximum event loop delay went from 2,401 to 17 ms. Four 1 KiB files took 1 and 14 ms respectively, including process startup. These are medians of three runs per version on Windows with Node 26 and the Cargo release build. They cover `RunTransfer.input` before network transfer, with input files prepared in advance. The tradeoff is a temporary file about the size of the compressed input until the download ends.
+  - The Rust ZIP reader (`archive.rs`) validates worker inputs and plugin archives. Workers read a file under `transfer.runInputLimits` and extract into new paths, cleaning up on failure. The hidden offline `control transfer unpack` command accepts the bounded plugin ZIP on stdin and streams names, execute flags and contents back to the installer. This keeps decompression off the service event loop and leaves `pluginRelativePath` and top-level folder handling with the installer. Both callers check declared sizes before inflation, stop at the declared size and verify CRC-32. The vectors `archive-paths.json` and `zip-archives.json` exercise the native reader and installer.
+  - On Windows (Node 26, release build), decoding a plugin with four random 8 MiB files took 168 ms, up from 120 ms with synchronous zlib. The longest gap between 1 ms timer callbacks dropped from 121 to 16 ms. With four 1 KiB files the median went from 1 ms to 24 ms. These are medians of three local calls, including process startup and pipe transfers.
 - `crates/aiws-ui`: the separate UI server, `aiws control ui` (below).
+
+A waiting `ask` requests `/api/questions/:id?poll=1` once per second. A pending reply carries the run status, so the worker only requests a separate run record from older controllers. The service uses the records the permission check already touched and avoids counting or loading a page for a single question. On loopback with a synthetic run token (Node 26, Windows), a batch of 100 pending polls took 75 to 40 ms for a 16-character question and 62 to 32 ms for 20,000 characters (before and after, medians of three batches). Uncompressed response bodies per poll fell from 542 and 20,532 bytes respectively to 56 bytes each.
 
 The HTTP client is `ureq` 3, a small blocking client: a worker command makes a few requests one after another, so it needs no async runtime, and the release binary stays about 1 MB. TLS uses the operating system: `native-tls` (SChannel) on Windows and rustls with the `ring` provider and the platform verifier elsewhere, so an `https` controller with an internal CA works; it never uses a proxy from the environment, as Node's `fetch` does not. A token from `AIWS_CONTROL_TOKEN_FILE` that the service refuses is replaced at most once per request. The local service lock counts while its process runs: Linux reads `/proc`, macOS and other Unix systems ask `ps -p`, Windows `tasklist` (the standard library has no such call and the workspace has no unsafe code), and a lock older than `serviceLockStaleMs` never counts.
 
@@ -121,7 +130,25 @@ export "$(node ../src/scripts/build-native.mjs --print-env)"
 node ..\src\scripts\build-native.mjs --print-env | ForEach-Object { $name, $value = $_ -split '=', 2; Set-Item "env:$name" $value }
 ```
 
-**Hand-over.** `nativeCommands` in the contract lists the command paths the binary owns: `control ask`, `control reply`, `control session`, `control ui`, `control complete`, `control request`, `control organize` (the two task changes a worker's token allows; the operator's `tasks update` stays TypeScript), `control transfer` (the whole group) and `control runs complete` (one command of the `runs` group, whose other commands stay TypeScript). `cli/index.ts` finds the command words of the command line before it loads the command tree, reading through the options `aiws` and `aiws control` take before a command (`cli.rootOptions` and `cli.controlOptions` of the contract, which a test keeps equal to `program.ts` and `commands/control.ts`) and a `--`; the binary decides the same way, and both run the cases in `src/shared/contract/vectors/native-commands.json`. On a match the CLI runs the binary (`shared/core/native-binary.ts`, which also owns where the binary is) with the whole command line and the same standard streams, passes on SIGINT, SIGTERM and SIGHUP (on Windows a console Ctrl+C reaches the binary itself), and ends with the binary's exit code or signal. The TypeScript CLI owns nothing of such a command: a command moves whole and its TypeScript implementation is deleted in the same change; `aiws control --help` names the binary's commands from the contract. Any other command starts no process.
+**Git changes.** The controller launches Git with its repository safety checks. It streams the
+NUL-delimited raw and numeric sections of a single diff into `control inspect diff`. Rust joins
+renames, binary flags, untracked paths and conflicts and counts every file. The controller keeps
+the first 2,000 paths in its locale order. `control inspect totals` uses the same parser for worktree
+counts without keeping file records. Patch requests stop reading Git at the display limit.
+
+**Session history.** After verifying the session identity and project scope, the controller sends changed
+files on the visible page to one offline `control inspect history` process. Rust scans one bounded JSONL
+tail at a time for turn state, timestamps and titles. The controller applies its shared public text and
+date rules and keeps a summary only for the lifetime of that file verification. A changed identity, size
+or timestamp invalidates it. No provider configuration or credentials are read by the native scan.
+The project index expires on access after 30 seconds and keeps at most 12 projects within an estimated
+48 MiB budget. It stores searchable prefixes of first messages. Visible rows and imports read the
+full first message on demand when the prefix was truncated. External live sessions share one native
+summary batch and one title lookup per scan. Their first messages use the same public display
+limit as the history page. A provider's process registry takes precedence over the transcript
+when it reports the activity of an owned session.
+
+**Hand-over.** `nativeCommands` in the contract lists the command paths the binary owns: `control ask`, `control reply`, `control session`, `control ui`, `control complete`, `control request`, `control organize` (the two task changes a worker's token allows; the operator's `tasks update` stays TypeScript), `control transfer` and `control inspect` (whole groups) and `control runs complete` (one command of the `runs` group, whose other commands stay TypeScript). `cli/index.ts` finds the command words of the command line before it loads the command tree, reading through the options `aiws` and `aiws control` take before a command (`cli.rootOptions` and `cli.controlOptions` of the contract, which a test keeps equal to `program.ts` and `commands/control.ts`) and a `--`; the binary decides the same way, and both run the cases in `src/shared/contract/vectors/native-commands.json`. On a match the CLI runs the binary (`shared/core/native-binary.ts`, which also owns where the binary is) with the whole command line and the same standard streams, passes on SIGINT, SIGTERM and SIGHUP (on Windows a console Ctrl+C reaches the binary itself), and ends with the binary's exit code or signal. The TypeScript CLI owns nothing of such a command: a command moves whole and its TypeScript implementation is deleted in the same change; `aiws control --help` names the binary's commands from the contract. Any other command starts no process.
 
 **Forwarding.** The binary hands every command line it does not own to the TypeScript CLI of its package (`node <package>/dist/cli/index.js`, the package being two folders above `native/bin`) with the same arguments, standard streams and exit code; on Linux and macOS the CLI replaces the binary's process. So `aiws` can be the binary for agents and workers:
 
@@ -135,7 +162,9 @@ People still reach the TypeScript CLI through `npm link`; it hands the binary's 
 
 **Shared vectors.** Logic both sides implement is pinned by cases in `src/shared/contract/vectors/` that vitest and `cargo test` both run, not by prose: the command lines the binary owns (`native-commands.json`), and for the UI server how a request target becomes a path (`request-path.json`), the loopback `Host` check (`host-guard.json`), the client behind trusted proxies (`request-client.json`) and which paths go to the service (`service-paths.json`). Change a rule on one side, add its case there, and the other side's test fails until it agrees.
 
-**UI server.** `aiws control ui` (`crates/aiws-ui`) serves the UI's files from the package (`control-ui/`, the bundle in `dist/ui-bundle`, vendor files from `node_modules`) with the service's headers, validators and gzip, and forwards the service's paths, the event stream and the voice WebSocket to the controller. Everything it shares with the combined service comes from the contract (`http`, `staticAssets`, `uiServer`) and the vectors above; `control-server/tests/control-ui-server.test.ts` runs the binary in front of the real service. It runs on hyper 1 with a single-threaded tokio runtime: one thread serves every connection, so a browser's open event stream, a WebSocket and a burst of API calls cost a few KB each instead of a thread, and it held 6.5 MB idle and 10 MB under load (page, event stream, 200 API calls) where the Node.js server held 70 and 95 MB. The binary grew from 0.95 to 1.5 MB. The client to the controller is hyper-util's pooled client with TLS from the operating system as above (hyper-tls on Windows, hyper-rustls elsewhere). On Windows a connection to a closed loopback port takes about 2 seconds to fail (Windows retries the SYN; Node.js turns that off with an ioctl the workspace's `unsafe_code = "forbid"` rules out), so a stopped local controller answers 502 after 2 seconds instead of at once.
+**UI server.** `aiws control ui` (`crates/aiws-ui`) serves the UI's files from the package (`control-ui/`, the bundle in `dist/ui-bundle`, vendor files from `node_modules`) with the service's headers, validators and gzip, and forwards the service's paths, the event stream and the voice WebSocket to the controller. Everything it shares with the combined service comes from the contract (`http`, `staticAssets`, `uiServer`) and the vectors above; `control-server/tests/control-ui-server.test.ts` runs the binary in front of the real service. It runs on hyper 1 with a single-threaded tokio runtime: one thread serves every connection, so a browser's open event stream, a WebSocket and a burst of API calls cost a few KB each instead of a thread, and it held 6.5 MB idle and 10 MB under load (page, event stream, 200 API calls) where the Node.js server held 70 and 95 MB. The binary grew from 0.95 to 1.5 MB. Both servers match explicit gzip codings with positive quality using `staticAssets.gzipPattern` (`vectors/gzip.json`). Requests for the same cached file version in the combined server share one read and gzip. In the separate UI server, static assets use one blocking task at a time so disk reads, hashing and gzip leave that network thread available. Plain HEAD requests for files other than the page use the file size, and gzip requests read the source only on a cache miss (the page needs its content hash). The client to the controller keeps up to eight idle connections and expires them with the pool timer. It uses hyper-util's pooled client with TLS from the operating system as above (hyper-tls on Windows, hyper-rustls elsewhere). On Windows a connection to a closed loopback port takes about 2 seconds to fail (Windows retries the SYN; Node.js turns that off with an ioctl the workspace's `unsafe_code = "forbid"` rules out), so a stopped local controller answers 502 after 2 seconds instead of at once.
+
+On Windows with the GNU release build, 100 sequential gzip GETs of a warmed 8 MiB repeated-byte script on loopback took 242 ms on `1d894bc` and 19 ms with the lazy reads (median of three batches, Node 26 HTTP client). The same test with 8 KiB went from 17 to 27 ms per batch, including the cost of scheduling the blocking task. A health check sent 8 ms into the first gzip request for an 8 MiB random file took 215 ms before and 1 ms after in a single trial.
 
 ## Tests
 
@@ -214,11 +243,15 @@ State lives in SQLite (`store.ts`) plus `settings.json` (see [Saves and broadcas
 
 The service keeps the state in memory, except the tasks, runs and questions that are not live (see below), and changes it in place. After a change it calls `ctx.changed(change)` (the broadcaster's `changed`, which also calls the store's `scheduleSave`): a save is scheduled 150 ms later and a state broadcast within 40 ms. Neither serializes the whole state again. The store's change journal (`StateChanges` in `control-server/state-changes.ts`) records which records changed, and the scheduled save writes only their rows (see [Relational storage layer](#relational-storage-layer)).
 
-The broadcast does not read these marks. It first commits the pending save (`store.commitPending()`), and then sends the records the commits changed. TEMP triggers on the store's connection (`db/change-capture.ts`) note every insert, update and delete of a record's rows, its child rows included, in `temp.changed_rows`; after each commit the store takes the notes and hands them to `store.onCommit` listeners. A commit outside a broadcast (a retried save, a sweep that found an unmarked change) schedules a broadcast; a terminal save goes out with the next one. Records the tables refused are sent from memory with every broadcast until they are stored. Only catalogs users reorder note a record whose position alone changed. The patch (`http/state-patches.ts`) sends each changed record the audience may see as `upsert` and the others as `remove`, plus the records whose view changes without a write (a running run's active time, a task's journal summary). It keeps no copy of the records; only the small top-level values are compared with the text last sent. Records keep their place on the client and new ones are appended, as in the service; only projects, agents, skills, workflows and schedules, which users reorder, carry their `order` when a record of theirs moved. Server plugin events (`task.created`, `task.statusChanged`, `run.finished` and so on) come from the same notes, which keep each record's status and update time from before the first change. Full broadcasts keep the live state separate from historical updates (`records.<collection>.upsert`) and include creation and removal IDs even on the first broadcast after a stream opens. A task or project deletion flushes pending events before removing runs. A run that ends before its first broadcast emits both start and finish events. The state also carries `projectStats` (`db/project-stats.ts`): task counts per project from one grouped query, read again after a commit that changed tasks or runs.
+The broadcast does not read these marks. It first commits the pending save (`store.commitPending()`), and then sends the records the commits changed. TEMP triggers on the store's connection (`db/change-capture.ts`) note every insert, update and delete of a record's rows, its child rows included, in `temp.changed_rows`; after each commit the store takes the notes and hands them to `store.onCommit` listeners. A commit outside a broadcast (a retried save, a sweep that found an unmarked change) schedules a broadcast; a terminal save goes out with the next one. Records the tables refused are sent from memory with every broadcast until they are stored. Only catalogs users reorder note a record whose position alone changed. The patch (`http/state-patches.ts`) sends each changed record the audience may see as `upsert` and the others as `remove`, plus the records whose view changes without a write (a running run's active time, a task's journal summary). It keeps no copy of the records; only the small top-level values are compared with the text last sent. Records keep their place on the client and new ones are appended, as in the service; only projects, agents, skills, workflows and schedules, which users reorder, carry their `order` when a record of theirs moved. Server plugin events (`task.created`, `task.statusChanged`, `run.finished` and so on) come from the same notes, which keep each record's status and update time from before the first change. Full broadcasts keep the live state separate from historical updates (`records.<collection>.upsert`) and include creation and removal IDs even on the first broadcast after a stream opens. A task or project deletion flushes pending events before removing runs. A run that ends before its first broadcast emits both start and finish events. The state also carries `projectStats` (`db/project-stats.ts`): grouped SQL counts for tasks, milestones and distinct labelled tasks. A run-only commit refreshes only the number of running agents.
 
 ### Finding tasks, runs and questions
 
-Service code never scans `state.tasks`, `state.runs` or `state.questions`. `work-records.ts` (`store.records`, `ctx.records` in the service) is the one owner of finding, adding and removing them: `task(id)`, `run(id)`, `question(id)`, `tasks({ projectId, statuses, archived, workItemNumber, withField, dependsOnAny, awaitingDelivery, awaitingSlot, … })`, `runs({ taskId, taskIds, ids, unfinished, startedSince })`, `questions({ taskId, taskIds, runId, status })`, `latestRun`, `usageRuns`, `has`, `addTasks`, `addRun`, `addQuestion` and `removeTasks`. Memory holds only the working set: the live records (`liveRecords`, below), read at startup by `db/work-queries.ts` `liveIds` with the latest runs of the live tasks, plus the records taken since the last eviction. A query matches the records in memory in memory and asks the database (`db/work-queries.ts`) for the others; those it finds are read into memory (`StateTables.load`) and come back in collection order. A record that left memory while code still holds it comes back as the same instance (a `WeakRef` per id), and a record that `changed` names after it left (an edit after an await) comes back into memory, so the save writes it; a `full` change and an explicit `store.save()` bring back every record still held that differs from its rows, and each eviction compares the held records with what their rows held when they left: one edited without a mark is reported as a missed mark, read back and saved. After each save, and a second after records were read, `evict` drops every record that is neither live nor taken this turn. A record not stored yet, refused by the tables, or whose rows differ from it stays; one that differs without a mark is reported as a missed mark and saved first. A removed task, run or question that is not deleted yet is never read back; `removeTasks` finds the stored runs and questions of the tasks in the database, so their rows and replays go too, and store maintenance looks up a replay's run in memory or the database. Outside the change check a record looked up by id is also marked for the next save, so an edit nobody marked is still written. Under the change check (`VITEST`, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark; at startup the working set is compared with `liveRecords` of the whole stored state. `ctx.busyRuns()` lists the runs that hold a workspace or a slot (unfinished, or with a process). A query reads every record it matches outside memory in full, so a loop that runs each second asks only for the records it can act on: the delivery tick reads the tasks `awaitingDelivery` (something to deliver and a delivery not yet settled), not every done task with its run, and the ready queue the continuations that hold a slot (`awaitingSlot`) and, while a ready task waits, the blocked open tasks that raise priorities (`priorityTasks`, kept until a commit changes tasks). Only `store.ts`, `state-view.ts` (which defines the live state) and `work-records.ts` read the arrays themselves.
+Converting a terminal without an assigned session ID checks the IDs of at most 100 recent sessions after the history scan. `WorkRecords.runSessionIds` overlays pending edits and deletions on the indexed run lookup. The `resumedSession` task query uses the provider and session ID for duplicate detection and continuation reuse. History file UUIDs are compared without regard to case. A task continuation uses the same index and checks the exact ID because providers can issue case-sensitive session IDs.
+
+On Windows with Node 26, 100 lookups of 100 candidate IDs took 4.3 ms before and after with 30 runs, and fell from 281 ms to 4.5 ms with 3,000 runs. Finding the continuation among 3,000 tasks took 0.9 ms, down from 130 ms, and loaded one task. Medians of three freshly opened synthetic stores with one run per task, 1 KiB descriptions, one matching ID and no filesystem scan.
+
+Service code never scans `state.tasks`, `state.runs` or `state.questions`. `work-records.ts` (`store.records`, `ctx.records` in the service) is the one owner of finding, adding and removing them: `task(id)`, `run(id)`, `question(id)`, `tasks({ projectId, statuses, archived, workItemNumber, withField, dependsOnAny, awaitingDelivery, awaitingSlot, … })`, `runs({ taskId, taskIds, ids, unfinished, startedSince })`, `questions({ taskId, taskIds, runId, status })`, `latestRun`, `runUsage` (SQL totals combined with unsaved runs), `has`, `addTasks`, `addRun`, `addQuestion` and `removeTasks`. Memory holds only the working set: the live records (`liveRecords`, below), read at startup by `db/work-queries.ts` `liveIds` with at most two indexed latest-run lookups per newly live task, plus the records taken since the last eviction. A query matches the records in memory in memory and asks the database (`db/work-queries.ts`) for the others; those it finds are read into memory (`StateTables.load`) and come back in collection order. A record that left memory while code still holds it comes back as the same instance (a `WeakRef` per id), and a record that `changed` names after it left (an edit after an await) comes back into memory, so the save writes it; a `full` change and an explicit `store.save()` bring back every record still held that differs from its rows, and each eviction compares the held records with what their rows held when they left: one edited without a mark is reported as a missed mark, read back and saved. After each save, and a second after records were read, `evict` drops every record that is neither live nor taken this turn. A record not stored yet, refused by the tables, or whose rows differ from it stays; one that differs without a mark is reported as a missed mark and saved first. A removed task, run or question that is not deleted yet is never read back; `removeTasks` finds the stored runs and questions of the tasks in the database, so their rows and replays go too, and store maintenance looks up a replay's run in memory or the database. Outside the change check a record looked up by id is also marked for the next save, so an edit nobody marked is still written. Under the change check (`VITEST`, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark; at startup the working set is compared with `liveRecords` of the whole stored state. `ctx.busyRuns()` lists the runs that hold a workspace or a slot (unfinished, or with a process). A query reads every record it matches outside memory in full, so a loop that runs each second asks only for the records it can act on: the delivery tick reads the tasks `awaitingDelivery` (something to deliver and a delivery not yet settled), not every done task with its run, and the ready queue the continuations that hold a slot (`awaitingSlot`) and, while a ready task waits, the blocked open tasks that raise priorities (`priorityTasks`, kept until a commit changes tasks). Only `store.ts`, `state-view.ts` (which defines the live state) and `work-records.ts` read the arrays themselves.
 
 ### Live state and pages
 
@@ -226,7 +259,27 @@ Clients do not receive every record. The state view (`service/state-view.ts`, `l
 
 Everything else is read from the database a page at a time: `db/record-pages.ts` owns the SQL (keyset paging newest first with the id as the tie-breaker, `total`, the search through the `aiws_fold` and `aiws_task_key` functions registered on the connection, which fold text as the UI's `searchFold` does), `http/page-query.ts` parses the query parameters and narrows them to the caller's projects, and `store.pages()` commits the pending save before a read. The same pages serve `GET /api/tasks`, `/api/runs`, `/api/questions`, the CLI (`aiws control tasks|runs|questions list`, which follow `nextCursor`) and the plugin API (`tasks.query()`, `runs.query()`).
 
-A broadcast sends the changed records outside the live state as well (`StateBroadcaster` asks `ControlService.changedRecords` for their views), so a client keeps the records it loaded current. In the UI, `app/task-pages.js` owns everything that reads non-live records: the board's paged columns (backlog, failed, done and cancelled; the archive) with their "load more" buttons and counts, an opened task's runs and questions, tasks a card or link names (`loadTasksById`, `revealTask`), the dashboard's runs of the period, Live sessions' runs that ended today and the tasks of a project's history sessions. They go into the same `state.tasks`, `state.runs` and `state.questions`, so selectors read whatever is loaded. A state read (`refresh()`) keeps them; the first state of a new event stream connection drops them (except the open task) and the views read their pages again. Counts that must cover every task come from `projectStats` (sidebar, dashboard, column counts through each page's `total`).
+Concurrent calls to `refresh()` in one turn share a state read. Calls arriving during that read share a subsequent one so a write that just completed is reflected. Outdated revisions and responses spanning a stream disconnect are retried. With two bursts of 50 callers, the second while the first read was still in flight, a synthetic 8,216-byte response was fetched twice (16,432 bytes) instead of 100 times (821,600 bytes). A single refresh still reads once. The fixture used the UI refresh code with a simulated transport.
+
+A new event stream establishes a new revision baseline even if the controller restarted at a lower revision. A state response from the previous connection cannot replace it. When project visibility or system access shrinks, the browser immediately drops restricted records, closes affected panes and editor models, and discards cached journal entries before calling plugins. A reconnect that supplied only journal deltas then reads a fresh authorized tail. Still-accessible editor drafts and the paging position of unaffected views survive.
+
+Clocks and polling jobs share a timer per period through `AIWSUI.visibleInterval`. Hidden windows stop these timers and cancel queued renders. The live event stream still applies changes and sends notifications. A visible window redraws from current state and restarts the timers.
+
+The sidebar reads terminal indicators from `projectTerminalStatus` and `shells` events. The UI fetches lists for the open project and task detail as needed. The All projects Terminal tab reads the open workspace's projects that have terminals. A reconnect refreshes workspaces already opened. Overlapping events share a follow-up read, and hidden tabs defer the read until visible.
+
+On a board with 10 or 500 synthetic projects without terminals, the terminal prefetch step created 10 or 500 workspaces and sent as many list requests before this change. Both counts fell to zero. The step took 12.4 and 355.0 ms before, 0.23 and 0.22 ms after (median of three warmed runs on Windows using happy-dom with the UI workspace code, empty saved layouts and a simulated transport). These times exclude network latency and the rest of the board render.
+
+A broadcast sends the changed records outside the live state as well (`StateBroadcaster` asks `ControlService.changedRecords` for their views), so a client keeps the records it loaded current. In the UI, `app/task-pages.js` owns everything that reads non-live records: the board's paged columns (backlog, failed, done and cancelled; the archive) with their "load more" buttons and counts, an opened task's runs and questions, tasks a card or link names (`loadTasksById`, `revealTask`), and the Live sessions list of up to eight distinct tasks that finished in the last 24 hours. The latter uses `recentTasks` to walk an index ordered by finish time, stopping once it has the requested number of visible tasks. They go into the same `state.tasks`, `state.runs` and `state.questions`, so selectors read whatever is loaded. A state read (`refresh()`) keeps them. The first state of a new event stream connection checks held ids against the database and refreshes the first pages. A project's Sessions tab asks for `links=1` when visible. The importer looks up provider and session id in indexed task and run fields, merges pending edits and includes task summaries on that page. The UI retrieves archived tasks on click and releases the session pages on navigation. On Windows with Node 26.13, a synthetic page linked through the last 30 managed runs of 3,000 completed tasks took 9,713 ms before and 8.4 ms after this change to reconcile. The corresponding times with 30 tasks were 21.6 ms and 10.8 ms. These are medians of three runs with a freshly reopened store, one run per task, 1 KiB each of description and reply, and no filesystem scan. The larger case loaded 30 tasks and zero runs in place of 3,000 tasks and 3,000 runs. Counts that must cover every task come from `projectStats` (sidebar, dashboard, column counts through each page's `total`).
+
+The dashboard reads one aggregate response from `GET /api/dashboard` for the selected workspace, period and browser time zone. Current work, questions and project status counts come from the live state. Charts receive already grouped totals. The browser keeps one response, coalesces changes affecting the totals and cancels outstanding requests on navigation or range changes. Clock and journal updates alone do not refresh the dashboard. A single timeout tracks the next rolling expiry or local midnight while the dashboard is open. Closely spaced rolling expiries are grouped within a minute.
+
+The list view, project columns and overview swimlanes use `app/task-window.js` for groups of 80 or more loaded tasks. It mounts the viewport with a five-row margin, retaining the ends for keyboard navigation and any focused or dragged row. A ResizeObserver measures real heights, including plugin badges. Prefix sums let the view find the visible range without scanning the whole group on scroll. Range selection, select all and ready queue reordering use the full filtered order. The page controls still decide which historical tasks are read.
+
+In headless Chrome 159 on Windows, rendering and laying out a synthetic list of 3,000 loaded tasks took 190.5 ms with all 3,000 rows mounted and 1.7 ms with 24 mounted. A list of 30 tasks took 2.0 and 1.6 ms respectively, with every row mounted in both runs. Each number is the median of three warm draws in a 680 px workspace, using the list renderer and its styles with fixed task metadata. The test also scrolled to the midpoint and verified a task was present at the viewport. These figures exclude HTTP, state loading and other panels.
+
+Board cards request the newest run and newest agent run per task with `/api/runs?taskId=…&latest=1`. The client also resolves a missing `currentRunId` directly. The task panel reads 50 runs and questions at a time. Its earlier-records button requests the previous pages, independently of the journal. Closing the last panel or floating console cancels pending reads and releases rows owned only by that detail. Cards, live records and other active views keep their rows. The timeline adds runs only for the selected time window and discards their prompts and replies after each page. Moving beyond the window cancels outstanding reads and replaces the cached bars.
+
+On Windows with Node 26.13, a synthetic page of 50 completed tasks with 200 completed agent runs each and a 1 KiB reply per run returned 50 run pages (12,934,003 bytes) before this change and one page (64,710 bytes) after it. Median time fell from 356.3 to 3.7 ms. With two runs per task both returned one page, from 129,181 to 64,610 bytes and from 3.6 to 2.6 ms. These measurements cover the store query and JSON encode/decode on three freshly opened stores, excluding HTTP and browser rendering.
 
 Every call to `changed` names what the code changed in place; the argument is required:
 
@@ -245,7 +298,15 @@ Every call to `changed` names what the code changed in place; the argument is re
 
 A forgotten mark does not lose data. Each save also re-serializes a rotating 1/32 of the records, so an unmarked change is still written, and then broadcast, after at most 32 saves, and the save on close writes it. It is still a bug. In tests (`VITEST`) and with `AIWS_DEBUG_STATE_DIFF=1`, every save also runs the full comparison, uses its result, and reports each record that changed without a mark. In tests the report fails the run. A test that changes `store.state` directly marks the change itself with `store.scheduleSave({ ... })`, naming the records it pushed as well. Memory holds only the working set, so a test reads tasks, runs and questions through `store.records` (`tests/helpers/work-records.ts` `everyRecord` lists them all), not the state arrays.
 
-The journal (events and task messages) is not part of the state: it lives in the database only (`store-journal.ts`, the store's `journal`). The service's `ctx.event` and `ctx.message` append to it; an entry gets its `seq` at once and waits in memory only until the next save, or until a read, which writes what waits first. Every reader asks the tables for what it needs: a task's or a run's entries (`eventsOf`, `messagesOf`), a page older than a cursor (`events`, `messages`), the entries after an SSE cursor (`since`). A state view carries only the newest page (`JOURNAL_PAGE`) and, on each task, its summary (`task.journal`: message count and newest events), which the journal keeps up to date as entries arrive; the broadcaster sends new entries to live clients as they are appended, with the cursor as the SSE `id`. An entry written by a save that rolls back waits again for the next one. Retention keeps the newest 200,000 events in the table. Deleting a task deletes its waiting entries at once and its stored journal in the save that deletes the task (`deleteTasks`), so a crash cannot leave a task without its journal. The SSE cursor carries an epoch of the service process: entries get their `seq` before they are written, so after a crash the same `seq` can name other entries, and a cursor of another process is never resumed.
+The journal (events and task messages) is not part of the state: it lives in the database only (`store-journal.ts`, the store's `journal`). The service's `ctx.event` and `ctx.message` append to it; an entry gets its `seq` at once and waits in memory only until the next save, or until a read, which writes what waits first. Every reader asks the tables for what it needs: a task's or a run's entries (`eventsOf`, `messagesOf`), a page older than a cursor (`events`, `messages`), the entries after an SSE cursor (`since`). A state view carries only the newest page (`JOURNAL_PAGE`) and, on each task, its summary (`task.journal`: message count and newest events), read in batches for just the requested tasks. The journal caches at most one page, updates those summaries on append and invalidates them on deletion or retention. The broadcaster sends new entries to live clients as they are appended, with the cursor as the SSE `id`. An entry written by a save that rolls back waits again for the next one. Retention keeps the newest 200,000 events in the table. Deleting a task deletes its waiting entries at once and its stored journal in the save that deletes the task (`deleteTasks`), so a crash cannot leave a task without its journal. The SSE cursor carries an epoch of the service process: entries get their `seq` before they are written, so after a crash the same `seq` can name other entries, and a cursor of another process is never resumed.
+
+The task information panel, its console and earlier agent sessions share the newest 300 events and 300 messages. “Load earlier entries” expands both journals by one page where available. Live output keeps the current window full. When new output moves the oldest entry past a page cursor, the next request uses that entry's id to continue within the same task. Expanded pages are released when the last view closes. The UI keeps up to eight small task journals warm alongside open views. An older completion or a reply needed for a run summary can be retrieved individually.
+
+On Windows with Node 26.13, opening a synthetic journal with 10,000 events and 10,000 messages of 1 KiB each changed the first two response bodies from 23,137,782 to 694,262 bytes combined. Median store read and JSON round trip time across three fresh opens fell from 192.92 to 5.87 ms. With 30 entries of each kind, this took 1.05 and 0.94 ms respectively, with 69,282 and 69,302 bytes. These timings exclude HTTP and browser rendering.
+
+Each open PTY run starts with the newest transcript page (200 records) and its selected subagent with 100. Older and latest controls replace that page. Live polling pauses when reading older output and stops for hidden consoles and completed PTYs. Native logs are read in 64 KiB blocks from the end, using the same public record filters as forward reads. When a single malformed row spans the page budget the reader scans only for a newline, one block at a time, to keep earlier and later records accessible.
+
+With 10,000 synthetic 1 KiB user messages in a local JSONL file on Windows with Node 26.13, the initial transcript read went from 50 pages (12,010,978 bytes) to one (240,445 bytes). Median time to read and round-trip the JSON across three warm runs fell from 308.93 to 5.87 ms. At 30 messages the same measurement took 2.67 and 2.12 ms respectively, both 36,097 bytes. This measures the file reader and serialization, excluding agent discovery, HTTP and rendering.
 
 A save that cannot store something does not stop the others. A record or journal entry the tables refuse is undone on its own savepoint, stays in memory and is written again by every following save, with a delay that doubles from one second up to a minute while anything is still refused; a save that fails as a whole is retried the same way. Each distinct problem is reported once (a process warning that names the record), not at every retry.
 
@@ -257,13 +318,13 @@ A save that cannot store something does not stop the others. A record or journal
 |---|---|
 | `mapping.ts` | The mapping language and the codec. A record type is mapped once, in `aggregate<T>({ fields })`; the same definition gives the tables (`tableSql`), the rows (`encodeRecord`) and the record read back (`decodeRecord`). `Fields<T>` makes the compiler check that every field of the interface is mapped with the right type, and as optional or nullable exactly when the interface says so |
 | `codecs/*.ts` | One mapping per record type: projects and workspaces, tasks, runs (project terminals share the `runs` table: no task, a `terminal_kind`), questions, planner messages, schedules, the catalog (agents, skills, workflows), the journals (events, task messages, audit), code host data and service data |
-| `records.ts` | `Records<T>`: reads (all, by key, by an SQL condition) and writes one record at a time. A read steps through the root rows and each child table in key order side by side, one row at a time, and decodes each record from its own rows; it can also return the digest of the rows each record was read from. Rows are read from SQLite as arrays and filled into a `blankRow` (mapping.ts), which is parsed from JSON: a wide row object built any other way is a V8 dictionary several times the size, and reading or comparing the whole state allocated mostly those. `put` updates the record's row and replaces its child rows; given the digest of the last write (or read), it skips the parts that did not change |
+| `records.ts` | `Records<T>` reads and writes records. A read steps through the root and its child tables in key order and decodes each record from its own rows. `byKey` seeks child owners directly and checks a shared table's filter only for matching rows. SQLite returns arrays that fill a fresh `blankRow` (mapping.ts), copied from a flat template of nulls and numeric zeros. A read can also return a digest of each record's rows. Given the digest of a previous write or read, `put` skips unchanged parts. |
 | `journal.ts` | Events and task messages, appended at the `seq` the store gave them and read a page at a time by that cursor through the `(task_id, seq)`, `(run_id, seq)` and `(project_id, type, seq)` indexes; each task's message count and newest events for the state view; the audit log, append-only with retention |
 | `service-tables.ts` | The tables that are not records: `meta`, code host claims, remembered run script parameters (each value sealed on its own) |
-| `schema.ts` | The table list, `createSchema` (one transaction; sets `user_version`) and the connection settings |
+| `schema.ts` | The table list, `createSchema`, connection settings and `ensureIndexes`, which installs missing indexes on earlier version 2 databases from the same mappings |
 | `repositories.ts` | `openRepositories(db)`: one object with every table's reader and writer |
 | `state-tables.ts` | `StateTables`: which part of `ControlState` goes to which table. It reads the state at startup and writes a save: for each record the save marked (or the rotating slice), `Records.put` with the digest of its last write, so a change to one task rewrites that task's root row and only the child tables whose part changed. Tasks, runs and questions keep the `position` they were stored at, and a new one is stored after the last; they are deleted only through `store.records.removeTasks` (a task with its runs and questions), never because they are missing from the arrays, and a removal whose save fails is done again by the next save. They leave memory through `evict` (the working set, above) and are read back with `load`; under the change check a stored task, run or question that left the array without either is reported. The other collections are held whole: reordered records update their `position`, and records that left the array are deleted. Deleted records take their child rows, runs and questions with them through the foreign keys. Top-level values (`generalWorkspace`, the code host watch, model catalogs) are rewritten when their content changed. A record whose project or task is already gone is not written. Each record is written on its own savepoint: one a column or constraint refuses is undone alone and the rest of the save is stored. The refused record keeps its last stored version on disk and its new one in memory, and every save writes it again until it can be stored; the journals are not part of the state (see below) |
-| `migrate-v1.ts` | The one-way upgrade of a schema version 1 database (one JSON document per record), see [Upgrading to the relational storage](Configuration#upgrading-to-the-relational-storage). `backUpV1` checks the free disk space and writes `control.db.pre-v2` and `settings.json.pre-v2`; nothing changes without it. `migrateV1` runs in one transaction: it drops the old indexes and triggers, renames the old tables (`events`, `messages`, `audit` and `meta` share their names with the new ones) to `v1_*`, creates the schema, writes the records as the store normalized them at load (`normalize` and the built-in plugins' `migrate`, run once here and not at every start), copies the journal and turns each meta value into its table, reads everything back and compares it, then drops the old tables and sets `user_version`. Every row is converted or the upgrade fails as a whole, naming the row (a damaged one, a value the tables refuse, a meta value no version wrote); only records whose project, task or run no longer exists are left out, named in the log |
+| `backup.ts`, `migrate-v1.ts` | The [one-way v1 upgrade](Configuration#upgrading-to-the-relational-storage) first checks free disk space and creates `control.db.pre-v2` and `settings.json.pre-v2`. A write transaction checks SQLite's `data_version` against the backup, renames the old tables, creates the schema, converts and checks the data, drops the old tables and sets `user_version`. Built-in plugin migrations see the catalog and then separate batches of work records. The store derives missing labels from the new task tag rows. Journal entries retain their sequence numbers. A marker records any pending settings file update across crashes. An invalid record, unknown collection or unrecognized metadata aborts the transaction. Records missing their parent are named in the log and remain in the backup. |
 
 Rules of the mapping:
 
@@ -272,7 +333,8 @@ Rules of the mapping:
 - Free-form data (plugin data, a connection's host fields, event data, audit details) is a value tree (`freeForm`): one row per value, array and object, at any depth, with its `node` number, its `parent` node, its `key` in an object or `position` in an array, its `type` (`null`, `boolean`, `number`, `string`, `array`, `object`) and `text_value` or `num_value`. It holds what JSON would: a number is a REAL (an f64, so every JavaScript number comes back exactly), a non-finite number is null, an undefined member is left out. An object is stored as its members; no rows is an empty object. A struct with known keys (`openStruct`) keeps them in typed columns and the rest, or a value that is not an object, in such a tree.
 - A value the mapping cannot hold (a field it does not know, a wrong type, a bigint or a value that contains itself) throws `UnstorableValueError` with its path; nothing is dropped. Add the field to the interface and the mapping in the same change.
 - A database created by this layer has a `records` view in place of the version 1 table, so a version that writes JSON records stops instead of running on the new tables.
-- Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`); the store writes them in the same transaction as the records.
+- Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`). The store writes them in the same transaction as the records. The hourly retention check seeks up to 500 replay IDs per page, reads screen sizes only for candidates and loads the resize history only for a cut. Database statistics combine each compressed row and any later chunks in SQL.
+- Full saves and saves of terminal output share one transaction path. A failed `BEGIN` leaves the edits pending. Chunks stay in memory until `COMMIT` succeeds, so a retry can append any later output once. Trimming uses stored UTF-16 stream offsets and keeps the chunk that crosses the boundary, including when the text contains emoji.
 
 `settings.json`, `auth.json` and `plugins.json` stay files.
 
@@ -328,7 +390,223 @@ The provider's credentials are read only on the server and never reach the brows
 
 ## Performance
 
+The complete `GET /api/state?all=1` download flushes pending saves and opens one read-only SQLite snapshot. It returns committed tasks, runs and questions in collection order with the usual project visibility rules. It reads a batch at a time, waits for the network and releases the snapshot on completion, disconnect or the transfer deadline. An edit refused by storage is absent until a successful commit. The normal live endpoint and paged history remain the preferred reads for interactive clients.
+
+An SSE connection receives a random `subscription` value on its initial state frame. Clients can narrow terminal output with `PUT /api/events` and a body like `{"subscription":"…","terminals":["run_123"]}`. The filter expires on disconnect. The normal permission check still applies. Clients that omit the request continue to receive every authorized terminal. The UI sends the IDs of its mounted views, waits for acknowledgement before reading replay and reconnects with the original feed if the proxy refuses the request. One shared heartbeat exists only while a client is connected. A closed connection releases its listener and the last listener releases its state comparison data immediately.
+
 Performance work is measured before and after with the same tool and the same scenario, so the results of different changes can be compared.
+
+### Isolated controller comparison
+
+Build both revisions, then run the same `src/scripts/perf-workload.mjs` from each revision's built `src` directory.
+Use an absolute path to the newer script on a revision that predates it. Pass the baseline's built `src` directory
+as the last argument in both runs to include the cost of installing any new indexes at startup.
+
+```bash
+node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100 /path/to/baseline/src
+node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 20000 /path/to/baseline/src
+```
+
+The Controller performance workflow checks 100 and 10,000 records per collection on controller PRs. Run it manually for 100,000 and 1,000,000 and simulated worker output. The script measures full SQL grouping (`stats`), a committed tag edit plus counter refresh (`edit`), process CPU time in milliseconds, memory in MiB and serialized live response bytes. Set `AIWS_PERF_CHECK=1` for the PR budgets on the two small fixtures. These broad ceilings detect regressions on shared runners. Compare timing trends on the same machine.
+
+For a soak run on a dedicated host, use the following from a built `src` folder. Use 259200 seconds for 72 hours. Each simulated worker appends one event per round. Every round commits the batch, checks the persisted sequence range before normal retention removes older output, then reads live state. This tests the controller callback load without starting containers or making network calls. Every 300 rounds the process logs memory to stderr. Allow disk space for the growing journal.
+
+```sh
+AIWS_PERF_WORKERS=10 AIWS_PERF_SECONDS=86400 node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100
+```
+
+Each invocation creates a temporary home, repository and database. A fresh child opens the generated data with
+scheduling disabled, uses the service directly without an HTTP listener, and closes it before the parent removes
+the fixture. Omit the final argument to seed with the current build. Use the same Node version and OS throughout.
+
+The December 2026 comparison used Windows, an i7-14700HX and Node 26.13.0. Each size has that many tasks, ended
+runs, answered questions, events and messages **per collection**. One task is in review and owns every run and
+question. Half the tasks are done and the remainder are in backlog. Each task has two tags, a 350-character
+description, one message and one event. This exercises both long single-task histories and a wide board.
+
+The table reports medians across three fresh processes per size and revision, alternating run order. The baseline
+was `1d894bc` and the revised controller was `ac25dc9`. Time is in milliseconds unless otherwise marked.
+
+| Measurement | 100 before | 100 after | 20,000 before | 20,000 after |
+|---|---:|---:|---:|---:|
+| Service constructor | 59.7 | 53.1 | 674.9 | 276.1 |
+| Task objects retained at startup | 51 | 1 | 10,001 | 1 |
+| First live state with JSON encoding | 3.33 | 2.24 | 381.4 | 67.8 |
+| Warm live state with JSON encoding | 0.365 | 0.107 | 66.213 | 0.118 |
+| Warm page of 50 done tasks in update order | 1.41 | 1.17 | 21.01 | 1.49 |
+| Warm idle tick | 0.133 | 0.028 | 55.004 | 0.033 |
+| SQLite read calls per warm idle tick | 7 | 0 | 7 | 0 |
+| RSS after forced GC, MiB | 92.07 | 92.61 | 244.50 | 100.31 |
+| JS heap after forced GC, MiB | 17.75 | 17.68 | 43.11 | 17.69 |
+| Full project statistics recomputation | 0.34 | 0.20 | 217.25 | 56.26 |
+| First dependency search | 3.69 | 0.75 | 742.74 | 13.55 |
+| Task objects after search | 100 | 1 | 20,000 | 1 |
+| Database pages including free pages, MiB | 1.01 | 1.09 | 27.65 | 33.57 |
+
+Warm timings use the median of 11 calls within each process, or five for forced statistics recomputation.
+The state measurement serializes `publicState(false)` without the journal. The idle probe counts synchronous
+SQLite statement reads during consecutive calls to `tick()`. Scheduled maintenance, real agents, HTTP traffic
+and browser rendering are outside this measurement. The memory sample precedes the search for `t1` with a limit
+of ten. RSS is a point sample, so a sub-MiB difference in a small process should be treated as noise.
+
+The new indexes consume extra disk space. Sharing a covering index between the board and project status counts
+saved 0.82 MiB in the large case. The service reuses the most recent bounded SQL usage page until the run table or
+working set changes. In-memory counters are added on every read. A full export, the first aggregation and a search
+for arbitrary title substrings can still cost more as history grows.
+
+**Scaling up to one million tasks.** A second Windows and Node 26.13.0 run compared `e2c7cdf` with
+`6b09e16` on separate copies of the same generated databases. Each cell shows before → after in milliseconds
+unless marked otherwise. This is one fresh process per revision and size, with repeated warm calls as above.
+Forced grouping and committed edits used three repeats at one million records and
+five at 100,000. The million-task copies had already applied normal retention to the generated event log,
+leaving 200,000 events. Each process loaded one task and its latest run. Warm idle ticks made zero SQL reads.
+
+| Measurement | 100 | 10,000 | 100,000 | 1,000,000 |
+|---|---:|---:|---:|---:|
+| Constructor including new indexes | 53 → 57 | 78 → 73 | 420 → 333 | 2,619 → 4,776 |
+| First live response | 2.74 → 4.11 | 36.6 → 35.2 | 436 → 317 | 6,982 → 6,766 |
+| Warm live response | 0.125 → 0.116 | 0.154 → 0.136 | 0.149 → 0.133 | 0.256 → 0.212 |
+| Warm page of 50 done tasks | 1.42 → 1.46 | 1.64 → 1.30 | 3.08 → 1.13 | 75.34 → 2.34 |
+| Dependency search for `t1` | 0.88 → 0.79 | 4.75 → 0.92 | 171.54 → 0.91 | 1,661 → 1.79 |
+| Save one tag change and refresh counts | 0.72 → 0.45 | 26.01 → 0.47 | 559.58 → 0.43 | 7,198 → 1.34 |
+| Full SQL grouping | 0.24 → 0.41 | 26.43 → 23.29 | 380 → 272 | 6,412 → 4,713 |
+| RSS after GC, MiB | 90 → 92 | 99 → 100 | 104 → 100 | 160 → 100 |
+| SQLite file including free pages, MiB | 1.09 → 1.10 | 17.61 → 17.82 | 173.85 → 175.87 | 1,763.27 → 1,763.27 |
+
+At one million tasks, total process CPU for the measured operations fell from 52.1 to 22.1 seconds.
+Installing the indexes costs an initial scan. With competing workloads a separate run of `885705a` took 17.6 seconds in the
+constructor alone. A separate warm file-cache probe with the indexes installed measured startup at 623 ms
+before the delivery change and 79 ms after. The delivery check seeks pending targets by status and still
+examines saved worktrees to catch incomplete cleanup. The fixture had no worktrees. The first request
+still groups two million tags and sums run usage. Repeated reads reuse these results.
+
+A five-minute controller run with 100 simulated workers on 10,000 tasks committed 29,800 output events
+in 298 batches. Sampled peak RSS was 99 MiB, final heap after forced GC 18.57 MiB and process CPU 2.75 seconds. These are
+local event callbacks. They exclude agent execution, containers, cluster traffic and provider latency.
+
+**Full export.** With a warmed service, an unrestricted request and a writable sink discarding the output,
+the following compares `e2c7cdf` and `885705a`. The sample records RSS at each write. Network transfer,
+slow clients and client-side JSON parsing are outside this test.
+
+| Tasks | Output, MB | Time, ms | Largest write, bytes | Highest sampled RSS, MiB |
+|---|---:|---:|---:|---:|
+| 100 | 0.19 | 12 → 32 | 194,259 → 47,732 | 86 → 86 |
+| 10,000 | 14.87 | 705 → 884 | 14,867,100 → 89,698 | 166 → 104 |
+| 100,000 | 148.56 | 10,491 → 11,778 | 148,562,903 → 90,511 | 787 → 118 |
+
+Streaming the complete `/api/state?all=1` response takes longer here and reduces controller memory.
+The client still receives the whole export. Use live state and cursor pages for interactive views.
+
+**Incremental project statistics.** The first request groups the database and enables connection-local TEMP
+triggers in `db/project-stats.ts`. Each commit compares the original and final contributions of changed task IDs
+to status, archive, milestone and distinct case-folded label counts. The triggers record the original labels only
+when membership can change. SQLite rolls back these notes with a failed write or savepoint. The controller
+consumes them after each task commit and reuses untouched parts of the published snapshot. Removing or
+backdating the newest task can require a fresh maximum for that project. Reopening a store rebuilds the counts
+from the current rows. No new permanent tables, indexes or migration are required.
+
+The following isolated SQLite test used Windows, Node 26.13 and one project with ten milestones and three tags
+per task, two equivalent under case folding. Each timed batch included 30 separate transactions, each followed
+by change capture and a statistics read. The table shows medians in milliseconds from three fresh processes per
+case compared with `e2c7cdf`. The first read includes installing the statistics triggers.
+
+| Measurement | 100 before | 100 after | 50,000 before | 50,000 after |
+|---|---:|---:|---:|---:|
+| First read | 0.8 | 1.6 | 216.1 | 220.4 |
+| 30 status, timestamp and milestone edits | 4.25 | 3.89 | 476.19 | 4.73 |
+| 30 tag edits | 8.92 | 1.68 | 8,469.95 | 1.58 |
+
+At 50,000 tasks the peak RSS increase over both batches and initial read fell from 49.61 to 30.77 MiB.
+The main database remained 27,865,088 bytes and the WAL after the two batches remained 1,236,032 bytes.
+These figures exclude HTTP serialization and UI work.
+
+A second change bounds the initial label grouping by primary key. It processes about 4,096 tag rows at a time,
+finishing the last task of each batch to count repeated labels just once. In a separate alternating run of the
+same test against `13198ec`, the first read at 50,000 tasks fell from 240.8 to 192.0 ms and the peak RSS
+increase from 30.89 to 10.88 MiB. With 100 tasks the first reads took 1.8 and 1.7 ms respectively.
+
+**Board totals.** Once `projectStats` is available, pages that match its project, status and archive groups
+reuse those counts. Private counters for session continuations keep both the board and API totals exact.
+Search, ID, milestone, timestamp and other filters that need finer detail retain their SQL count. Opening a
+page before the first state read does not trigger a full statistics build.
+
+On Windows with Node 26.13 the median warm database page of 50 done tasks in update order took 85.30 ms
+with a fresh count and 1.97 ms with the saved totals at one million tasks, excluding continuations. Including
+continuations took 69.45 and 1.53 ms respectively. At 100 tasks these pairs took 0.94 and 0.91 ms, and
+0.90 and 0.88 ms. The test alternated both count paths for eleven samples after three warmups, with half of
+one project's tasks done. It includes reading task records and excludes HTTP encoding and journal summaries.
+
+**Reopening the store.** Sparse indexes locate scheduled backlog tasks, unfinished runs and project terminals.
+The first insertion into each of tasks, runs and questions looks up its last stored position once, including
+rows outside the working set. A read-only session avoids those three scans.
+
+On Windows with Node 26.13 a synthetic store with one million tasks, runs, questions and messages each and
+200,000 retained events reopened in 96.1 ms compared with 1,555.6 ms before. On 100 tasks the corresponding
+times were 18.7 and 19.6 ms. These are medians of three fresh processes timing `ControlStore` alone after a
+warmup. The first open that installed the two indexes on the large fixture took 1,150.4 ms. The figures exclude
+the first insertion, the first statistics read and any one-time deletion of events above the retention limit.
+
+**Journal retention.** An exact unfiltered count skips the write and ordered scan when at most 200,000 events
+remain. Above that limit, the store fixes the cutoff by sequence order, even with gaps, and removes the oldest
+entries in batches of 8,192. Foreign keys remove their related fields in the same statement. An interrupted
+startup can resume at the oldest remaining event. An enclosing transaction still owns all its batches.
+
+In three isolated runs on Windows and Node 26.13 with synthetic 150-character events, median retention time
+for one million events fell from 3,229 to 2,719 ms. The WAL measured immediately after retention and three
+no-op checks fell from 234,086,072 to 35,003,552 bytes and the process peak RSS increase from 28.05 to
+8.95 MiB. At 200,000 events the first check fell from 63.52 to 3.47 ms, at 100 from 0.29 to 0.21 ms.
+
+**Optional task search index.** With `AIWS_CONTROL_TASK_SEARCH_INDEX=1` the store builds a contentless FTS5
+trigram index in its own TEMP database. Each turn handles up to 500 tasks. The index has no stored positions
+or source texts. It narrows selective queries to candidate row IDs. The original SQL predicate still checks the
+exact substring, Turkish case folding, literal wildcards, project visibility, archive state and all other filters.
+Queries with fewer than three characters or more than 500 candidates, queries during indexing and installations
+without the required FTS5 support use the regular SQL path.
+
+Connection-local triggers record changes to task keys, titles, descriptions, work item numbers and ordered
+tags. Failed transactions roll back these notes. Search uses the regular predicate while changes are pending.
+After a write on a different connection or a schema change, the next eligible query schedules a rebuild.
+Closing the controller discards the index. Leaving the option unset avoids both the build and its triggers.
+
+The following Windows and Node 26.13 probe read the first 50 done tasks in update order and the exact count
+in one synthetic project. It compared the same query with and without the candidate filter, checking the entire
+response for equality. Times are medians in milliseconds across three processes.
+
+| Search | 10,000 off | 10,000 on | 100,000 off | 100,000 on |
+|---|---:|---:|---:|---:|
+| `IŞIK` (two matches) | 58.42 | 0.95 | 1,275.70 | 1.61 |
+| `missing-örnek` | 61.20 | 0.61 | 1,706.02 | 1.56 |
+| `sample` (all done tasks) | 28.44 | 27.88 | 802.25 | 793.91 |
+
+The temporary index used 589,824 and 5,144,576 bytes respectively. The main database and WAL did not grow.
+Building took 178.2 and 1,763.4 ms across 21 and 201 event-loop turns. The longest observed turn took 73.3 ms.
+The fixture used repeated 350-character descriptions and two tags per task. Distinct text increases index size.
+Full positional detail on the larger fixture would have added 49,614,848 bytes in a separate disk probe.
+
+**Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
+14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
+and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's
+peak RSS increase from 19.37 to 26.69 MiB. With 100 runs, the first aggregate took 14.48 ms against 4.59 ms for
+one page and returned 2,414 bytes against 61,531. These figures exclude the browser and network.
+
+The dashboard now computes previous-period usage without loading snapshot details. SQLite materializes
+timestamps once for the chart, the rolling week and older active runs. Completed-task totals use the existing
+update-time index to avoid scanning all completed history. That range can include recent edits from unrelated
+projects, which are filtered inside SQL before grouping.
+
+On Windows with Node 26.13, a 14-day dashboard with eight projects and one run per task took 249.5 ms before
+and 195.9 ms after this change at 50,000 tasks. The peak RSS increase fell from 23.80 to 21.27 MiB. At 100
+tasks the times were 14.7 and 14.2 ms. These are medians of three fresh processes per revision. A separate
+single run with one million tasks and runs outside the period took 534 and 15.6 ms. With all one million
+runs inside the chart, the same two revisions took 6.48 and 4.66 seconds. The responses matched byte for
+byte. Computing the exact median and grouped charts still depends on the volume inside the selected period.
+
+**Rust scope.** The native worker commands, separate UI server and proxy, and ZIP reader and writer benefit from
+avoiding a resident JS runtime or keeping large transfers off the controller event loop. Native process startup
+adds latency on tiny archives. The controller still runs the HTTP API, scheduling, provider integrations,
+embedded static route and JavaScript plugin host. SQLite owns relational filtering and aggregation. A complete
+Rust rewrite would still need a compatible JavaScript plugin runtime and the desktop integration. No end-to-end
+rewrite was benchmarked. The build and package installer compile the Rust workspace locally with Cargo.
 
 ### Snapshot
 
@@ -388,6 +666,61 @@ task bodies for this workload. These numbers measure retained memory after start
 serialization. They exclude network time and do not predict peak migration memory, active runs,
 full exports or the desktop workload below. The opt-in 512 MiB old-space setting also passed
 the count check at both sizes. Measure larger histories before lowering container limits.
+
+### First start on a v1 database
+
+The v1 upgrade converts and verifies up to 500 work records or 4,194,304 source characters per batch,
+allowing one larger record. It keeps the catalog in memory. The largest individual record and the size
+of the catalog still affect peak memory.
+
+| Backlog tasks | Peak RSS (MiB) | Startup including backup (ms) |
+| ---: | ---: | ---: |
+| 100 | 86.9 → 84.1 | 69 → 66 |
+| 20,000 | 297.8 → 150.8 | 6,560 → 3,232 |
+
+The figures compare `1d894bc` with the batched upgrade. Each cell is the median of three fresh Windows
+processes running Node 26.13.0 with `--max-semi-space-size=4 --expose-gc`. Use the v1 schema and
+`minimalProject` and `minimalTask` fixtures with a 4,096-character ASCII description, one tag per task
+and no runs or journal entries. Seed a temporary database one row at a time in one transaction, close
+the connection and collect garbage. Time construction of `ControlStore` with the built-in plugin
+upgrades enabled, read `process.resourceUsage().maxRSS` and verify the task count in SQL. Peak RSS
+includes fixture setup. Disk speed, concurrent workloads and garbage collection affect both measures.
+
+### Replay maintenance and database statistics
+
+These measurements compare `3ab0268` with the paged retention check and SQL statistics. Each cell
+reports the median of three fresh Windows processes running Node 26.13.0 with
+`--max-semi-space-size=4 --expose-gc`. Seed an isolated relational database with one project, one task
+and the indicated number of completed runs. Give each run its own deflated one-character replay.
+Open the store, collect garbage and time either `databaseStatistics(path)` or a full pass calling
+`maintain()` until `more` is false. The heap delta is the change in `process.memoryUsage().heapUsed`
+between the start and end of the operation. It excludes SQLite's own memory.
+
+| Runs | Operation | Total time (ms) | Heap delta (MiB) |
+| ---: | --- | ---: | ---: |
+| 100 | Database statistics | 10.34 → 10.66 | 0.58 → 0.46 |
+| 100 | Maintenance | 0.90 → 0.80 | 0.15 → 0.03 |
+| 50,000 | Database statistics | 171.44 → 78.81 | 36.60 → 0.47 |
+| 50,000 | Maintenance | 142.65 → 28.62 | 48.00 → 0.17 |
+
+At 50,000 runs the longest maintenance call fell from 142.65 to 10.34 ms. This scenario measures
+checking stored replays. Rendering or compressing an individual replay can add time.
+
+### Reading records by key
+
+Using the synthetic runs and Node options from the replay scenario, read all runs from a read-only
+connection in batches of 500 keys via `openRepositories(db).runs.getMany(keys)`. Collect garbage before
+starting and verify the number of returned records. The figures compare `10e02fb` with the direct
+child lookups and row templates. Each cell is the median of three fresh processes. Memory measures the
+increase in `process.resourceUsage().maxRSS` during the reads.
+
+| Runs | Read time (ms) | Peak RSS increase (MiB) |
+| ---: | ---: | ---: |
+| 100 | 6.13 → 4.45 | 1.31 → 0.96 |
+| 50,000 | 1,273.87 → 839.56 | 34.73 → 26.83 |
+
+The same processes then computed a digest per run and task with two commands and two task tags.
+This took about 8 ms for 100 pairs and 1.54 seconds for 50,000 pairs with both versions.
 
 ### Reference scenario
 
@@ -477,7 +810,7 @@ docker compose -f src/control-server/docker/compose.control.yaml --profile build
 
 The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the server's production dependencies, with the native `node-pty`, are installed per target platform. The Rust binary is cross-compiled on the build machine in the `native` stage (`rust:<release>-bookworm`, the release of `rust/rust-toolchain.toml`): `cargo zigbuild` links a static musl binary for each target platform with zig, the same toolchain and versions `rust.yml` builds the Linux binaries with (a test keeps `ZIG_VERSION` and `CARGO_ZIGBUILD_VERSION` equal). It is copied to `/app/native/bin/aiws`; the package's build skips it there (`AIWS_NATIVE_BIN`). The images:
 
-- `server`: Node.js, the server, the control UI, the docker CLI and the binary.
+- `server`: Node.js, the server, the control UI, the docker CLI and the binary. The image uses the browser files staged for the UI and a target build of node-pty. It omits Monaco development files, other platforms' PTY binaries, desktop code, declarations and server source maps.
 - `worker`: Node.js for the agent CLIs installed from npm, Git and the binary alone, without the TypeScript CLI: the binary owns every command a worker's run token allows, and any other command fails with the list of those it runs. It does not build on `server`.
 - `ui`: `gcr.io/distroless/static-debian12`, the binary and the files `scripts/stage-ui.mjs` stages in the build stage: `control-ui` without its tests, `dist/ui-bundle`, and the vendor libraries and Monaco the contract lists (`staticAssets.vendor`, `staticAssets.monaco`). The binary serves the package it sits in, so these sit at `/app` as in the package.
 

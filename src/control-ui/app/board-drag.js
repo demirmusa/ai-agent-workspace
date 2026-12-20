@@ -68,11 +68,17 @@ document.addEventListener('dragover',event=>{if(!draggedIds.length)return;autoSc
 document.addEventListener('dragleave',event=>{if(dropColumn&&event.relatedTarget&&!dropColumn.contains(event.relatedTarget))showDropColumn(null);});
 document.addEventListener('drop',async event=>{if(!draggedIds.length)return;if(blockerDrag){const link=blockerDrop(event);if(link)event.preventDefault();endBoardDrag();if(link)await dropAsBlocker(link);return;}const column=event.target.closest?.('[data-drop-status]'),ids=draggedIds,allowed=dropTarget(column);if(allowed)event.preventDefault();
   // The new ready order is read from the cards around the placeholder before the drag state is cleared.
-  const order=allowed&&reorderColumn(column)&&dropPlaceholder.parentElement===column?(()=>{const cards=[...column.querySelectorAll(':scope > [data-open-task], :scope > .drop-placeholder')].map(element=>element===dropPlaceholder?null:element.dataset.openTask).filter(id=>id===null||!ids.includes(id)),at=cards.indexOf(null),before=[...column.querySelectorAll(':scope > [data-open-task]')].map(element=>element.dataset.openTask);cards.splice(at,1,...ids);return cards.join()===before.join()?null:cards;})():null;
+  let order=null;
+  if(allowed&&reorderColumn(column)&&dropPlaceholder.parentElement===column){
+    const before=selectableIds(column),moving=new Set(ids),cards=before.filter(id=>!moving.has(id));
+    const at=cards.indexOf(dropPlaceholder.nextElementSibling?.dataset.openTask);
+    cards.splice(at<0?cards.length:at,0,...ids);
+    if(cards.some((id,i)=>before[i]!==id))order=cards;
+  }
   endBoardDrag();if(!allowed)return;
   const states=dropStates(column);
   if(ids.some(id=>!states.includes(state.tasks.find(item=>item.id===id)?.status)))await moveBoardTasks(ids,column.dataset.dropStatus);
-  if(order){const ready=order.filter(id=>state.tasks.find(item=>item.id===id)?.status==='ready');if(ready.length>1)await reorderReadyTasks(ready);}
+  if(order){const ready=order.filter(id=>taskById(id)?.status==='ready');if(ready.length>1)await reorderReadyTasks(ready);}
 });
 document.addEventListener('dragend',endBoardDrag);
 // Chromium suppresses mouse events during a native drag; one arriving with no

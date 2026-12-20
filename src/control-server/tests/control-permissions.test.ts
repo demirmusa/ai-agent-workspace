@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CSRF_HEADER } from '../auth/authentication.js';
-import { Permissions, PROJECT_ARGS, isProjectAction, type PermissionRequest } from '../auth/permissions.js';
+import { Access, Permissions, PROJECT_ARGS, isProjectAction, type PermissionRequest } from '../auth/permissions.js';
 import { API_ROUTES, Router } from '../http/routes/index.js';
 import { ROUTE_PERMISSIONS, missingPermissions } from '../http/routes/permissions.js';
 import { route, routeKey } from '../http/routes/context.js';
@@ -61,6 +61,7 @@ describe('visible state', () => {
     messages: [{ id: 'ma', taskId: 'ta' }, { id: 'mb', taskId: 'tb' }], plannerMessages: [{ id: 'pma', projectId: 'pa' }, { id: 'pmb', projectId: 'pb' }],
     schedules: [{ id: 'sa', projectId: 'pa' }, { id: 'sb', projectId: 'pb' }], workflows: [{ id: 'wa', projectId: 'pa' }, { id: 'wb', projectId: 'pb' }, { id: 'wall', projectId: null }],
     terminals: [{ id: 'shell_a', projectId: 'pa' }, { id: 'shell_b', projectId: 'pb' }],
+    projectTerminalStatus: { pa: true, pb: false },
     resolvedProviderSettings: { pa: {}, pb: {} }, organizations: { pb: {} }, agentAvailability: { agent: { available: false, runId: 'rb', status: 'running' } }, settings: { systemEnabled: true },
   } as unknown as ControlState;
   const directory = { memberships: () => [{ teamId: 'team_a', role: 'viewer' }], teamOf: (project: { teamId?: string }) => project.teamId ?? 'default' };
@@ -73,6 +74,10 @@ describe('visible state', () => {
     expect([ids(view.projects), ids(view.tasks), ids(view.runs), ids(view.questions), ids(view.events), ids(view.messages), ids(view.plannerMessages), ids(view.schedules), ids(view.workflows)])
       .toEqual([['pa'], ['ta'], ['ra'], ['qa'], ['ea'], ['ma'], ['pma'], ['sa'], ['wa', 'wall']]);
     expect(Object.keys(view.resolvedProviderSettings)).toEqual(['pa']); expect(view.organizations).toEqual({});
+    expect(view.projectTerminalStatus).toEqual({});
+    expect(permissions.visibleState(state, Access.of(undefined, ['read'])).projectTerminalStatus).toEqual({});
+    expect(permissions.visibleState(state, Access.of(new Map([['pa', 'member']]))).projectTerminalStatus).toEqual({ pa: true });
+    expect(permissions.visibleState(state, Access.of(new Map([['pb', 'member']]))).projectTerminalStatus).toEqual({ pb: false });
     expect(view.agentAvailability.agent.runId).toBeNull(); expect(view.generalWorkspace).toBeUndefined();
     expect(view.access).toEqual({ roles: { pa: 'viewer' }, actions: expect.objectContaining({ view: 'viewer', run: 'member', manage: 'admin' }) });
     // A state without the journal stays without it, so the stream keeps sending patches.
@@ -119,6 +124,16 @@ describe('authorization on a multi-user service', () => {
     const ta = server.service.createTask({ projectId: pa, title: 'Alpha work' }), tb = server.service.createTask({ projectId: pb, title: 'Beta secret' });
     return { server, pa, pb, a, b, vic, mia, ada, carl, ta, tb };
   }
+
+  it('scopes dashboard totals to visible projects even when a client requests another team', async () => {
+    const { server, pa, pb, vic, ta, tb } = await teams();
+    const store = server.service.store;
+    for (const id of [ta.id, tb.id]) store.records.task(id)!.status = 'done';
+    store.save();
+    expect(await ok(call(server, vic, '/dashboard'))).toMatchObject({ recent: { done: 1 }, projects: [{ projectId: pa }] });
+    expect(await ok(call(server, vic, `/dashboard?projectId=${pb}`))).toMatchObject({ recent: { done: 0 }, projects: [] });
+    expect(await ok(call(server, 'token', '/dashboard'))).toMatchObject({ recent: { done: 2 } });
+  });
 
   it('lets a viewer of team A see team A only, and change nothing', async () => {
     const { server, pa, pb, vic, ta, tb } = await teams();

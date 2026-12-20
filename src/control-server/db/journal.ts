@@ -1,12 +1,15 @@
 /** The journals (events, task messages) and the audit log, read a page at a time by their `seq` cursor. */
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { AuditFilter, AuditRecord } from '../audit-log.js';
-import type { ControlEvent, TaskMessage } from '../types.js';
+import type { ControlEvent, TaskJournalSummary, TaskMessage } from '../types.js';
 import { AUDIT_ACTOR, audit, events, messages } from './codecs/journal.js';
 import type { Aggregate, SqlValue } from './mapping.js';
-import { likeText, Records } from './records.js';
+import { likeText, parameters, Records } from './records.js';
 import { AUDIT_CUTOFF_META } from './schema.js';
 import { MetaValues } from './service-tables.js';
+
+/** Let SQLite checkpoint between oversized retention batches on an imported journal. */
+const RETENTION_BATCH = 8192;
 
 /** A page of a journal, oldest first; `nextCursor` is the `before` of the next (older) page, null when none is left. */
 export interface JournalPage<T> { items: T[]; nextCursor: number | null }
@@ -14,9 +17,15 @@ export interface JournalPage<T> { items: T[]; nextCursor: number | null }
  * Which entries a page holds: those of a task, a run or (events only) a project's events of some types, or all; older
  * than `before`. A page is the newest `limit` of them.
  */
-export interface JournalQuery { taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number }
-/** A task's message count and newest events (see `TaskJournalSummary`). */
-export interface TaskJournalCounts { messages: Map<string, number>; events: Map<string, ControlEvent[]> }
+export interface JournalQuery {
+  taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number;
+  /** A live task view can discard an old page and resume before the first entry it still holds. */
+  beforeId?: string;
+  /** Message journal only. */
+  authorType?: TaskMessage['authorType'];
+  /** A system message matching the exact text and run of this task's completion event. */
+  completionId?: string;
+}
 
 /**
  * One journal on disk: entries are appended with the `seq` the store gave them (store.ts keeps the counter, so an entry
@@ -41,8 +50,18 @@ export class Journal<T extends ControlEvent | TaskMessage> {
     if (query.taskId !== undefined) { where.push('task_id = ?'); params.push(query.taskId); }
     if (query.runId !== undefined) { where.push('run_id = ?'); params.push(query.runId); }
     if (query.projectId !== undefined) { where.push('project_id = ?'); params.push(query.projectId); }
-    if (query.types?.length) { where.push(`type IN (${query.types.map(() => '?').join(', ')})`); params.push(...query.types); }
+    if (query.types?.length) { where.push(`type IN (${parameters(query.types)})`); params.push(...query.types); }
+    if (query.authorType) { where.push('author_type = ?'); params.push(query.authorType); }
+    if (query.completionId) {
+      where.push(`author_type = 'system' AND EXISTS (SELECT 1 FROM events e WHERE e.id = ? AND e.type = 'completed'
+        AND e.task_id = messages.task_id AND e.run_id IS messages.run_id AND e.message = messages.text)`);
+      params.push(query.completionId);
+    }
     if (query.before !== undefined) { where.push('seq < ?'); params.push(query.before); }
+    if (query.beforeId !== undefined && query.taskId !== undefined) {
+      where.push(`seq < (SELECT seq FROM ${this.records.aggregate.root.name} WHERE id = ? AND task_id = ?)`);
+      params.push(query.beforeId, query.taskId);
+    }
     const limit = Math.max(1, Math.trunc(query.limit));
     const rows = this.records.query({ ...(where.length ? { where: where.join(' AND '), params } : {}), descending: true, limit: limit + 1 });
     const items = rows.slice(0, limit).reverse();
@@ -57,20 +76,38 @@ export class Journal<T extends ControlEvent | TaskMessage> {
   deleteTask(taskId: string): number { return this.records.deleteWhere('task_id = ?', [taskId]); }
   /** Keeps only the newest `count` entries. */
   keepNewest(count: number): number {
-    const table = this.records.aggregate.root.name;
-    return this.records.deleteWhere(`seq <= (SELECT seq FROM ${table} ORDER BY seq DESC LIMIT 1 OFFSET ?)`, [Math.max(0, Math.trunc(count))]);
+    const table = this.records.aggregate.root.name, limit = Math.max(0, Math.trunc(count));
+    // An unfiltered COUNT uses SQLite's compact index pages. Skip the ordered walk and write
+    // transaction at startup when retention is already satisfied.
+    if (this.records.count('', []) <= limit) return 0;
+    const cutoff = this.db.prepare(`SELECT seq FROM ${table} ORDER BY seq DESC LIMIT 1 OFFSET ?`).get(limit)?.seq;
+    if (typeof cutoff !== 'number') return 0;
+    // A fixed cutoff keeps the newest entries safe across batches and gaps in seq. With no
+    // outer transaction each batch commits independently and a retry resumes at the oldest row.
+    let removed = 0;
+    for (;;) {
+      const n = this.records.deleteWhere(`seq IN (SELECT seq FROM ${table} WHERE seq <= ? ORDER BY seq LIMIT ?)`, [cutoff, RETENTION_BATCH]);
+      removed += n;
+      if (n < RETENTION_BATCH) return removed;
+    }
   }
 }
 export const openEvents = (db: DatabaseSync): Journal<ControlEvent> => new Journal(db, events);
 export const openMessages = (db: DatabaseSync): Journal<TaskMessage> => new Journal(db, messages);
 
-/** Each task's message count and its newest `count` events, oldest first: what the state view summarizes per task. */
-export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, count: number): TaskJournalCounts {
-  const messageCounts = new Map((db.prepare('SELECT task_id AS task, COUNT(*) AS n FROM messages GROUP BY task_id').all() as Array<{ task: string; n: number }>).map((row) => [row.task, Number(row.n)]));
-  const newest = new Map<string, ControlEvent[]>();
-  const rows = events.records.query({ where: 'seq IN (SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY seq DESC) AS n FROM events WHERE task_id IS NOT NULL) WHERE n <= ?)', params: [Math.max(1, Math.trunc(count))] });
-  for (const { value } of rows) { const list = newest.get(value.taskId!); if (list) list.push(value); else newest.set(value.taskId!, [value]); }
-  return { messages: messageCounts, events: newest };
+/** One batch of visible tasks. The correlated limits walk only the newest events in each task's index range. */
+export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, ids: readonly string[], count: number): Map<string, TaskJournalSummary> {
+  const found = new Map<string, TaskJournalSummary>();
+  const wanted = `WITH wanted(task) AS (VALUES ${ids.map(() => '(?)').join(', ')})`;
+  const messages = db.prepare(`${wanted} SELECT task, (SELECT COUNT(*) FROM messages WHERE task_id = task) AS n FROM wanted`);
+  for (const { task, n } of messages.iterate(...ids)) if (n) found.set(String(task), { messages: Number(n), events: [] });
+  const rows = events.records.query({ where: `seq IN (${wanted} SELECT e.seq FROM wanted CROSS JOIN events e
+    WHERE e.seq IN (SELECT seq FROM events WHERE task_id = task ORDER BY seq DESC LIMIT ?))`, params: [...ids, count] });
+  for (const { value } of rows) {
+    const task = value.taskId!, summary = found.get(task);
+    if (summary) summary.events.push(value); else found.set(task, { messages: 0, events: [value] });
+  }
+  return found;
 }
 
 
@@ -91,8 +128,8 @@ export class AuditTable {
   query(filter: AuditFilter, limit: number): AuditRecord[] {
     const where: string[] = [], params: SqlValue[] = [];
     const add = (sql: string, ...values: SqlValue[]): void => { where.push(sql); params.push(...values); };
-    if (filter.categories?.length) add(`category IN (${filter.categories.map(() => '?').join(', ')})`, ...filter.categories);
-    if (filter.sources?.length) add(`source IN (${filter.sources.map(() => '?').join(', ')})`, ...filter.sources);
+    if (filter.categories?.length) add(`category IN (${parameters(filter.categories)})`, ...filter.categories);
+    if (filter.sources?.length) add(`source IN (${parameters(filter.sources)})`, ...filter.sources);
     if (filter.type) add("(type = ? OR type LIKE ? ESCAPE '\\')", filter.type, `${likeText(filter.type)}.%`);
     if (filter.actor) add(`${AUDIT_ACTOR} = ?`, filter.actor);
     if (filter.projectId) add('project_id = ?', filter.projectId);

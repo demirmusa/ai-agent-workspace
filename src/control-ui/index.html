@@ -135,13 +135,17 @@
   <link rel="stylesheet" href="/styles/conversation/composer.css">
   <link rel="stylesheet" href="/styles/conversation/empty-states.css">
   <link rel="stylesheet" href="/styles/conversation/agent-flow.css">
-  <link rel="stylesheet" href="/vendor/xterm.css">
-  <script src="/vendor/xterm.js" defer></script>
-  <script src="/vendor/addon-fit.js" defer></script>
-  <script src="/vendor/addon-webgl.js" defer></script>
-  <link rel="stylesheet" href="/vendor/easymde.css">
-  <script src="/vendor/easymde.js" defer></script>
-  <script src="/vendor/purify.js" defer></script>
+  <template id="terminal-assets">
+    <link rel="stylesheet" href="/vendor/xterm.css">
+    <script src="/vendor/xterm.js" data-export="Terminal"></script>
+    <script src="/vendor/addon-fit.js" data-export="FitAddon"></script>
+    <script src="/vendor/addon-webgl.js" data-export="WebglAddon"></script>
+  </template>
+  <template id="markdown-assets">
+    <link rel="stylesheet" href="/vendor/easymde.css">
+    <script src="/vendor/easymde.js" data-export="EasyMDE"></script>
+    <script src="/vendor/purify.js" data-export="DOMPurify"></script>
+  </template>
   <script src="/translations-en.js" defer></script>
   <script src="/i18n.js" defer></script>
   <script src="/ui-common.js" defer></script>
@@ -199,6 +203,7 @@
   <script src="/app/app-state.js" defer></script>
   <script src="/app/render-cache.js" defer></script>
   <script src="/app/provider-registry.js" defer></script>
+  <script src="/app/task-window.js" defer></script>
   <script src="/app/board-selection.js" defer></script>
   <script src="/app/board-moves.js" defer></script>
   <script src="/app/detail-resize.js" defer></script>

@@ -21,7 +21,7 @@ function closeChildAgent(restoreFocus=true){
   // Hide first: a failure while tearing the console down must never leave the panel stuck open.
   if(childAgentPanel)childAgentPanel.hidden=true;if(!selected)return;
   try{
-    const source=agentSourceCache.get(selected.path);if(source)source.selectedId=null;
+    selectSourceChild(agentSourceCache.get(selected.path),null);
     selected.controller?.destroy();
     const parent=consoleViews.get(selected.parentKey);if(parent){parent.snapshot={...parent.snapshot,inspectedAgentId:null};parent.controller.update(parent.snapshot);}
   }finally{$('#task-panel').setAttribute('aria-modal',String(!$('#task-panel').hidden));applyDetailWidth();}

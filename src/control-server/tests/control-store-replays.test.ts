@@ -8,6 +8,8 @@ import { ControlStore, databaseStatistics, decodeReplay, encodeReplay, fullVacuu
 import { replayCut, replayTail } from '../replay-cut.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { terminalSize, type ProjectTerminal, type Run, type Task } from '../types.js';
+import { BATCH } from '../db/work-queries.js';
+import { writeV1Database } from './fixtures/db-v1.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], servers: RunningControlServer[] = [];
 const limits = { ...storageMaintenance };
@@ -138,6 +140,85 @@ afterEach(async () => {
 });
 
 describe('terminal replay storage', () => {
+  it.each(['full', 'terminal'])('keeps pending output across a failed %s COMMIT and appends later data exactly once', async (mode) => {
+    let store = open(directory());
+    const shell = terminal('shell', null);
+    store.state.terminals.push(shell); store.appendTerminal(shell, 'stored'); store.save();
+    // A deferred foreign key fails at COMMIT, after all statements of the save have succeeded.
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    db.exec(`CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER fail_commit AFTER INSERT ON terminal_chunks BEGIN INSERT INTO child VALUES (1); END;`);
+    store.appendTerminal(shell, ' first');
+    if (mode === 'full') expect(() => store.save()).toThrow(/FOREIGN KEY/);
+    else store.commitPending();
+    expect(rows(store, 'terminal_chunks', shell.id)).toHaveLength(1);
+    db.exec('DROP TRIGGER fail_commit');
+    delete shell.terminalOutput;
+    expect(store.terminalOutput(shell)).toBe('stored first');
+    store.appendTerminal(shell, ' second'); await store.flush();
+    expect(rows(store, 'terminal_chunks', shell.id)).toHaveLength(2);
+    store = reopen(store);
+    expect(store.terminalOutput(store.state.terminals[0]!)).toBe('stored first second');
+    expect(store.state.terminals[0]!.terminalLength).toBe('stored first second'.length);
+  });
+
+  it('retries a full save after a competing SQLite writer blocks BEGIN', async () => {
+    const store = open(directory()), other = new DatabaseSync(store.path);
+    (store as unknown as { db: DatabaseSync }).db.exec('PRAGMA busy_timeout = 0');
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      store.state.projects[0]!.name = 'After lock';
+      expect(() => store.save()).toThrow(/locked/);
+    } finally { other.close(); }
+    await store.flush();
+    expect(store.readPersisted().projects[0]!.name).toBe('After lock');
+  });
+
+  it('retains the chunk straddling a UTF-16 replay boundary and trims older chunks by offset', () => {
+    let store = open(directory());
+    const shell = terminal('shell', null), wide = '🚀'.repeat(300_000), tail = 'x'.repeat(750_000);
+    store.state.terminals.push(shell);
+    store.appendTerminal(shell, 'before'); store.save();
+    store.appendTerminal(shell, wide); store.save();
+    store.appendTerminal(shell, tail); store.save();
+    expect(rows(store, 'terminal_chunks', shell.id).map((row) => row.offset)).toEqual(['before'.length, 'before'.length + wide.length]);
+    store = reopen(store);
+    expect(store.terminalOutput(store.state.terminals[0]!)).toBe((wide + tail).slice(-TERMINAL_REPLAY_LIMIT));
+  });
+
+  it('counts legacy replays in bytes and identifies owners before migration, even without a compressed table', () => {
+    const path = writeV1Database(directory(), {
+      records: { runs: [{ id: 'r1' }], terminals: [{ id: 't1' }] },
+      chunks: { r1: 'hi', t1: '🚀', gone: '?' },
+    });
+    makeOlder(path);
+    expect(databaseStatistics(path).replays).toEqual({
+      count: 3, runs: 1, terminals: 1, orphaned: 1, compressed: 0, bytes: 7, chunks: 3,
+      largest: { id: 't1', owner: 'terminals', chunks: 1, bytes: 4 },
+    });
+  });
+
+  it('yields after a page of short stored replays and follows the cursor to a later orphan', async () => {
+    const store = open(directory()), now = later(), encoded = encodeReplay('x');
+    expect(databaseStatistics(store.path).replays).toMatchObject({ count: 0, bytes: 0, largest: null });
+    store.state.tasks.push(task('task_a')); store.save();
+    const ids = Array.from({ length: BATCH + 1 }, (_, index) => `r_${index}`);
+    store.update((tables) => ids.forEach((id, index) => tables.runs.insertNew(run(id, 'task_a'), index)));
+    const db = new DatabaseSync(store.path);
+    try {
+      db.exec('BEGIN');
+      const insert = db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, 0, 1, ?, ?)');
+      for (const id of [...ids, 'z_orphan']) insert.run(id, REPLAY_ENCODING, encoded);
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    expect(store.maintain(0, now)).toMatchObject({ more: true, removed: 0 });
+    expect(rows(store, 'terminal_replays', 'z_orphan')).toHaveLength(1);
+    expect(await drain(store, now, 0)).toMatchObject({ removed: 1, trimmed: 0 });
+    expect(databaseStatistics(store.path).replays).toMatchObject({ runs: ids.length, orphaned: 0, bytes: encoded.length * ids.length });
+    expect(store.state.runs).toHaveLength(0);
+  });
+
   it('encodes a replay as deflate and decodes it back with its colors and wide characters, and cuts a replay at a sequence boundary', () => {
     const text = output(200_000), data = encodeReplay(text);
     expect(data.length).toBeLessThan(Buffer.byteLength(text) / 5);
@@ -185,6 +266,11 @@ describe('terminal replay storage', () => {
     expect(rows(store, 'terminal_chunks', 'run_a')).toEqual([expect.objectContaining({ offset: 30_000 })]);
     expect(store.terminalOutput(store.records.runs()[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
     expect(store.records.runs()[0]!.terminalLength).toBe(30_013);
+    const bytes = encodeReplay(first).length + 13;
+    expect(databaseStatistics(store.path).replays).toEqual({
+      count: 2, runs: 2, terminals: 0, orphaned: 0, compressed: 1, bytes: bytes + 'still running'.length, chunks: 2,
+      largest: { id: 'run_a', owner: 'runs', chunks: 1, bytes },
+    });
     Object.assign(store.records.runs()[0]!, { status: 'failed', finishedAt: iso(Date.now()), exitCode: 1 }); store.save(); delete store.records.runs()[0]!.terminalOutput;
     expect(store.maintain(25, later())).toMatchObject({ compacted: 1 });
     expect(rows(store, 'terminal_chunks', 'run_a')).toHaveLength(0);

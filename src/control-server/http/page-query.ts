@@ -5,6 +5,7 @@
  */
 import { ControlError } from '../types.js';
 import type { QuestionPageQuery, RunPageQuery, TaskPageQuery } from '../db/record-pages.js';
+import type { DashboardQuery } from '../db/dashboard.js';
 import type { RouteContext } from './routes/context.js';
 
 const list = (query: URLSearchParams, name: string): string[] | undefined => query.has(name) ? query.getAll(name).flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean) : undefined;
@@ -16,8 +17,8 @@ function flag(query: URLSearchParams, name: string): boolean | undefined {
   if (value === '0' || value === 'false') return false;
   throw new ControlError(`${name} must be true or false.`);
 }
-function limit(query: URLSearchParams): number | undefined {
-  const value = query.get('limit');
+function limit(query: URLSearchParams, name = 'limit'): number | undefined {
+  const value = query.get(name);
   return value === null ? undefined : /^\d{1,4}$/.test(value) ? Number(value) : Number.NaN;
 }
 function time(query: URLSearchParams, name: string): string | undefined {
@@ -28,10 +29,14 @@ function time(query: URLSearchParams, name: string): string | undefined {
 }
 
 /** The projects a page may hold records of: the visible ones, narrowed to `projectId` when given; undefined for all. */
+export function visibleProjects(c: RouteContext): string[] | undefined {
+  if (c.access.unrestricted) return;
+  const state = c.service.store.state;
+  return [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].map((project) => project.id).filter((id) => c.access.sees(id));
+}
 function projects(c: RouteContext): string[] | undefined {
-  const asked = list(c.query, 'projectId');
-  if (c.access.unrestricted) return asked;
-  const state = c.service.store.state, visible = [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].map((project) => project.id).filter((id) => c.access.sees(id));
+  const asked = list(c.query, 'projectId'), visible = visibleProjects(c);
+  if (!visible) return asked;
   return asked ? asked.filter((id) => visible.includes(id)) : visible;
 }
 
@@ -44,9 +49,17 @@ export function taskPageQuery(c: RouteContext): TaskPageQuery {
     cursor: text(query, 'cursor'), limit: limit(query),
   };
 }
+export function dashboardQuery(c: RouteContext): DashboardQuery {
+  return { projectIds: projects(c), days: Number(c.query.get('days') ?? 14), timeZone: c.query.get('timeZone') ?? 'UTC' };
+}
 export function runPageQuery(c: RouteContext): RunPageQuery {
   const query = c.query;
-  return { projectIds: projects(c), ids: list(query, 'id'), taskIds: list(query, 'taskId'), statuses: list(query, 'status'), finishedSince: time(query, 'finishedSince'), startedSince: time(query, 'startedSince'), cursor: text(query, 'cursor'), limit: limit(query) };
+  return {
+    projectIds: projects(c), ids: list(query, 'id'), taskIds: list(query, 'taskId'), statuses: list(query, 'status'), latest: flag(query, 'latest'),
+    recentTasks: limit(query, 'recentTasks'),
+    finishedSince: time(query, 'finishedSince'), startedSince: time(query, 'startedSince'), startedThrough: time(query, 'startedThrough'),
+    cursor: text(query, 'cursor'), limit: limit(query),
+  };
 }
 export function questionPageQuery(c: RouteContext): QuestionPageQuery {
   const query = c.query;

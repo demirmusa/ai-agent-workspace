@@ -1,17 +1,65 @@
-import { realpath } from 'node:fs/promises';
+import { realpath, type FileHandle } from 'node:fs/promises';
 import { isPathInside, pathKey } from '../shared/core/paths.js';
 import { HISTORY_LIMITS, codexToolInput, contentText, historyPagination, publicContent, publicUserText, stamp, toolResultMeta, typedCommand } from './history-records.js';
-import { jsonRow, openReadOnly } from './source-files.js';
+import { jsonRow, openReadOnly, readRange } from './source-files.js';
 import { ControlError, type ControlEvent, type SessionHistoryDetail, type TaskMessage } from './types.js';
 import type { HistoryPointer } from './history.js';
+
+const BLOCK_BYTES = 65536;
+export interface TranscriptQuery { limit?: unknown; cursor?: unknown; tail?: unknown }
+export function transcriptPage(query: TranscriptQuery) {
+  return { ...historyPagination(query.limit, query.cursor, 100, 200), tail: query.tail === '1' };
+}
+
+// An oversized row can cover the entire read budget. Find the next record boundary
+// without retaining any part of the row or discarding the rest of the conversation.
+async function skipOversized(file: FileHandle, position: number, size: number, tail: boolean): Promise<number> {
+  while (tail ? position > 0 : position < size) {
+    const length = Math.min(BLOCK_BYTES, tail ? position : size - position);
+    const start = tail ? position - length : position;
+    const block = await readRange(file, start, length);
+    if (block.length !== length) throw new ControlError('Session transcript changed during the read.', 409);
+    const newline = tail ? block.lastIndexOf(10) : block.indexOf(10);
+    if (newline >= 0) return start + newline + 1;
+    position = tail ? start : position + length;
+  }
+  return position;
+}
+
+/** A tail cursor is the byte offset of the oldest complete line displayed so far, exclusive.
+ * Read in bounded blocks and pass complete records to the same public-content parser as a forward read. */
+async function readTail(file: FileHandle, end: number, consume: (line: Buffer, offset: number) => Promise<boolean>): Promise<number> {
+  const floor = Math.max(0, end - HISTORY_LIMITS.pageBytes);
+  let position = end, boundary = end;
+  const pieces: Buffer[] = [];
+  while (position > floor) {
+    const start = Math.max(floor, position - BLOCK_BYTES), block = await readRange(file, start, position - start);
+    if (block.length !== position - start) throw new ControlError('Session transcript changed during the read.', 409);
+    let until = block.length;
+    for (let i = block.length - 1; i >= 0; i--) {
+      if (block[i] !== 10) continue;
+      const offset = start + i + 1;
+      if (offset < end) {
+        const part = block.subarray(i + 1, until);
+        if (await consume(pieces.length ? Buffer.concat([part, ...pieces.reverse()]) : part, offset)) return offset;
+        boundary = offset;
+      }
+      pieces.length = 0; until = i;
+    }
+    if (until) pieces.push(block.subarray(0, until));
+    position = start;
+  }
+  if (!floor && pieces.length) await consume(Buffer.concat(pieces.reverse()), 0);
+  return floor ? boundary : 0;
+}
 
 /**
  * One page of a native transcript as console events and messages, starting at a byte cursor on a record boundary.
  * Only public conversation and tool records are returned; turns recorded in another project folder are left out.
  */
-export async function readTranscriptPage(pointer: HistoryPointer, query: { limit?: unknown; cursor?: unknown } = {}): Promise<SessionHistoryDetail> {
+export async function readTranscriptPage(pointer: HistoryPointer, query: TranscriptQuery = {}): Promise<SessionHistoryDetail> {
   const sourceId = pointer.session.id;
-  const { count, offset } = historyPagination(query.limit, query.cursor, 100, 200);
+  const { count, offset, tail } = transcriptPage(query);
   const events: ControlEvent[] = []; const messages: TaskMessage[] = []; const warnings = new Set<string>(); let skipped = false, outputTruncated = false; let lastUser = { text: '', source: '' };
   // Each recorded cwd is resolved once per page: real folders decide membership, so /cd and links cannot pull in another project.
   const inside = new Map<string, Promise<boolean>>();
@@ -88,8 +136,18 @@ export async function readTranscriptPage(pointer: HistoryPointer, query: { limit
         }
       }
     };
+    if (tail) {
+      const end = query.cursor == null ? size : offset;
+      position = await readTail(file, end, async (line, start) => {
+        if (line.length <= HISTORY_LIMITS.lineBytes) await consume(line, start);
+        else skipped = true;
+        return events.length + messages.length >= count;
+      });
+      if (end && position === end) { skipped = true; position = await skipOversized(file, end - HISTORY_LIMITS.pageBytes, size, true); }
+      events.reverse(); messages.reverse(); stop = true;
+    }
     while (position < size && consumed < HISTORY_LIMITS.pageBytes && !stop) {
-      const buffer = Buffer.alloc(Math.min(65536, size - position, HISTORY_LIMITS.pageBytes - consumed)); const read = await file.read(buffer, 0, buffer.length, position); if (!read.bytesRead) break;
+      const buffer = Buffer.alloc(Math.min(BLOCK_BYTES, size - position, HISTORY_LIMITS.pageBytes - consumed)); const read = await file.read(buffer, 0, buffer.length, position); if (!read.bytesRead) break;
       position += read.bytesRead; consumed += read.bytesRead; const chunk = buffer.subarray(0, read.bytesRead); let from = 0;
       for (let index = 0; index < chunk.length; index++) if (chunk[index] === 10) {
         if (!oversized) { const line = Buffer.concat([pending, chunk.subarray(from, index)]); if (line.length <= HISTORY_LIMITS.lineBytes) await consume(line, lineStart); else skipped = true; }
@@ -101,11 +159,11 @@ export async function readTranscriptPage(pointer: HistoryPointer, query: { limit
     if (!stop && position === size && pending.length && !oversized) await consume(pending, lineStart);
     // A budget exhausted halfway through a record must resume at its start.
     if (!stop && position < size) {
-      if (lineStart === offset) { skipped = true; position = size; warnings.add('A transcript record exceeded the page safety limit; remaining content was omitted.'); }
+      if (lineStart === offset) { skipped = true; position = await skipOversized(file, position, size, false); }
       else position = lineStart;
     }
     if (skipped || oversized) warnings.add('Malformed, incomplete or oversized transcript records were skipped.');
-    const more = position < size;
+    const more = tail ? position > 0 : position < size;
     return { session: structuredClone(pointer.session), events, messages, nextCursor: more ? String(position) : null, truncated: more || skipped || oversized || outputTruncated, warnings: [...warnings] };
   } catch (error) { if (error instanceof ControlError) throw error; throw new ControlError('Session transcript changed or could not be read. Refresh Sessions and retry.', 409); }
   finally { await file.close(); }

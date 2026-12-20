@@ -6,6 +6,21 @@ import { command, historyResume, runTrigger, workflowFields } from './shared.js'
 
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
+export const CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
+export const LIVE_TASK_STATUSES: ReadonlySet<Task['status']> = new Set(['ready', 'running', 'waiting', 'paused', 'review', 'completing']);
+export const OPEN_TASK_STATUSES: readonly Task['status'][] = ['backlog', ...LIVE_TASK_STATUSES, 'failed'];
+/** Use the identical predicate in the partial index and the picker so LIMIT stops the ordered scan. */
+export const UNARCHIVED_TASK = "(archived_at IS NULL OR archived_at = '')";
+export const DEPENDENCY_CANDIDATE = `${UNARCHIVED_TASK} AND status IN ('${OPEN_TASK_STATUSES.join("', '")}')`;
+const SCHEDULED_BACKLOG = "status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''";
+export const LIVE_TASK = `${UNARCHIVED_TASK} AND (status IN ('${[...LIVE_TASK_STATUSES].join("', '")}') OR (${SCHEDULED_BACKLOG}))`;
+export const STATUS_GROUP = ['project_id', 'status'];
+export const TASKS_UPDATED_INDEX = 'tasks_updated';
+export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
+export const filled = (column: string): string => `COALESCE(${column}, '') <> ''`;
+export const VERIFIED_DELIVERY = `status = 'done' AND ${filled('delivery_verified_at')}`;
+export const PENDING_DELIVERY_TARGET = `(${filled('task_branch')} OR COALESCE(pr_number, 0) <> 0 OR COALESCE(wi_number, 0) <> 0) AND NOT (${VERIFIED_DELIVERY})`;
+
 export const tasks = aggregate<Task>({
   table: 'tasks', owner: 'task_id', prefix: 'task', key: { field: 'id' }, order: 'position',
   fields: {
@@ -57,9 +72,23 @@ export const tasks = aggregate<Task>({
     createdAt: text(), updatedAt: text(),
   },
   indexes: [
-    { name: 'tasks_project', columns: ['project_id', 'status'] },
+    // Active board columns seek by project, status and NULL archive date. The same index covers status counts.
+    { name: 'tasks_project_board', columns: [...STATUS_GROUP, 'archived_at', 'updated_at', 'id', 'session_continuation'] },
+    { name: 'tasks_milestones', columns: ['project_id', 'milestone_id', 'status'], where: MILESTONE_TASK },
+    { name: 'tasks_status', columns: ['status', 'archived_at'] },
+    { name: 'tasks_scheduled', columns: ['status', 'scheduled_at'], where: SCHEDULED_BACKLOG },
+    { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
+    { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },
+    { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
+    { name: 'tasks_pending_delivery', columns: ['status'], where: PENDING_DELIVERY_TARGET },
+    { name: 'tasks_created', columns: ['created_at', 'id'] },
+    { name: 'tasks_dependency', columns: ['project_id', 'created_at', 'id'], where: DEPENDENCY_CANDIDATE },
+    { name: TASKS_UPDATED_INDEX, columns: ['updated_at', 'id'] },
     { name: 'tasks_work_item', columns: ['project_id', 'wi_number'], where: 'wi_number IS NOT NULL' },
     { name: 'tasks_schedule', columns: ['schedule_id'], where: 'schedule_id IS NOT NULL' },
+    { name: 'tasks_external_session', columns: ['eh_provider', 'lower(eh_session_id)', 'project_id'], where: 'eh_session_id IS NOT NULL' },
+    { name: 'tasks_resumed_session', columns: ['hr_provider', 'lower(hr_session_id)', 'project_id'], where: 'hr_session_id IS NOT NULL' },
+    { name: 'tasks_imported', columns: ['project_id', 'position'], where: 'eh_source_id IS NOT NULL AND current_run_id IS NULL' },
     { name: 'task_depends_on_target', table: 'task_depends_on', columns: ['depends_on_id'] },
     { name: 'task_sessions_session', table: 'task_sessions', columns: ['provider', 'session_id'] },
   ],

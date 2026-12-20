@@ -45,6 +45,29 @@ function sse(response: Response) {
 }
 
 describe('journal API', () => {
+  it('reads only complete stdout chunks in the agent graph budget and hides deleted tasks', async () => {
+    const { server, task } = await setup(), journal = server.service.store.journal;
+    for (const id of ['first', 'second', 'last']) journal.appendEvent(event(id, task.id, { runId: 'r' }));
+    journal.appendEvent(event('notice', task.id, { runId: 'r', type: 'command' }));
+    journal.appendEvent(event('other', task.id, { runId: 'other' }));
+    expect(journal.runOutput('r', 10).map((row) => row.message)).toEqual(['second', 'last']);
+    expect(journal.runOutput('r', 9)).toEqual([{ message: 'last', createdAt: at(0) }]);
+    journal.deleteTasks(new Set([task.id]));
+    expect(journal.runOutput('r', 10)).toEqual([]);
+  });
+
+  it('finds the exact system note for a completion in the same task and run', async () => {
+    const { server, project, task, get } = await setup(), journal = server.service.store.journal;
+    const other = server.service.createTask({ projectId: project.id, title: 'Other' });
+    journal.appendEvent(event('completed', task.id, { type: 'completed', runId: 'one', message: 'Result' }));
+    for (const [id, taskId, runId, text] of [
+      ['summary', task.id, 'one', 'Result'], ['later', task.id, 'one', 'Unrelated'], ['different', task.id, 'two', 'Result'], ['other', other.id, 'one', 'Result'],
+    ] as const) journal.appendMessage({ ...message(id, taskId), authorType: 'system', runId, text });
+    const notes = async (id: string) => (await get<{ items: TaskMessage[] }>(`/tasks/${id}/messages?completionId=completed&limit=1`)).body.items;
+    expect((await notes(task.id)).map((item) => item.id)).toEqual(['summary']);
+    expect(await notes(other.id)).toEqual([]);
+  });
+
   it('pages a task’s, a run’s and a project’s journal from the database and answers the whole list without paging', async () => {
     const { server, project, task, get } = await setup(), journal = server.service.store.journal;
     const other = server.service.createTask({ projectId: project.id, title: 'Quiet task' });
@@ -68,9 +91,19 @@ describe('journal API', () => {
     } while (cursor);
     expect(pages.map((page) => page.length)).toEqual([120, 120, 60]);
     expect(pages.reverse().flat()).toEqual(all);
+    const older = (await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?beforeId=message_4&limit=2`)).body;
+    expect(older.items.map((item) => item.id)).toEqual(['message_2', 'message_3']);
+    // A live client can resume before a held id only inside its own task.
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?beforeId=event_447`)).body.items).toEqual([]);
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?beforeId=event_449&limit=2`)).body.items).toEqual(all.slice(-3, -1));
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?authorType=agent&limit=1`)).body.items.map((item) => item.id)).toEqual(['message_4']);
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?authorType=user&limit=1`)).body.items).toEqual([]);
+    expect((await get<{ items: TaskMessage[] }>(`/tasks/${task.id}/messages?runId=other&limit=1`)).body.items).toEqual([]);
+    expect((await get<{ items: ControlEvent[] }>(`/tasks/${task.id}/events?type=completed&limit=1`)).body.items).toEqual([]);
+    expect((await get(`/tasks/${task.id}/messages?authorType=bad`)).status).toBe(400);
     expect((await get<{ items: unknown[] }>(`/tasks/${task.id}/messages?cursor=999999`)).body.items).toHaveLength(5);
     expect((await get<{ items: ControlEvent[] }>(`/projects/${project.id}/events?type=github.sync,github.error&limit=1`)).body).toEqual({ items: [expect.objectContaining({ id: 'sync_2' })], nextCursor: expect.any(String) });
-    for (const query of ['limit=0', 'limit=1001', 'limit=x', 'cursor=abc']) expect((await get(`/tasks/${task.id}/events?${query}`)).status).toBe(400);
+    for (const query of ['limit=0', 'limit=1001', 'limit=x', 'cursor=abc', 'beforeId=', 'beforeId=any&cursor=2']) expect((await get(`/tasks/${task.id}/events?${query}`)).status).toBe(400);
 
     // The state carries the newest page of each journal and each task's summary (with ?all=1 every task's), and so does a page of tasks.
     const state = (await get<ControlState & { tasks: Array<Task & { journal?: { messages: number; events: ControlEvent[] } }> }>('/state?all=1')).body;
@@ -84,6 +117,29 @@ describe('journal API', () => {
     server.service.deleteTask(other.id);
     await server.service.store.flush();
     expect(journal.eventsOf({ taskId: other.id })).toEqual([]);
+  });
+
+  it('narrows only one connection to mounted terminals and keeps other listeners compatible', async () => {
+    const { server } = await setup();
+    const url = server.url + '/api/events', controller = new AbortController();
+    const connect = async () => sse(await fetch(url, { headers, signal: controller.signal }));
+    const update = (subscription: string, terminals: unknown) => fetch(url, { method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ subscription, terminals }) });
+    try {
+      const first = await connect(), legacy = await connect();
+      const { subscription } = (await first()).data;
+      expect((await legacy()).data.subscription).not.toBe(subscription);
+      expect((await update('other', [])).status).toBe(404);
+      expect((await update(subscription, [false])).status).toBe(400);
+      expect((await update(subscription, ['a'])).ok).toBe(true);
+      const nextRun = async (next: typeof first) => {
+        for (;;) { const { data } = await next(); if (data.type === 'terminal') return data.runId; }
+      };
+      for (const runId of ['b', 'a']) server.service.emit('terminal', { runId, offset: 0, data: runId });
+      expect(await nextRun(first)).toBe('a');
+      expect(await nextRun(legacy)).toBe('b');
+      expect(await nextRun(legacy)).toBe('a');
+    } finally { controller.abort(); }
   });
 
   it('streams new entries with the journal cursor and gives a reconnecting client exactly the entries it missed', async () => {

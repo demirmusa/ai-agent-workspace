@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPOSITORY_CONFIG_DIRECTORY, REPOSITORY_CONFIG_FILENAME } from '../../shared/core/paths.js';
-import { folderFiles, writeZipArchive, type ArchiveFile } from '../../shared/core/zip-archive.js';
+import { folderFiles, writeZipFile, type ArchiveSource } from '../../shared/core/zip-archive.js';
 import { ProtectedPathsSchema } from '../../shared/config/schema.js';
 import { git, gitAsync, gitQuery, gitResult } from '../git.js';
 import { ControlError, type Run, type Task } from '../types.js';
@@ -43,8 +43,8 @@ export function transferLimitsFromEnv(env: NodeJS.ProcessEnv = process.env): Tra
   return { maxBytes: megabytes ? megabytes * 1024 ** 2 : DEFAULT_TRANSFER_LIMITS.maxBytes, timeoutMs: seconds ? seconds * 1000 : DEFAULT_TRANSFER_LIMITS.timeoutMs };
 }
 
-/** A source bundle written for one download; `remove` deletes it once it was sent. */
-export interface SourceBundle { path: string; size: number; branch: string; commit: string; remove(): void }
+/** A temporary file for one download. The HTTP sender calls remove on success or disconnect. */
+export interface TransferFile { path: string; size: number; source?: { branch: string; commit: string }; remove(): void }
 
 export class RunTransfer {
   /** Runs whose result is being received or applied; one at a time per run. */
@@ -52,36 +52,45 @@ export class RunTransfer {
   constructor(private readonly ctx: ControlContext, readonly limits: TransferLimits) {}
 
   /** The run's input as a ZIP archive: `input/` (prompt.md, agents.json, images) and `skills/`. Symbolic links are refused. */
-  input(runId: string): Buffer {
-    const run = this.activeRun(runId), files = new Map<string, ArchiveFile>(), folders: Readonly<Record<string, string | undefined>> = { input: run.inputDirectory, skills: run.skillsDirectory };
+  async input(runId: string): Promise<TransferFile> {
+    const run = this.activeRun(runId), files: ArchiveSource[] = [], folders: Readonly<Record<string, string | undefined>> = { input: run.inputDirectory, skills: run.skillsDirectory };
     let total = 0;
     for (const prefix of RUN_INPUT_FOLDERS) {
       const folder = folders[prefix];
       if (!folder || !existsSync(folder)) continue;
       for (const file of folderFiles(folder, RUN_INPUT_LIMITS, 'The run input', fail)) {
-        const content = readFileSync(join(folder, ...file.path.split('/')));
-        total += content.length;
-        if (files.size >= RUN_INPUT_LIMITS.files || total > RUN_INPUT_LIMITS.totalBytes) fail(`The run input may hold at most ${RUN_INPUT_LIMITS.files} files and ${RUN_INPUT_LIMITS.totalBytes / 1024 ** 2} MiB.`);
-        files.set(`${prefix}/${file.path}`, { content, executable: file.executable });
+        total += file.size;
+        if (files.length >= RUN_INPUT_LIMITS.files || total > RUN_INPUT_LIMITS.totalBytes) fail(`The run input may hold at most ${RUN_INPUT_LIMITS.files} files and ${RUN_INPUT_LIMITS.totalBytes / 1024 ** 2} MiB.`);
+        file.entry = `${prefix}/${file.path}`;
+        files.push(file);
       }
     }
-    return writeZipArchive(files);
+    return this.download(run, 'input', (path) => writeZipFile(files, path, this.limits.timeoutMs));
   }
 
   /**
    * A Git bundle of the run's task branch with its history, written to a file of the run. It holds commits only: no
    * working tree changes, configuration, credentials, hooks or other branches. The workspace must be committed.
    */
-  async source(runId: string): Promise<SourceBundle> {
+  async source(runId: string): Promise<TransferFile> {
     const run = this.activeRun(runId), { workspace, branch } = this.workspace(run);
     if (git(workspace, 'status', '--porcelain')) fail('The run workspace on the server has uncommitted changes; a worker can only start from a commit. Commit or discard them first.');
     const commit = git(workspace, 'rev-parse', '--verify', `refs/heads/${branch}^{commit}`);
-    const path = join(this.folder(run), `source-${randomUUID()}.bundle`), remove = (): void => rmSync(path, { force: true });
-    try {
+    const file = await this.download(run, 'source', async (path) => {
       await gitAsync(workspace, ['bundle', 'create', '--quiet', path, `refs/heads/${branch}`], this.limits.timeoutMs);
+    });
+    return { ...file, source: { branch, commit } };
+  }
+
+  /** Build one complete file before sending headers. A run may have ended during packing. */
+  private async download(run: Run, kind: 'input' | 'source', build: (path: string) => Promise<void>): Promise<TransferFile> {
+    const path = join(this.folder(run), `${kind}-${randomUUID()}.${kind === 'input' ? 'zip' : 'bundle'}`), remove = (): void => rmSync(path, { force: true });
+    try {
+      await build(path);
+      this.activeRun(run.id);
       const size = statSync(path).size;
-      if (size > this.limits.maxBytes) throw new ControlError(`The repository bundle is ${megabytes(size)}, more than the transfer limit of ${megabytes(this.limits.maxBytes)} (AIWS_CONTROL_TRANSFER_MAX_MB).`, 413);
-      return { path, size, branch, commit, remove };
+      if (kind === 'source' && size > this.limits.maxBytes) throw new ControlError(`The repository bundle is ${megabytes(size)}, more than the transfer limit of ${megabytes(this.limits.maxBytes)} (AIWS_CONTROL_TRANSFER_MAX_MB).`, 413);
+      return { path, size, remove };
     } catch (error) { remove(); throw error; }
   }
 

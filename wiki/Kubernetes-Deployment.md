@@ -99,6 +99,12 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 
 ## Workers screen
 
+While a worker streams its log, the controller opens one [pod watch](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes)
+for that Job from the pod list's resource version. A watch lasts at most 45 seconds on the API server.
+The next check reads a fresh list after an event, timeout or log disconnect. The controller continues
+polling during startup and final log collection, and when the Role permits listing but refuses watches.
+Stopping or detaching the worker cancels the watch.
+
 The service shows the Jobs and pods of the runs namespace itself: to system administrators on the **Workers** page of the UI, and to everyone who can view a project in the **Worker** line of its active run's summary. Both are described in [Board and Tasks](Board-and-Tasks#workers), the API in [Workers](HTTP-API#workers). The pods' events need the `events` rule in the runs Role; without it the Workers page shows a warning instead (see [Upgrade](#upgrade)).
 
 ## Connect the desktop app
@@ -348,17 +354,17 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `providerKeys.secretName`, `.values` | `aiws-provider-keys`, empty | Provider key Secret in the runs namespace |
 | `controlSecrets.existingSecrets`, `.values` | empty | The service's credentials, see [Secrets](#secrets) |
 | `controlToken.existingSecret` | empty (generated) | Secret with the key `token` for `AIWS_CONTROL_TOKEN` |
-| `env` | `NODE_OPTIONS=--max-semi-space-size=4` | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
+| `env` | `NODE_OPTIONS=--max-old-space-size=768 --max-semi-space-size=4` | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
 | `ui.mode` | `combined` | Where the UI runs: in the service, in its own Deployment (`separate`) or nowhere (`none`), see [Separate UI](#separate-ui) |
-| `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, `<image.repository>-ui` with the service's tag, `ClusterIP`, 4318, 50m / 16Mi requested, 1 CPU / 64Mi limits | The separate UI's pods and Service |
+| `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, `<image.repository>-ui` with the service's tag, `ClusterIP`, 4318, 25m / 16Mi requested, 1 CPU / 64Mi limits | The separate UI's pods and Service |
 | `ui.proxySecret.existingSecret` | empty (generated) | Secret with the key `secret` for `AIWS_CONTROL_PROXY_SECRET`, shared by the service and the separate UI |
 | `ingress.enabled`, `.host`, `.className`, `.annotations`, `.tls.secretName`, `.allowInsecure` | off | The UI at `host`; TLS required unless `allowInsecure`, see [Expose the UI](#expose-the-ui) |
 | `trustedProxies` | empty | Addresses or CIDR ranges of the proxies in front of the service, such as the ingress controller's pod range (`AIWS_CONTROL_TRUSTED_PROXIES`), see [Expose the UI](#expose-the-ui) |
 | `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
 | `webhook.ingress.enabled`, `.host`, `.path`, `.className`, `.annotations`, `.tls.secretName` | off | An Ingress for the webhook path only |
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
-| `resources` | 250m / 256Mi requested, 2 CPU / 4Gi limits | The service's own resources |
+| `resources` | 100m / 192Mi requested, 2 CPU / 1536Mi limits | The service's own resources |
 
 The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES`, `AIWS_CONTROL_UI`, `AIWS_CONTROL_PROXY_SECRET` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
 
@@ -389,9 +395,32 @@ The UI keeps a server-sent events stream open. Behind an Ingress, turn off respo
 
 ## Controller memory
 
-The controller keeps live tasks, runs and questions in memory and reads history from SQLite. The chart caps
-each V8 semi-space at 4 MiB and lets Node size old space. This leaves the previous 4 GiB container limit
-available during the initial v1 migration. The native UI and worker Jobs have separate budgets.
+The controller requests 100m CPU and 192 MiB. Its 1536 MiB limit leaves room above the 768 MiB V8 old-space
+budget for SQLite, Git, buffers and archive work. Each semi-space is capped at 4 MiB. The native UI requests
+25m CPU and 16 MiB with a 64 MiB limit. Worker budgets depend on the provider and repository build.
+
+These defaults were checked in isolated Linux/amd64 containers with two CPUs, Node 22, one live task
+and 100 or 20,000 synthetic tasks, runs, questions, messages and events each. A five-second idle sample
+after warmup on the final images used 5.33m CPU and 112.4 MiB RSS at 100 rows per collection, and
+6.48m CPU and 114.2 MiB RSS at 20,000. At the larger size the in-process HTTP client and server peaked at
+322.2 MiB for a 29.7 MB full state response. Docker reported 1.39 MiB for the separate UI at idle and
+1.78 MiB after serving a page, JavaScript, CSS, terminal library and editor loader. These figures
+describe the test workloads. Size for concurrent exports, long replays, local builds and real provider loads.
+For a larger installation, keep the previous 4 GiB limit during upgrade and monitor peak memory.
+The December 2026 comparison used Linux/amd64 builds on the same local Docker 27.3.1 engine.
+The table uses `docker image inspect` with `{{.Size}}`, in decimal MB. Layer sharing, extraction
+and the image store affect actual disk use. The UI target already contained only the static
+files, native executable and distroless base. All four provider CLIs passed offline version checks
+in the worker. No provider job or Kubernetes cluster was used for these measurements.
+
+| Image | Baseline `1d894bc` | Revised `5e3e81f` |
+|---|---:|---:|
+| Control server | 180.47 | 150.16 |
+| Worker | 585.50 | 523.72 |
+| Separate UI | 10.53 | 10.57 |
+
+Set both `resources.limits.memory` and `env.NODE_OPTIONS` when raising the budget. For example, use
+`4Gi` with `--max-old-space-size=2048 --max-semi-space-size=4` so V8 can use more than 768 MiB.
 
 After migration, small installations can try the following values on a copy of the data. Check peak memory under
 typical load and concurrent `/api/state?all=1` requests before applying them. The container needs room for SQLite,

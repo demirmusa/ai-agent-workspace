@@ -14,6 +14,7 @@ export function deactivate(aiws) {} // optional, called when the plugin is turne
 
 - Every `add*`/`register` call returns a **disposer** function; calling it removes that contribution early.
 - All contributions are removed and every view's `unmount` runs when the plugin is disabled, reloaded or uninstalled.
+- The host also unmounts views when the signed-in user loses access to projects or system data. Clear any private caches in `unmount` and use the next render's context. A pending read can reject with `AbortError` when permissions change.
 - Exceptions thrown by plugin callbacks are caught, logged to the browser console and listed on the plugin card
   (Settings → Plugins → Details). They never break AIWS.
 - Definitions are validated: `id` is required (`[A-Za-z0-9_.-]{1,64}`, unique per plugin and kind) plus the listed

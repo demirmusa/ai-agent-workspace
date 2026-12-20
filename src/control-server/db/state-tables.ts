@@ -58,13 +58,13 @@ const STORED_VALUES = {
   providerModels: value<Record<string, ProviderModelCatalog>, ProviderModelCatalog>({ records: (tables) => tables.providerCatalogs, entries: (items) => Object.entries(items ?? {}).filter((entry): entry is [string, ProviderModelCatalog] => Boolean(entry[1])), read: (items) => Object.fromEntries(items.map((item) => [item.key, item.value])) }),
 } satisfies Partial<Record<keyof ControlState, StoredValue<unknown, unknown>>>;
 type StoredValueName = keyof typeof STORED_VALUES;
-const STORED_VALUE_NAMES = Object.keys(STORED_VALUES) as StoredValueName[];
+export const STORED_VALUE_NAMES: readonly StoredValueName[] = Object.keys(STORED_VALUES) as StoredValueName[];
 
 /** What a write removed: the runs and terminals, whose replays go with them. */
-export interface Removed { runs: string[] }
+export interface Removed { runs: Set<string> }
 
 export class StateTables {
-  private readonly collections: Record<RecordCollection, Records<Keyed>>;
+  readonly collections: Readonly<Record<RecordCollection, Records<Keyed>>>;
   /** Each stored record by collection and id; a value's records by value name and key. */
   private readonly known = new Map<string, Map<string, Stored>>();
   /** What the rows of a work record that left memory held, while work-records.ts still holds it (`compare`, `release`). */
@@ -95,7 +95,7 @@ export class StateTables {
    */
   read(track = true, work?: Partial<Record<RecordCollection, readonly string[]>>): Partial<ControlState> {
     const state: Record<string, unknown> = {};
-    if (track) this.away.clear();
+    if (track) { this.away.clear(); this.next.clear(); }
     for (const name of STORED_VALUE_NAMES) {
       const definition = STORED_VALUES[name], items = definition.records(this.tables).query({}, { digests: track });
       if (items.length) state[name] = definition.read(items);
@@ -105,14 +105,13 @@ export class StateTables {
       const ids = WORK_COLLECTIONS.has(name) ? work?.[name] : undefined, items = ids ? this.stored(name, ids, track) : this.collections[name].query({}, { digests: track });
       state[name] = items.map((item) => item.value);
       if (track) this.known.set(name, new Map(items.map((item) => [item.key, stored(item)])));
-      if (track && WORK_COLLECTIONS.has(name)) this.next.set(name, this.collections[name].maxPosition() + 1);
     }
     return state as Partial<ControlState>;
   }
   /** Stored records of a collection by id, in collection order; read in batches, so a long list stays under SQLite's limit of parameters. */
   private stored(name: RecordCollection, ids: readonly string[], digests: boolean): Array<StoredRecord<Keyed>> {
     const records = this.collections[name];
-    const items = batches(ids, (batch) => records.query({ where: `${records.aggregate.keyColumn} IN (${batch.map(() => '?').join(', ')})`, params: [...batch] }, { digests }));
+    const items = batches(ids, (batch) => records.byKey(batch, digests));
     return items.sort((a, b) => a.order - b.order);
   }
   /**
@@ -141,6 +140,7 @@ export class StateTables {
   position(name: RecordCollection, id: string): number | undefined { return this.known.get(name)?.get(id)?.position; }
   /** Whether a work record is removed and not deleted yet. */
   removed(name: RecordCollection, id: string): boolean { return Boolean(this.removals.get(name)?.has(id)); }
+  removedIds(name: RecordCollection): Iterable<string> { return this.removals.get(name) ?? []; }
   /**
    * Whether a record in memory is what its rows hold: 'same', 'changed' (an edit the writes have not stored), or
    * 'unknown' when no write since a failed transaction compared it. A record that left memory compares with what its rows
@@ -158,7 +158,7 @@ export class StateTables {
    */
   write(state: ControlState, marks: DirtyRecords | null): Removed {
     const check = marks !== null && checkingStateChanges(), sweep = marks && !check ? this.pass = (this.pass + 1) % SWEEP_SLICES : null;
-    const removed: Removed = { runs: [] }, source = state as unknown as Record<string, unknown>;
+    const removed: Removed = { runs: new Set() }, source = state as unknown as Record<string, unknown>;
     for (const name of STORED_VALUE_NAMES) {
       const current = fingerprint(source[name]);
       if (this.fingerprints.get(name) === current) continue;
@@ -169,9 +169,9 @@ export class StateTables {
     }
     for (const name of RECORD_COLLECTIONS) {
       const items = (source[name] ?? []) as Keyed[], work = WORK_COLLECTIONS.has(name);
-      const gone = work ? this.deleteRemoved(name) : [];
-      gone.push(...this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check, work));
-      if (name === 'runs' || name === 'terminals') removed.runs.push(...gone);
+      if (work) this.deleteRemoved(name, removed.runs);
+      const gone = this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check, work);
+      if (name === 'terminals') for (const id of gone) removed.runs.add(id);
     }
     return removed;
   }
@@ -190,10 +190,12 @@ export class StateTables {
     for (const [name, key] of this.removing) this.removals.get(name)?.delete(key);
     this.removing = []; this.dropped = [];
   }
-  private deleteRemoved(name: RecordCollection): string[] {
-    const removals = this.removals.get(name), known = this.known.get(name), gone: string[] = [];
-    for (const key of removals ?? []) { this.collections[name].delete(key); known?.delete(key); this.removing.push([name, key]); gone.push(key); }
-    return gone;
+  private deleteRemoved(name: RecordCollection, runs: Set<string>): void {
+    const removals = this.removals.get(name), known = this.known.get(name);
+    for (const key of removals ?? []) {
+      this.collections[name].delete(key); known?.delete(key); this.removing.push([name, key]);
+      if (name === 'runs') runs.add(key);
+    }
   }
   /**
    * Writes one collection or value: records that are new or `due` (all when `due` is null) are put with the digest of
@@ -233,7 +235,7 @@ export class StateTables {
     return position;
   }
   /** Writes the named records of a collection now, at their places: runs whose terminal stream grew, between saves. */
-  writeRecords(state: ControlState, name: RecordCollection, ids: ReadonlySet<string>): void {
+  writeRecords(state: ControlState, name: RecordCollection, ids: Pick<ReadonlySet<string>, 'has'>): void {
     const known = this.known.get(name), work = WORK_COLLECTIONS.has(name);
     ((state as unknown as Record<string, Keyed[] | undefined>)[name] ?? []).forEach((item, index) => {
       if (!ids.has(item.id)) return;
@@ -241,12 +243,16 @@ export class StateTables {
       this.put(name, this.collections[name], item.id, item, work ? this.placeOf(name, stored) : index, stored);
     });
   }
+  /** The parent check also applies to the first import into empty tables. */
+  missingParent<T>(records: Records<T>, item: T): boolean {
+    return records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key));
+  }
   private put<T>(name: string, records: Records<T>, key: string, item: T, position: number, stored: Stored | undefined): void {
     let known = this.known.get(name);
     if (!known) this.known.set(name, known = new Map());
     // A record whose parent row is gone (its project or task was deleted) cannot be stored; the foreign key removed its rows.
     const what = `${name} ${key}`;
-    if (records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key))) { known.delete(key); this.orphans.add(what); this.refused.delete(what); return; }
+    if (this.missingParent(records, item)) { known.delete(key); this.orphans.add(what); this.refused.delete(what); return; }
     let digest: RecordDigest | undefined;
     const error = this.tables.isolated(() => { digest = records.put(item, { key, position }, stored?.digest); });
     if (error) { this.refused.set(what, error); return; }

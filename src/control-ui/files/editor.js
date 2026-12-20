@@ -40,19 +40,14 @@
     monaco.editor.defineTheme('aiws', { base: light ? 'vs' : 'vs-dark', inherit: true, rules: [], colors });
     monaco.editor.setTheme('aiws');
   }
-  const loadScript = path => new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = `${monacoBase}/${path}`; script.onload = resolve; script.onerror = () => reject(new Error(t('Editör yüklenemedi.')));
-    document.head.append(script);
-  });
   let monacoLoading = null;
   /** Monaco, loaded with its own AMD loader the first time a file is opened; later calls share the same promise. */
   function loadMonaco() {
     monacoLoading ??= (async () => {
       if (window.monaco?.editor) return window.monaco;
       // Monaco's own texts (find widget, menus) come from the language file loaded before it; without one they are English.
-      if (globalThis.AIWSI18n.language === 'tr') await loadScript('nls/lang/tr.js').catch(() => {});
-      await loadScript('loader.js');
+      if (globalThis.AIWSI18n.language === 'tr') await window.AIWSUI.loadAsset(`${monacoBase}/nls/lang/tr.js`).catch(() => {});
+      await window.AIWSUI.installAmd(`${monacoBase}/loader.js`).catch(() => { throw new Error(t('Editör yüklenemedi.')); });
       window.require.config({ paths: { vs: monacoBase } });
       await new Promise((resolve, reject) => window.require(['vs/editor/editor.main'], resolve, () => reject(new Error(t('Editör yüklenemedi.')))));
       return window.monaco;
@@ -392,7 +387,13 @@
 
     /** Called when the editor comes back on screen: the files it shows are checked against the disk. */
     function show() { for (const group of groupOrder()) { const file = files.get(group.active); if (file) void revalidate(file); } }
-    return { element, open, show, save, close, hasFiles: () => files.size > 0, hasUnsaved };
+    function destroy() {
+      for (const group of groups.values()) group.editor?.dispose();
+      for (const file of files.values()) file.model?.dispose();
+      // Pending reads check the file identity before installing a model.
+      groups.clear(); files.clear(); element.remove();
+    }
+    return { element, projectId, open, show, save, close, destroy, hasFiles: () => files.size > 0, hasUnsaved };
   }
   Object.assign(window.AIWSFiles, { createEditor, hasSavedEditor });
 })();

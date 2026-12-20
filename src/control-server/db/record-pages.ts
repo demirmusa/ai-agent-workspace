@@ -12,9 +12,14 @@ import { Buffer } from 'node:buffer';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Question, Task } from '../types.js';
 import { ControlError } from '../types.js';
-import type { RunRecord } from './codecs/runs.js';
+import { FINISHED_RUN, type RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
-import type { Records } from './records.js';
+import { likeText, parameters, type Records } from './records.js';
+import { TaskSearchIndex } from './task-search-index.js';
+import { sessionLinksSql, type SessionLink } from './session-links.js';
+import { latestRunSelection } from './work-queries.js';
+import { dashboard, type DashboardQuery } from './dashboard.js';
+import { taskKeySuffix } from '../../shared/core/task-title.js';
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 export const PAGE_LIMIT = { default: 50, max: 200 } as const;
@@ -46,11 +51,17 @@ export const TASK_PAGE_ORDERS: readonly TaskPageOrder[] = ['created', 'updated']
 export interface RunPageQuery extends Common {
   ids?: readonly string[] | undefined;
   taskIds?: readonly string[] | undefined;
+  /** Only the newest run and newest agent run of each specified task, as in the live state. */
+  latest?: boolean | undefined;
+  /** Latest finished run of each of the most recently finished tasks within finishedSince. */
+  recentTasks?: number | undefined;
   statuses?: readonly string[] | undefined;
   /** Only runs that finished at or after this time (ISO 8601). */
   finishedSince?: string | undefined;
   /** Only runs that started at or after this time (ISO 8601). */
   startedSince?: string | undefined;
+  /** Only runs started on or before this time (ISO 8601), for a fixed timeline window. */
+  startedThrough?: string | undefined;
 }
 export interface QuestionPageQuery extends Common {
   ids?: readonly string[] | undefined;
@@ -65,7 +76,7 @@ export interface QuestionPageQuery extends Common {
  */
 export const searchFold = (text: string): string => text.toLocaleLowerCase('tr').replace(/ı/g, 'i');
 /** The task key the interface shows for a task without a work item (control-ui/app/format.js `localTaskKey`). */
-const localTaskKey = (id: string): string => `AIWS-${id.replace(/^[a-z]+[_-]/i, '').slice(0, 6).toUpperCase()}`;
+const localTaskKey = (id: string): string => `AIWS-${taskKeySuffix(id).slice(0, 6).toUpperCase()}`;
 
 /** The text a task search looks in, as the interface's `taskMatchesQuery` builds it. */
 const TASK_TEXT = `aiws_fold(title || ' ' || description || ' ' || CASE WHEN wi_number IS NOT NULL AND wi_number <> 0 THEN '#' || wi_number ELSE aiws_task_key(id) END
@@ -92,36 +103,60 @@ class Conditions {
   readonly params: SqlValue[] = [];
   add(clause: string, ...params: SqlValue[]): void { this.clauses.push(clause); this.params.push(...params); }
   /** `column IN (values)`; an empty list matches nothing. */
-  in(column: string, values: readonly string[] | undefined): void {
+  in(column: string, values: readonly SqlValue[] | undefined): void {
     if (values === undefined) return;
     if (!values.length) { this.add('0'); return; }
-    this.add(`${column} IN (${values.map(() => '?').join(', ')})`, ...values);
+    this.add(`${column} IN (${parameters(values)})`, ...values);
+  }
+  /** By-id lookups check the parent task by key instead of listing a project's entire history. */
+  visibleTasks(table: 'runs' | 'questions', projectIds: readonly string[] | undefined, byId: boolean): void {
+    if (!projectIds) return;
+    const tasks = new Conditions();
+    tasks.in('project_id', projectIds);
+    this.add(byId
+      ? `EXISTS (SELECT 1 FROM tasks WHERE id = ${table}.task_id AND ${tasks.where})`
+      : `task_id IN (SELECT id FROM tasks WHERE ${tasks.where})`, ...tasks.params);
   }
   get where(): string { return this.clauses.join(' AND '); }
 }
 
+/** Use the page authorization predicates for the complete collection too. */
+export function visibleBatches<T>(records: Records<T>, name: 'tasks' | 'runs' | 'questions', projects?: readonly string[]) {
+  const where = new Conditions();
+  if (name === 'tasks') where.in('project_id', projects);
+  else where.visibleTasks(name, projects, false);
+  return records.orderedBatches(where.where, where.params, PAGE_LIMIT.default);
+}
+
 export class RecordPages {
-  constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> }) {
+  private readonly imported;
+  readonly searchIndex?: TaskSearchIndex;
+  constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> },
+    private readonly taskTotal: (query: TaskPageQuery) => number | undefined) {
     db.function('aiws_fold', { deterministic: true }, (text) => searchFold(String(text ?? '')));
     db.function('aiws_task_key', { deterministic: true }, (id) => localTaskKey(String(id ?? '')));
+    if (process.env.AIWS_CONTROL_TASK_SEARCH_INDEX === '1') this.searchIndex = new TaskSearchIndex(db, TASK_TEXT);
+    this.imported = db.prepare(`SELECT eh_source_id AS id FROM tasks
+      WHERE project_id = ? AND eh_source_id IS NOT NULL AND current_run_id IS NULL ORDER BY position LIMIT ?`);
   }
 
   /** Every task, run or question, in collection order. */
   allTasks(): Task[] { return this.tables.tasks.all(); }
   allRuns(): RunRecord[] { return this.tables.runs.all(); }
   allQuestions(): Question[] { return this.tables.questions.all(); }
+  dashboard(query: DashboardQuery, labels: readonly { id: string; name: string }[]) { return dashboard(this.db, query, labels); }
 
   /**
    * The provider sessions a project's tasks hold (an imported session, a resumed one, a run's), each with its task: the
    * tasks' own first, in collection order, then their runs'. The interface links history sessions to tasks with them.
    */
-  sessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> {
-    return this.db.prepare(`SELECT provider, session_id AS sessionId, task_id AS taskId FROM (
-        SELECT eh_provider AS provider, eh_session_id AS session_id, id AS task_id, 0 AS source, position, 0 AS kind FROM tasks WHERE project_id = ?1 AND eh_session_id IS NOT NULL
-        UNION ALL SELECT hr_provider, hr_session_id, id, 0, position, 1 FROM tasks WHERE project_id = ?1 AND hr_session_id IS NOT NULL
-        UNION ALL SELECT runs.provider, runs.session_id, runs.task_id, 1, runs.position, 0 FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE tasks.project_id = ?1 AND runs.session_id IS NOT NULL
-        UNION ALL SELECT runs.hr_provider, runs.hr_session_id, runs.task_id, 1, runs.position, 1 FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE tasks.project_id = ?1 AND runs.hr_session_id IS NOT NULL
-      ) ORDER BY source, position, kind`).all(projectId) as Array<{ provider: string; sessionId: string; taskId: string }>;
+  sessionTasks(projectId: string): SessionLink[] {
+    return this.db.prepare(sessionLinksSql(false)).all(projectId) as unknown as SessionLink[];
+  }
+
+  /** Only the source ids the live session poll will actually resolve, in collection order. */
+  importedSources(projectId: string, limit: number): string[] {
+    return this.imported.all(projectId, limit).map((row) => String(row.id));
   }
 
   tasks(query: TaskPageQuery): Page<Task> {
@@ -134,33 +169,56 @@ export class RecordPages {
     const needle = query.q?.trim();
     if (needle) {
       if (needle.length > 200) throw new ControlError('Search text must be at most 200 characters.');
-      where.add(`${TASK_TEXT} LIKE ? ESCAPE '\\'`, `%${searchFold(needle).replace(/[\\%_]/g, (character) => `\\${character}`)}%`);
+      const folded = searchFold(needle);
+      if (!query.ids) where.in('rowid', this.searchIndex?.candidates(folded));
+      where.add(`${TASK_TEXT} LIKE ? ESCAPE '\\'`, `%${likeText(folded)}%`);
     }
     if (query.order !== undefined && !TASK_PAGE_ORDERS.includes(query.order)) throw new ControlError(`order must be ${TASK_PAGE_ORDERS.join(' or ')}.`);
-    return this.page(this.tables.tasks, where, query.order === 'updated' ? 'updated_at' : 'created_at', query);
+    return this.page(this.tables.tasks, where, query.order === 'updated' ? 'updated_at' : 'created_at', query, this.taskTotal(query));
   }
 
   runs(query: RunPageQuery): Page<RunRecord> {
     const where = new Conditions();
-    if (query.projectIds) { where.add(`task_id IN (SELECT id FROM tasks WHERE ${query.projectIds.length ? `project_id IN (${query.projectIds.map(() => '?').join(', ')})` : '0'})`, ...query.projectIds); }
-    where.in('id', query.ids); where.in('task_id', query.taskIds); where.in('status', query.statuses);
+    where.visibleTasks('runs', query.projectIds, Boolean(query.ids || query.taskIds || query.recentTasks));
+    where.in('id', query.ids); where.in('status', query.statuses);
+    if (query.latest) {
+      if (!query.taskIds?.length || query.taskIds.length > PAGE_LIMIT.max) throw new ControlError(`latest requires 1..${PAGE_LIMIT.max} task ids.`);
+      where.add(`id IN (${latestRunSelection(query.taskIds)})`, ...query.taskIds);
+    } else where.in('task_id', query.taskIds);
     if (query.finishedSince) where.add('finished_at >= ?', query.finishedSince);
     if (query.startedSince) where.add('started_at >= ?', query.startedSince);
+    if (query.startedThrough) where.add('started_at <= ?', query.startedThrough);
+    if (query.recentTasks !== undefined) {
+      if (!query.finishedSince) throw new ControlError('recentTasks requires finishedSince.');
+      const cap = pageLimit(query.recentTasks), ids = new Map<string, string>();
+      // Stop the index walk as soon as the visible list is complete. Ranking every run by task would
+      // sort the entire time range even for a list of only a few recent tasks.
+      const rows = this.db.prepare(`SELECT task_id, id FROM runs WHERE ${FINISHED_RUN} AND ${where.where} ORDER BY finished_at DESC, id DESC`);
+      for (const row of rows.iterate(...where.params)) {
+        const task = String(row.task_id);
+        if (!ids.has(task)) ids.set(task, String(row.id));
+        if (ids.size === cap) break;
+      }
+      const keys = [...ids.values()];
+      if (!query.cursor && pageLimit(query.limit) >= keys.length) return { items: this.tables.runs.getMany(keys), nextCursor: null, total: keys.length };
+      const selected = new Conditions(); selected.in('id', keys);
+      return this.page(this.tables.runs, selected, 'finished_at', query);
+    }
     return this.page(this.tables.runs, where, 'started_at', query);
   }
 
   questions(query: QuestionPageQuery): Page<Question> {
     const where = new Conditions();
-    if (query.projectIds) { where.add(`task_id IN (SELECT id FROM tasks WHERE ${query.projectIds.length ? `project_id IN (${query.projectIds.map(() => '?').join(', ')})` : '0'})`, ...query.projectIds); }
+    where.visibleTasks('questions', query.projectIds, Boolean(query.ids || query.taskIds || query.runIds));
     where.in('id', query.ids); where.in('task_id', query.taskIds); where.in('run_id', query.runIds); where.in('status', query.statuses);
     return this.page(this.tables.questions, where, 'created_at', query);
   }
 
   /** One page, newest `order` first, after the cursor's record; `total` counts every match. */
-  private page<T extends { id: string }>(records: Records<T>, where: Conditions, order: string, query: Common): Page<T> {
-    const limit = pageLimit(query.limit), total = records.count(where.where, where.params);
+  private page<T extends { id: string }>(records: Records<T>, where: Conditions, order: string, query: Common, knownTotal?: number): Page<T> {
+    const limit = pageLimit(query.limit), total = knownTotal ?? records.count(where.where, where.params);
     const after = new Conditions(); after.clauses.push(...where.clauses); after.params.push(...where.params);
-    if (query.cursor) { const [value, id] = decodeCursor(query.cursor, order); after.add(`(${order} < ? OR (${order} = ? AND id < ?))`, value, value, id); }
+    if (query.cursor) { const [value, id] = decodeCursor(query.cursor, order); after.add(`(${order}, id) < (?, ?)`, value, id); }
     const keys = records.keysWhere(after.where, after.params, `${order} DESC, id DESC`, limit + 1);
     const items = records.getMany(keys.slice(0, limit));
     const last = items.at(-1), lastOrder = last && orderValue(last, order);

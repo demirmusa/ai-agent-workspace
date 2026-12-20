@@ -39,16 +39,18 @@ const MAX_INPUT_ARCHIVE: u64 = RUN_INPUT_LIMITS.total_bytes
 pub enum Transfer {
     Download(Download),
     Upload(Upload),
+    /// Internal: pack checked files from stdin as a ZIP on stdout.
+    #[command(hide = true, name = transfer::PACK_COMMAND)]
+    Pack,
+    /// Internal: unpack a bounded in-memory plugin ZIP from stdin, returning files to the installer.
+    #[command(hide = true, name = transfer::UNPACK_COMMAND)]
+    Unpack(archive::Unpack),
 }
 
-impl Transfer {
-    pub fn run(self, context: &mut Context) -> Result<(), Error> {
-        let result = match self {
-            Self::Download(download) => download.run(context)?,
-            Self::Upload(upload) => upload.run(context)?,
-        };
-        context.print(&result)
-    }
+/// The offline archive command needs only the manifest and its destination.
+pub fn pack_zip() -> Result<(), Error> {
+    archive::write::pack(std::io::stdin().lock(), std::io::stdout().lock())
+        .map_err(|error| Error(format!("Cannot pack ZIP archive: {error}")))
 }
 
 /// Download the run's source into an empty workspace folder (a clone of its task branch), and its input and skills.
@@ -115,7 +117,7 @@ impl<'a> Context<'a> {
 }
 
 impl Download {
-    fn run(self, context: &Context) -> Result<Value, Error> {
+    pub fn run(self, context: &mut Context) -> Result<(), Error> {
         let target = context.target(self.run.as_deref(), &self.timeout)?;
         let workspace = empty_folder(&self.workspace, "workspace")?;
         let folder =
@@ -149,14 +151,14 @@ impl Download {
         for (key, value) in [(CONFIG_RUN, target.run.as_str()), (CONFIG_BRANCH, &branch), (CONFIG_BASE, &commit)] {
             git.git(&workspace, &["config", "--local", key, value], DEFAULT_TIMEOUT)?;
         }
-        Ok(json!({ "runId": target.run, "branch": branch, "commit": commit, "inputFiles": input_files }))
+        context.print(&json!({ "runId": target.run, "branch": branch, "commit": commit, "inputFiles": input_files }))
     }
 }
 
 impl Upload {
-    fn run(self, context: &Context) -> Result<Value, Error> {
+    pub fn run(self, context: &mut Context) -> Result<(), Error> {
         let target = context.target(self.run.as_deref(), &self.timeout)?;
-        upload_result(&target, &resolve(Path::new(&self.workspace)))
+        context.print(&upload_result(&target, &resolve(Path::new(&self.workspace)))?)
     }
 }
 

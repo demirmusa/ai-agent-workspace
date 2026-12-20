@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ import { everyRecord } from './helpers/work-records.js';
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
 const open = (root: string) => { const store = new ControlStore(root); stores.push(store); return store; };
+const connection = (store: ControlStore) => (store as unknown as { db: DatabaseSync }).db;
 const reopen = (store: ControlStore) => { store.close(); stores.splice(stores.indexOf(store), 1); return open(store.directory); };
 const at = new Date().toISOString();
 const task = (id: string): Task => ({ id, projectId: 'project_1', title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at });
@@ -22,6 +24,101 @@ const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex
 afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('SQLite control store', () => {
+  it('retries a real SQLITE_BUSY at COMMIT without publishing rolled-back counters or losing journal entries', () => {
+    const root = directory(), store = open(root);
+    store.state.projects.push(project(root));
+    store.records.addTasks({ ...task('a'), tags: ['before'] }); store.save();
+    const before = store.projectStats(), db = connection(store);
+    // A rollback-journal reader lets BEGIN IMMEDIATE and all writes finish, then blocks the exclusive commit.
+    db.exec('PRAGMA journal_mode = DELETE; PRAGMA busy_timeout = 0; PRAGMA cache_spill = OFF');
+    const reader = new DatabaseSync(store.path, { readOnly: true }), exec = vi.spyOn(db, 'exec');
+    try {
+      reader.exec('BEGIN; SELECT id FROM tasks');
+      const item = store.records.task('a')!;
+      item.status = 'done'; item.tags = ['after'];
+      store.journal.appendEvent({ id: 'once', taskId: item.id, runId: null, type: 'info', message: 'retry', createdAt: at });
+      expect(() => store.save()).toThrow(/locked/);
+      expect(exec).toHaveBeenCalledWith('COMMIT');
+      expect(db.isTransaction).toBe(false);
+      expect(store.projectStats()).toBe(before);
+      expect(reader.prepare('SELECT status FROM tasks').get()).toEqual({ status: 'backlog' });
+      expect(reader.prepare('SELECT COUNT(*) AS n FROM events').get()).toEqual({ n: 0 });
+      expect(store.journal.pending).toBe(true);
+    } finally { exec.mockRestore(); reader.close(); }
+    store.save();
+    expect(store.projectStats().project_1).toMatchObject({ statuses: { done: 1 }, labels: { after: 1 }, open: 0 });
+    expect(storedEvents(store).map((item) => item.id)).toEqual(['once']);
+    const published = store.projectStats();
+    expect(reopen(store).projectStats()).toEqual(published);
+  });
+
+  it('preserves the SQLite full-disk error and retries the whole save after capacity returns', () => {
+    const root = directory(), store = open(root);
+    store.state.projects.push(project(root)); store.records.addTasks(task('a')); store.records.addRun(run('r', 'a')); store.save();
+    const before = store.projectStats(), db = connection(store);
+    const { page_count } = db.prepare('PRAGMA page_count').get()!, { max_page_count } = db.prepare('PRAGMA max_page_count').get()!;
+    const output = 'x'.repeat(200_000);
+    db.exec(`PRAGMA max_page_count = ${page_count}`);
+    try {
+      store.state.projects[0]!.name = 'retry';
+      store.records.task('a')!.status = 'done';
+      store.appendTerminal(store.records.run('r')!, output);
+      store.journal.appendEvent({ id: 'once', taskId: 'a', runId: 'r', type: 'info', message: 'retry', createdAt: at });
+      expect(() => store.save()).toThrow(/disk is full/i);
+      expect(db.isTransaction).toBe(false);
+      expect(store.projectStats()).toBe(before);
+      expect(db.prepare('SELECT name FROM projects').get()).toEqual({ name: 'Project' });
+      expect(db.prepare('SELECT status FROM tasks').get()).toEqual({ status: 'backlog' });
+    } finally { db.exec(`PRAGMA max_page_count = ${max_page_count}`); }
+    store.save();
+    const recovered = reopen(store);
+    expect(recovered.state.projects[0]!.name).toBe('retry');
+    expect(recovered.terminalOutput(recovered.records.run('r')!)).toBe(output);
+    expect(storedEvents(recovered).map((item) => item.id)).toEqual(['once']);
+    expect(recovered.projectStats().project_1!.statuses).toEqual({ done: 1 });
+  });
+
+  it('recovers committed WAL pages and discards the interrupted transaction after an abrupt process exit', () => {
+    const root = directory(), store = open(root);
+    store.state.projects.push(project(root));
+    store.records.addTasks({ ...task('a'), tags: ['saved'] }); store.save(); store.close();
+    const writer = spawnSync(process.execPath, ['-e', `
+      const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+      db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=10;" +
+        "BEGIN IMMEDIATE; UPDATE tasks SET status='done'; COMMIT;" +
+        "BEGIN IMMEDIATE; DELETE FROM task_tags; UPDATE tasks SET description=hex(zeroblob(1048576))");
+      require('node:fs').writeSync(1, 'ready');
+      process.kill(process.pid, 'SIGKILL');
+    `, store.path], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+    expect(writer.stdout, writer.stderr).toBe('ready');
+    expect(existsSync(store.path + '-wal')).toBe(true);
+    const recovered = open(root);
+    expect(recovered.records.task('a')).toMatchObject({ status: 'done', description: '', tags: ['saved'] });
+    expect(recovered.projectStats().project_1!.statuses).toEqual({ done: 1 });
+    const db = connection(recovered);
+    expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('limits journal summaries to visible tasks and refreshes them on writes, pruning and pending deletion', () => {
+    const { journal } = open(directory());
+    const append = (taskId: string, id: string) => journal.appendEvent({ id, taskId, runId: null, type: 'stdout', message: 'text', createdAt: at });
+    for (let i = 0; i < 520; i++) append(String(i), 'e' + i);
+    expect(journal.summariesFor(['1', 'unknown'])).toEqual(new Map([['1', { messages: 0, events: [expect.objectContaining({ id: 'e1' })] }]]));
+    expect(journal.summariesFor(Array.from({ length: 520 }, (_, i) => String(i))).size).toBe(520);
+    append('unknown', 'new');
+    expect(journal.summariesFor(['unknown']).get('unknown')?.events[0]?.id).toBe('new');
+    journal.appendMessage({ id: 'm', taskId: 'unknown', runId: null, agentId: null, authorType: 'user', authorName: 'user', text: 'Hello', createdAt: at });
+    expect(journal.summariesFor(['unknown']).get('unknown')?.messages).toBe(1);
+    expect(journal.pending).toBe(true);
+    journal.flush();
+    expect(journal.summariesFor(['unknown']).get('unknown')?.messages).toBe(1);
+    journal.keepNewestEvents(1);
+    expect(journal.summariesFor(['1']).size).toBe(0);
+    journal.deleteTasks(new Set(['unknown']));
+    expect(journal.summariesFor(['unknown']).size).toBe(0);
+  });
+
   it('defaults new and legacy settings to PR mode while preserving an explicit branch choice', () => {
     expect(emptyControlState().settings.taskMergeMode).toBe('pull-request');
     const root=directory();
@@ -104,7 +201,7 @@ describe('SQLite control store', () => {
     // Seq goes on after a restart, and a task summary counts its messages and keeps its newest events.
     const epoch = store.journal.cursor().epoch;
     expect(store.journal.cursor()).toEqual({ epoch: expect.stringMatching(/^[0-9a-f]{32}$/), events: 20_050, messages: 1 });
-    expect(store.journal.summary('task_odd')).toMatchObject({ messages: 1, events: [{ id: 'event_20045' }, { id: 'event_20047' }, { id: 'event_20049' }] });
+    expect(store.journal.summariesFor(['task_odd']).get('task_odd')).toMatchObject({ messages: 1, events: [{ id: 'event_20045' }, { id: 'event_20047' }, { id: 'event_20049' }] });
     expect(store.journal.since({ epoch, events: 20_048, messages: 1 }, 10)).toEqual({ entries: { events: [expect.objectContaining({ id: 'event_20048' }), expect.objectContaining({ id: 'event_20049' })], messages: [] }, cursor: { epoch, events: 20_050, messages: 1 } });
     expect(store.journal.since({ epoch, events: 0, messages: 0 }, 10)).toBeNull();
     expect(store.journal.since({ epoch, events: 20_051, messages: 0 }, 10)).toBeNull();
@@ -122,19 +219,19 @@ describe('SQLite control store', () => {
     expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a', 'task_b']);
     // A removal whose save fails is done by the next save.
     store.records.removeTasks(new Set(['task_b']));
-    const failing = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    const failing = (store as unknown as { writeTerminal: () => void }).writeTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failing;
     expect(store.readPersisted().runs.map((item) => item.id)).toEqual(['run_b']);
     store.save();
     expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a']); expect(store.readPersisted().runs).toEqual([]);
     // A whole-held record deleted by a save that rolled back is deleted by the next save.
     store.state.projects.push({ ...project(root), id: 'project_gone' }); store.save();
     store.state.projects = store.state.projects.filter((item) => item.id !== 'project_gone');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failing;
     store.save();
     expect(store.readPersisted().projects.map((item) => item.id)).toEqual(['project_1']);
     // After a restart a new task is stored after the last stored place, not at its index in the array.
@@ -151,16 +248,16 @@ describe('SQLite control store', () => {
     store.journal.appendEvent(event('event_a', 'task_a')); store.journal.appendEvent(event('event_b', 'task_b'));
     // The save fails after the journal was written into its transaction: the entries wait again.
     store.state.settings.maxConcurrent = 3;
-    let calls = 0; const failingTerminal = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { calls++; throw new Error('disk full'); };
+    let calls = 0; const failingTerminal = (store as unknown as { writeTerminal: () => void }).writeTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { calls++; throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full'); expect(calls).toBe(1);
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failingTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failingTerminal;
     expect(store.journal.pending).toBe(true);
     store.save();
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a', 'event_b']);
     // Deleting a task: its stored journal goes with the save that deletes the task row, not before.
     store.records.removeTasks(new Set(['task_b'])); store.journal.deleteTasks(new Set(['task_b']));
-    const rows = () => (store as unknown as { db: { prepare: (sql: string) => { all: () => Array<{ id: string }> } } }).db.prepare('SELECT id FROM events ORDER BY seq').all().map((row) => row.id);
+    const rows = () => connection(store).prepare('SELECT id FROM events ORDER BY seq').all().map((row) => row.id);
     // Reads leave them out at once; the rows stay until the save.
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a']); expect(rows()).toEqual(['event_a', 'event_b']);
     expect(store.journal.deletesPending).toBe(true);
@@ -214,7 +311,7 @@ describe('control store on the relational tables', () => {
   };
   const collections = (store: ControlStore): unknown => { const { state } = store, work = everyRecord(store); return JSON.parse(JSON.stringify([state.projects, work.tasks, work.runs, state.terminals, work.questions, state.agents, state.skills, state.workflows, state.plannerMessages, state.schedules])) as unknown; };
   /** Rows the store's connection inserted, updated or deleted since it opened. */
-  const changes = (store: ControlStore): number => Number(((store as unknown as { db: DatabaseSync }).db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
+  const changes = (store: ControlStore): number => Number(connection(store).prepare('SELECT total_changes() AS n').get()!.n);
   /** Rows of any table that name `id` in a column `column` (task_id, run_id, project_id). */
   const referencing = (path: string, column: string, id: string): string[] => {
     const db = new DatabaseSync(path, { readOnly: true });

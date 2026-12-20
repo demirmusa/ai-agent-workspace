@@ -445,6 +445,8 @@ export interface ControlState {
   agentAvailability?: Record<string, { available: boolean; runId: string | null; status: string }>;
   /** Task counts per project (db/project-stats.ts), so that clients need not hold every task to count them. */
   projectStats?: Record<string, ProjectStats>;
+  /** Projects with terminals, true while at least one is running. Restricted to terminal users. */
+  projectTerminalStatus?: Record<string, boolean>;
   /** Models last read from each provider, refreshed on request from the settings page. */
   providerModels?: Partial<Record<DefaultProvider, ProviderModelCatalog>>;
   /** Registered AI providers as the interface lists them; computed, never persisted. */

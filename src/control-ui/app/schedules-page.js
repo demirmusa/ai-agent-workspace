@@ -47,5 +47,4 @@ document.addEventListener('change',async event=>{
   catch(cause){toggle.checked=!toggle.checked;error(cause.message);}finally{toggle.disabled=false;}
 });
 // Countdowns on the schedules tab and scheduled cards move on without server pushes.
-const scheduleClock=setInterval(()=>{if(document.hidden||$('#modal').open)return;if(activeScreen==='board'&&projectTab()==='schedules')renderBoard();else if(['board','overview'].includes(activeScreen)&&state.tasks.some(item=>item.scheduledAt&&['backlog','ready'].includes(item.status)))scheduleRender();},30000);
-window.addEventListener('pagehide',()=>clearInterval(scheduleClock));
+window.AIWSUI.visibleInterval(()=>{if($('#modal').open)return;if(activeScreen==='board'&&projectTab()==='schedules')renderBoard();else if(['board','overview'].includes(activeScreen)&&state.tasks.some(item=>item.scheduledAt&&['backlog','ready'].includes(item.status)))scheduleRender();},30000);

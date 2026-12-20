@@ -180,8 +180,9 @@ export class Conversations {
         const run = deps.startTask(taskId);
         const result = ctx.addMessage(taskId, 'user', message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
       }
-      const resumeId = pointer?.session.sessionId ?? recorded!.sessionId;
-      if (ctx.records.tasks({ withField: 'historyResume' }).some((entry) => entry.id !== taskId && entry.historyResume?.provider === provider && entry.historyResume.sessionId === resumeId && ctx.project(entry.projectId).repositoryPath === project.repositoryPath && (entry.status === 'ready' || ctx.running(entry)))) throw new ControlError('This provider session is already queued or open in another task.', 409);
+      const { provider: resumeProvider, sessionId: resumeId } = pointer?.session ?? recorded!;
+      const matches = ctx.records.tasks({ resumedSession: { provider: resumeProvider, sessionId: resumeId, exact: true } });
+      if (matches.some((entry) => entry.id !== taskId && ctx.project(entry.projectId).repositoryPath === project.repositoryPath && (entry.status === 'ready' || ctx.running(entry)))) throw new ControlError('This provider session is already queued or open in another task.', 409);
       // Recheck after asynchronous source/process inspection, before any mutation.
       this.assertUnchanged(task, previousRun, queuedContinuation, 'Task changed while its session was being verified. Retry from the current task.');
       task.historyResume = pointer ? { provider: pointer.session.provider, sessionId: pointer.session.sessionId, sourceId: pointer.session.id, initialMessage: message } : { provider: provider as TaskSession['provider'], sessionId: resumeId, sourceId: '', initialMessage: message, recorded: true };

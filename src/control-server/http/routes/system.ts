@@ -1,5 +1,6 @@
 import { ControlError } from '../../types.js';
-import { questionPageQuery } from '../page-query.js';
+import { QUESTION_POLL_QUERY } from '../../service/questions.js';
+import { dashboardQuery, questionPageQuery } from '../page-query.js';
 import { aiProviders } from '../../ai-providers/index.js';
 import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
@@ -9,6 +10,7 @@ import { WEBHOOK_BODY_BYTES } from '../../service/code-host-webhooks.js';
 import { readRawBody } from '../request.js';
 import { personOf } from '../../auth/permissions.js';
 import { route, type Route, type RouteContext } from './context.js';
+import { sendState } from '../state-export.js';
 
 /** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, code hosts, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
@@ -54,9 +56,10 @@ export const systemRoutes: readonly Route[] = [
   /** Returns the database's free space to the file system now. */
   route('POST', 'system/vacuum', async (c) => { await c.body(); return c.send(200, await c.service.store.vacuum()); }),
   /** The live state (service/state-view.ts liveRecords); `?all=1` holds every task, run and question as well, for older clients. */
-  route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0', c.query.get('all') === '1' || c.query.get('all') === 'true'), c.access), revision: c.service.stateRevision() })),
+  route('GET', 'state', sendState),
   /** The Server-Sent Events feed: the state the listener may see, then its changes. EventSource cannot send headers, so it may carry the token as ?token=. */
   route('GET', 'events', (c) => { c.app.stream.open(c.request, c.response, c.principal); }),
+  route('PUT', 'events', async (c) => { c.app.stream.subscribe(c.access.key, await c.body()); return c.ok(); }),
   route('GET', 'settings', (c) => c.send(200, c.service.publicState(false).settings)),
   route('PATCH', 'settings', async (c) => c.send(200, c.service.updateSettings(await c.body()))),
   route('POST', 'attachments', async (c) => c.send(201, await c.service.uploadAttachment(await c.body(MAX_ATTACHMENT_BODY)))),
@@ -92,6 +95,19 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
   /** A page of questions, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */
   route('GET', 'questions', (c) => c.send(200, c.service.questionPage(questionPageQuery(c)))),
-  route('GET', 'questions/:question', (c) => c.send(200, c.service.questionPage({ ids: [c.args.question!], limit: 1 }).items[0] ?? (() => { throw new ControlError('Question not found.', 404); })())),
+  route('GET', 'dashboard', (c) => c.send(200, c.service.dashboard(dashboardQuery(c)))),
+  route('GET', 'questions/:question', (c) => {
+    const { store } = c.service, question = store.records.question(c.args.question!);
+    if (!question) throw new ControlError('Question not found.', 404);
+    // A pending worker poll needs only the current statuses, with no page count, save or full run payload.
+    const polling = c.query.get(QUESTION_POLL_QUERY) === '1';
+    if (!polling || question.status !== 'pending') store.commitPending();
+    if (!polling) return c.send(200, question);
+    const { status, answer } = question;
+    if (status !== 'pending') return c.send(200, { status, answer });
+    const run = store.records.run(question.runId);
+    if (!run || run.taskId !== question.taskId) throw new ControlError('Run not found.', 404);
+    return c.send(200, { status, answer, runStatus: run.status });
+  }),
   route('POST', 'questions/:question/answer', async (c) => c.send(200, c.service.answer(c.args.question!, await c.body()))),
 ];

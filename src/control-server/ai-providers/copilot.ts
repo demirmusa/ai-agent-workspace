@@ -49,6 +49,7 @@ const usage: UsageSource = {
 
 export class CopilotProvider extends AIProvider {
   readonly id = 'copilot' as const;
+  readonly workerPackage = { name: '@github/copilot', version: '1.0.100', versionArg: 'COPILOT_CLI_VERSION' };
   readonly name = 'GitHub Copilot';
   override readonly icon = '/icons/copilot.svg';
   readonly executable = 'copilot';

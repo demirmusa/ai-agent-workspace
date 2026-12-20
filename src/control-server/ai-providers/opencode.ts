@@ -1,3 +1,4 @@
+import { OPENCODE_VERSION } from '../../runtime/constants.js';
 import { join } from 'node:path';
 import type { Task } from '../types.js';
 import { AIProvider } from './base.js';
@@ -11,6 +12,7 @@ const READ_ONLY_PERMISSION = '{"*":"deny","read":"allow","list":"allow","glob":"
 
 export class OpenCodeProvider extends AIProvider {
   readonly id = 'opencode' as const;
+  readonly workerPackage = { name: 'opencode-ai', version: OPENCODE_VERSION, versionArg: 'OPENCODE_VERSION', standalone: 'bin/opencode.exe' };
   readonly name = 'OpenCode';
   readonly executable = 'opencode';
   override readonly reasoningEfforts = ['minimal', 'low', 'medium', 'high', 'max'];

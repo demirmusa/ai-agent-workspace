@@ -8,7 +8,7 @@ import { runEnded } from './service/common.js';
 import type { BroadcastChanges } from './db/change-capture.js';
 import type { Page, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 
-// Task readers decode fresh database objects, but taskView attaches the store's shared journal summaries.
+// Task readers decode fresh database objects, but taskViews attaches the store's shared journal summaries.
 // Detach those alone, so a legacy full-history reader never needs a second copy of all tasks.
 function detachTaskJournals(tasks: Task[]): Task[] {
   for (const task of tasks) if ('journal' in task) task.journal = structuredClone(task.journal);

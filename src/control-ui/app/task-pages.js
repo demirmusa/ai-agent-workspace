@@ -15,32 +15,48 @@ let recordCacheEpoch=0,recordScope='';
 function resetRecordLoads(){
   recordCacheEpoch++;
   patchedRecordIds.clear();recheckRunning=false;
-  taskRecordLoads.clear();sessionTaskLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+  for(const entry of taskRecordLoads.values()){
+    entry.controller?.abort();entry.controller=null;entry.loaded=false;entry.failedAt=0;
+  }
+  requestedTasks.clear();fullTaskLoads.clear();recentRunsKey='';
+}
+/** Tasks shown in the panel or in a console which remains open independently of it. */
+function pinnedTaskDetails(){
+  const shown=new Set(selectedTaskId?[selectedTaskId]:[]);
+  for(const [key,view] of consoleViews){
+    if(!view.element.isConnected)continue;
+    if(key.startsWith('tile:')){
+      const taskId=runById(key.slice(5))?.taskId;if(taskId)shown.add(taskId);
+    }else if(key.startsWith('task:')&&floatingConsoles.has(view.element))shown.add(key.slice(5));
+  }
+  return shown;
+}
+function recordsTrimmed(){
+  const runs=new Set(state.runs.map(run=>run.id));
+  for(const id of runClockReceivedAt.keys())if(!runs.has(id))runClockReceivedAt.delete(id);
+  derivedCache.clear();stateVersion++;dropRemovedTaskConsoles();window.AIWSPlugins?.recordsLoaded?.();
 }
 /**
  * Leave a small cache warm across navigation. When a larger view is left, release its pages together with
- * their cursors and pending reads. The active view may expand freely (load more, dashboard or organizer).
+ * their cursors and pending reads. The active view may expand freely (load more or organizer).
  * Server membership comes from snapshots and patch metadata, never a second list of live statuses.
  */
 function trimLoadedRecords(){
+  if(activeScreen!=='dashboard')releaseDashboard();
+  if(timelineView&&(view!=='timeline'||!isTaskBoardPage()))releaseTimeline();
+  const shown=pinnedTaskDetails();
+  trimTaskJournals(shown);trimTaskDetails(shown);
   const scope=JSON.stringify([openWorkspaceId,activeScreen,projectId,activeScreen==='board'?projectTab():activeScreen==='overview'?overviewTab():'',
     archiveView,query,milestoneFilter]);
   if(scope===recordScope)return;
   recordScope=scope;
+  releaseProjectSessions();
   if(RECORD_KINDS.reduce((count,kind)=>count+state[kind].length-liveRecordIds[kind].size,0)<=RECORD_PAGE_MAX)return;
-  const pinned=new Set([selectedTaskId,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks].filter(Boolean));
-  const tiles=new Set();
-  for(const [key,view] of consoleViews)if(floatingConsoles.has(view.element)){
-    if(key.startsWith('task:'))pinned.add(key.slice(5));
-    if(key.startsWith('tile:'))tiles.add(key.slice(5));
-  }
-  for(const run of state.runs)if(tiles.has(run.id)&&run.taskId)pinned.add(run.taskId);
+  const pinned=new Set([...shown,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks]);
   for(const kind of RECORD_KINDS)state[kind]=state[kind].filter(item=>liveRecordIds[kind].has(item.id)||
-    pinned.has(kind==='tasks'?item.id:item.taskId)||kind==='runs'&&tiles.has(item.id));
+    pinned.has(kind==='tasks'?item.id:item.taskId));
   resetRecordLoads();taskPages.clear();
-  const runs=new Set(state.runs.map(run=>run.id));
-  for(const id of runClockReceivedAt.keys())if(!runs.has(id))runClockReceivedAt.delete(id);
-  stateVersion++;dropRemovedTaskConsoles();window.AIWSPlugins?.recordsLoaded?.();
+  recordsTrimmed();
 }
 /**
  * Ids the server removed (tombstones, the newest few thousand): a read that was on its way when the removal arrived
@@ -48,22 +64,27 @@ function trimLoadedRecords(){
  * recheck's read.
  */
 const goneRecordIds=new Set(),patchedRecordIds=new Set();let recheckRunning=false;
-function recordGone(id){goneRecordIds.add(id);if(goneRecordIds.size>5000)goneRecordIds.delete(goneRecordIds.values().next().value);}
+function recordGone(id){timelineHistory?.runs.delete(id);goneRecordIds.add(id);if(goneRecordIds.size>5000)goneRecordIds.delete(goneRecordIds.values().next().value);}
 /**
  * Adds records read from the server. Without `replace` a held task stays unless the read one is newer, and a held run
  * or question stays (a broadcast may have changed it since the read); with `replace` (a read that checks held records
  * again) the read one wins unless a held task is newer.
  */
-function mergeLoadedRecords(records,{replace=false}={}){
+function mergeLoadedRecords(records,{replace=false,detail=null}={}){
   let changed=false;
   for(const kind of RECORD_KINDS){
     const items=records[kind];if(!items?.length)continue;
-    const list=[...(state[kind]||[])],index=new Map(list.map((item,position)=>[item.id,position]));
+    let list=state[kind];const index=new Map(list.map((item,position)=>[item.id,position]));
     for(const item of items){
       if(goneRecordIds.has(item.id)||replace&&patchedRecordIds.has(item.id))continue;
       const position=index.get(item.id),held=position===undefined?null:list[position];
-      if(!held){index.set(item.id,list.length);list.push(item);changed=true;}
-      else if(kind==='tasks'?item.updatedAt>held.updatedAt||replace&&item.updatedAt===held.updatedAt:replace){list[position]=item;changed=true;}
+      // A board or recent list read takes ownership of a row originally read for the panel.
+      if(!replace&&!detail&&item.taskId)taskRecordLoads.get(item.taskId)?.extra[kind]?.delete(item.id);
+      if(held&&!(kind==='tasks'?item.updatedAt>held.updatedAt||replace&&item.updatedAt===held.updatedAt:replace))continue;
+      if(list===state[kind])list=list.slice();
+      if(!held){index.set(item.id,list.length);list.push(item);detail?.extra[kind].add(item.id);}
+      else list[position]=item;
+      changed=true;
     }
     state[kind]=list;
   }
@@ -75,6 +96,8 @@ function dropMissingRecords(missing){
   let changed=false;
   for(const kind of RECORD_KINDS){
     const ids=missing[kind];if(!ids?.size)continue;
+    for(const id of ids)if(patchedRecordIds.has(id))ids.delete(id);
+    if(!ids.size)continue;
     const before=state[kind].length;state[kind]=state[kind].filter(item=>!ids.has(item.id));
     for(const id of ids)recordGone(id);
     if(state[kind].length!==before){changed=true;if(kind==='tasks')for(const id of ids)removedRecordIds.add(id);}
@@ -86,13 +109,19 @@ function dropMissingRecords(missing){
  * A full state replaces the live records; the records views loaded beside them stay. `recheck` (the page may have
  * missed broadcasts) reads them again by id and makes every page entry read its first page again.
  */
-function keepLoadedRecords(data,recheck){
+function keepLoadedRecords(data,recheck,visible){
   const held={};
+  let visibleTasks;
+  if(visible){
+    for(const [key,entry] of taskPages)if(entry.filter.projectIds.some(id=>!visible.has(id)))taskPages.delete(key);
+  }
   for(const kind of RECORD_KINDS){
     if(!Array.isArray(data[kind]))continue;
-    const ids=new Set(data[kind].map(item=>item.id)),loaded=(state[kind]||[]).filter(item=>!ids.has(item.id));
+    const ids=new Set(data[kind].map(item=>item.id)),loaded=(state[kind]||[]).filter(item=>!ids.has(item.id)&&
+      (!visible||(kind==='tasks'?visible.has(item.projectId):visibleTasks.has(item.taskId))));
     liveRecordIds[kind]=ids;
     held[kind]=loaded.map(item=>item.id);if(loaded.length)data[kind]=[...data[kind],...loaded];
+    if(visible&&kind==='tasks')visibleTasks=new Set(data.tasks.map(item=>item.id));
   }
   if(!recheck)return;
   resetRecordLoads();
@@ -107,7 +136,7 @@ async function recheckRecords(held){
   const paths={tasks:ids=>`/tasks?${new URLSearchParams({id:ids.join(','),archived:'all',limit:String(RECORD_PAGE_MAX)})}`,runs:ids=>`/runs?${new URLSearchParams({id:ids.join(','),limit:String(RECORD_PAGE_MAX)})}`,questions:ids=>`/questions?${new URLSearchParams({id:ids.join(','),limit:String(RECORD_PAGE_MAX)})}`};
   for(const kind of RECORD_KINDS){
     const ids=held[kind]||[];found[kind]=[];missing[kind]=new Set(ids);
-    for(let start=0;start<ids.length;start+=RECORD_PAGE_MAX){const page=await api(paths[kind](ids.slice(start,start+RECORD_PAGE_MAX)));for(const item of page.items){found[kind].push(item);missing[kind].delete(item.id);}}
+    for(let start=0;start<ids.length&&epoch===recordCacheEpoch;start+=RECORD_PAGE_MAX){const page=await api(paths[kind](ids.slice(start,start+RECORD_PAGE_MAX)));for(const item of page.items){found[kind].push(item);missing[kind].delete(item.id);}}
   }
   if(epoch!==recordCacheEpoch)return;
   mergeLoadedRecords(found,{replace:true});dropMissingRecords(missing);
@@ -124,16 +153,39 @@ function heldRecordWanted(kind,item,created){
   for(const entry of taskPages.values())if(entry.filter.projectIds.includes(item.projectId))return true;
   return false;
 }
-/** Every page of a list (`path` with its query parameters), following `nextCursor`. */
-async function readAllPages(path,params){
-  const items=[];params=new URLSearchParams(params);params.set('limit',String(RECORD_PAGE_MAX));
-  for(;;){const page=await api(`${path}?${params}`);items.push(...page.items);if(!page.nextCursor)return items;params.set('cursor',page.nextCursor);}
+/** Stops following a cursor when its view is gone. A consumer can release each page before requesting the next one. */
+async function* readPages(path,params,signal){
+  const epoch=recordCacheEpoch;
+  params=new URLSearchParams(params);params.set('limit',String(RECORD_PAGE_MAX));
+  while(epoch===recordCacheEpoch&&!signal?.aborted){
+    const page=await api(`${path}?${params}`,'GET',undefined,{signal});
+    if(epoch!==recordCacheEpoch||signal?.aborted)return;
+    yield page.items;
+    if(!page.nextCursor)return;
+    params.set('cursor',page.nextCursor);
+  }
 }
-/** Every run of tasks that were just read, so their cards and details show their runs. */
-async function loadRunsOf(taskIds){
+async function readAllPages(path,params,signal){
+  const epoch=recordCacheEpoch,items=[];
+  for await(const page of readPages(path,params,signal))items.push(...page);
+  return epoch===recordCacheEpoch&&!signal?.aborted?items:[];
+}
+/** Card labels and clocks need the latest runs. The timeline and the task panel fetch their own history. */
+async function loadCardRuns(items,epoch){
   const runs=[];
-  for(let start=0;start<taskIds.length;start+=50)runs.push(...await readAllPages('/runs',{taskId:taskIds.slice(start,start+50).join(',')}));
+  for(let start=0;start<items.length&&epoch===recordCacheEpoch;start+=TASK_PAGE_LIMIT){
+    const batch=items.slice(start,start+TASK_PAGE_LIMIT);
+    const latest=await readAllPages('/runs',{taskId:batch.map(item=>item.id).join(','),latest:'1'});
+    if(epoch!==recordCacheEpoch)return [];
+    runs.push(...latest);
+    // A current run can predate a later attempt, or tie it on the same millisecond.
+    runs.push(...await readMissingCurrentRuns(batch,latest));
+  }
   return runs;
+}
+function readMissingCurrentRuns(items,latest=[]){
+  const found=new Set(latest.map(run=>run.id)),missing=items.map(item=>item.currentRunId).filter(id=>id&&!found.has(id)&&!runById(id));
+  return missing.length?readAllPages('/runs',{id:missing.join(',')}):[];
 }
 /** The projects whose tasks the board shows: the open project, or the open workspace's projects on All projects. */
 function boardProjectIds(){
@@ -172,9 +224,9 @@ async function loadTaskPage(entry,{first=false}={}){
   entry.loading=true;const epoch=recordCacheEpoch,params=taskFilterParams(entry.filter);
   params.set('limit',String(TASK_PAGE_LIMIT));if(entry.loaded&&entry.nextCursor&&!first)params.set('cursor',entry.nextCursor);
   try{
-    const page=await api(`/tasks?${params}`),runs=page.items.length?await loadRunsOf(page.items.map(item=>item.id)):[];
+    const page=await api(`/tasks?${params}`),runs=await loadCardRuns(page.items,epoch);
     if(epoch!==recordCacheEpoch)return;
-    entry.nextCursor=page.nextCursor&&entry.deepCursor!==undefined?entry.deepCursor:page.nextCursor;delete entry.deepCursor;entry.total=page.total;entry.loaded=true;
+    entry.nextCursor=page.nextCursor&&(entry.deepCursor||page.nextCursor);delete entry.deepCursor;entry.total=page.total;entry.loaded=true;
     mergeLoadedRecords({tasks:page.items,runs});
   }catch(failure){entry.failedAt=Date.now();reportClientError(failure,'task page');setTimeout(scheduleRender,RECORD_RETRY_MS);}
   finally{entry.loading=false;scheduleRender();}
@@ -232,33 +284,82 @@ document.addEventListener('click',event=>{
 });
 /**
  * Every task of a filter, read once (then kept current by the stream): the organizer and the AI workspace work on a
- * project's whole backlog, not on the page the board read. Resolves with the tasks once they are held.
+ * project's whole backlog. Only retain the completion signal, since the current records live in state.
  */
 const fullTaskLoads=new Map();
 function loadAllTasks(filter){
   const key=JSON.stringify([filter.projectIds,filter.statuses,filter.archived,filter.q||'',filter.milestoneId||'']);
   const known=fullTaskLoads.get(key);if(known)return known;
   const epoch=recordCacheEpoch,load=(async()=>{
-    const items=await readAllPages('/tasks',taskFilterParams(filter)),runs=items.length?await loadRunsOf(items.map(item=>item.id)):[];
+    const items=await readAllPages('/tasks',taskFilterParams(filter)),runs=await loadCardRuns(items,epoch);
     if(epoch===recordCacheEpoch)mergeLoadedRecords({tasks:items,runs});
-    return items;
   })();
   fullTaskLoads.set(key,load);load.catch(failure=>{fullTaskLoads.delete(key);reportClientError(failure,'tasks');});
   return load;
 }
-/** Reads the runs and questions of an opened task once, so its detail shows every run, not only the live ones. */
-function loadTaskRecords(taskId){
-  const known=taskRecordLoads.get(taskId);if(known&&(known.loaded||known.loading||Date.now()-known.failedAt<RECORD_RETRY_MS))return;
-  const entry={loaded:false,loading:true,failedAt:0},epoch=recordCacheEpoch;taskRecordLoads.set(taskId,entry);
-  void Promise.all([readAllPages('/runs',{taskId}),readAllPages('/questions',{taskId})]).then(([runs,questions])=>{if(epoch!==recordCacheEpoch)return;entry.loaded=true;mergeLoadedRecords({runs,questions});},
-    failure=>{entry.failedAt=Date.now();reportClientError(failure,'task records');setTimeout(scheduleRender,RECORD_RETRY_MS);}).finally(()=>{entry.loading=false;});
+const DETAIL_KINDS=['runs','questions'];
+/** A task panel reads its own page of attempts and questions. Later pages are explicitly requested. */
+function loadTaskRecords(taskId,more=false){
+  let entry=taskRecordLoads.get(taskId);
+  if(!entry){
+    entry={loaded:false,failedAt:0,cursors:{},extra:{runs:new Set(),questions:new Set()}};
+    taskRecordLoads.set(taskId,entry);
+  }
+  if(entry.controller||!more&&(entry.loaded||Date.now()-entry.failedAt<RECORD_RETRY_MS))return;
+  const kinds=DETAIL_KINDS.filter(kind=>!entry.loaded||entry.cursors[kind]);if(!kinds.length)return;
+  const controller=entry.controller=new AbortController();
+  void Promise.all(kinds.map(kind=>{
+    const params=new URLSearchParams({taskId,limit:String(TASK_PAGE_LIMIT)});
+    if(entry.loaded)params.set('cursor',entry.cursors[kind]);
+    return api(`/${kind}?${params}`,'GET',undefined,{signal:controller.signal});
+  })).then(pages=>{
+    if(controller.signal.aborted)return;
+    const records={};
+    for(const [index,page] of pages.entries()){
+      const kind=kinds[index];records[kind]=page.items;entry.cursors[kind]=page.nextCursor;
+    }
+    entry.loaded=true;entry.failedAt=0;mergeLoadedRecords(records,{detail:entry});
+  },failure=>{
+    if(controller.signal.aborted)return;
+    entry.failedAt=Date.now();reportClientError(failure,'task records');
+    if(!entry.loaded)setTimeout(scheduleRender,RECORD_RETRY_MS);
+  }).finally(()=>{if(entry.controller===controller){entry.controller=null;scheduleRender();}});
 }
+/** Retain live records and cards while releasing only history fetched by a closed task panel. */
+function trimTaskDetails(shown){
+  let changed=false;
+  for(const [id,entry] of taskRecordLoads){
+    if(shown.has(id)&&taskById(id))continue;
+    entry.controller?.abort();taskRecordLoads.delete(id);releaseRunSources(id);
+    for(const kind of DETAIL_KINDS){
+      if(!entry.extra[kind].size)continue;
+      const current=kind==='runs'&&taskById(id)?.currentRunId,previous=state[kind];
+      state[kind]=previous.filter(item=>!entry.extra[kind].has(item.id)||liveRecordIds[kind].has(item.id)||item.id===current);
+      if(previous.length!==state[kind].length)changed=true;
+    }
+  }
+  if(changed)recordsTrimmed();
+}
+/** A task can have many messages for one run, or many runs with very little output. Page the two independently. */
+function taskHistoryButtons(taskId){
+  const journal=taskJournals.get(taskId),records=taskRecordLoads.get(taskId);
+  const button=(name,label,entry)=>'<button type="button" class="button small" data-'+name+'-more="'+esc(taskId)+'"'+(entry.controller?' disabled':'')+'>'+esc(globalThis.AIWSI18n.text(entry.failedAt?'Yeniden dene':label))+'</button>';
+  const entries=journal?.loaded&&JOURNAL_KINDS.some(kind=>journal.older[kind])?button('journal','Önceki kayıtları yükle',journal):'';
+  const attempts=records?.loaded&&DETAIL_KINDS.some(kind=>records.cursors[kind])?button('records','Önceki çalışmaları ve soruları yükle',records):'';
+  return entries+attempts;
+}
+document.addEventListener('click',event=>{
+  const button=event.target.closest?.('[data-records-more],[data-journal-more]');if(!button)return;
+  button.disabled=true;
+  if(button.dataset.recordsMore)loadTaskRecords(button.dataset.recordsMore,true);
+  else loadTaskJournal(button.dataset.journalMore,true);
+});
 /** Reads tasks the page does not hold (a blocker, a link to a finished task) with their runs; returns the ones found. */
-async function loadTasksById(ids){
+async function loadTasksById(ids,{cards=true}={}){
   const missing=[...new Set(ids)].filter(id=>id&&!taskById(id));if(!missing.length)return [];
   const epoch=recordCacheEpoch,items=[];
-  for(let start=0;start<missing.length;start+=RECORD_PAGE_MAX){const params=new URLSearchParams({id:missing.slice(start,start+RECORD_PAGE_MAX).join(','),archived:'all',limit:String(RECORD_PAGE_MAX)});items.push(...(await api(`/tasks?${params}`)).items);}
-  const runs=items.length?await loadRunsOf(items.map(item=>item.id)):[];
+  for(let start=0;start<missing.length&&epoch===recordCacheEpoch;start+=RECORD_PAGE_MAX){const params=new URLSearchParams({id:missing.slice(start,start+RECORD_PAGE_MAX).join(','),archived:'all',limit:String(RECORD_PAGE_MAX)});items.push(...(await api(`/tasks?${params}`)).items);}
+  const runs=cards?await loadCardRuns(items,epoch):[];
   if(epoch===recordCacheEpoch)mergeLoadedRecords({tasks:items,runs});
   return items;
 }
@@ -275,40 +376,22 @@ async function revealTask(id){
   const item=taskById(id);if(!item)return false;
   openTask(id);return true;
 }
-/**
- * The dashboard's records: the open workspace's runs that started within `since`, their tasks and the tasks done since a
- * week ago; read once per workspace and day range, then kept current by the stream.
- */
-let dashboardRecordsKey='',dashboardRecordsLoading=false;
-function loadDashboardRecords(projectIds,since){
-  const day=new Date(since);day.setHours(0,0,0,0);
-  const key=JSON.stringify([projectIds,day.getTime()]);if(key===dashboardRecordsKey||dashboardRecordsLoading||!projectIds.length)return dashboardRecordsKey===key;
-  dashboardRecordsLoading=true;const epoch=recordCacheEpoch;
-  void (async()=>{
-    const runs=await readAllPages('/runs',{projectId:projectIds.join(','),startedSince:day.toISOString()});
-    const done=await readAllPages('/tasks',{projectId:projectIds.join(','),status:'done',archived:'all',updatedSince:new Date(Date.now()-dashboardWeek).toISOString()});
-    if(epoch!==recordCacheEpoch)return;
-    mergeLoadedRecords({runs,tasks:done});
-    await loadTasksById(runs.map(run=>run.taskId));
-    if(epoch===recordCacheEpoch)dashboardRecordsKey=key;
-  })().catch(failure=>reportClientError(failure,'dashboard records')).finally(()=>{dashboardRecordsLoading=false;scheduleRender();});
-  return false;
-}
 /** Runs that finished within the last day in the open workspace, with their tasks, for Live sessions' "finished today". */
-let recentRunsKey='',recentRunsLoading=false;
+const RECENT_SESSION_LIMIT=8,RECENT_SESSION_WINDOW=864e5;
+let recentRunsKey='',recentRunsLoading=false,recentRunsRetryAt=0;
 function loadRecentRuns(){
-  const projectIds=[...state.projects,...(state.generalWorkspace?[state.generalWorkspace]:[])].filter(item=>openWorkspaceFilter()(item.id)).map(item=>item.id);
+  if(recentRunsLoading||Date.now()<recentRunsRetryAt)return;
+  const projectIds=workspaceProjectIds();
   const hour=Math.floor(Date.now()/36e5),key=JSON.stringify([projectIds,hour]);
-  if(key===recentRunsKey||recentRunsLoading||!projectIds.length)return;
+  if(key===recentRunsKey||!projectIds.length)return;
   recentRunsLoading=true;const epoch=recordCacheEpoch;
-  void readAllPages('/runs',{projectId:projectIds.join(','),finishedSince:new Date((hour-24)*36e5).toISOString()}).then(async runs=>{if(epoch!==recordCacheEpoch)return;mergeLoadedRecords({runs});await loadTasksById(runs.map(run=>run.taskId));if(epoch===recordCacheEpoch)recentRunsKey=key;})
-    .catch(failure=>reportClientError(failure,'recent runs')).finally(()=>{recentRunsLoading=false;});
-}
-/** The tasks a project's history sessions belong to (GET /api/projects/:id/session-tasks), so session cards link to them. */
-const sessionTaskLoads=new Map();
-function loadSessionTasks(id){
-  if(!id||sessionTaskLoads.has(id))return;
-  const epoch=recordCacheEpoch;sessionTaskLoads.set(id,'loading');
-  void api(`/projects/${encodeURIComponent(id)}/session-tasks`).then(async result=>{if(epoch!==recordCacheEpoch)return;await loadTasksById(result.items.map(item=>item.taskId));if(epoch===recordCacheEpoch)sessionTaskLoads.set(id,'loaded');})
-    .catch(failure=>{sessionTaskLoads.delete(id);reportClientError(failure,'session tasks');});
+  const params=new URLSearchParams({projectId:projectIds.join(','),finishedSince:new Date(Date.now()-RECENT_SESSION_WINDOW).toISOString(),recentTasks:String(RECENT_SESSION_LIMIT)});
+  void api(`/runs?${params}`).then(async({items:runs})=>{
+    if(epoch!==recordCacheEpoch)return;
+    await loadTasksById(runs.map(run=>run.taskId),{cards:false});
+    if(epoch===recordCacheEpoch){mergeLoadedRecords({runs});recentRunsKey=key;}
+  }).catch(failure=>{
+    recentRunsRetryAt=Date.now()+RECORD_RETRY_MS;
+    reportClientError(failure,'recent runs');setTimeout(scheduleRender,RECORD_RETRY_MS);
+  }).finally(()=>{recentRunsLoading=false;scheduleRender();});
 }

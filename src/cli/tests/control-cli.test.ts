@@ -110,7 +110,7 @@ describe('Control CLI', () => {
     expect(requests[0]!.body).toEqual({ path: example, mode: 'link' });
     expect(requests[1]!.body).toEqual({ enabled: false }); expect(requests[3]!.body).toEqual({ settings: { pointUnit: 'h' } });
     expect(requests[6]!.body).toEqual({ force: true });
-    expect(readZipArchive(Buffer.from(requests[7]!.body.archive, 'base64')).has('plugin.json')).toBe(true);
+    expect((await readZipArchive(Buffer.from(requests[7]!.body.archive, 'base64'))).has('plugin.json')).toBe(true);
     expect(requests[7]!.body.fileName).toBe('example.zip');
   });
   it('reads individual management resources, a run\'s worker and the workers, and scopes task/run lists across projects', async () => {

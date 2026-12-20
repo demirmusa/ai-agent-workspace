@@ -135,17 +135,170 @@ describe('marked saves', () => {
     expect(find(store.readPersisted().tasks, 't3').title).toBe('Held');
   });
 
+  it('reads only the latest runs, preserving ties, insertion order and unsaved usage over SQL totals', () => {
+    const store = open();
+    const ended = (id: string, fields: Partial<Run> = {}): Run => ({
+      ...run(id, 'active'), status: 'completed', finishedAt: at,
+      usage: { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1, costUsd: 1, recordedAt: at }, ...fields,
+    });
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push({ ...task('active'), status: 'review' });
+    store.state.runs = [ended('first'), ended('tie', { startedAt: '2026-01-01T02:00:00.000+02:00' }),
+      ended('command', { provider: 'command', startedAt: '2026-01-02T00:00:00.000Z' }),
+      ...Array.from({ length: 510 }, (_, i) => ended('old' + i, { startedAt: '2025-01-01T00:00:00.000Z' }))];
+    store.state.runs[1]!.usage!.inputTokens = Number.MAX_SAFE_INTEGER;
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    expect(reopened.state.runs.map((item) => item.id)).toEqual(['first', 'command']);
+    expect(reopened.records.latestRun('active')?.id).toBe('old509');
+    expect(reopened.state.runs).toHaveLength(3);
+    const usage = reopened.records.run('first')!.usage!;
+    usage.costUsd = null; usage.totalTokens = 4;
+    const total = { runs: 513, costUsd: 512, costComplete: false, totalTokens: 516 };
+    expect(reopened.records.runUsage(['active', 'active']).get('active')).toMatchObject(total);
+    usage.totalTokens++;
+    expect(reopened.records.runUsage(['active']).get('active')?.totalTokens).toBe(517);
+    usage.totalTokens--;
+    expect(reopened.records.runUsage(['active']).get('active')).toMatchObject(total);
+    expect(reopened.records.runUsage().get('active')!.inputTokens).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
+    expect(reopened.records.runs({ taskId: 'active' })).toHaveLength(513);
+    expect(reopened.records.runUsage(['active']).get('active')).toMatchObject(total);
+    expect(reopened.records.runUsage().get('active')).toMatchObject(total);
+    reopened.markChanged({ runs: ['first'] });
+  });
+
   it('leave the runs of removed tasks out of usage and session ids before the save deletes them', () => {
     vi.useFakeTimers();
     const store = open(), state = load(store);
     const ended: Run = { ...run('r5', 't3'), status: 'completed', finishedAt: at, sessionId: 'SESSION-5', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: null, recordedAt: at } };
     state.runs.push(ended); store.save(); vi.advanceTimersByTime(60_000);
     expect(store.records.peek('runs', 'r5')).toBeUndefined();
-    expect(store.records.usageRuns(['t3'])).toHaveLength(1);
-    expect(store.records.runSessionIds().has('session-5')).toBe(true);
+    expect(store.records.runUsage(['t3']).get('t3')).toMatchObject({ runs: 1, totalTokens: 2 });
+    expect(store.records.runSessionIds(['session-5']).has('session-5')).toBe(true);
     store.records.removeTasks(new Set(['t3']));
-    expect(store.records.usageRuns(['t3'])).toEqual([]);
-    expect(store.records.runSessionIds().has('session-5')).toBe(false);
+    expect(store.records.runUsage(['t3']).size).toBe(0);
+    expect(store.records.runSessionIds(['session-5']).has('session-5')).toBe(false);
+  });
+
+  it('looks up only candidate session IDs and matching continuations, including pending edits', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    const resume = { provider: 'codex' as const, sessionId: 'SESSION-A', sourceId: 'source', initialMessage: '' };
+    store.state.tasks.push({ ...task('a'), historyResume: resume }, { ...task('b'), historyResume: { ...resume, provider: 'claude' } });
+    store.state.runs.push(...['a', 'b'].map((id) => ({ ...run('r' + id, id), status: 'completed' as const, finishedAt: at, sessionId: 'SESSION-' + id })));
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    const records = reopened.records;
+    expect(records.runSessionIds([])).toEqual(new Set());
+    expect(records.runSessionIds(['sEsSiOn-a', 'session-A', 'missing'])).toEqual(new Set(['session-a']));
+    expect(reopened.state.runs).toHaveLength(0);
+    const resumedSession = { provider: resume.provider, sessionId: 'session-a' };
+    expect(records.tasks({ resumedSession }).map((item) => item.id)).toEqual(['a']);
+    expect(reopened.state.tasks).toHaveLength(1);
+    const a = records.task('a')!, current = records.run('ra')!;
+    current.sessionId = 'New-Id';
+    a.historyResume!.sessionId = current.sessionId;
+    reopened.markChanged({ tasks: [a] });
+    expect(records.tasks({ resumedSession })).toHaveLength(0);
+    expect(records.tasks({ resumedSession: { ...resumedSession, sessionId: 'new-id' } })).toEqual([a]);
+    expect(records.runSessionIds(['session-a', 'NEW-ID', 'session-b'])).toEqual(new Set(['new-id', 'session-b']));
+    delete current.sessionId;
+    expect(records.runSessionIds(['session-a', 'new-id'])).toEqual(new Set());
+  });
+
+  it('probes exact continuation IDs without loading other providers or case variants and honors pending edits and removals', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    const resume = { provider: 'opencode' as const, sessionId: 'opaque-İD', sourceId: '', initialMessage: '', recorded: true };
+    store.state.tasks.push({ ...task('match'), historyResume: resume },
+      { ...task('other-case'), historyResume: { ...resume, sessionId: 'opaque-İd' } },
+      { ...task('other-provider'), historyResume: { ...resume, provider: 'claude' } });
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    const { records } = reopened;
+    const find = (sessionId: string) => records.tasks({ resumedSession: { provider: resume.provider, sessionId, exact: true } });
+    expect(find(resume.sessionId).map(entry => entry.id)).toEqual(['match']);
+    expect(reopened.state.tasks).toHaveLength(1);
+    const current = records.task('match')!;
+    current.historyResume!.sessionId = 'changed';
+    reopened.markChanged({ tasks: [current] });
+    expect(find(resume.sessionId)).toEqual([]);
+    expect(find('changed')).toEqual([current]);
+    records.removeTasks(new Set(['match']));
+    expect(find(resume.sessionId)).toEqual([]);
+    expect(find('changed')).toEqual([]);
+  });
+
+  it('forgets empty polling results after commits and still finds changes before a save', () => {
+    marksOnly(); vi.useFakeTimers();
+    const store = open(), waiting = () => store.records.tasks({ awaitingSlot: true }).map((item) => item.id);
+    store.state.projects.push(project('p1'));
+    expect(waiting()).toEqual([]);
+    const item = task('slot');
+    item.queuedContinuation = { instruction: 'go', confirmationRequired: false, queuedAt: at, awaitingSlot: true };
+    store.records.addTasks(item);
+    expect(waiting()).toEqual(['slot']);
+    vi.advanceTimersByTime(1);
+    store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 'slot')).toBeUndefined();
+    expect(waiting()).toEqual(['slot']);
+    delete item.queuedContinuation;
+    store.scheduleSave({ tasks: [item] }); vi.advanceTimersByTime(60_000);
+    expect(waiting()).toEqual([]);
+  });
+
+  it('stops at the first visible task id and never caches an unsaved edit as an empty table', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...['a', 'b'].map((id) => ({ ...task(id), workItem: { number: 42 } })));
+    store.save();
+    marksOnly();
+    const any = () => store.records.anyTask({ projectId: 'p1', workItemNumber: 42 });
+    expect(any()).toBe(true);
+    expect(store.state.tasks).toHaveLength(0);
+    delete store.records.task('a')!.workItem;
+    expect(any()).toBe(true);
+    expect(store.state.tasks).toHaveLength(1);
+    store.records.removeTasks(new Set(['b']));
+    expect(any()).toBe(false);
+    store.records.task('a')!.workItem = { number: 42 };
+    expect(any()).toBe(true);
+  });
+
+  it('pages dependency candidates without restoring task graphs and overlays pending edits', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...Array.from({ length: 70 }, (_, i) => ({ ...task('task_' + (1000 + i)), title: 'Örnek ' + i })));
+    store.state.tasks[2]!.workItem = { number: 77 };
+    store.save();
+    const page = (offset: number) => store.records.dependencyPage('p1', 'örnek', null, 'task_1005', offset, 2);
+    expect(page(60).rows.map((row) => row.id)).toEqual(['task_1061', 'task_1062', 'task_1063']);
+    expect(store.records.dependencyPage('p1', '#77', 77, undefined, 0, 1).rows[0]?.number).toBe(77);
+    expect(store.records.dependencyPage('p1', '103', 103, undefined, 0, 1).rows[0]?.id).toBe('task_1030');
+    expect(store.state.tasks).toHaveLength(0);
+    store.records.task('task_1000')!.status = 'done';
+    store.records.task('task_1062')!.title = 'other';
+    store.records.task('task_1063');
+    store.records.removeTasks(new Set(['task_1002']));
+    expect(page(59).rows.map((row) => row.id)).toEqual(['task_1063', 'task_1064', 'task_1065']);
+    expect(page(66)).toEqual({ rows: [], pastEnd: false });
+    expect(page(67)).toEqual({ rows: [], pastEnd: true });
+  });
+
+  it('checks project sync timestamps without reading history, including unsaved edits and removals', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...['a', 'b'].map((id) => ({ ...task(id), workItem: { number: 42, lastSyncedAt: at } })));
+    store.save();
+    const summary = () => store.records.syncSummary('p1');
+    expect(summary()).toEqual({ count: 2, latest: at, unsynced: false });
+    expect(store.state.tasks).toHaveLength(0);
+    const edit = store.records.task('a')!;
+    edit.updatedAt = '2026-02-01T00:00:00.000Z';
+    expect(summary()).toEqual({ count: 2, latest: edit.updatedAt, unsynced: true });
+    store.records.removeTasks(new Set(['a']));
+    expect(summary()).toEqual({ count: 1, latest: at, unsynced: false });
+    expect(store.state.tasks).toHaveLength(0);
   });
 
   it('find the tasks awaiting delivery in the database as in memory', () => {
@@ -162,6 +315,8 @@ describe('marked saves', () => {
       ['work item', { status: 'done', workItem: { number: 7, url: 'u' } as Task['workItem'] }, true],
       ['worktree', { status: 'completing', worktree: worktree() }, true],
       ['verified', { status: 'done', deliveryVerifiedAt: at, taskBranch: 'b' }, false],
+      ['both targets', { status: 'done', taskBranch: 'b', worktree: worktree() }, true],
+      ['both verified', { status: 'done', taskBranch: 'b', deliveryVerifiedAt: at, worktree: cleaned }, false],
       ['verified, not done', { status: 'review', deliveryVerifiedAt: at, worktree: cleaned }, true],
       ['verified and cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: cleaned }, false],
       ['verified, not cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: worktree({ mergedSha: 'abc' }) }, true],
@@ -172,6 +327,9 @@ describe('marked saves', () => {
     expect(store.records.peek('tasks', 'pull request')).toBeUndefined();
     const expected = tasks.filter(([, , awaiting]) => awaiting).map(([id]) => id);
     expect(store.records.tasks({ awaitingDelivery: true }).map((item) => item.id)).toEqual(expected);
+    const done = tasks.filter(([, fields, awaiting]) => awaiting && fields.status === 'done').map(([id]) => id);
+    expect(store.records.tasks({ statuses: ['done'], awaitingDelivery: true }).map(item => item.id)).toEqual(done);
+    expect(store.records.tasks({ statuses: [], awaitingDelivery: true })).toEqual([]);
   });
 
   it('find blocked tasks, tasks inheriting another provider and the latest continuation in the database as in memory', () => {

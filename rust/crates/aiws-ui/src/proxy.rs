@@ -13,7 +13,7 @@ use hyper::header::{CONNECTION, HeaderMap, HeaderName, HeaderValue, UPGRADE};
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::error::Error as _;
 use std::time::Duration;
 
@@ -66,7 +66,12 @@ impl Proxy {
         // WebSocket, a long API call).
         connector.set_connect_timeout(Some(connect_timeout));
         connector.enforce_http(false);
-        let client = Client::builder(TokioExecutor::new()).build(tls(connector));
+        // Keep a small warm pool after a burst. The pool's idle timeout needs a timer; neither limit
+        // applies to active requests such as event streams.
+        let client = Client::builder(TokioExecutor::new())
+            .pool_timer(TokioTimer::new())
+            .pool_max_idle_per_host(8)
+            .build(tls(connector));
         let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
         Ok(Self { origin, host, secret, connect_timeout, client })
     }

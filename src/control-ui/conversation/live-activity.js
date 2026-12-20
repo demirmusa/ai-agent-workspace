@@ -9,8 +9,8 @@
     const element = ctx.root.ownerDocument.createElement('div'); element.className = 'cv-activity'; element.hidden = true; element.setAttribute('role', 'status');
     ctx.root.insertBefore(element, before);
     let since = '', timer = null, shown = '';
-    const tick = () => { const clock = element.querySelector('.cv-activity-time'); if (clock) clock.textContent = elapsedText(since); };
-    const stop = () => { clearInterval(timer); timer = null; };
+    const tick = () => { if (!element.isConnected) return; const clock = element.querySelector('.cv-activity-time'); if (clock) clock.textContent = elapsedText(since); };
+    const stop = () => { timer?.(); timer = null; };
     function render(group, native) {
       const live = group?.status === 'running' && !native;
       const running = live ? group.nodes.filter(node => ['tool', 'files'].includes(node.kind) && node.status === 'running' && !node.agentId).at(-1) : null;
@@ -21,7 +21,7 @@
       const html = `<span class="ui-spinner" aria-hidden="true"></span><strong>${esc(label)}</strong>${subject ? `<code title="${esc(subject)}">${esc(String(subject).replace(/[\r\n]+/g, ' ').slice(0, 200))}</code>` : ''}<span class="cv-activity-time"></span>`;
       if (html !== shown) { element.innerHTML = html; shown = html; }
       element.hidden = false; tick();
-      if (!timer) timer = setInterval(tick, 1000);
+      if (!timer) timer = global.AIWSUI.visibleInterval(tick, 1000);
     }
     return { render, destroy: stop };
   }

@@ -1,6 +1,4 @@
-//! The run input archive (`GET runs/:run/workspace/input`), a ZIP file the service writes with `writeZipArchive` of
-//! `src/shared/core/zip-archive.ts`: stored or deflated entries, no ZIP64. The reader keeps the rules of that module's
-//! `readZipEntries`, in the same order and with the same messages:
+//! ZIP archives of run inputs and plugins. Stored or deflated entries, no ZIP64. Both use the same checks:
 //!
 //! * the entry count, then per entry of the central directory: encryption, symbolic links, the name (the caller's
 //!   rule, built on [`archive_path`]), duplicates, the declared sizes against the limits, the local header and the
@@ -8,9 +6,10 @@
 //! * the entry is then inflated straight into the caller's destination and stops at its declared size, so a ZIP bomb
 //!   stops at the per-file limit; a size or CRC-32 that does not match marks it damaged.
 //!
-//! It reads from a file, never the whole archive into memory; a caller that writes files removes them when a later
-//! entry fails. The shared vectors in `src/shared/contract/vectors/`
-//! (`archive-paths.json`, `zip-archives.json`) run against this reader and the TypeScript one.
+//! Workers read from a file and remove their outputs on failure. Plugin installation reads a bounded archive from
+//! stdin and streams entries to the service, which applies plugin path policy before staging any files.
+
+pub(crate) mod write;
 
 use crate::Error;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
@@ -213,7 +212,7 @@ pub fn extract<R: Read + Seek, W: Write>(file: &mut R, entry: &Entry, out: &mut 
             out.write_all(&output[..produced]).map_err(write_failed)?;
             finished = status == Status::StreamEnd;
             // The input ended before the stream did.
-            if !finished && end == 0 && produced == 0 {
+            if !finished && consumed == 0 && produced == 0 {
                 return Err(damaged());
             }
         }
@@ -222,6 +221,57 @@ pub fn extract<R: Read + Seek, W: Write>(file: &mut R, entry: &Entry, out: &mut 
         return Err(damaged());
     }
     out.flush().map_err(write_failed)
+}
+
+/// Limits from the installer. The archive itself never exceeds the plugin request body limit.
+#[derive(clap::Args, Debug)]
+pub struct Unpack {
+    length: u64,
+    files: u64,
+    file_bytes: u64,
+    total_bytes: u64,
+}
+
+impl Unpack {
+    pub fn run(self) -> Result<(), Error> {
+        use std::cell::RefCell;
+        use std::io::{self, BufWriter, Cursor};
+
+        if self.length > aiws_contract::transfer::PLUGIN_ARCHIVE_BYTES {
+            return Err("Plugin archive is too large.".into());
+        }
+        let mut archive = vec![0; self.length as usize];
+        io::stdin().lock().read_exact(&mut archive).map_err(|error| Error(error.to_string()))?;
+        use aiws_contract::transfer::plugin_limits as max;
+        let limits = Limits {
+            files: self.files.min(max::FILES),
+            file_bytes: self.file_bytes.min(max::FILE_BYTES),
+            total_bytes: self.total_bytes.min(max::TOTAL_BYTES),
+        };
+        let output = RefCell::new(BufWriter::new(io::stdout().lock()));
+        let failed = |error: io::Error| Error(error.to_string());
+        // Announce the original name before any later checks, so the installer's name policy reports the
+        // first failure in archive order. Names and contents use little-endian u32 byte lengths.
+        let result = read(
+            &mut Cursor::new(archive),
+            self.length,
+            limits,
+            |name| {
+                let mut out = output.borrow_mut();
+                out.write_all(&(name.len() as u32).to_le_bytes()).map_err(failed)?;
+                out.write_all(name.as_bytes()).map_err(failed)?;
+                archive_path(name).ok_or_else(|| Error(format!("ZIP entry {name} must stay inside the archive.")))
+            },
+            |file, entry| {
+                let mut out = output.borrow_mut();
+                out.write_all(&(entry.size as u32).to_le_bytes()).map_err(failed)?;
+                out.write_all(&[u8::from(entry.executable)]).map_err(failed)?;
+                extract(file, entry, &mut *out)
+            },
+        );
+        output.into_inner().flush().map_err(failed)?;
+        result
+    }
 }
 
 /// The position of the end-of-central-directory record, searched backwards from the last possible position.

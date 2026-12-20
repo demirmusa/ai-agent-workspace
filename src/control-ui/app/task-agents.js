@@ -4,7 +4,7 @@
 // a handoff, another provider, another agent profile or a new provider session starts the next one.
 function taskAgentGroups(item){
   const groups=[];
-  for(const run of state.runs.filter(run=>run.taskId===item.id).sort((a,b)=>a.startedAt.localeCompare(b.startedAt))){
+  for(const run of taskRuns(item.id).slice().sort((a,b)=>a.startedAt.localeCompare(b.startedAt))){
     const last=groups.at(-1),previous=last?.runs.at(-1),agentId=run.executionSnapshot?.agent?.id||null;
     const sameSession=previous&&(run.historyResume?.sessionId?run.historyResume.sessionId===previous.sessionId||last.runs.some(entry=>entry.sessionId===run.historyResume.sessionId):!run.sessionId||!previous.sessionId||run.sessionId===previous.sessionId);
     const continues=last&&!run.handoff&&run.provider===previous.provider&&(run.historyResume||agentId===last.agentId)&&sameSession;
@@ -51,5 +51,7 @@ function renderTaskAgentSession(selected){
   let note=childAgentPanel.querySelector('.child-agent-notice');if(!note){note=document.createElement('div');note.className='history-context-note child-agent-notice';host.prepend(note);}
   const loading=group.runs.map(run=>runTranscriptRecords(run)).filter(Boolean),failed=loading.find(entry=>entry.error);
   note.textContent=failed?.error||(loading.some(entry=>entry.loading)?globalThis.AIWSI18n.text('Agent kayıtları yükleniyor…'):group.handoff?globalThis.AIWSI18n.template`${group.handoff.fromAgentName} ajanından devralındı${group.handoff.reason?` · ${group.handoff.reason}`:''}`:'');note.hidden=!note.textContent;
+  const button=taskHistoryButtons(item.id)+runTranscriptButtons(group.runs);
+  if(button){note.insertAdjacentHTML('beforeend',button);note.hidden=false;}
   $('[data-child-more]',$('.child-agent-footer'))?.remove();
 }

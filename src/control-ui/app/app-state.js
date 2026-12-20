@@ -1,6 +1,7 @@
 'use strict';
 // The server state the app renders, and the navigation and selection state shared by the views.
-const state = {projects:[],tasks:[],runs:[],questions:[],events:[],messages:[],workflows:[],plannerMessages:[],agents:[],skills:[],schedules:[],generalWorkspace:null,settings:{}};
+const emptyUiState=()=>({projects:[],tasks:[],runs:[],questions:[],events:[],messages:[],workflows:[],plannerMessages:[],agents:[],skills:[],schedules:[],generalWorkspace:null,settings:{}});
+const state=emptyUiState();
 let activeScreen = 'board',stateReceivedAt=Date.now();
 // Agents, skills and workflows are switched off for now: their sidebar screens and task fields stay hidden unless the
 // browser stores aiws.library=on.

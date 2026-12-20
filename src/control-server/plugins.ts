@@ -120,7 +120,7 @@ export class PluginManager extends EventEmitter {
     await mkdir(this.directory, { recursive: true });
     try {
       if (typeof value.archive === 'string') {
-        const files = readZipArchive(Buffer.from(value.archive, 'base64'));
+        const files = await readZipArchive(Buffer.from(value.archive, 'base64'));
         for (const [path, content] of files) { const target = join(staging, ...path.split('/')); await mkdir(dirname(target), { recursive: true }); await writeFile(target, content); }
         manifest = readManifest(staging);
       } else {

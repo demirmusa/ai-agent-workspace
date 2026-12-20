@@ -68,6 +68,45 @@ async function mount({ supported = true } = {}) {
 }
 
 describe('terminal GPU rendering', () => {
+  it('subscribes before reading a replay and shares one subscription across duplicate terminal views', async () => {
+    const { window, document, AIWSTerminal, open } = await mount();
+    const sent: string[][] = [];
+    let accept!: () => void;
+    const pending = new Promise<void>(resolve => { accept = resolve; });
+    (window as any).AIWSTerminal.subscribe((ids: string[]) => { sent.push(ids); return pending; });
+    const load = vi.fn().mockResolvedValue({ output: 'ready', end: 5 });
+    const host = document.createElement('div'); document.body.append(host);
+    const a = AIWSTerminal.create(host, { run: { id: 'a', terminalMode: 'pty', status: 'running' }, load, onResize: vi.fn() });
+    const duplicate = open('a').view;
+    await vi.waitFor(() => expect(sent).toEqual([['a']]));
+    expect(load).not.toHaveBeenCalled();
+    a.receive(5, 'x'.repeat(4_000_001));
+    accept();
+    // The delayed replay did not cover the overflow, so recover from a new snapshot.
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    (window as any).AIWSTerminal.subscribe();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+    (window as any).AIWSTerminal.subscribe((ids: string[]) => sent.push(ids));
+    a.destroy(); duplicate.destroy();
+    await vi.waitFor(() => expect(sent).toEqual([['a'], []]));
+  });
+
+  it('upgrades in place with the current output when xterm arrives and ignores closed panes', async () => {
+    const { window, open, writes } = await mount();
+    const Terminal = (window as any).Terminal;
+    let ready!: () => void;
+    const resources = new Promise<void>(resolve => { ready = resolve; });
+    Object.assign(window, { Terminal: undefined, AIWSUI: { loadVendors: () => resources }, AIWSI18n: { text: (value: string) => value } });
+    const current = open('live').view, closed = open('closed').view;
+    current.receive(0, 'early'); closed.destroy();
+    expect(current.element.textContent).toBe('early');
+    Object.assign(window, { Terminal }); ready(); await resources;
+    expect(current.terminal).toBeInstanceOf(Terminal);
+    expect(closed.terminal).toBeNull();
+    current.receive(5, 'late');
+    expect(writes).toEqual(['early', 'late']);
+    current.destroy();
+  });
   it('gives WebGL only to shown terminals, at most twelve, and passes a context on when a terminal is hidden or closed', async () => {
     const { AIWSTerminal, open, show, hide, size, gpuOf, state, document } = await mount();
     expect(AIWSTerminal.gpuLimit).toBe(12);

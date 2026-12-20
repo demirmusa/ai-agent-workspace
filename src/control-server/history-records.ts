@@ -1,9 +1,10 @@
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 import { isoTimestamp, jsonRow } from './source-files.js';
 import { ControlError, type AgentActivity, type HistoryProvider } from './types.js';
 
 /** Provider-neutral reading of single Codex and Claude Code transcript records; only public conversation content leaves here. */
 
-export const HISTORY_LIMITS = { files: 3000, entries: 15000, scanBytes: 48 * 1024 * 1024, prefixBytes: 96 * 1024, firstUserBytes: 512 * 1024, pageBytes: 2 * 1024 * 1024, lineBytes: 1024 * 1024, searchCharacters: 200, searchTerms: 8, searchText: 4000, searchHydrate: 48 };
+export const HISTORY_LIMITS = { files: 3000, entries: 15000, scanBytes: 48 * 1024 * 1024, prefixBytes: 96 * 1024, firstUserBytes: 512 * 1024, pageBytes: NATIVE_CONTRACT.inspection.historyBytes, lineBytes: 1024 * 1024, searchCharacters: 200, searchTerms: 8, searchText: 4000, userText: 100000, searchHydrate: 48 };
 
 export const stamp = (value: unknown, fallback: string): string => isoTimestamp(value) ?? fallback;
 export function contentText(content: unknown): string {
@@ -64,7 +65,11 @@ export function sessionMeta(rows: any[], provider: HistoryProvider, mainOnly = t
 export function metaIdentity(meta: any, provider: HistoryProvider): { sessionId: unknown; cwd: unknown } {
   return provider === 'codex' ? { sessionId: meta?.payload?.id ?? meta?.payload?.session_id, cwd: meta?.payload?.cwd } : { sessionId: meta?.sessionId, cwd: meta?.cwd };
 }
-export const titleText = (value: unknown): string => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().replace(/\s+/g, ' ').slice(0, 200) : '';
+/** A V8 substring can pin its entire transcript line in the session index. */
+export function cachedPrefix(text: string, limit: number): string {
+  return text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
+}
+export const titleText = (value: unknown): string => typeof value === 'string' ? cachedPrefix(value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().replace(/\s+/g, ' '), 200) : '';
 export function publicContent(content: unknown): unknown[] {
   if (typeof content === 'string') return [{ type: 'text', text: content.slice(0, 16000) }];
   if (!Array.isArray(content)) return [];

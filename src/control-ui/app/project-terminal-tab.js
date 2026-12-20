@@ -1,6 +1,6 @@
 'use strict';
 // The project Terminal tab.
-function renderProjectTerminal(){const current=project();if(!current)return;const entry=shellEntry(current.id),board=$('#board');board.className='board project-terminal-board';if(entry.element.parentElement!==board)board.replaceChildren(entry.element);if(!terminalAgents.items&&!terminalAgents.loading)void loadTerminalAgents();updateShell(current.id);if(!entry.loaded)void loadProjectShells(current.id);}
+function renderProjectTerminal(){const current=project();if(!current)return;const entry=shellEntry(current.id),board=$('#board');board.className='board project-terminal-board';if(entry.element.parentElement!==board)board.replaceChildren(entry.element);if(!terminalAgents.items&&!terminalAgents.loading)void loadTerminalAgents();updateShell(current.id);if(!entry.loaded&&!entry.loading&&!entry.error)void loadProjectShells(current.id);}
 // Shortcuts work everywhere on a Terminal tab, including inside a focused terminal, and in the terminals docked to the window's sides.
 function visibleTerminalWorkspace(target){
   if(projectId&&(terminalVisible(projectId)||terminalDockProject()===projectId&&target?.closest?.('.dock-slot,.terminal-zoom'))){const entry=projectShells.get(projectId);return entry&&{entry,open:(spec,placement)=>openProjectTerminal(projectId,spec,placement),close:runId=>closeProjectTerminal(projectId,runId)};}
@@ -21,6 +21,12 @@ document.addEventListener('keydown',event=>{
   else handled=false;
   if(handled){event.preventDefault();event.stopPropagation();}
 },true);
-// Output streams live and exits are pushed; this only reconciles shells opened elsewhere. A deleted project's terminal views are released.
-const projectShellTimer=setInterval(()=>{if(document.hidden)return;for(const [id,entry] of projectShells)if(state.projects.length&&!state.projects.some(item=>item.id===id)&&!isGeneralProject(id)){for(const pane of entry.views.values())pane.view?.destroy();projectShells.delete(id);}else if(activeScreen==='board'&&id===projectId&&projectTab()==='terminal'||terminalDockShown(id)||allTerminalsVisible()||workspaceHasFloatingConsole(entry))void loadProjectShells(id);},5000);
-window.addEventListener('pagehide',()=>{clearInterval(projectShellTimer);for(const entry of projectShells.values())for(const pane of entry.views.values())pane.view?.destroy();});
+// SSE announces opens, renames and exits. Keep a slower reconciliation for a missed
+// event and use the short interval when disconnected or recovering from an error.
+window.AIWSUI.visibleInterval(()=>{
+  for(const [id,entry] of projectShells){
+    if(entry.loading||streamLive&&!entry.error&&Date.now()-entry.lastRead<60000)continue;
+    if(terminalVisible(id)||terminalDockShown(id)||allTerminalsVisible()&&projectHasShells(id)||workspaceHasFloatingConsole(entry))void loadProjectShells(id);
+  }
+},5000);
+window.addEventListener('pagehide',()=>{for(const entry of projectShells.values())for(const pane of entry.views.values())pane.view?.destroy();});

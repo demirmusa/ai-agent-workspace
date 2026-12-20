@@ -14,14 +14,14 @@
  * Under the change check (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a
  * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
  */
-import type { ControlState, Question, Run, Task, TaskStatus } from './types.js';
+import type { ControlState, HistoricalSession, HistoryResume, Question, Run, Task, TaskStatus } from './types.js';
 import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
-import { batches, type WorkQueries } from './db/work-queries.js';
-import { latestRunIds, liveRecords, type RunStart, type UsageRun } from './service/state-view.js';
+import { batches, matchesDependency, type DependencyRow, type WorkQueries } from './db/work-queries.js';
+import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-view.js';
+import { OPEN_TASK_STATUSES } from './db/codecs/tasks.js';
 
-/** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
-export const OPEN_TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
+type SessionKey = Pick<HistoryResume, 'provider' | 'sessionId'> & { exact?: true };
 
 export interface TaskQuery {
   projectId?: string | undefined;
@@ -39,6 +39,8 @@ export interface TaskQuery {
   workflowId?: string | undefined;
   /** Tasks that have this optional field set. */
   withField?: 'handoffRequest' | 'historyResume' | 'externalHistory' | 'usageTrigger' | 'worktree' | 'queuedContinuation' | 'queueOrder' | 'workItem' | undefined;
+  /** Tasks that resume the specified provider session. */
+  resumedSession?: SessionKey | undefined;
   /** Tasks blocked by any of these tasks. */
   dependsOnAny?: readonly string[] | undefined;
   /** Tasks blocked by at least one task. */
@@ -82,6 +84,7 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.milestoneId === undefined || task.milestoneId === query.milestoneId)
   && (query.workflowId === undefined || task.workflowId === query.workflowId || (task.workflowProgress?.definition.id === query.workflowId && task.workflowProgress.status === 'running'))
   && (query.withField === undefined || task[query.withField] !== undefined)
+  && (!query.resumedSession || sameHistorySession(query.resumedSession, task.historyResume))
   && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
   && (query.withDependencies === undefined || task.dependsOn.length > 0)
   && (query.inheritsProviderOtherThan === undefined || (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
@@ -120,6 +123,7 @@ export interface WorkRecordsSource {
   compare(name: Collection, item: Item): 'same' | 'changed' | 'unknown';
   /** Whether a record is removed and its rows not deleted yet: the queries still find them. */
   removed(name: Collection, id: string): boolean;
+  removedIds(name: Collection): Iterable<string>;
   /** A record left memory. */
   evicted(name: Collection, id: string): void;
   /** A record that left memory is held by nothing any more. */
@@ -131,6 +135,11 @@ type Item = Task | Run | Question;
 /** A held record's key, `<collection> <id>`, back in its parts. */
 const splitKey = (key: string): [Collection, string] => { const at = key.indexOf(' '); return [key.slice(0, at) as Collection, key.slice(at + 1)]; };
 const NO_HANDLES: ReadonlyMap<string, unknown> = new Map();
+
+/** File UUIDs can differ in case. A continuation can also use an opaque provider ID, which must match exactly. */
+export function sameHistorySession(session: SessionKey, source?: { provider: string; sessionId?: string | undefined }): boolean {
+  return source?.provider === session.provider && (session.exact ? source.sessionId === session.sessionId : source.sessionId?.toLowerCase() === session.sessionId.toLowerCase());
+}
 
 export class WorkRecords {
   /** Each collection's ids by place, rebuilt when the array was replaced or changed length. */
@@ -156,16 +165,13 @@ export class WorkRecords {
    * an edit made without a mark after they left is not lost when nothing else holds them by then.
    */
   private recentlyEvicted: Item[] = [];
-  /**
-   * The start of every run of the tasks of the working set that left memory or was stored before, by task: what their
-   * latest runs are chosen by without asking the database at each save. A run that leaves memory joins its task's list.
-   */
-  private readonly starts = new Map<string, Map<string, RunStart>>();
+  /** Tasks whose latest runs have joined the live set. New runs enter through addRun and leave with their task. */
+  private liveTasks = new Set<string>();
   /** The runs with a process (service/context.ts handles): live whether or not they ended. */
   liveHandles: () => ReadonlyMap<string, unknown> = () => NO_HANDLES;
   constructor(private readonly state: () => ControlState) {}
   /** Lets the database answer the queries (the store, once its tables are open); undefined filters the state again. */
-  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.priority = undefined; this.taken.clear(); this.starts.clear(); this.held.clear(); this.recentlyEvicted = []; }
+  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.priority = undefined; this.taken.clear(); this.liveTasks.clear(); this.held.clear(); this.recentlyEvicted = []; }
 
   task(id: string): Task | undefined { return this.take('tasks', this.byId('tasks', id) as Task | undefined, true); }
   run(id: string): Run | undefined { return this.take('runs', this.byId('runs', id) as Run | undefined, true); }
@@ -173,7 +179,12 @@ export class WorkRecords {
   /** Tasks that match, in collection order. */
   tasks(query: TaskQuery = {}): Task[] { return this.query('tasks', (sql) => sql.taskIds(query), (task) => matchesTask(task, query)); }
   /** Whether any task matches. */
-  anyTask(query: TaskQuery, where: (task: Task) => boolean = () => true): boolean { return this.tasks(query).some(where); }
+  anyTask(query: TaskQuery, where?: (task: Task) => boolean): boolean {
+    if (where || checkingStateChanges()) return where ? this.tasks(query).some(where) : this.tasks(query).length > 0;
+    const source = this.source, sql = source?.flushed()?.queries;
+    if (this.state().tasks.some((task) => matchesTask(task, query))) return true;
+    return Boolean(sql?.anyTask(query, (id) => !this.inMemory('tasks', id) && !source!.removed('tasks', id)));
+  }
   runs(query: RunQuery = {}): Run[] { return this.query('runs', (sql) => sql.runIds(query), (run) => matchesRun(run, query)); }
   questions(query: QuestionQuery = {}): Question[] { return this.query('questions', (sql) => sql.questionIds(query), (question) => matchesQuestion(question, query)); }
   /**
@@ -188,23 +199,93 @@ export class WorkRecords {
   }
   /** Tasks were marked or committed: answers kept from before are asked again. */
   tasksChanged(): void { this.priority = undefined; }
+  private taskOverrides(): string[] {
+    return [...this.state().tasks.map((task) => task.id), ...this.source?.removedIds('tasks') ?? []];
+  }
+  /** Return only picker fields, including unsaved tasks, in creation order. Look ahead one row for the cursor. */
+  dependencyPage(projectId: string, q: string, number: number | null, excludeId: string | undefined, offset: number, limit: number) {
+    const sql = this.source?.flushed()?.queries, query = { projectId, statuses: OPEN_TASK_STATUSES, archived: false };
+    const lower = q.toLocaleLowerCase(), key = /^(?:aiws-)?([0-9a-f-]{2,})$/.exec(lower)?.[1] ?? null;
+    const rows: DependencyRow[] = [];
+    for (const task of this.state().tasks) {
+      const issue = task.workItem?.number ?? null;
+      if (task.id !== excludeId && matchesTask(task, query) && matchesDependency(task.id, task.title, issue, lower, key, number)) {
+        rows.push({ id: task.id, title: task.title, description: task.description, status: task.status, createdAt: task.createdAt, number: issue, url: task.workItem?.url ?? null });
+      }
+    }
+    // Even if every unsaved match sorts first, the rows before 'from' cannot reach this page.
+    // Retain one extra preceding row to distinguish a remote result at this offset from one already passed.
+    const from = Math.max(0, offset - rows.length - 1);
+    if (sql) {
+      const skip = this.taskOverrides();
+      if (excludeId) skip.push(excludeId);
+      for (const row of sql.dependencyWindow(projectId, lower, key, number, skip, from, offset - from + limit + 1)) rows.push(row);
+    }
+    rows.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    return { rows: rows.slice(offset - from, offset - from + limit + 1), pastEnd: offset - from > rows.length };
+  }
+  /** A sync probe should never materialize a project's history just to test whether anything changed. */
+  syncSummary(projectId: string): { count: number; latest: string; unsynced: boolean } {
+    const source = this.source, sql = source?.flushed()?.queries, tasks = this.state().tasks;
+    const result = sql?.syncSummary(projectId, this.taskOverrides()) ?? { count: 0, latest: '', unsynced: false };
+    for (const task of tasks) {
+      if (task.projectId !== projectId) continue;
+      result.count++;
+      if (task.updatedAt > result.latest) result.latest = task.updatedAt;
+      const synced = task.workItem?.lastSyncedAt;
+      if (!task.workItem || (synced && task.updatedAt > synced)) result.unsynced = true;
+    }
+    return result;
+  }
   /** A task's newest run in collection order. */
-  latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
-  /** The provider session ids of every run, lower case. */
-  runSessionIds(): Set<string> {
-    const source = this.source, ids = new Set<string>(), inMemory = new Set(this.state().runs.map((run) => run.id));
-    for (const run of source?.flushed()?.queries.runSessionIds() ?? []) if (!inMemory.has(run.id) && !source!.removed('runs', run.id)) ids.add(run.sessionId);
-    for (const run of this.state().runs) if (run.sessionId) ids.add(run.sessionId.toLowerCase());
-    return ids;
+  latestRun(taskId: string): Run | undefined {
+    const id = this.source?.flushed()?.queries.lastRun(taskId);
+    if (id && !this.inMemory('runs', id)) this.readBack('runs', [id]);
+    const runs = this.state().runs.filter((run) => run.taskId === taskId);
+    return this.take('runs', this.ordered('runs', runs).at(-1) as Run | undefined);
   }
   /**
-   * The usage of every run of these tasks, or of every task: the runs in memory and the stored usage of the others,
-   * without reading those runs (service/state-view.ts taskRunUsage sums it).
+   * First linked task in project order, including imports, resumptions and managed runs. Query only matching
+   * link ids. In-memory edits supersede their own stored link, including when a session changed or was cleared.
    */
-  usageRuns(taskIds?: readonly string[]): UsageRun[] {
+  sessionTask(projectId: string, session: HistoricalSession): Task | undefined {
+    const ids = new Set<string>(), source = this.source;
+    for (const { taskId, runId } of source?.flushed()?.queries.sessionLinks(projectId, session.provider, session.sessionId) ?? []) {
+      if (source!.removed('tasks', taskId)) continue;
+      if (runId ? this.inMemory('runs', runId) || source!.removed('runs', runId) : this.inMemory('tasks', taskId)) continue;
+      ids.add(taskId);
+    }
+    for (const task of this.state().tasks) {
+      if (task.projectId === projectId && (sameHistorySession(session, task.externalHistory) || sameHistorySession(session, task.historyResume))) ids.add(task.id);
+    }
+    for (const run of this.state().runs) if (sameHistorySession(session, run) || sameHistorySession(session, run.historyResume)) ids.add(run.taskId);
+    const matches = batches([...ids], (batch) => this.tasks({ projectId, ids: batch }));
+    return matches.length > 1 ? this.ordered('tasks', matches)[0] as Task : matches[0];
+  }
+  /** Candidate session IDs already assigned to a task run, including unsaved edits and removals. */
+  runSessionIds(candidates: readonly string[]): Set<string> {
+    const pending = new Set(candidates.map((id) => id.toLowerCase()).filter(Boolean)), known = new Set<string>();
+    if (!pending.size) return known;
+    for (const run of this.state().runs) {
+      const id = run.sessionId?.toLowerCase();
+      if (id && pending.delete(id)) known.add(id);
+      if (!pending.size) return known;
+    }
+    const source = this.source, queries = source?.flushed()?.queries;
+    if (source && queries) for (const { id, sessionId } of queries.runSessions([...pending])) {
+      if (!this.inMemory('runs', id) && !source.removed('runs', id) && pending.delete(sessionId)) known.add(sessionId);
+      if (!pending.size) break;
+    }
+    return known;
+  }
+  /** Merge the database totals with current runs. Runs leave the database with their deleted task. */
+  runUsage(taskIds?: readonly string[]): ReadonlyMap<string, TaskRunUsage> {
+    const source = this.source, sql = source?.flushed()?.queries;
     const wanted = taskIds && new Set(taskIds), memory = this.state().runs.filter((run) => !wanted || wanted.has(run.taskId));
-    const inMemory = new Set(this.state().runs.map((run) => run.id)), source = this.source, sql = source?.flushed()?.queries;
-    return [...memory, ...(sql?.usageRuns(taskIds).filter((run) => !inMemory.has(run.id) && !source!.removed('runs', run.id)) ?? [])];
+    const skip = memory.filter((run) => source?.position('runs', run.id) !== undefined).map((run) => run.id);
+    const totals = sql?.runUsage(wanted && [...wanted], skip) ?? new Map<string, TaskRunUsage>();
+    for (const id of totals.keys()) if (source?.removed('tasks', id)) totals.delete(id);
+    return taskRunUsage(memory, totals);
   }
   /**
    * The latest time a queued continuation was queued at, in memory or stored (service/common.ts continuationQueuedAt),
@@ -236,7 +317,7 @@ export class WorkRecords {
     state.tasks = state.tasks.filter((task) => !ids.has(task.id));
     state.runs = state.runs.filter((run) => !runs.has(run.id));
     state.questions = state.questions.filter((question) => !questions.has(question.id));
-    for (const id of ids) this.starts.delete(id);
+    for (const id of ids) this.liveTasks.delete(id);
     for (const [name, gone] of [['tasks', ids], ['runs', runs], ['questions', questions]] as const) {
       for (const id of gone) { const item = this.held.get(`${name} ${id}`)?.deref(); if (item) this.finalizer.unregister(item); this.held.delete(`${name} ${id}`); }
       this.source?.remove(name, [...gone]);
@@ -281,14 +362,15 @@ export class WorkRecords {
     this.recentlyEvicted = [];
     let live = liveRecords(state, handles);
     // The latest runs of the live tasks, from the stored runs and the ones in memory, which may be newer.
-    const taskIds = new Set(live.tasks.map((task) => task.id)), inMemory = new Set(state.runs.map((run) => run.id));
-    for (const id of this.starts.keys()) if (!taskIds.has(id)) this.starts.delete(id);
-    const unknown = [...taskIds].filter((id) => !this.starts.has(id));
-    for (const id of unknown) this.starts.set(id, new Map());
-    for (const run of sql.runStarts(unknown)) this.starts.get(run.taskId)!.set(run.id, run);
-    const starts = [...[...this.starts.values()].flatMap((runs) => [...runs.values()]).filter((run) => !inMemory.has(run.id)), ...state.runs];
-    const missing = [...latestRunIds(starts, taskIds)].filter((id) => !inMemory.has(id));
-    if (missing.length) { this.readBack('runs', missing); live = liveRecords(state, handles, starts); }
+    const taskIds = new Set(live.tasks.map((task) => task.id));
+    const unknown = [...taskIds].filter((id) => !this.liveTasks.has(id));
+    const missing = sql.latestRuns(unknown).filter((id) => !this.inMemory('runs', id));
+    if (missing.length) {
+      this.readBack('runs', missing);
+      state.runs = this.ordered('runs', state.runs.slice()) as Run[];
+      live = liveRecords(state, handles);
+    }
+    this.liveTasks = taskIds;
     const keep = { tasks: new Set(live.tasks), runs: new Set(live.runs), questions: new Set(live.questions) } as Record<Collection, Set<Item>>;
     const unstored = source.unstored();
     for (const name of COLLECTIONS) {
@@ -302,7 +384,6 @@ export class WorkRecords {
           continue;
         }
         source.evicted(name, item.id);
-        if (name === 'runs') { const run = item as Run; this.starts.get(run.taskId)?.set(run.id, { id: run.id, taskId: run.taskId, provider: run.provider, startedAt: run.startedAt }); }
         const key = `${name} ${item.id}`;
         this.held.set(key, new WeakRef(item)); this.finalizer.unregister(item); this.finalizer.register(item, key, item);
         this.recentlyEvicted.push(item);

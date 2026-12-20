@@ -63,10 +63,10 @@ it('dictates into a live terminal in order with its keys, keeps the shortcut fro
     Terminal, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, WebSocket: FakeSocket,
     AudioContext: class { audioWorklet = { addModule: async () => {} }; createMediaStreamSource() { return { connect() {} }; } close() { return Promise.resolve(); } },
     AudioWorkletNode: class { port = { onmessage: null }; },
-    AIWSUI: { providerIcon: () => '', icon: () => '' }, AIWSI18n: { language: 'tr', text: (value: string) => value },
+    AIWSI18n: { language: 'tr', text: (value: string) => value },
   });
   Object.defineProperty(window.navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
-  for (const file of ['../terminal.js', '../voice/field-writer.js', '../voice/caret.js', '../voice.js']) window.eval(await readFile(new URL(file, import.meta.url), 'utf8'));
+  for (const file of ['../ui-common.js', '../ui/icons.js', '../terminal.js', '../voice/field-writer.js', '../voice/caret.js', '../voice.js']) window.eval(await readFile(new URL(file, import.meta.url), 'utf8'));
   const proto = (window as any).HTMLElement.prototype;
   Object.assign(proto, { showPopover() {}, hidePopover() {} });
   (window as any).AIWSVoice.setup({ provider: () => 'claude' });

@@ -87,10 +87,10 @@
     if (buttonTarget !== target) { buttonTarget = target; adopt(button, target); restack(button); }
     // The field can grow, move or leave the page and a terminal's cursor can move without any event here (a modal closing on Enter,
     // program output), so the button also checks its place regularly.
-    buttonTimer ||= setInterval(place, 250);
+    buttonTimer ||= window.AIWSUI.visibleInterval(place, 250);
     placeButton();
   }
-  function hideButton() { if (!buttonTarget) return; buttonTarget = null; clearInterval(buttonTimer); buttonTimer = 0; show(button, false); }
+  function hideButton() { if (!buttonTarget) return; buttonTarget = null; buttonTimer(); buttonTimer = 0; show(button, false); }
   function setTyping(on) { typing = on; button?.classList.toggle('is-away', on); }
 
   // ---- One dictation ----

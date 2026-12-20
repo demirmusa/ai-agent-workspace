@@ -44,12 +44,11 @@ export class ProviderSessions {
     const updated = [...before.keys()].flatMap((id) => { const run = this.ctx.records.run(id); return run && before.get(id) !== JSON.stringify(run.executionInfo) ? [run] : []; });
     if (updated.length) this.ctx.changed({ runs: updated });
     if (!external) return page;
-    const imported = (task: Task, project: Project): boolean => task.projectId === project.id && Boolean(task.externalHistory) && !task.currentRunId;
-    const importedTasks = this.ctx.records.tasks({ withField: 'externalHistory' });
-    for (const project of state.projects.filter((entry) => importedTasks.some((task) => imported(task, entry)))) {
+    const pages = this.ctx.store.pages();
+    for (const project of state.projects) {
       const sessions: HistoricalSession[] = [];
-      for (const task of importedTasks.filter((entry) => imported(entry, project)).slice(0, 100)) { try { sessions.push((await history.resolve(project, task.externalHistory!.sourceId)).session); } catch { /* A removed session file is reconciled as missing. */ } }
-      await historyImporter.reconcile(project, sessions);
+      for (const id of pages.importedSources(project.id, 100)) { try { sessions.push((await history.resolve(project, id)).session); } catch { /* A removed session file is reconciled as missing. */ } }
+      if (sessions.length) await historyImporter.reconcile(project, sessions);
     }
     return page;
   }
@@ -63,10 +62,11 @@ export class ProviderSessions {
     if (terminalMode === 'stream' && !message) throw new ControlError('A new message is required to continue a session in stream mode. Use native terminal mode to open it without starting a new turn.');
     const { provider, sessionId } = pointer.session;
     if (await deps.liveSessions.activity(project, provider, sessionId) !== null) throw new ControlError('This provider session is open in another native terminal. Watch it in Live Sessions and continue there until that terminal closes.', 409);
-    const duplicate = ctx.records.tasks({ withField: 'historyResume' }).find((task) => task.historyResume?.provider === provider && task.historyResume.sessionId === sessionId && ctx.project(task.projectId).repositoryPath === project.repositoryPath && (task.status === 'ready' || Boolean(task.currentRunId && ctx.busy(ctx.run(task.currentRunId)))));
+    const matching = ctx.records.tasks({ resumedSession: pointer.session });
+    const duplicate = matching.find((task) => ctx.project(task.projectId).repositoryPath === project.repositoryPath && (task.status === 'ready' || Boolean(task.currentRunId && ctx.busy(ctx.run(task.currentRunId)))));
     if (duplicate) throw new ControlError(`This session is already queued or open in task ${duplicate.id}${duplicate.currentRunId ? `, run ${duplicate.currentRunId}` : ''}. Open that task instead.`, 409);
     // Continuing the same session again reuses its record, so its runs stay together.
-    const previous = ctx.records.tasks({ projectId, archived: false, withField: 'historyResume' }).find((task) => task.sessionContinuation && task.historyResume?.provider === provider && task.historyResume.sessionId.toLowerCase() === sessionId.toLowerCase());
+    const previous = matching.find((task) => task.projectId === projectId && !task.archivedAt && task.sessionContinuation);
     // A terminal opened as one of the provider's accounts continues as that account.
     const account = typeof value.account === 'string' && value.account ? value.account : undefined;
     if (previous) {
@@ -135,9 +135,11 @@ export class ProviderSessions {
     const { history } = this.deps;
     const missing = new ControlError('The agent has not saved this conversation yet. Send it a message first, then turn it into a task.', 409);
     if (terminal.sessionId) { const pointer = await history.findSession(project, provider, terminal.sessionId); if (!pointer) throw missing; return history.resolve(project, pointer.session.id); }
-    const known = this.ctx.records.runSessionIds(), since = Date.parse(terminal.startedAt) - 5000;
+    const since = Date.parse(terminal.startedAt) - 5000;
     const page = await history.list(project, { provider, refresh: true, sort: 'created', limit: 100 });
-    const candidates = page.items.filter((item) => Date.parse(item.createdAt) >= since && !known.has(item.sessionId.toLowerCase()));
+    const recent = page.items.filter((item) => Date.parse(item.createdAt) >= since);
+    const known = this.ctx.records.runSessionIds(recent.map((item) => item.sessionId));
+    const candidates = recent.filter((item) => !known.has(item.sessionId.toLowerCase()));
     if (candidates.length > 1) throw new ControlError(`Several ${aiProviders.require(provider).name} sessions started in this project after the terminal opened, so its conversation cannot be identified. Continue it from project Sessions instead.`, 409);
     if (!candidates[0]) throw missing;
     return history.resolve(project, candidates[0].id);

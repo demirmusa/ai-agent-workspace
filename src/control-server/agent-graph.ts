@@ -5,10 +5,12 @@ import { aiProviders } from './ai-providers/index.js';
 import { createHash } from 'node:crypto';
 import { SessionHistory, type HistoryPointer } from './history.js';
 import { codexToolInput, toolActivity } from './history-records.js';
+import { transcriptPage, type TranscriptQuery } from './history-transcript.js';
 import { WORKFLOW_RUN_ID, workflowEvents, workflowJournal, workflowNodeId, workflowScriptMeta, type WorkflowJournal, type WorkflowScriptMeta } from './claude-workflows.js';
 import { UUID, isUnlinkedFile, isoTimestamp as timestamp, jsonRow, jsonRows, openReadOnly, readRange } from './source-files.js';
 import { ControlError, type AgentExecutionNode, type AgentExecutionStatus, type AgentGraphResult, type AgentTranscript, type ControlEvent, type DefaultProvider, type HistoryProvider, type Project, type Run, type TaskMessage } from './types.js';
 import type { SessionConversation } from './ai-providers/types.js';
+import type { StoreJournal } from './store-journal.js';
 
 const SAFE_ID = /^[a-zA-Z0-9_-]{1,200}$/;
 const text = (value: unknown, max = 200): string => typeof value === 'string' ? value.slice(0, max) : '';
@@ -16,9 +18,8 @@ const text = (value: unknown, max = 200): string => typeof value === 'string' ? 
 const BOOKKEEPING_TOOLS = new Set(['SubagentHandback', 'TodoWrite', 'TaskOutput', 'StructuredOutput']);
 const canonical = (provider: HistoryProvider, id: string): string => provider === 'codex' ? `codex:${id}` : `claude:agent:${id}`;
 const status = (value: unknown): AgentExecutionStatus => ({ pending_init: 'pending', initializing: 'pending', running: 'running', in_progress: 'running', async_launched: 'running', waiting: 'waiting', waiting_for_input: 'waiting', completed: 'completed', complete: 'completed', failed: 'failed', errored: 'failed', error: 'failed', interrupted: 'interrupted', shutdown: 'stopped', stopped: 'stopped', cancelled: 'stopped', killed: 'stopped', paused: 'waiting', not_found: 'unknown' } as Record<string, AgentExecutionStatus>)[String(value)] ?? 'unknown';
-function streamRows(events: ControlEvent[]): any[] {
-  const selected: ControlEvent[] = []; let bytes = 0;
-  for (const event of [...events].reverse()) if (event.type === 'stdout') { bytes += event.message.length; if (bytes > 2 * 1024 * 1024) break; selected.unshift(event); }
+type OutputReader = StoreJournal['runOutput'];
+function streamRows(selected: ReturnType<OutputReader>): any[] {
   const result: any[] = []; let buffered = '';
   for (const event of selected) { buffered += event.message; const lines = buffered.split('\n'); buffered = lines.pop()?.slice(-128000) ?? ''; for (const line of lines) { const row = parseJsonOrNull(line); if (row && typeof row === 'object') result.push({ ...row, timestamp: row.timestamp ?? event.createdAt }); } }
   const tail = parseJsonOrNull(buffered); if (tail && typeof tail === 'object') result.push({ ...tail, timestamp: tail.timestamp ?? selected.at(-1)?.createdAt }); return result;
@@ -26,7 +27,7 @@ function streamRows(events: ControlEvent[]): any[] {
 interface Located { pointer: HistoryPointer; parent?: string; name?: string; role?: string; toolUseId?: string; depth?: number; model?: string; finished?: boolean; workflow?: string; phase?: string }
 interface LocatedWorkflow { runId: string; journal: WorkflowJournal; script: WorkflowScriptMeta; entries: Located[] }
 interface Built { result: AgentGraphResult; sources: Map<string, HistoryPointer>; conversation?: SessionConversation }
-export interface AgentGraphContext { sourceId?: string; run?: Run; events?: ControlEvent[] }
+export interface AgentGraphContext { sourceId?: string; run?: Run }
 export const AGENT_GRAPH_LIMITS = { agents: 128, depth: 16, scanFiles: 3000, scanEntries: 15000, scanBytes: 48 * 1024 * 1024, sourceBytes: 512 * 1024, graphBytes: 12 * 1024 * 1024, cacheBytes: 32 * 1024 * 1024 };
 
 /** Actual provider child sessions, and the Workflow tool runs of Claude Code that hold some of them; AIWS workflows are deliberately unrelated. */
@@ -37,7 +38,7 @@ export class AgentGraph {
   private windows = new Map<string, { fingerprint: string; maximum: number; rows: any[] }>();
   private windowBytes = 0;
   private bindings = new Map<string, HistoryPointer>();
-  constructor(private history: SessionHistory) {}
+  constructor(private history: SessionHistory, private readonly output?: OutputReader) {}
   private async rows(pointer: HistoryPointer, budget: { bytes: number }, maximum = AGENT_GRAPH_LIMITS.sourceBytes): Promise<any[]> {
     if (!await isUnlinkedFile(pointer.path, pointer.root)) return [];
     const stat = await lstat(pointer.path); const fingerprint = `${stat.size}:${stat.mtimeMs}`; const cached = this.windows.get(pointer.path);
@@ -249,7 +250,7 @@ export class AgentGraph {
       }
     };
     const rootRows = rootPointer ? await this.rows(rootPointer, budget) : []; observe(rootRows, rootId);
-    const liveRows = streamRows(context.events ?? []);
+    const liveRows = context.run && this.output ? streamRows(this.output(context.run.id, 2 * 1024 * 1024)) : [];
     observe(liveRows, rootId);
     if (sessionId && effectiveProvider === 'codex') {
       const discovery = await this.codexSources(); discovery.warnings.forEach((warning) => warnings.add(warning));
@@ -319,10 +320,10 @@ export class AgentGraph {
     const pointer = built.sources.get(node.id) ?? null;
     return { result: built.result, node, pointer: pointer && await isUnlinkedFile(pointer.path, pointer.root) ? pointer : null };
   }
-  async transcript(project: Project, context: AgentGraphContext, agentId: string, query: { limit?: unknown; cursor?: unknown }): Promise<AgentTranscript> {
+  async transcript(project: Project, context: AgentGraphContext, agentId: string, query: TranscriptQuery): Promise<AgentTranscript> {
     const built = await this.build(project, context); const node = built.result.agentTree.agents.find((entry) => entry.id === agentId || entry.aliases?.includes(agentId));
     if (!node) throw new ControlError('This subagent does not belong to the selected session.', 404);
-    if (built.conversation && context.run && node.id === built.result.agentTree.rootId) return conversationTranscript(context.run, built.conversation, built.result.warnings);
+    if (built.conversation && context.run && node.id === built.result.agentTree.rootId) return conversationTranscript(context.run, built.conversation, built.result.warnings, query);
     const pointer = built.sources.get(node.id); if (!pointer || !await isUnlinkedFile(pointer.path, pointer.root)) throw new ControlError('This provider has not exposed a readable subagent transcript yet. Use its native terminal or try again shortly.', 409);
     const detail = await this.history.readPointer(pointer, query); const runId = `agent_transcript:${node.id}`;
     const run: Run = { id: runId, taskId: '', provider: pointer.session.provider, sessionId: pointer.session.sessionId, startedAt: node.startedAt ?? pointer.session.createdAt, finishedAt: node.finishedAt ?? null, exitCode: node.status === 'completed' ? 0 : null, executionMode: 'native', pendingCommands: [], continuation: 0, status: node.status === 'completed' ? 'completed' : node.status === 'failed' ? 'failed' : node.status === 'running' ? 'running' : node.status === 'waiting' ? 'waiting' : 'interrupted', terminalMode: 'stream' };
@@ -331,11 +332,15 @@ export class AgentGraph {
 }
 
 /** A provider-neutral conversation in the stream form the chat renders: messages for the user, Claude-style records for the agent and its tools. */
-function conversationTranscript(run: Run, conversation: SessionConversation, warnings: string[]): AgentTranscript {
+function conversationTranscript(run: Run, conversation: SessionConversation, warnings: string[], query: TranscriptQuery): AgentTranscript {
   const runId = `agent_transcript:run:${run.id}`; const events: ControlEvent[] = []; const messages: TaskMessage[] = [];
   const emit = (id: string, createdAt: string, value: unknown): void => { events.push({ id: `${runId}:${id}`, runId, taskId: null, type: 'stdout', message: `${JSON.stringify(value)}
 `, createdAt }); };
-  for (const entry of conversation.entries) {
+  const { tail, offset, count } = transcriptPage(query);
+  const end = tail && query.cursor != null ? offset : conversation.entries.length;
+  if (end > conversation.entries.length) throw new ControlError('History cursor is outside the session.');
+  const start = tail ? Math.max(0, end - count) : 0;
+  for (const entry of tail ? conversation.entries.slice(start, end) : conversation.entries) {
     const at = entry.at || run.startedAt;
     if (entry.kind === 'user') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, agentId: null, authorType: 'user', authorName: 'User', text: entry.text, createdAt: at });
     else if (entry.kind === 'agent' || entry.kind === 'summary') emit(entry.id, at, { type: 'assistant', message: { id: entry.id, content: [{ type: 'text', text: entry.text }] } });
@@ -344,5 +349,5 @@ function conversationTranscript(run: Run, conversation: SessionConversation, war
     else if (entry.kind === 'tool_result') emit(entry.id, at, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: entry.callId, content: entry.text, is_error: entry.isError }] } });
   }
   const transcriptRun: Run = { ...run, id: runId, taskId: '', terminalMode: 'stream' };
-  return { runs: [transcriptRun], events, messages, questions: [], nextCursor: null, truncated: false, warnings };
+  return { runs: [transcriptRun], events, messages, questions: [], nextCursor: start ? String(start) : null, truncated: start > 0, warnings };
 }

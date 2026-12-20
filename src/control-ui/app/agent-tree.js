@@ -10,7 +10,7 @@ function openChildAgent(agent,parentKey,path,button){
   if(previous?.controller&&previous.agent.id!==agent.id){previous.controller.destroy();previous.controller=null;}
   const fromWorkflow=agent.kind==='workflow'?null:previous?.agent?.kind==='workflow'&&!previous.kind?previous.agent:previous?.fromWorkflow||null;
   childAgentSelection={...previous,kind:null,fromWorkflow,fromTree:previous?.kind==='agents'||Boolean(previous?.fromTree),agent,parentKey,path,returnFocus:previous?.returnFocus||button,controller:previous?.controller||null};childAgentPanel.hidden=false;
-  const source=ensureAgentSource(path);source.selectedId=agent.kind==='workflow'?null:agent.id;if(agentScreen)childAgentSelection.fromScreen=true;const root=consoleViews.get(parentKey);if(root){root.snapshot={...root.snapshot,inspectedAgentId:agent.id};root.controller.update(root.snapshot);}
+  selectSourceChild(ensureAgentSource(path),agent.kind==='workflow'?null:agent.id);if(agentScreen)childAgentSelection.fromScreen=true;const root=consoleViews.get(parentKey);if(root){root.snapshot={...root.snapshot,inspectedAgentId:agent.id};root.controller.update(root.snapshot);}
   $('#task-panel').setAttribute('aria-modal','false');renderChildAgent();applyDetailWidth();$('#close-child-agent').focus({preventScroll:true});
   if(agent.kind!=='workflow')void loadAgentTranscript(path,agent);
 }
@@ -58,5 +58,16 @@ function renderSubagent(selected){
   let note=childAgentPanel.querySelector('.child-agent-notice');if(!note){note=document.createElement('div');note.className='history-context-note child-agent-notice';host.prepend(note);}
   const firstLoad=transcript?.loading&&!transcript.events?.length&&!transcript.messages?.length;childAgentLoadingShown||=window.AIWSAgentConsole.holdFlag(()=>{if(childAgentSelection)renderChildAgent();});
   note.textContent=transcript?.error|| (childAgentLoadingShown(firstLoad)?globalThis.AIWSI18n.text('Alt agent kayıtları yükleniyor…'):'');note.hidden=!note.textContent;
-  const footer=$('.child-agent-footer');let more=$('[data-child-more]',footer);if(transcript?.nextCursor){if(!more){more=document.createElement('button');more.type='button';more.className='button small';more.dataset.childMore='true';more.textContent=globalThis.AIWSI18n.text('Önceki mesajları yükle');footer.prepend(more);}more.disabled=Boolean(transcript.loading);more.onclick=()=>void loadAgentTranscript(selected.path,agent,transcript.nextCursor,true);}else more?.remove();
+  const footer=$('.child-agent-footer');let pages=$('[data-child-more]',footer);
+  if(!transcript?.nextCursor&&!transcript?.cursor&&!transcript?.error){pages?.remove();return;}
+  if(!pages){pages=document.createElement('div');pages.dataset.childMore='true';footer.prepend(pages);}
+  pages.replaceChildren();
+  const addPage=(label,cursor)=>{
+    const button=document.createElement('button');button.type='button';button.className='button small';
+    button.textContent=globalThis.AIWSI18n.text(label);button.disabled=Boolean(transcript.loading);
+    button.onclick=()=>void loadAgentTranscript(selected.path,agent,cursor);pages.append(button);
+  };
+  if(transcript.error)addPage('Yeniden dene',transcript.cursor);
+  else if(transcript.nextCursor)addPage('Önceki mesajları yükle',transcript.nextCursor);
+  if(transcript.cursor)addPage('Son mesajlar',null);
 }
