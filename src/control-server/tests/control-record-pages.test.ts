@@ -23,12 +23,12 @@ async function setup() {
   /** A task with the given fields, written straight into the state and saved. */
   const task = (title: string, fields: Partial<Task> = {}): Task => {
     const created = server.service.createTask({ projectId: project.id, title }), item = server.service.store.records.tasks().find((entry) => entry.id === created.id)!;
-    Object.assign(item, fields); server.service.store.changes.mark({ tasks: [item] }); server.service.store.save();
+    Object.assign(item, fields); server.service.store.markChanged({ tasks: [item] }); server.service.store.save();
     return item;
   };
   const run = (id: string, taskId: string, fields: Partial<Run> = {}): Run => {
     const item: Run = { id, taskId, provider: 'codex', status: 'completed', startedAt: at(0), finishedAt: at(1), exitCode: 0, executionMode: 'native', pendingCommands: [], continuation: 0, ...fields };
-    server.service.store.state.runs.push(item); server.service.store.changes.mark({ runs: [item] }); server.service.store.save();
+    server.service.store.state.runs.push(item); server.service.store.markChanged({ runs: [item] }); server.service.store.save();
     return item;
   };
   return { server, project, get, task, run };
@@ -44,7 +44,7 @@ describe('record pages', () => {
     run('run_ready_old', ready.id, { startedAt: at(1) }); run('run_ready_new', ready.id, { startedAt: at(3) });
     run('run_live', done.id, { status: 'running', startedAt: at(4), finishedAt: null, exitCode: null });
     const question: Question = { id: 'question_done', runId: 'run_done_1', taskId: done.id, text: 'Why?', answer: 'Because', status: 'answered', createdAt: at(2), answeredAt: at(3) };
-    server.service.store.state.questions.push(question); server.service.store.changes.mark({ questions: [question] }); server.service.store.save();
+    server.service.store.state.questions.push(question); server.service.store.markChanged({ questions: [question] }); server.service.store.save();
 
     // Live: active tasks, live runs and their tasks, and the latest run of each active task; no answered question.
     const live = (await get<ControlState>('/state')).body;
@@ -84,7 +84,7 @@ describe('record pages', () => {
     // A schedule's latest task stays live after it is done, so the schedules tab shows how it went.
     const schedule = server.service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Nightly' } });
     const opened = server.service.schedules.runNow(schedule.id), item = server.service.store.records.tasks().find((entry) => entry.id === opened.id)!;
-    Object.assign(item, { status: 'done' }); server.service.store.changes.mark({ tasks: [item] }); server.service.store.save();
+    Object.assign(item, { status: 'done' }); server.service.store.markChanged({ tasks: [item] }); server.service.store.save();
     expect((await get<ControlState>('/state')).body.tasks.map((entry) => entry.id)).toContain(opened.id);
     expect(live.projectStats![project.id]).toMatchObject({ milestones: { m1: { open: 1, closed: 1 } }, labels: { bug: 2, ui: 1 } });
   });
@@ -105,7 +105,7 @@ describe('record pages', () => {
     expect(await read('&order=updated')).toEqual(newest('updatedAt'));
     // The creation order never changes: a task updated while a loop pages is still read exactly once.
     const oldest = items[0]!;
-    const update = (pages: number) => { if (pages !== 2) return; Object.assign(oldest, { updatedAt: at(59) }); server.service.store.changes.mark({ tasks: [oldest] }); server.service.store.save(); };
+    const update = (pages: number) => { if (pages !== 2) return; Object.assign(oldest, { updatedAt: at(59) }); server.service.store.markChanged({ tasks: [oldest] }); server.service.store.save(); };
     expect(await read('', update)).toEqual(newest('createdAt'));
     // A cursor continues the order of the page that returned it only.
     const first = (await get<Page<Task>>('/tasks?status=done&limit=5')).body;

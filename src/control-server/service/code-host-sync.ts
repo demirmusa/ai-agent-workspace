@@ -210,7 +210,7 @@ export class CodeHostSync {
       this.changes.synced(projectId, { remote: remoteMark, since: project.updatedAt, tasks: ctx.records.tasks({ projectId }).length, dirty, at: Date.now(), startedAt });
       if (started > watch.issuesSince) watch.issuesSince = started;
       // A broadcast may commit while the comments load: mark what changed so far (without scheduling one).
-      ctx.store.changes.mark({ projects: [project], tasks: touched });
+      ctx.store.markChanged({ projects: [project], tasks: touched });
       if (host.comments) try {
         const comments = await host.comments.list(project, watch.commentsSince);
         if (this.stopped(host)) return structuredClone(project);
