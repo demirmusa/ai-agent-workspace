@@ -120,6 +120,16 @@ describe('authorization on a multi-user service', () => {
     return { server, pa, pb, a, b, vic, mia, ada, carl, ta, tb };
   }
 
+  it('scopes dashboard totals to visible projects even when a client requests another team', async () => {
+    const { server, pa, pb, vic, ta, tb } = await teams();
+    const store = server.service.store;
+    for (const id of [ta.id, tb.id]) store.records.task(id)!.status = 'done';
+    store.save();
+    expect(await ok(call(server, vic, '/dashboard'))).toMatchObject({ recent: { done: 1 }, projects: [{ projectId: pa }] });
+    expect(await ok(call(server, vic, `/dashboard?projectId=${pb}`))).toMatchObject({ recent: { done: 0 }, projects: [] });
+    expect(await ok(call(server, 'token', '/dashboard'))).toMatchObject({ recent: { done: 2 } });
+  });
+
   it('lets a viewer of team A see team A only, and change nothing', async () => {
     const { server, pa, pb, vic, ta, tb } = await teams();
     // Every task, not only the live ones (the tasks here are in the backlog).

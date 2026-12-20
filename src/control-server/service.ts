@@ -66,6 +66,7 @@ import { RunReports } from './service/run-reports.js';
 import { SettingsManager } from './service/settings.js';
 import { liveRecords, runView, stateView, taskViews, type RecordViews } from './service/state-view.js';
 import type { Page, QuestionPageQuery, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
+import type { Dashboard, DashboardQuery } from './db/dashboard.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
 import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './service/run-transfer.js';
@@ -375,6 +376,9 @@ export class ControlService extends EventEmitter {
   taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = this.store.records.runUsage(ids); return { ...page, items: taskViews(page.items, this.store.journal, usage) }; }
   runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
+  dashboard(query: DashboardQuery): Dashboard {
+    return this.store.pages().dashboard(query, [...aiProviders.list(), ...this.store.state.settings.customProviders, { id: 'command', name: 'Command' }]);
+  }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
   /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */

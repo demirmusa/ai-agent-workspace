@@ -17,6 +17,7 @@ import type { SqlValue } from './mapping.js';
 import { parameters, type Records } from './records.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
 import { latestRunSelection } from './work-queries.js';
+import { dashboard, type DashboardQuery } from './dashboard.js';
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 export const PAGE_LIMIT = { default: 50, max: 200 } as const;
@@ -130,6 +131,7 @@ export class RecordPages {
   allTasks(): Task[] { return this.tables.tasks.all(); }
   allRuns(): RunRecord[] { return this.tables.runs.all(); }
   allQuestions(): Question[] { return this.tables.questions.all(); }
+  dashboard(query: DashboardQuery, labels: readonly { id: string; name: string }[]) { return dashboard(this.db, query, labels); }
 
   /**
    * The provider sessions a project's tasks hold (an imported session, a resumed one, a run's), each with its task: the
