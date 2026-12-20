@@ -546,6 +546,7 @@ export class ControlStore implements AuditStorage {
   private captured(terminal = false): void {
     const changes = this.capture?.take();
     if (changes?.records.has('tasks') || changes?.records.has('runs')) this.stats = undefined;
+    if (changes?.records.has('tasks')) this.records.tasksChanged();
     if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);
   }
   /**
@@ -570,7 +571,7 @@ export class ControlStore implements AuditStorage {
    * Writes every change since the previous save in one transaction, comparing every record, also those that left memory
    * while something still holds them (work-records.ts adopt).
    */
-  save(): void { if (!this.closed && this.db) this.records.adopt(undefined); this.write(false); }
+  save(): void { if (!this.closed && this.db) this.records.adopt({ full: true }); this.write(false); }
   /**
    * Writes every change since the previous save in one transaction. A scheduled save (`marked`) encodes only the records
    * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts).
@@ -634,7 +635,7 @@ export class ControlStore implements AuditStorage {
     try { this.db!.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
     this.stateTables.forget(); this.journal.rolledBack(); this.dirty = true;
     // The marks the failed write took are gone: queries match everything in memory until a write succeeds (work-records.ts).
-    this.changes.mark();
+    this.changes.mark({ full: true });
   }
   /** The event journal is bounded: the database keeps the newest STORED_EVENTS. */
   private prune(): void {
@@ -666,12 +667,13 @@ export class ControlStore implements AuditStorage {
     this.schedule(delay);
   }
   /**
-   * Records what changed (see `StateChange`; without it, anything may have) and coalesces bursts of mutations into one
+   * Records what changed (see `StateChange`; with `full`, anything may have) and coalesces bursts of mutations into one
    * write. The service's `changed()` comes here; the next broadcast commits the write first (`commitPending`).
    */
-  scheduleSave(change?: StateChange, delay = 150): void {
+  scheduleSave(change: StateChange, delay = 150): void {
     // A marked record that left memory comes back, so that this save writes it.
     this.records.adopt(change);
+    if (change.full || change.tasks?.length) this.records.tasksChanged();
     this.changes.mark(change); this.dirty = true; this.schedule(delay);
   }
   private schedule(delay: number): void {

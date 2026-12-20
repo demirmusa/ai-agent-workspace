@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ControlStore } from './store.js';
+import type { StateChange } from './state-changes.js';
 import { jsonObject, jsonText } from './validation.js';
 import { taskTitle } from '../shared/core/task-title.js';
 import { ControlError, type ScheduleOutcome, type ScheduleRecurrence, type ScheduleTaskTemplate, type Task, type TaskSchedule } from './types.js';
@@ -194,7 +195,7 @@ export interface ScheduleHost {
   event(taskId: string | null, type: string, message: string, data?: unknown): void;
   /** A due occurrence created its task on its own (not `runNow`, which a person asked for). */
   occurred(schedule: TaskSchedule, task: Task): void;
-  changed(): void;
+  changed(change: StateChange): void;
 }
 
 /** Scheduled and recurring task definitions. Each occurrence creates a ready task that the normal queue starts. */
@@ -256,7 +257,7 @@ export class ScheduleCatalog {
     schedule.nextRunAt = schedule.enabled ? this.next(schedule, Date.now()) : null;
     this.store.state.schedules.push(schedule);
     this.host.event(null, 'schedule.created', `Schedule ${schedule.name} created. Next run: ${schedule.nextRunAt ?? 'none'}.`, { scheduleId: schedule.id, projectId: schedule.projectId });
-    this.host.changed(); return structuredClone(schedule);
+    this.host.changed({}); return structuredClone(schedule);
   }
   update(scheduleId: string, input: unknown): TaskSchedule {
     const previous = this.schedule(scheduleId), fields = this.fields(input, previous);
@@ -264,13 +265,13 @@ export class ScheduleCatalog {
     Object.assign(previous, fields, { revision: previous.revision + 1, updatedAt: new Date().toISOString() });
     // A pending catch-up survives edits that do not touch the timing; changed timing counts from now.
     if (timing || (!previous.nextRunAt && previous.enabled)) previous.nextRunAt = previous.enabled ? this.next(previous, Date.now()) : null;
-    this.host.changed(); return structuredClone(previous);
+    this.host.changed({ schedules: [previous] }); return structuredClone(previous);
   }
   delete(scheduleId: string): void {
     const schedule = this.schedule(scheduleId);
     this.store.state.schedules = this.store.state.schedules.filter((item) => item.id !== scheduleId);
     this.host.event(null, 'schedule.deleted', `Schedule ${schedule.name} deleted; tasks it created are kept.`, { scheduleId, projectId: schedule.projectId });
-    this.host.changed();
+    this.host.changed({});
   }
   deleteProject(projectId: string): void { this.store.state.schedules = this.store.state.schedules.filter((item) => item.projectId !== projectId); }
   /** Starts an extra occurrence now; the regular timetable is unchanged. */
@@ -279,7 +280,7 @@ export class ScheduleCatalog {
     const task = this.host.createTask(schedule, null);
     schedule.lastRunAt = new Date().toISOString(); schedule.lastTaskId = task.id;
     this.outcome(schedule, { status: 'created', message: 'Started manually.', taskId: task.id });
-    this.host.changed(); return task;
+    this.host.changed({ schedules: [schedule] }); return task;
   }
   private open(schedule: TaskSchedule): Task | undefined {
     return this.store.records.tasks({ scheduleId: schedule.id, archived: false, statuses: [...OPEN_STATUSES] })[0];
@@ -290,13 +291,13 @@ export class ScheduleCatalog {
   }
   /** Creates the tasks of due occurrences. Called every second; cheap when nothing is due. */
   tick(now = Date.now()): void {
-    let changed = false;
+    const changed: TaskSchedule[] = [];
     for (const schedule of this.store.state.schedules) {
       if (!schedule.enabled || !schedule.nextRunAt || Date.parse(schedule.nextRunAt) > now) continue;
       // A stopped system starts no work; the occurrence counts as missed once it runs again.
       if (!this.host.systemEnabled()) continue;
       const occurrence = schedule.nextRunAt, missed = now - Date.parse(occurrence) > SCHEDULE_GRACE_MS;
-      changed = true;
+      changed.push(schedule);
       if (missed && schedule.catchUp === 'skip') this.outcome(schedule, { status: 'skipped', message: `Missed the run of ${occurrence} while the service was closed or stopped.`, occurrence });
       else if (schedule.overlap === 'skip' && this.open(schedule)) {
         const open = this.open(schedule)!, reason = open.status === 'ready' ? open.queueReason : undefined;
@@ -314,6 +315,6 @@ export class ScheduleCatalog {
       // Further missed occurrences are folded into this one: the next run is the first after now.
       schedule.nextRunAt = this.next(schedule, Math.max(now, Date.parse(occurrence)));
     }
-    if (changed) this.host.changed();
+    if (changed.length) this.host.changed({ schedules: changed });
   }
 }

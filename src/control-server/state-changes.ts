@@ -2,10 +2,10 @@
  * Which records of the state changed, so that a save serializes only those records instead of the whole state on every
  * change. The broadcast does not read these marks: it sends what the save's commits changed (db/change-capture.ts).
  *
- * The service mutates its state in place and then calls `changed()` (or the store's `scheduleSave()`), naming the records
- * it changed in place when it knows them. A record that appears, disappears or moves needs no mark: its consumers compare
- * the ids. A change that names nothing (`changed()`) or asks for a full broadcast marks everything, and the next
- * save compares the whole state as before. Top-level values that are not collections are small and always compared.
+ * The service mutates its state in place and then calls `changed(change)` (or the store's `scheduleSave(change)`),
+ * naming the records it changed in place. A record that appears, disappears or moves needs no mark: its consumers
+ * compare the ids. A `full` change (rare: the records are not known, or clients need the whole journal) marks
+ * everything, and the next save compares the whole state as before. Top-level values that are not collections are small and always compared.
  *
  * The store owns the one `StateChanges`; its consumer, the scheduled save, takes the marks gathered since it last looked.
  * Besides the marked records, each pass re-checks a rotating slice of the rest, so a mark that a code path forgot delays
@@ -22,8 +22,8 @@ export const isRecordCollection = (key: string): key is RecordCollection => reco
 /** A record, or its id. */
 export type RecordRef = string | { readonly id: string };
 /**
- * What a mutation changed. Without one, or with `full` (which also sends the full journal to clients), anything may have
- * changed. With one, only the records it lists changed in place; `{}` says that no record did (only the journal or
+ * What a mutation changed; every mutation names one. With `full` (which also sends the full journal to clients),
+ * anything may have changed. Without it, only the records it lists changed in place; `{}` says that no record did (only the journal or
  * top-level values). Records that were added, removed or reordered need not be listed.
  *
  * A listed task stands for the task with its runs and questions, which code acting on a task usually changes together.
@@ -41,9 +41,9 @@ export class DirtyRecords {
   constructor(all = false) { this.everything = all; }
   /** Everything may have changed: compare the whole state. */
   get all(): boolean { return this.everything; }
-  add(change?: StateChange): void {
+  add(change: StateChange): void {
     if (this.everything) return;
-    if (!change || change.full) { this.everything = true; this.ids.clear(); return; }
+    if (change.full) { this.everything = true; this.ids.clear(); return; }
     for (const collection of RECORD_COLLECTIONS) {
       const refs = change[collection]; if (!refs?.length) continue;
       let ids = this.ids.get(collection); if (!ids) this.ids.set(collection, ids = new Set());
@@ -63,7 +63,7 @@ export class DirtyRecords {
 export class ChangeConsumer {
   /** The first pass compares everything: nothing is known about what was there before. */
   private pending = new DirtyRecords(true);
-  mark(change?: StateChange): void { this.pending.add(change); }
+  mark(change: StateChange): void { this.pending.add(change); }
   /** The marks gathered so far, without taking them. */
   peek(): DirtyRecords { return this.pending; }
   /** The marks gathered since the previous call; the consumer starts a new set. */
@@ -79,7 +79,7 @@ export class StateChanges {
   /** A new consumer; its first set marks everything. */
   consumer(): ChangeConsumer { const consumer = new ChangeConsumer(); this.consumers.push(consumer); return consumer; }
   /** Records a change for every consumer. */
-  mark(change?: StateChange): void { for (const consumer of this.consumers) consumer.mark(change); }
+  mark(change: StateChange): void { for (const consumer of this.consumers) consumer.mark(change); }
 }
 
 /** Whether consumers check the marks against a full comparison: in tests and with `AIWS_DEBUG_STATE_DIFF=1`. */

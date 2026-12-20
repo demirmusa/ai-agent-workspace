@@ -64,9 +64,9 @@ export class StateBroadcaster {
   /**
    * Persist in the background and publish at most once per frame interval. Clients
    * receive the compact state plus only the journal entries they have not seen yet.
-   * `change` names the records that changed (see `StateChange`); without it, anything may have.
+   * `change` names the records that changed (see `StateChange`); with `full`, anything may have.
    */
-  changed(change?: StateChange): void {
+  changed(change: StateChange): void {
     this.changes++;
     this.store.scheduleSave(change);
     if (change?.full) this.fullBroadcast = true;

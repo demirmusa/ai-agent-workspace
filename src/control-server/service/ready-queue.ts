@@ -28,7 +28,7 @@ export class ReadyQueueDispatcher {
     // A scheduled ready task waits for its time; a time already past (also after a restart) starts it now.
     const ready = records.tasks({ statuses: ['ready'], archived: false }).filter((item) => (!item.externalHistory || item.queuedContinuation) && !(item.scheduledAt && Date.parse(item.scheduledAt) > current) && !deps.usageWaiting(item, current));
     // A continuation that cannot start now for another reason stops holding a slot.
-    for (const task of records.tasks({ withField: 'queuedContinuation' })) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; changed.push(task); }
+    for (const task of records.tasks({ awaitingSlot: true })) if (!ready.includes(task)) { delete task.queuedContinuation?.awaitingSlot; changed.push(task); }
     // Continuations go first: they reserve the slots they wait for, so a ready task cannot take one while their start is in progress.
     // The tasks that raise priorities are read only when a ready task waits to be ordered: most ticks have none.
     const plain = ready.filter((item) => !item.queuedContinuation);

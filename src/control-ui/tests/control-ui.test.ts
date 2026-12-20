@@ -38,7 +38,7 @@ describe('control center renderer with the real local API', () => {
   };
   const click = (selector: string): void => element(selector).click();
   /** After a test edits the state directly: the next broadcast compares every record, saves and sends what changed. */
-  const broadcastEdits = (): void => { (server.service as unknown as { broadcaster: { changed(): void } }).broadcaster.changed(); };
+  const broadcastEdits = (): void => { (server.service as unknown as { broadcaster: { changed(change: { full: true }): void } }).broadcaster.changed({ full: true }); };
   const selectTask = (id: string): void => { element(`[data-open-task="${id}"]`).dispatchEvent(new window.MouseEvent('click',{bubbles:true,ctrlKey:true}) as unknown as Event); };
   const input = (selector: string, value: string): void => { (element(selector) as HTMLInputElement).value = value; };
   const edit = (selector: string, value: string): void => { const target = element<HTMLInputElement>(selector); target.value = value; for (const type of ['input', 'change']) target.dispatchEvent(new window.Event(type, { bubbles: true }) as unknown as Event); };

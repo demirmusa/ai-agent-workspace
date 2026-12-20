@@ -1,6 +1,6 @@
 import type { CodeHostProvider, MilestoneSync } from '../code-hosts.js';
 import { MILESTONE_LIMIT, milestoneKey, settleCurrentMilestone, validateMilestoneFields } from '../milestones.js';
-import { ControlError, type Project, type ProjectMilestone } from '../types.js';
+import { ControlError, type Project, type ProjectMilestone, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { has, newId, now } from './common.js';
 import type { ControlContext } from './context.js';
@@ -34,9 +34,10 @@ export class MilestoneManager {
     const project = this.ctx.project(projectId), milestone = this.milestone(project, milestoneId);
     project.milestones = project.milestones!.filter((entry) => entry.id !== milestoneId);
     if (milestone.remote && project.connection) project.milestoneDeletions = [...new Set([...(project.milestoneDeletions ?? []), milestone.remote.number])];
-    for (const task of this.ctx.records.tasks({ projectId, milestoneId })) { delete task.milestoneId; task.updatedAt = now(); }
+    const unlinked = this.ctx.records.tasks({ projectId, milestoneId });
+    for (const task of unlinked) { delete task.milestoneId; task.updatedAt = now(); }
     if (project.currentMilestoneId === milestoneId) delete project.currentMilestoneId;
-    return this.saved(project);
+    return this.saved(project, unlinked);
   }
   /** Chooses the open milestone new tasks join; null means new tasks start without one. */
   setCurrent(projectId: string, input: unknown): Project {
@@ -54,20 +55,20 @@ export class MilestoneManager {
     const milestoneId = value.milestoneId === null ? null : this.milestone(project, value.milestoneId as string).id;
     const tasks = (value.taskIds as string[]).map((id) => this.ctx.task(id));
     if (tasks.some((task) => task.projectId !== projectId)) throw new ControlError('Tasks must belong to the project.');
-    let moved = 0;
+    const moved: Task[] = [];
     for (const task of tasks) {
       if ((task.milestoneId ?? null) === milestoneId) continue;
       if (milestoneId) task.milestoneId = milestoneId; else delete task.milestoneId;
-      task.updatedAt = now(); moved++;
+      task.updatedAt = now(); moved.push(task);
     }
-    if (moved) this.ctx.changed();
-    return { moved };
+    if (moved.length) this.ctx.changed({ tasks: moved });
+    return { moved: moved.length };
   }
   /**
    * Applies the milestones of a code host sync. Milestones edited while the sync ran keep their edits and only take the remote link;
    * ones deleted meanwhile stay deleted (on the host too, at the next sync); ones created meanwhile are kept.
    */
-  applySync(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): void {
+  applySync(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): Task[] {
     const current = project.milestones ?? [], previous = new Map(before.map((entry) => [entry.id, entry])), next: ProjectMilestone[] = [];
     const deletions = new Set((project.milestoneDeletions ?? []).filter((number) => !result.deleted.includes(number)));
     for (const synced of result.milestones) {
@@ -79,9 +80,11 @@ export class MilestoneManager {
     project.milestones = next;
     if (deletions.size) project.milestoneDeletions = [...deletions]; else delete project.milestoneDeletions;
     const known = new Set(next.map((entry) => entry.id));
-    for (const task of this.ctx.records.tasks({ projectId: project.id })) if (task.milestoneId && !known.has(task.milestoneId)) delete task.milestoneId;
+    const unlinked = this.ctx.records.tasks({ projectId: project.id }).filter((task) => task.milestoneId && !known.has(task.milestoneId));
+    for (const task of unlinked) delete task.milestoneId;
     settleCurrentMilestone(project);
     for (const error of result.errors) this.ctx.event(null, null, `${host.id}.error`, `Milestone ${error}`, { projectId: project.id });
+    return unlinked;
   }
   private milestone(project: Project, milestoneId: string): ProjectMilestone {
     const milestone = project.milestones?.find((entry) => entry.id === milestoneId);
@@ -91,7 +94,7 @@ export class MilestoneManager {
   private assertUniqueTitle(project: Project, title: string, except?: string): void {
     if (project.milestones?.some((entry) => entry.id !== except && milestoneKey(entry.title) === milestoneKey(title))) throw new ControlError(`A milestone titled '${title}' already exists.`, 409);
   }
-  private saved(project: Project): Project {
-    settleCurrentMilestone(project); project.updatedAt = now(); this.ctx.changed(); return structuredClone(project);
+  private saved(project: Project, tasks: Task[] = []): Project {
+    settleCurrentMilestone(project); project.updatedAt = now(); this.ctx.changed({ projects: [project], tasks }); return structuredClone(project);
   }
 }

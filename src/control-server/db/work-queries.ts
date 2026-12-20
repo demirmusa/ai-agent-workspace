@@ -58,6 +58,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.withDependencies) conditions.push(['EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id)', []]);
   if (query.inheritsProviderOtherThan !== undefined) conditions.push([`${INHERITS_PROVIDER} AND provider <> ?`, [query.inheritsProviderOtherThan]]);
   if (query.awaitingDelivery) conditions.push([AWAITING_DELIVERY, []]);
+  if (query.awaitingSlot) conditions.push(['qc_awaiting_slot = 1', []]);
   return conditions;
 }
 const ENDED = NATIVE_CONTRACT.runs.endedStatuses;

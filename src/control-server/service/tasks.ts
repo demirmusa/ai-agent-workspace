@@ -217,6 +217,7 @@ export class TaskManager {
     }
     this.ctx.store.journal.deleteTasks(ids);
     this.deps.forget(ids);
+    // The tasks' journal entries are gone: clients take the whole journal again. Rare, so the save compares everything.
     this.ctx.changed({ full: true });
   }
   private async resolveDependencyRefs(projectId: string, raw: unknown, excludeTaskId?: string): Promise<{ ids: string[]; imports: Task[] }> {

@@ -20,7 +20,7 @@ type ShellChange = (projectId: string) => void;
 export type TerminalAgentProvider = keyof ProviderArgs;
 export interface TerminalAgent { provider: TerminalAgentProvider; label: string; available: boolean; path?: string; reason?: string }
 /** Where terminals and their replays are kept: the control store, or memory alone when there is none. */
-export interface TerminalStore { terminals: ProjectTerminal[]; appendTerminal(run: Run, data: string): number; terminalOutput(run: Run): string; scheduleSave(change?: StateChange): void }
+export interface TerminalStore { terminals: ProjectTerminal[]; appendTerminal(run: Run, data: string): number; terminalOutput(run: Run): string; scheduleSave(change: StateChange): void }
 const memoryStore = (): TerminalStore => ({ terminals: [], appendTerminal: (run, data) => appendReplay(run, run.terminalOutput ?? '', data), terminalOutput: (run) => run.terminalOutput ?? '', scheduleSave: () => {} });
 /** Separates the output of a terminal opened again by a restarted service from what the previous process wrote. */
 const TERMINAL_RESUMED_SEPARATOR = '\r\n---resumed---\r\n';
@@ -255,7 +255,7 @@ export class ProjectTerminals {
       delete run.pid; this.entries.set(run.id, entry); kept.push(run);
       if (run.status === 'running' || run.status === 'interrupted') resumed.push(entry);
     }
-    if (kept.length !== this.store.terminals.length) { this.store.terminals.splice(0, this.store.terminals.length, ...kept); this.store.scheduleSave(); }
+    if (kept.length !== this.store.terminals.length) { this.store.terminals.splice(0, this.store.terminals.length, ...kept); this.store.scheduleSave({ terminals: kept }); }
     await Promise.all(resumed.map((entry) => this.carryOn(entry)));
   }
   /**

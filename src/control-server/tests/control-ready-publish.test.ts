@@ -27,7 +27,7 @@ describe('ready task publication', () => {
     const broadcaster = new StateBroadcaster(store, (event) => { emitted.push(event); }, () => ({}) as never);
     broadcaster.flush();
     expect(emitted).toEqual([]);
-    broadcaster.changed();
+    broadcaster.changed({});
     broadcaster.flush();
     expect(emitted).toEqual(['change']);
     broadcaster.flush();
