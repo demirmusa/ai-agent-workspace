@@ -195,9 +195,9 @@ describe('control center renderer with the real local API', () => {
     click('.swimlane-head-cell:last-child [data-select-column]');expect(element('#task-selection-count').textContent).toBe('1 görev seçili');
   });
   /** Monaco itself is not loaded in tests: a stand-in with the same calls records the models the editors show; editor is the last one created. */
-  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),stub=window.monacoStub={themes:[],editor:null,editors:[]};
-      class Model{constructor(value,uri){this.value=value;this.uri=uri;this.id=1;this.listeners=[];}getValue(){return this.value;}setValue(value){this.value=value;this.id++;for(const listener of this.listeners)listener();}getAlternativeVersionId(){return this.id;}onDidChangeContent(listener){this.listeners.push(listener);}dispose(){models.delete(this.uri);}}
-      window.monaco={Uri:{file:path=>path},languages:{},editor:{defineTheme:(name,data)=>stub.themes.push({name,...data}),setTheme(){},getModel:uri=>models.get(uri),createModel(value,language,uri){const model=new Model(value,uri);models.set(uri,model);return model;},
+  const installMonacoStub=():void=>{window.eval(`(()=>{const models=new Map(),registered=[{id:'plaintext',extensions:['.txt']},{id:'typescript',extensions:['.ts','.tsx']},{id:'javascript',extensions:['.js','.jsx']},{id:'json',extensions:['.json']},{id:'html',extensions:['.html']},{id:'dockerfile',extensions:['.dockerfile'],filenames:['Dockerfile']},{id:'shell',extensions:['.sh','.bash']},{id:'ini',extensions:['.ini']},{id:'python',extensions:['.py']},{id:'markdown',extensions:['.md']}],tokenizers={},stub=window.monacoStub={themes:[],editor:null,editors:[],registered,tokenizers};
+      class Model{constructor(value,language,uri){this.value=value;this.language=language;this.uri=uri;this.id=1;this.listeners=[];}getValue(){return this.value;}setValue(value){this.value=value;this.id++;for(const listener of this.listeners)listener();}getAlternativeVersionId(){return this.id;}onDidChangeContent(listener){this.listeners.push(listener);}dispose(){models.delete(this.uri);}}
+      window.monaco={Uri:{file:path=>path},languages:{getLanguages:()=>registered,register:lang=>registered.push(lang),setMonarchTokensProvider:(id,provider)=>{tokenizers[id]=provider;}},editor:{defineTheme:(name,data)=>stub.themes.push({name,...data}),setTheme(){},getModel:uri=>models.get(uri),createModel(value,language,uri){const model=new Model(value,language,uri);models.set(uri,model);return model;},
         create(host,options){stub.options=options;stub.editor={host,model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){},dispose(){this.disposed=true;}};stub.editors.push(stub.editor);return stub.editor;}}};})()`);};
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
@@ -396,6 +396,62 @@ describe('control center renderer with the real local API', () => {
     click('.file-editor-group:last-child [data-editor-close="b.txt"]');expect(groups()).toEqual([['a.txt','b.txt']]);
     click('[data-editor-close="b.txt"]');click('[data-editor-close="a.txt"]');
     await wait(()=>expect(element('#project-tab-editor').hidden).toBe(true));expect(saved()).toBeNull();
+  });
+  it('applies theme syntax rules and resolves file languages in the editor', async () => {
+    await writeFile(join(directory,'app.ts'),'const count: number = 42;\n');
+    await writeFile(join(directory,'Cargo.toml'),'[package]\nname = "aiws"\n');
+    await writeFile(join(directory,'.env.local'),'API_KEY=secret\n');
+    await writeFile(join(directory,'Dockerfile.control'),'FROM node:20\n');
+    await writeFile(join(directory,'tsconfig.jsonc'),'{ /* comment */ "strict": true }\n');
+    await writeFile(join(directory,'App.vue'),'<template><div/></template>\n');
+    await writeFile(join(directory,'Makefile'),'all:\n\techo ok\n');
+    await writeFile(join(directory,'changes.diff'),'@@ -1 +1 @@\n-old\n+new\n');
+    await writeFile(join(directory,'.gitignore'),'dist/\n');
+    await writeFile(join(directory,'run-tool'),'#!/usr/bin/env python3\nprint("hi")\n');
+    const style=window.document.createElement('style');
+    style.textContent=await readFile(new URL('../styles.css',import.meta.url),'utf8');
+    window.document.head.append(style);
+    await createProject();installMonacoStub();
+    click('#files-toggle');await wait(()=>expect(element('[data-file-path="app.ts"]')).toBeTruthy());
+    const openAndLanguage=async(name:string):Promise<string|undefined>=>{
+      click(`[data-file-path="${name}"]`);
+      await wait(()=>expect(window.eval('monacoStub.editor?.model?.uri')).toContain(name));
+      return window.eval('monacoStub.editor?.model?.language') as string|undefined;
+    };
+    // Built-in and registered Monaco languages let Monaco resolve from the URI; aliases and shebangs pass an explicit language id.
+    expect(await openAndLanguage('app.ts')).toBeUndefined();
+    expect(await openAndLanguage('Cargo.toml')).toBeUndefined();
+    expect(await openAndLanguage('.env.local')).toBeUndefined();
+    expect(await openAndLanguage('Makefile')).toBeUndefined();
+    expect(await openAndLanguage('changes.diff')).toBeUndefined();
+    expect(await openAndLanguage('Dockerfile.control')).toBe('dockerfile');
+    expect(await openAndLanguage('tsconfig.jsonc')).toBe('json');
+    expect(await openAndLanguage('App.vue')).toBe('html');
+    expect(await openAndLanguage('.gitignore')).toBe('ini');
+    expect(await openAndLanguage('run-tool')).toBe('python');
+    // Custom Monarch tokenizers and language definitions are registered once for the extra formats.
+    expect(window.eval('Object.keys(monacoStub.tokenizers).sort()')).toEqual(['diff','dotenv','makefile','toml']);
+    expect(window.eval('monacoStub.registered.filter(lang=>["diff","dotenv","makefile","toml"].includes(lang.id)).map(lang=>lang.id).sort()')).toEqual(['diff','dotenv','makefile','toml']);
+    // The Monaco theme carries syntax rules derived from styles.css and updates when switching themes.
+    const ruleMap=()=>Object.fromEntries((window.eval('monacoStub.themes.at(-1).rules') as Array<{token:string;foreground:string;fontStyle?:string}>).map(rule=>[rule.token,rule]));
+    const startedLight=window.document.documentElement.dataset.theme==='light';
+    const firstTheme=window.eval('monacoStub.themes.at(-1)') as {base:string;rules:Array<{token:string;foreground:string}>};
+    expect(firstTheme.base).toBe(startedLight?'vs':'vs-dark');
+    const firstRules=ruleMap();
+    expect(firstRules.comment?.fontStyle).toBe('italic');
+    expect(firstRules.keyword?.foreground).toMatch(/^[0-9a-f]{6}$/);
+    expect(firstRules.string?.foreground).toMatch(/^[0-9a-f]{6}$/);
+    expect(firstRules.number?.foreground).toMatch(/^[0-9a-f]{6}$/);
+    expect(firstRules.type?.foreground).toMatch(/^[0-9a-f]{6}$/);
+    const themesBefore=window.eval('monacoStub.themes.length') as number;
+    click('#theme-button');
+    await wait(()=>expect(window.eval('monacoStub.themes.length')).toBeGreaterThan(themesBefore));
+    const toggledTheme=window.eval('monacoStub.themes.at(-1)') as {base:string;rules:Array<{token:string;foreground:string}>};
+    expect(toggledTheme.base).toBe(startedLight?'vs-dark':'vs');
+    const toggledRules=ruleMap();
+    expect(toggledRules.keyword?.foreground).toMatch(/^[0-9a-f]{6}$/);
+    expect(toggledRules.keyword?.foreground).not.toBe(firstRules.keyword?.foreground);
+    expect(toggledRules.string?.foreground).not.toBe(firstRules.string?.foreground);
   });
   it('shows project files in a right-hand panel as a tree with path and open actions in the context menu', async () => {
     await mkdir(join(directory,'src','nested'),{recursive:true});await writeFile(join(directory,'src','nested','deep.txt'),'x');await writeFile(join(directory,'README.md'),'x');
