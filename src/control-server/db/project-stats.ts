@@ -1,7 +1,7 @@
 /** Per-project task counts for the interface's sidebar, dashboard and board headers, from one grouped query. */
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ProjectStats } from '../types.js';
-import { ARCHIVED_TASK, CONTINUATION_TASK, MILESTONE_TASK, STATUS_GROUP } from './codecs/tasks.js';
+import { CONTINUATION_TASK, MILESTONE_TASK, STATUS_GROUP } from './codecs/tasks.js';
 
 /** Statuses a task leaves the open count with (the sidebar's count of open tasks). */
 const CLOSED_STATUSES: ReadonlySet<string> = new Set(['done', 'cancelled']);
@@ -12,7 +12,8 @@ export class ProjectStatsQuery {
   private readonly milestones: StatementSync;
   private readonly labels: StatementSync;
   constructor(db: DatabaseSync) {
-    this.tasks = db.prepare(`SELECT project_id AS project, status, ${ARCHIVED_TASK} AS archived, ${CONTINUATION_TASK} AS continuation, COUNT(*) AS count, MAX(updated_at) AS latest
+    this.tasks = db.prepare(`SELECT project_id AS project, status, SUM(archived_at IS NOT NULL) AS archived,
+      SUM(archived_at IS NULL AND NOT (${CONTINUATION_TASK})) AS count, MAX(updated_at) AS latest
       FROM tasks GROUP BY ${STATUS_GROUP.join(', ')}`);
     this.running = db.prepare("SELECT tasks.project_id AS project, COUNT(*) AS count FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE runs.status = 'running' GROUP BY tasks.project_id");
     this.milestones = db.prepare(`SELECT project_id AS project, milestone_id AS milestone, SUM(status IN ('done', 'cancelled')) AS closed, COUNT(*) AS count
@@ -26,11 +27,12 @@ export class ProjectStatsQuery {
   read(reuseLabels?: Record<string, ProjectStats>): Record<string, ProjectStats> {
     const stats: Record<string, ProjectStats> = Object.create(null);
     const of = (project: string): ProjectStats => stats[project] ??= { open: 0, statuses: {}, archived: 0, latestUpdatedAt: null, runningAgents: 0, milestones: Object.create(null), labels: Object.create(null) };
-    for (const row of this.tasks.all() as Array<{ project: string; status: string; archived: number; continuation: number; count: number; latest: string | null }>) {
+    for (const row of this.tasks.all() as Array<{ project: string; status: string; archived: number; count: number; latest: string | null }>) {
       const item = of(row.project);
       // The board's tasks: a session continuation belongs to the sessions tab, not to a column.
-      if (row.archived) item.archived += row.count; else if (!row.continuation) item.statuses[row.status] = (item.statuses[row.status] ?? 0) + row.count;
-      if (!row.archived && !row.continuation && !CLOSED_STATUSES.has(row.status)) item.open += row.count;
+      item.archived += row.archived;
+      if (row.count) item.statuses[row.status] = row.count;
+      if (!CLOSED_STATUSES.has(row.status)) item.open += row.count;
       if (row.latest && (!item.latestUpdatedAt || row.latest > item.latestUpdatedAt)) item.latestUpdatedAt = row.latest;
     }
     for (const row of this.milestones.all() as Array<{ project: string; milestone: string; closed: number; count: number }>) of(row.project).milestones[row.milestone] = { open: row.count - row.closed, closed: row.closed };
