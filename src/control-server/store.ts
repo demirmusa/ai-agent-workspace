@@ -614,6 +614,7 @@ export class ControlStore implements AuditStorage {
     for (const table of ['tasks', 'runs', 'questions'] as const) if (changes?.records.has(table)) this.queries.changed(table);
     if (changes?.records.has('tasks')) {
       this.records.tasksChanged();
+      this.recordPages?.searchIndex?.schedule();
       if (this.statsQuery) {
         try { this.stats = this.statsQuery.read(this.stats); this.refreshRunning = false; }
         catch (error) {
@@ -1104,6 +1105,7 @@ export class ControlStore implements AuditStorage {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.maintenanceTimer) { clearTimeout(this.maintenanceTimer); this.maintenanceTimer = undefined; }
     if (this.evictionTimer) { clearTimeout(this.evictionTimer); this.evictionTimer = undefined; }
+    this.recordPages?.searchIndex?.close();
     try { this.db?.close(); } catch { /* Already closed. */ }
     this.db = undefined;
     try {

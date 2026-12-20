@@ -14,7 +14,8 @@ import type { Question, Task } from '../types.js';
 import { ControlError } from '../types.js';
 import { FINISHED_RUN, type RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
-import { parameters, type Records } from './records.js';
+import { likeText, parameters, type Records } from './records.js';
+import { TaskSearchIndex } from './task-search-index.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
 import { latestRunSelection } from './work-queries.js';
 import { dashboard, type DashboardQuery } from './dashboard.js';
@@ -102,7 +103,7 @@ class Conditions {
   readonly params: SqlValue[] = [];
   add(clause: string, ...params: SqlValue[]): void { this.clauses.push(clause); this.params.push(...params); }
   /** `column IN (values)`; an empty list matches nothing. */
-  in(column: string, values: readonly string[] | undefined): void {
+  in(column: string, values: readonly SqlValue[] | undefined): void {
     if (values === undefined) return;
     if (!values.length) { this.add('0'); return; }
     this.add(`${column} IN (${parameters(values)})`, ...values);
@@ -129,10 +130,12 @@ export function visibleBatches<T>(records: Records<T>, name: 'tasks' | 'runs' | 
 
 export class RecordPages {
   private readonly imported;
+  readonly searchIndex?: TaskSearchIndex;
   constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> },
     private readonly taskTotal: (query: TaskPageQuery) => number | undefined) {
     db.function('aiws_fold', { deterministic: true }, (text) => searchFold(String(text ?? '')));
     db.function('aiws_task_key', { deterministic: true }, (id) => localTaskKey(String(id ?? '')));
+    if (process.env.AIWS_CONTROL_TASK_SEARCH_INDEX === '1') this.searchIndex = new TaskSearchIndex(db, TASK_TEXT);
     this.imported = db.prepare(`SELECT eh_source_id AS id FROM tasks
       WHERE project_id = ? AND eh_source_id IS NOT NULL AND current_run_id IS NULL ORDER BY position LIMIT ?`);
   }
@@ -166,7 +169,9 @@ export class RecordPages {
     const needle = query.q?.trim();
     if (needle) {
       if (needle.length > 200) throw new ControlError('Search text must be at most 200 characters.');
-      where.add(`${TASK_TEXT} LIKE ? ESCAPE '\\'`, `%${searchFold(needle).replace(/[\\%_]/g, (character) => `\\${character}`)}%`);
+      const folded = searchFold(needle);
+      if (!query.ids) where.in('rowid', this.searchIndex?.candidates(folded));
+      where.add(`${TASK_TEXT} LIKE ? ESCAPE '\\'`, `%${likeText(folded)}%`);
     }
     if (query.order !== undefined && !TASK_PAGE_ORDERS.includes(query.order)) throw new ControlError(`order must be ${TASK_PAGE_ORDERS.join(' or ')}.`);
     return this.page(this.tables.tasks, where, query.order === 'updated' ? 'updated_at' : 'created_at', query, this.taskTotal(query));
