@@ -344,6 +344,7 @@ export class ControlStore implements AuditStorage {
         position: (name, id) => stateTables.position(name, id),
         compare: (name, item) => stateTables.compare(name, item as unknown as { id: string } & Record<string, unknown>),
         removed: (name, id) => stateTables.removed(name, id),
+        removedIds: (name) => stateTables.removedIds(name),
         evicted: (name, id) => stateTables.evict(name, id),
         release: (name, id) => stateTables.release(name, id),
         loaded: () => this.scheduleEviction(),
