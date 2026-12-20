@@ -425,7 +425,10 @@ export class ControlStore implements AuditStorage {
     const db = this.db!;
     this.statements = {
       insertChunk: db.prepare('INSERT OR REPLACE INTO terminal_chunks (run_id, offset, data) VALUES (?, ?, ?)'),
-      trimChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ? AND offset + length(data) <= ?'),
+      // Offsets count UTF-16 units. SQLite length(TEXT) counts code points up to the first NUL.
+      // Keep the chunk spanning the boundary and use the primary key to find its predecessors.
+      trimChunks: db.prepare(`DELETE FROM terminal_chunks WHERE run_id = ? AND offset <
+        (SELECT MAX(offset) FROM terminal_chunks WHERE run_id = ? AND offset <= ?)`),
       deleteChunks: db.prepare('DELETE FROM terminal_chunks WHERE run_id = ?'),
       readChunks: db.prepare('SELECT offset, data FROM terminal_chunks WHERE run_id = ? ORDER BY offset'),
       // The next run with chunks after a given one: a seek on the primary key, never a scan of the chunk text.
@@ -640,39 +643,60 @@ export class ControlStore implements AuditStorage {
   save(): void { if (!this.closed && this.db) this.records.adopt({ full: true }); this.write(false); }
   /**
    * Writes every change since the previous save in one transaction. A scheduled save (`marked`) encodes only the records
-   * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts).
+   * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts). A save of terminal
+   * output or journal entries alone writes only the runs whose streams grew.
    */
   private write(marked: boolean): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.closed || !this.db) return;
+    const light = marked && !this.dirty && !this.journal.deletesPending, terminal = this.terminalPending.size > 0;
+    if (light && !terminal && !this.journal.pending) return;
     const started = performance.now();
-    this.dirty = false;
-    const marks = this.saveMarks.take();
-    this.db.exec('BEGIN IMMEDIATE');
+    let removed: ReadonlySet<string> | undefined, began = false;
     try {
-      const removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null);
-      // A deleted run or terminal takes its replay with it.
-      this.journal.write(true);
-      for (const runId of removed.runs) {
-        this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId);
-        this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); this.damagedReplays.delete(runId);
-        if (this.cut?.runId === runId) this.cut = undefined;
-      }
-      this.writeTerminal();
-      this.db.exec('COMMIT');
-      this.stateTables.committed();
-      this.journal.committed();
+      transaction(this.db, () => {
+        began = true;
+        if (!light) {
+          this.dirty = false;
+          const marks = this.saveMarks.take();
+          removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null).runs;
+        }
+        this.journal.write(!light);
+        this.writeTerminal(removed);
+        if (light && terminal) for (const name of ['runs', 'terminals'] as const) this.stateTables.writeRecords(this.state, name, this.terminalPending);
+      });
     } catch (error) {
-      this.rollback();
+      // A failed BEGIN leaves the digests intact. After a rollback the next save must compare
+      // every record again and repeat any trims. Pending terminal chunks still include this write.
+      if (began) { this.stateTables.forget(); this.journal.rolledBack(); this.terminalTrimmed.clear(); }
+      this.dirty = true;
+      this.changes.mark({ full: true });
       throw error;
     }
-    this.captured();
-    this.evict();
-    const settings = JSON.stringify(this.state.settings, null, 2);
-    if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
+    this.stateTables.committed();
+    this.journal.committed();
+    this.terminalPending.clear();
+    for (const runId of removed ?? []) {
+      this.terminalTrimmed.delete(runId); this.damagedReplays.delete(runId);
+      if (this.cut?.runId === runId) this.cut = undefined;
+    }
+    // A finished run's replay can now be read from the database.
+    if (!light || terminal) for (const collection of [this.state.runs, this.state.terminals]) {
+      for (const run of collection) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
+    }
+    this.captured(light);
+    if (!light) {
+      this.evict();
+      const settings = JSON.stringify(this.state.settings, null, 2);
+      if (settings !== this.persistedSettings) {
+        try { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
+        catch (error) { this.dirty = true; throw error; }
+      }
+    }
     this.refusedRecords();
     if (this.insertsSincePrune > 5000) this.prune();
-    this.metrics?.saves.record(performance.now() - started);
+    if (!light) this.metrics?.saves.record(performance.now() - started);
+    else if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /**
    * Drops the tasks, runs and questions that are neither live nor taken this turn from memory (work-records.ts evict);
@@ -699,13 +723,6 @@ export class ControlStore implements AuditStorage {
       const expected = new Set(live[name].map((item) => item.id)), actual = new Set(this.state[name].map((item) => item.id));
       for (const id of new Set([...expected, ...actual])) if (expected.has(id) !== actual.has(id)) reportMissedChange(new MissedChangeError('query', name, id));
     }
-  }
-  /** After a failed write: nothing of it was kept, so the next save writes everything again. */
-  private rollback(): void {
-    try { this.db!.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
-    this.stateTables.forget(); this.journal.rolledBack(); this.dirty = true;
-    // The marks the failed write took are gone: queries match everything in memory until a write succeeds (work-records.ts).
-    this.changes.mark({ full: true });
   }
   /** The event journal is bounded: the database keeps the newest STORED_EVENTS. */
   private prune(): void {
@@ -761,7 +778,7 @@ export class ControlStore implements AuditStorage {
   }
   /** A save of what was marked; a failure is reported and tried again later. */
   private scheduledSave(): void {
-    try { if (!this.dirty && !this.journal.deletesPending) this.saveLight(); else this.write(true); }
+    try { this.write(true); }
     catch (error) { this.report([`AIWS control state could not be saved, so it is kept in memory and saved again later: ${(error as Error).message}`]); this.retry(); }
   }
   /**
@@ -774,47 +791,21 @@ export class ControlStore implements AuditStorage {
     this.scheduledSave();
   }
   /**
-   * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about
-   * one replay of history, trimmed in quarter-replay steps; a compressed row that falls out of it goes too. The cached
-   * replay of a finished run is dropped: it is read from the database when needed.
+   * Writes pending PTY chunks without consuming them until COMMIT. A run keeps about one replay of history,
+   * trimmed in quarter-replay steps. A deleted run or terminal takes its replay with it.
    */
-  private writeTerminal(): string[] {
-    const statements = this.statements, written = [...this.terminalPending.keys()];
+  private writeTerminal(removed?: ReadonlySet<string>): void {
+    const statements = this.statements;
+    for (const id of removed ?? []) { statements.deleteChunks!.run(id); statements.deleteReplay!.run(id); }
     for (const [runId, chunk] of this.terminalPending) {
+      if (removed?.has(runId)) continue;
       statements.insertChunk!.run(runId, chunk.offset, chunk.data);
       const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
       if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) {
-        statements.trimChunks!.run(runId, keepFrom); statements.trimReplay!.run(runId, keepFrom);
+        statements.trimChunks!.run(runId, runId, keepFrom); statements.trimReplay!.run(runId, keepFrom);
         this.terminalTrimmed.set(runId, keepFrom); limitReplayCache(this.terminalTrimmed);
       }
     }
-    this.terminalPending.clear();
-    for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
-    return written;
-  }
-  /**
-   * Writes waiting journal entries, pending terminal chunks and the rows of their runs (the stream length) without
-   * encoding unrelated records.
-   */
-  private saveLight(): void {
-    if (this.closed || !this.db || (!this.terminalPending.size && !this.journal.pending)) return;
-    const started = performance.now(), terminal = this.terminalPending.size > 0;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.journal.write();
-      // The chunk belongs to a task run or a project terminal; its row carries the new stream length.
-      const runs = new Set(this.writeTerminal());
-      for (const name of ['runs', 'terminals'] as const) this.stateTables.writeRecords(this.state, name, runs);
-      this.db.exec('COMMIT');
-      this.journal.committed();
-    } catch (error) {
-      this.rollback();
-      throw error;
-    }
-    this.captured(true);
-    this.refusedRecords();
-    if (this.insertsSincePrune > 5000) this.prune();
-    if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /** Writes pending changes now. */
   flush(): Promise<void> {

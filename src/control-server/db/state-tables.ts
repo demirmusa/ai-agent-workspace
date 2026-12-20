@@ -61,7 +61,7 @@ type StoredValueName = keyof typeof STORED_VALUES;
 export const STORED_VALUE_NAMES: readonly StoredValueName[] = Object.keys(STORED_VALUES) as StoredValueName[];
 
 /** What a write removed: the runs and terminals, whose replays go with them. */
-export interface Removed { runs: string[] }
+export interface Removed { runs: Set<string> }
 
 export class StateTables {
   readonly collections: Readonly<Record<RecordCollection, Records<Keyed>>>;
@@ -158,7 +158,7 @@ export class StateTables {
    */
   write(state: ControlState, marks: DirtyRecords | null): Removed {
     const check = marks !== null && checkingStateChanges(), sweep = marks && !check ? this.pass = (this.pass + 1) % SWEEP_SLICES : null;
-    const removed: Removed = { runs: [] }, source = state as unknown as Record<string, unknown>;
+    const removed: Removed = { runs: new Set() }, source = state as unknown as Record<string, unknown>;
     for (const name of STORED_VALUE_NAMES) {
       const current = fingerprint(source[name]);
       if (this.fingerprints.get(name) === current) continue;
@@ -169,9 +169,9 @@ export class StateTables {
     }
     for (const name of RECORD_COLLECTIONS) {
       const items = (source[name] ?? []) as Keyed[], work = WORK_COLLECTIONS.has(name);
-      const gone = work ? this.deleteRemoved(name) : [];
-      gone.push(...this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check, work));
-      if (name === 'runs' || name === 'terminals') removed.runs.push(...gone);
+      if (work) this.deleteRemoved(name, removed.runs);
+      const gone = this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check, work);
+      if (name === 'terminals') for (const id of gone) removed.runs.add(id);
     }
     return removed;
   }
@@ -190,10 +190,12 @@ export class StateTables {
     for (const [name, key] of this.removing) this.removals.get(name)?.delete(key);
     this.removing = []; this.dropped = [];
   }
-  private deleteRemoved(name: RecordCollection): string[] {
-    const removals = this.removals.get(name), known = this.known.get(name), gone: string[] = [];
-    for (const key of removals ?? []) { this.collections[name].delete(key); known?.delete(key); this.removing.push([name, key]); gone.push(key); }
-    return gone;
+  private deleteRemoved(name: RecordCollection, runs: Set<string>): void {
+    const removals = this.removals.get(name), known = this.known.get(name);
+    for (const key of removals ?? []) {
+      this.collections[name].delete(key); known?.delete(key); this.removing.push([name, key]);
+      if (name === 'runs') runs.add(key);
+    }
   }
   /**
    * Writes one collection or value: records that are new or `due` (all when `due` is null) are put with the digest of
@@ -233,7 +235,7 @@ export class StateTables {
     return position;
   }
   /** Writes the named records of a collection now, at their places: runs whose terminal stream grew, between saves. */
-  writeRecords(state: ControlState, name: RecordCollection, ids: ReadonlySet<string>): void {
+  writeRecords(state: ControlState, name: RecordCollection, ids: Pick<ReadonlySet<string>, 'has'>): void {
     const known = this.known.get(name), work = WORK_COLLECTIONS.has(name);
     ((state as unknown as Record<string, Keyed[] | undefined>)[name] ?? []).forEach((item, index) => {
       if (!ids.has(item.id)) return;

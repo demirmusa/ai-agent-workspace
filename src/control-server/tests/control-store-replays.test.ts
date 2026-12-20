@@ -140,6 +140,53 @@ afterEach(async () => {
 });
 
 describe('terminal replay storage', () => {
+  it.each(['full', 'terminal'])('keeps pending output across a failed %s COMMIT and appends later data exactly once', async (mode) => {
+    let store = open(directory());
+    const shell = terminal('shell', null);
+    store.state.terminals.push(shell); store.appendTerminal(shell, 'stored'); store.save();
+    // A deferred foreign key fails at COMMIT, after all statements of the save have succeeded.
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    db.exec(`CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER fail_commit AFTER INSERT ON terminal_chunks BEGIN INSERT INTO child VALUES (1); END;`);
+    store.appendTerminal(shell, ' first');
+    if (mode === 'full') expect(() => store.save()).toThrow(/FOREIGN KEY/);
+    else store.commitPending();
+    expect(rows(store, 'terminal_chunks', shell.id)).toHaveLength(1);
+    db.exec('DROP TRIGGER fail_commit');
+    delete shell.terminalOutput;
+    expect(store.terminalOutput(shell)).toBe('stored first');
+    store.appendTerminal(shell, ' second'); await store.flush();
+    expect(rows(store, 'terminal_chunks', shell.id)).toHaveLength(2);
+    store = reopen(store);
+    expect(store.terminalOutput(store.state.terminals[0]!)).toBe('stored first second');
+    expect(store.state.terminals[0]!.terminalLength).toBe('stored first second'.length);
+  });
+
+  it('retries a full save after a competing SQLite writer blocks BEGIN', async () => {
+    const store = open(directory()), other = new DatabaseSync(store.path);
+    (store as unknown as { db: DatabaseSync }).db.exec('PRAGMA busy_timeout = 0');
+    try {
+      other.exec('BEGIN IMMEDIATE');
+      store.state.projects[0]!.name = 'After lock';
+      expect(() => store.save()).toThrow(/locked/);
+    } finally { other.close(); }
+    await store.flush();
+    expect(store.readPersisted().projects[0]!.name).toBe('After lock');
+  });
+
+  it('retains the chunk straddling a UTF-16 replay boundary and trims older chunks by offset', () => {
+    let store = open(directory());
+    const shell = terminal('shell', null), wide = '🚀'.repeat(300_000), tail = 'x'.repeat(750_000);
+    store.state.terminals.push(shell);
+    store.appendTerminal(shell, 'before'); store.save();
+    store.appendTerminal(shell, wide); store.save();
+    store.appendTerminal(shell, tail); store.save();
+    expect(rows(store, 'terminal_chunks', shell.id).map((row) => row.offset)).toEqual(['before'.length, 'before'.length + wide.length]);
+    store = reopen(store);
+    expect(store.terminalOutput(store.state.terminals[0]!)).toBe((wide + tail).slice(-TERMINAL_REPLAY_LIMIT));
+  });
+
   it('counts legacy replays in bytes and identifies owners before migration, even without a compressed table', () => {
     const path = writeV1Database(directory(), {
       records: { runs: [{ id: 'r1' }], terminals: [{ id: 't1' }] },
