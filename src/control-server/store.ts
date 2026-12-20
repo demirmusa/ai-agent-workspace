@@ -24,6 +24,7 @@ import { ProjectStatsQuery } from './db/project-stats.js';
 import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
+import { WorkRecords } from './work-records.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
 import { backUpV1, isV1Database, migrateV1, readV1State } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
@@ -242,6 +243,8 @@ export class ControlStore implements AuditStorage {
   /** Pre-SQLite state.json; imported once and kept as state.json.pre-sqlite. */
   readonly legacyPath: string;
   state: ControlState;
+  /** Finds, adds and removes tasks, runs and questions (work-records.ts). */
+  readonly records = new WorkRecords(() => this.state);
   /** Which records changed since the previous save; see `state-changes.ts`. */
   readonly changes = new StateChanges();
   private readonly saveMarks = this.changes.consumer();
