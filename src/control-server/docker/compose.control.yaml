@@ -76,13 +76,19 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-  # The UI on its own (`docker compose --profile ui up -d`): serves the UI and forwards the API to `control`.
+  # The UI on its own (`docker compose --profile ui up -d`): serves the UI and forwards the API to `control`. The UI image
+  # is the static native binary (`aiws control ui`) and the UI's files; set AIWS_UI_IMAGE to a published image
+  # (ghcr.io/<owner>/aiws-control-ui:<tag>) to pull it. It has no shell, so Compose runs no health check in it; the
+  # server answers /healthz.
   ui:
-    image: "${AIWS_CONTROL_IMAGE:-aiws-control:local}"
+    image: "${AIWS_UI_IMAGE:-aiws-control-ui:local}"
+    build:
+      context: ../../..
+      dockerfile: src/control-server/docker/Dockerfile.control
+      target: ui
     profiles: ["ui"]
     init: true
     restart: unless-stopped
-    command: ["node", "dist/cli/index.js", "control", "ui"]
     ports:
       - "127.0.0.1:${AIWS_UI_PORT:-4318}:4318"
     environment:
@@ -93,11 +99,6 @@ services:
       AIWS_CONTROL_TRUSTED_PROXIES: "${AIWS_CONTROL_TRUSTED_PROXIES:-}"
     depends_on:
       - control
-    healthcheck:
-      test: ["CMD", "node", "--eval", "fetch('http://127.0.0.1:4318/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
   worker-image:
     image: "${AIWS_CONTROL_DOCKER_IMAGE:-aiws-control-worker:local}"
     build:
@@ -105,7 +106,7 @@ services:
       dockerfile: src/control-server/docker/Dockerfile.control
       target: worker
     profiles: ["build"]
-    entrypoint: ["node", "--version"]
+    entrypoint: ["aiws", "--version"]
 volumes:
   control-data:
     name: "${AIWS_CONTROL_SKILLS_VOLUME:-aiws-control_control-data}"

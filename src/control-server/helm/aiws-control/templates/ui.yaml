@@ -1,5 +1,5 @@
 {{- if eq .Values.ui.mode "separate" }}
-# The UI on its own (aiws control ui): it serves the UI's files and forwards the API, sign-in pages, plugin files and
+# The UI on its own (aiws control ui, the static native binary of the UI image): it serves the UI's files and forwards the API, sign-in pages, plugin files and
 # WebSockets to the service, so the browser sees one origin. It keeps no state: scale it, restart it or remove it
 # without touching the service.
 apiVersion: apps/v1
@@ -40,7 +40,7 @@ spec:
         - name: ui
           image: {{ include "aiws.uiImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["node", "dist/cli/index.js", "control", "ui"]
+          command: ["/app/native/bin/aiws", "control", "ui"]
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -82,14 +82,9 @@ spec:
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
+          # The UI server writes no files, so the read-only root file system needs no writable folder.
           resources:
             {{- toYaml .Values.ui.resources | nindent 12 }}
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: tmp
-          emptyDir: {}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

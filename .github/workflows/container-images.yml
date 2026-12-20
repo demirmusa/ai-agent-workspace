@@ -1,7 +1,8 @@
-# Builds the `server` and `worker` targets of src/control-server/docker/Dockerfile.control for linux/amd64 and
+# Builds the `server`, `worker` and `ui` targets of src/control-server/docker/Dockerfile.control for linux/amd64 and
 # linux/arm64 and publishes them to the GitHub Container Registry of the repository owner:
 #   ghcr.io/<owner>/aiws-control         (server)
 #   ghcr.io/<owner>/aiws-control-worker  (worker)
+#   ghcr.io/<owner>/aiws-control-ui      (ui)
 # Run on a release tag vX.Y.Z, it publishes X.Y.Z, X.Y, X (from 1.0 on) and latest; run on main, it publishes edge.
 # Every run also gets an immutable sha-<commit> tag. See wiki/Docker-Deployment.md.
 name: Container images
@@ -43,6 +44,9 @@ jobs:
           - target: worker
             image: aiws-control-worker
             description: AI Agent Workspace worker with the agent CLIs, one container per task run
+          - target: ui
+            image: aiws-control-ui
+            description: AI Agent Workspace web UI on its own, the static native aiws binary
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -62,6 +66,8 @@ jobs:
         # Registry paths must be lower case; owner names may not be.
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
 
+      # For arm64 only the server's node-pty build and the other RUN steps of the server and worker stages run emulated;
+      # the native binary is cross-compiled on the runner.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
@@ -109,7 +115,12 @@ jobs:
           annotations: ${{ steps.meta.outputs.annotations }}
           provenance: mode=max
           sbom: true
-          cache-from: type=gha,scope=${{ matrix.target }}
+          # Each target writes its own scope and reads all three, so a target reuses the native binary and build stage
+          # another target's earlier run cached.
+          cache-from: |
+            type=gha,scope=server
+            type=gha,scope=worker
+            type=gha,scope=ui
           cache-to: type=gha,scope=${{ matrix.target }},mode=max
 
       # Keyless signatures are recorded in the public Sigstore transparency log, which would publish the name of a

@@ -35,13 +35,10 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- default (printf "%s-ui-proxy" (include "aiws.fullname" .)) .Values.ui.proxySecret.existingSecret -}}
 {{- end -}}
 
-{{/* The UI's image: ui.image, else the service's image, which holds the UI server too. */}}
+{{/* The UI's image: ui.image.repository, else the published UI image (<image.repository>-ui) with the service's tag. */}}
 {{- define "aiws.uiImage" -}}
-{{- if .Values.ui.image.repository -}}
-{{- printf "%s:%s" .Values.ui.image.repository (default (default .Chart.AppVersion .Values.image.tag) .Values.ui.image.tag) -}}
-{{- else -}}
-{{- include "aiws.image" . -}}
-{{- end -}}
+{{- $tag := default (default .Chart.AppVersion .Values.image.tag) .Values.ui.image.tag -}}
+{{- printf "%s:%s" (default (printf "%s-ui" .Values.image.repository) .Values.ui.image.repository) $tag -}}
 {{- end -}}
 
 {{/* Labels of every object; called with (list $ "control") or (list $ "runs"), the part of the release it belongs to. */}}

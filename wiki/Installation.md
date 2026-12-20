@@ -119,7 +119,7 @@ npm run desktop
 
 ## Docker
 
-The control server and agent workers can also run in containers on a Linux host. See [Docker Deployment](Docker-Deployment). In a Kubernetes cluster, the Helm chart runs the server and every task turn as a Job: see [Kubernetes Deployment](Kubernetes-Deployment).
+The control server and agent workers can also run in containers on a Linux host; the images build the native `aiws` binary themselves, so the host needs no Rust toolchain, and an optional third image serves the web UI on its own. See [Docker Deployment](Docker-Deployment). In a Kubernetes cluster, the Helm chart runs the server and every task turn as a Job: see [Kubernetes Deployment](Kubernetes-Deployment).
 
 ## Verify the installation
 

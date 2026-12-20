@@ -111,7 +111,9 @@ ui:
   mode: combined
   # UI pods in separate mode; they keep no state.
   replicas: 1
-  # The UI's image. Empty: the service's image, which holds the UI server too.
+  # The UI's image: the static native binary and the UI's files. Empty repository: image.repository with `-ui`
+  # (ghcr.io/demirmusa/aiws-control-ui); empty tag: the service's tag. The service's image holds the same binary at the
+  # same path, so it works here too.
   image:
     repository: ""
     tag: ""
@@ -124,13 +126,15 @@ ui:
   # keeps it across upgrades.
   proxySecret:
     existingSecret: ""
+  # The native UI server measured 6.5 to 10 MB resident while serving the UI (Monaco and the gzipped bundle included)
+  # and forwarding the API.
   resources:
     requests:
       cpu: 50m
-      memory: 96Mi
+      memory: 16Mi
     limits:
       cpu: "1"
-      memory: 512Mi
+      memory: 64Mi
   podAnnotations: {}
 
 # The UI and the API at `host` (wiki: Kubernetes Deployment → Expose the UI). With ui.mode=separate it points at the UI,

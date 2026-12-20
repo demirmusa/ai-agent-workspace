@@ -2,17 +2,27 @@
 # The Rust release of rust/rust-toolchain.toml (a test keeps the two equal).
 ARG RUST_VERSION=1.100.1
 
-# The native aiws binary (rust/), built with cargo for the target platform, so a multi-arch build emulates this stage
-# too; the package's build does not build it (AIWS_NATIVE_BIN below). See "Native binary (Rust)" in wiki/Development.md.
-FROM rust:${RUST_VERSION}-bookworm AS native
+# The native aiws binary (rust/): a static musl executable, compiled on the build machine for each target platform and
+# linked by zig, so a multi-arch build emulates nothing here. The same toolchain builds the Linux binaries in CI
+# (.github/workflows/rust.yml; a test keeps the versions equal). The package's build does not build it
+# (AIWS_NATIVE_BIN below). See "Native binary (Rust)" in wiki/Development.md.
+FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-bookworm AS native
 ARG RUST_VERSION
+ARG ZIG_VERSION=0.13.0
+ARG CARGO_ZIGBUILD_VERSION=0.25.1
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && rm -rf /var/lib/apt/lists/* \
+ && pip3 install --no-cache-dir --break-system-packages "ziglang==${ZIG_VERSION}" "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}"
 WORKDIR /repo
 COPY src/package.json src/package.json
 COPY src/shared/contract src/shared/contract
 COPY rust rust
 # The image's toolchain is the pinned release; naming it keeps rustup from also installing rustfmt and clippy.
-RUN cd rust && RUSTUP_TOOLCHAIN=${RUST_VERSION} cargo build --release --locked -p aiws \
- && install -m 0755 target/release/aiws /aiws
+RUN case "$TARGETARCH" in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; \
+      *) echo "Unsupported platform: $TARGETARCH" >&2; exit 1 ;; esac \
+ && export RUSTUP_TOOLCHAIN=${RUST_VERSION} && rustup target add "$target" \
+ && cd rust && cargo zigbuild --release --locked --target "$target" -p aiws \
+ && install -m 0755 "target/$target/release/aiws" /aiws
 
 # The build output (server JavaScript and the UI bundle) is the same on every platform, so it is built once on the
 # build machine; a multi-arch build then emulates only the native dependencies below.
@@ -24,6 +34,8 @@ RUN npm ci --ignore-scripts
 COPY src ./
 # The native binary comes from the native stage, to the path this names.
 RUN AIWS_NATIVE_BIN=/app/native/bin/aiws npm run build
+# The files the separate UI server serves, laid out as a package for the ui target (scripts/stage-ui.mjs).
+RUN node scripts/stage-ui.mjs /ui
 
 # Production dependencies, with node-pty compiled for the target platform.
 FROM node:22-bookworm-slim AS deps
@@ -32,6 +44,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 WORKDIR /app
 COPY src/package.json src/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm rebuild node-pty
+
+# The TypeScript CLI's dependencies without native builds, for the worker: it runs only commands the native binary hands
+# over (such as `aiws control tasks update`), none of which loads node-pty or the UI's vendor libraries (Monaco and the
+# others the contract lists, removed here). Plain files, so built once.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS cli-deps
+WORKDIR /app
+COPY src/package.json src/package-lock.json ./
+COPY src/shared/contract/native-contract.json shared/contract/native-contract.json
+COPY src/scripts/stage-ui.mjs scripts/stage-ui.mjs
+RUN npm ci --omit=dev --ignore-scripts && node scripts/stage-ui.mjs --prune node_modules
 
 FROM docker:27-cli AS docker-cli
 FROM node:22-bookworm-slim AS server
@@ -60,8 +82,19 @@ VOLUME ["/data"]
 # cannot write the system file and writes them to its global file in HOME, which still ranks below a repository's own.
 CMD ["sh", "-c", "umask 0002; scope=--system; [ \"$(id -u)\" = 0 ] || scope=--global; [ -z \"$AIWS_GIT_USER_NAME\" ] || git config $scope user.name \"$AIWS_GIT_USER_NAME\"; [ -z \"$AIWS_GIT_USER_EMAIL\" ] || git config $scope user.email \"$AIWS_GIT_USER_EMAIL\"; exec node dist/cli/index.js control serve"]
 
-# Optional sibling workers carry the same aiws commands as the server.
-FROM server AS worker
+# One container per task run: the agent CLIs (installed from npm, so the image keeps Node.js) and `aiws`. It does not
+# build on the server image: no control UI, server dependencies or docker CLI. `aiws` is the native binary; the commands
+# it does not own yet (such as `aiws control tasks update`) go to the TypeScript CLI next to it.
+FROM node:22-bookworm-slim AS worker
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && git config --system user.name "AI Agent Workspace" && git config --system user.email "aiws@localhost"
+WORKDIR /app
+COPY --from=build /app/package.json ./
+COPY --from=build /app/dist ./dist
+COPY --from=cli-deps /app/node_modules ./node_modules
+COPY --from=native /aiws ./native/bin/aiws
+RUN ln -s /app/native/bin/aiws /usr/local/bin/aiws
 ARG CLAUDE_CODE_VERSION=2.1.227
 ARG CODEX_CLI_VERSION=0.147.0
 ARG OPENCODE_VERSION=1.18.31
@@ -69,7 +102,16 @@ ARG COPILOT_CLI_VERSION=1.0.100
 RUN npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_CLI_VERSION}" "opencode-ai@${OPENCODE_VERSION}" "@github/copilot@${COPILOT_CLI_VERSION}" \
  && npm cache clean --force \
  && mkdir -p /workspace && chown node:node /workspace
-ENV HOME=/home/node COPILOT_AUTO_UPDATE=false
+ENV NODE_ENV=production HOME=/home/node COPILOT_AUTO_UPDATE=false
 USER node
 WORKDIR /workspace
-CMD ["node", "--version"]
+CMD ["aiws", "--version"]
+
+# The UI on its own (ui.mode=separate in the Helm chart, the `ui` Compose profile): the static native binary and the
+# UI's files, nothing else. The binary serves the package it sits in (/app: control-ui, dist/ui-bundle, node_modules).
+FROM gcr.io/distroless/static-debian12:nonroot AS ui
+COPY --from=build /ui /app
+COPY --from=native /aiws /app/native/bin/aiws
+ENV AIWS_UI_HOST=0.0.0.0 AIWS_UI_PORT=4318
+EXPOSE 4318
+ENTRYPOINT ["/app/native/bin/aiws", "control", "ui"]
