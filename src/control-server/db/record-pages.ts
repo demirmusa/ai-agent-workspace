@@ -17,6 +17,7 @@ import type { SqlValue } from './mapping.js';
 import type { Records } from './records.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
 import { latestRunSelection } from './work-queries.js';
+import { taskKeySuffix } from '../../shared/core/task-title.js';
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 export const PAGE_LIMIT = { default: 50, max: 200 } as const;
@@ -71,7 +72,7 @@ export interface QuestionPageQuery extends Common {
  */
 export const searchFold = (text: string): string => text.toLocaleLowerCase('tr').replace(/ı/g, 'i');
 /** The task key the interface shows for a task without a work item (control-ui/app/format.js `localTaskKey`). */
-const localTaskKey = (id: string): string => `AIWS-${id.replace(/^[a-z]+[_-]/i, '').slice(0, 6).toUpperCase()}`;
+const localTaskKey = (id: string): string => `AIWS-${taskKeySuffix(id).slice(0, 6).toUpperCase()}`;
 
 /** The text a task search looks in, as the interface's `taskMatchesQuery` builds it. */
 const TASK_TEXT = `aiws_fold(title || ' ' || description || ' ' || CASE WHEN wi_number IS NOT NULL AND wi_number <> 0 THEN '#' || wi_number ELSE aiws_task_key(id) END

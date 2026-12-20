@@ -110,26 +110,17 @@ export class TaskManager {
     if (!Number.isInteger(limit) || limit < 1 || limit > 30 || !/^\d{1,8}$/.test(cursor)) throw new ControlError('Search limit must be 1..30 and cursor a valid offset.');
     if (input.excludeTaskId && this.ctx.task(input.excludeTaskId).projectId !== project.id) throw new ControlError('Excluded task belongs to another project.');
     if (!q || (q.length < 2 && !/^#?\d+$/.test(q))) return { items: [], nextCursor: null };
-    const lower = q.toLocaleLowerCase(); const issue = /^#?([1-9]\d*)$/.exec(q); const number = issue ? Number(issue[1]) : undefined;
-    // Short task keys as shown in the UI (AIWS-EEC092 or EEC092) match the start of the id after its type prefix.
-    const key = /^(?:aiws-)?([0-9a-f-]{2,})$/.exec(lower)?.[1];
-    const keyMatches = (task: Task) => key !== undefined && task.id.toLocaleLowerCase().replace(/^[a-z]+[_-]/, '').startsWith(key);
-    // `#42` names a work item; a bare 42 names a work item or the start of a short key, which can be all digits (AIWS-300324).
-    const queryMatches = (task: Task) => number === undefined ? task.id.toLocaleLowerCase().startsWith(lower) || keyMatches(task) || task.title.toLocaleLowerCase().includes(lower)
-      : task.workItem?.number === number || (!q.startsWith('#') && keyMatches(task));
-    const matches = this.ctx.records.tasks({ projectId: project.id }).filter((task) => task.id !== input.excludeTaskId && queryMatches(task));
-    // Only active tasks can block others; completed, cancelled or archived ones are hidden from the picker.
-    const local = matches.filter((task) => !task.archivedAt && task.status !== 'done' && task.status !== 'cancelled')
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.workItem ? `#${task.workItem.number}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
-      ...(task.workItem ? { workItemNumber: task.workItem.number, ...(task.workItem.url ? { workItemUrl: task.workItem.url } : {}) } : {}) }));
+    const issue = /^#?([1-9]\d*)$/.exec(q), number = issue ? Number(issue[1]) : null, offset = Number(cursor);
+    const { rows, pastEnd } = this.ctx.records.dependencyPage(project.id, q, number, input.excludeTaskId, offset, limit);
+    const items: TaskSearchResult['items'] = rows.map((task) => ({ id: task.id, reference: task.id, code: task.number !== null ? `#${task.number}` : task.id, title: taskTitle(task), status: task.status, projectId: project.id, remote: false,
+      ...(task.number !== null ? { workItemNumber: task.number, ...(task.url ? { workItemUrl: task.url } : {}) } : {}) }));
     const host = this.deps.activeHost(project);
-    if (number !== undefined && !matches.some((task) => task.workItem?.number === number) && host?.workItems && !(input.excludeTaskId && this.ctx.records.task(input.excludeTaskId)?.workItem?.number === number)) {
+    if (number !== null && host?.workItems && !pastEnd && items.length <= limit && !this.ctx.records.anyTask({ projectId: project.id, workItemNumber: number })) {
       if (!Number.isSafeInteger(number)) throw new ControlError(`Invalid ${host.workItems.noun} number.`);
       try { const remote = await host.workItems.lookup(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, workItemNumber: remote.number, workItemUrl: remote.url, remote: true }); }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }
     }
-    const offset = Number(cursor); return { items: items.slice(offset, offset + limit), nextCursor: offset + limit < items.length ? String(offset + limit) : null };
+    return { items: items.slice(0, limit), nextCursor: items.length > limit ? String(offset + limit) : null };
   }
   setArchived(input: unknown): Task[] {
     const value = jsonObject(input);

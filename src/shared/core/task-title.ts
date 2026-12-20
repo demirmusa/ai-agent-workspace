@@ -1,3 +1,6 @@
+/** Identifier after its type prefix, as used by short keys in the dependency picker and board. */
+export const taskKeySuffix = (id: string): string => id.replace(/^[a-z]+[_-]/i, '');
+
 /** Attachment references (markdown images/links, attachment URLs, image/file paths) are not title text. */
 const ATTACHMENT_REF = /!?\[[^\]]*\]\([^)]*\)|\/api\/attachments\/\S*|[A-Za-z]:[\\/]\S+\.(?:png|jpe?g|gif|webp|bmp|svg|pdf|zip|txt|md|json|log)\b/gi;
 

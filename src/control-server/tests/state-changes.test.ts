@@ -219,6 +219,26 @@ describe('marked saves', () => {
     expect(waiting()).toEqual([]);
   });
 
+  it('pages dependency candidates without restoring task graphs and overlays pending edits', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...Array.from({ length: 70 }, (_, i) => ({ ...task('task_' + (1000 + i)), title: 'Örnek ' + i })));
+    store.state.tasks[2]!.workItem = { number: 77 };
+    store.save();
+    const page = (offset: number) => store.records.dependencyPage('p1', 'örnek', null, 'task_1005', offset, 2);
+    expect(page(60).rows.map((row) => row.id)).toEqual(['task_1061', 'task_1062', 'task_1063']);
+    expect(store.records.dependencyPage('p1', '#77', 77, undefined, 0, 1).rows[0]?.number).toBe(77);
+    expect(store.records.dependencyPage('p1', '103', 103, undefined, 0, 1).rows[0]?.id).toBe('task_1030');
+    expect(store.state.tasks).toHaveLength(0);
+    store.records.task('task_1000')!.status = 'done';
+    store.records.task('task_1062')!.title = 'other';
+    store.records.task('task_1063');
+    store.records.removeTasks(new Set(['task_1002']));
+    expect(page(59).rows.map((row) => row.id)).toEqual(['task_1063', 'task_1064', 'task_1065']);
+    expect(page(66)).toEqual({ rows: [], pastEnd: false });
+    expect(page(67)).toEqual({ rows: [], pastEnd: true });
+  });
+
   it('checks project sync timestamps without reading history, including unsaved edits and removals', () => {
     const store = open();
     store.state.projects.push(project('p1'));

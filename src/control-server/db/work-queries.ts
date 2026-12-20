@@ -3,7 +3,9 @@
  * stored records that match, in collection order (`position`). work-records.ts resolves the ids to the instances the
  * service edits. The conditions mirror work-records.ts `matchesTask`, `matchesRun` and `matchesQuestion`.
  */
-import type { SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { taskKeySuffix } from '../../shared/core/task-title.js';
+import type { Task } from '../types.js';
 import { StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
@@ -92,7 +94,21 @@ function questionConditions(query: QuestionQuery): Condition[] {
   return conditions;
 }
 
+export type DependencyRow = Pick<Task, 'id' | 'title' | 'description' | 'status' | 'createdAt'> & { number: number | null; url: string | null };
+/** #42 is a work item only. Bare digits can also begin a short task key. */
+export function matchesDependency(id: string, title: string, issue: number | null, lower: string, key: string | null, number: number | null): boolean {
+  if (number !== null && issue === number) return true;
+  const folded = id.toLocaleLowerCase();
+  if (key && taskKeySuffix(folded).startsWith(key)) return true;
+  return number === null && (folded.startsWith(lower) || title.toLocaleLowerCase().includes(lower));
+}
+
 export class WorkQueries extends StatementCache {
+  constructor(db: DatabaseSync) {
+    super(db);
+    db.function('aiws_dependency', { deterministic: true }, (id, title, issue, lower, key, number) =>
+      Number(matchesDependency(String(id), String(title), issue as number | null, String(lower), key as string | null, number as number | null)));
+  }
   // No stored matches is the common answer to the service's one-second polls. Memory is always
   // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
   private readonly empty = new Map<string, Set<string>>();
@@ -151,6 +167,15 @@ export class WorkQueries extends StatementCache {
       for (const id of skip) insert.run(id);
       return query(' AND id NOT IN (SELECT id FROM temp.work_skip)', []);
     } finally { this.db.exec('DELETE FROM temp.work_skip'); }
+  }
+  dependencyWindow(query: TaskQuery, lower: string, key: string | null, number: number | null, skip: string[], offset: number, limit: number): DependencyRow[] {
+    const conditions = taskConditions(query);
+    if (number !== null && !key) conditions.push(['wi_number = ?', [number]]);
+    else conditions.push(['aiws_dependency(id, title, wi_number, ?, ?, ?)', [lower, key, number]]);
+    const where = conditions.map(([condition]) => condition).join(' AND ');
+    return this.excluding(skip, (exclude, params) => this.statement(`SELECT id, title, CASE WHEN title = '' THEN description ELSE '' END AS description,
+      status, created_at AS createdAt, wi_number AS number, wi_url AS url FROM tasks WHERE ${where}${exclude}
+      ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...conditions.flatMap(([, values]) => values), ...params, limit, offset) as DependencyRow[]);
   }
   syncSummary(projectId: string, skip: string[]): { count: number; latest: string; unsynced: boolean } {
     return this.excluding(skip, (exclude, params) => {
