@@ -83,7 +83,12 @@ function questionConditions(query: QuestionQuery): Condition[] {
 
 export class WorkQueries {
   private readonly statements = new Map<string, StatementSync>();
+  // No stored matches is the common answer to the service's one-second polls. Memory is always
+  // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
+  private readonly empty = new Map<string, Set<string>>();
   constructor(private readonly db: DatabaseSync) {}
+
+  changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
 
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
@@ -128,7 +133,16 @@ export class WorkQueries {
     // A condition that matches nothing (an empty list) needs no statement.
     if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
-    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...conditions.flatMap(([, params]) => params)) as Array<{ id: string }>;
+    const params = conditions.flatMap(([, params]) => params);
+    const key = params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
+    if (key && this.empty.get(table)?.has(key)) return [];
+    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...params) as Array<{ id: string }>;
+    if (!rows.length && key) {
+      let absent = this.empty.get(table);
+      if (!absent) this.empty.set(table, absent = new Set());
+      if (absent.size >= 32) absent.delete(absent.values().next().value!);
+      absent.add(key);
+    }
     return rows.map((row) => row.id);
   }
   /** Statements are prepared once per shape; a list's length is part of the shape. */

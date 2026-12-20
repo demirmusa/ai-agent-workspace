@@ -148,6 +148,24 @@ describe('marked saves', () => {
     expect(store.records.runSessionIds().has('session-5')).toBe(false);
   });
 
+  it('forgets empty polling results after commits and still finds changes before a save', () => {
+    marksOnly(); vi.useFakeTimers();
+    const store = open(), waiting = () => store.records.tasks({ awaitingSlot: true }).map((item) => item.id);
+    store.state.projects.push(project('p1'));
+    expect(waiting()).toEqual([]);
+    const item = task('slot');
+    item.queuedContinuation = { instruction: 'go', confirmationRequired: false, queuedAt: at, awaitingSlot: true };
+    store.records.addTasks(item);
+    expect(waiting()).toEqual(['slot']);
+    vi.advanceTimersByTime(1);
+    store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 'slot')).toBeUndefined();
+    expect(waiting()).toEqual(['slot']);
+    delete item.queuedContinuation;
+    store.scheduleSave({ tasks: [item] }); vi.advanceTimersByTime(60_000);
+    expect(waiting()).toEqual([]);
+  });
+
   it('find the tasks awaiting delivery in the database as in memory', () => {
     vi.useFakeTimers();
     const store = open();

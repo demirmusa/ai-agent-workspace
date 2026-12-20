@@ -58,6 +58,13 @@ export const tasks = aggregate<Task>({
   },
   indexes: [
     { name: 'tasks_project', columns: ['project_id', 'status'] },
+    { name: 'tasks_status', columns: ['status', 'archived_at'] },
+    { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
+    { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },
+    { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
+    { name: 'tasks_created', columns: ['created_at', 'id'] },
+    { name: 'tasks_updated', columns: ['updated_at', 'id'] },
+    { name: 'tasks_board', columns: ['project_id', 'status', 'updated_at', 'id'], where: 'archived_at IS NULL' },
     { name: 'tasks_work_item', columns: ['project_id', 'wi_number'], where: 'wi_number IS NOT NULL' },
     { name: 'tasks_schedule', columns: ['schedule_id'], where: 'schedule_id IS NOT NULL' },
     { name: 'task_depends_on_target', table: 'task_depends_on', columns: ['depends_on_id'] },

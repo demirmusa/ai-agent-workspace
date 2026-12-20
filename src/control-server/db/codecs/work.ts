@@ -15,6 +15,7 @@ export const questions = aggregate<Question>({
   },
   indexes: [
     { name: 'questions_task', columns: ['task_id'] },
+    { name: 'questions_created', columns: ['created_at', 'id'] },
     { name: 'questions_run', columns: ['run_id'] },
     { name: 'questions_pending', columns: ['status'], where: "status = 'pending'" },
   ],

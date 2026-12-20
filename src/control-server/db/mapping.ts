@@ -337,8 +337,13 @@ export function tableSql(table: TablePlan): string {
   if (table.parent) lines.push(`FOREIGN KEY (${table.parentKey.map(({ column }) => column).join(', ')}) REFERENCES ${table.parent.name} (${table.parentKey.map(({ parent }) => parent).join(', ')}) ON DELETE CASCADE`);
   lines.push(...table.checks);
   const statements = [`CREATE TABLE ${table.name} (\n  ${lines.join(',\n  ')}\n) STRICT;`];
-  for (const index of table.indexes) statements.push(`CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${index.name} ON ${table.name} (${index.columns.join(', ')})${index.where ? ` WHERE ${index.where}` : ''};`);
+  statements.push(...indexSql(table));
   return statements.join('\n');
+}
+
+/** Indexes are additive within a schema version. On an existing database create only the missing ones. */
+export function indexSql(table: TablePlan): string[] {
+  return table.indexes.map((index) => `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${index.name} ON ${table.name} (${index.columns.join(', ')})${index.where ? ` WHERE ${index.where}` : ''};`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

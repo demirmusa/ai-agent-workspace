@@ -160,7 +160,7 @@ export class RecordPages {
   private page<T extends { id: string }>(records: Records<T>, where: Conditions, order: string, query: Common): Page<T> {
     const limit = pageLimit(query.limit), total = records.count(where.where, where.params);
     const after = new Conditions(); after.clauses.push(...where.clauses); after.params.push(...where.params);
-    if (query.cursor) { const [value, id] = decodeCursor(query.cursor, order); after.add(`(${order} < ? OR (${order} = ? AND id < ?))`, value, value, id); }
+    if (query.cursor) { const [value, id] = decodeCursor(query.cursor, order); after.add(`(${order}, id) < (?, ?)`, value, id); }
     const keys = records.keysWhere(after.where, after.params, `${order} DESC, id DESC`, limit + 1);
     const items = records.getMany(keys.slice(0, limit));
     const last = items.at(-1), lastOrder = last && orderValue(last, order);

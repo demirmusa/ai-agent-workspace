@@ -12,7 +12,7 @@ import { runs } from './codecs/runs.js';
 import { providerCatalogs, taskDrafts } from './codecs/service.js';
 import { tasks } from './codecs/tasks.js';
 import { plannerMessages, questions, schedules } from './codecs/work.js';
-import { tableSql, type Aggregate } from './mapping.js';
+import { indexSql, tableSql, type Aggregate } from './mapping.js';
 import { transaction } from './records.js';
 import { CLAIMS_SQL, META_SQL, RUN_SCRIPT_HISTORY_SQL } from './service-tables.js';
 
@@ -62,6 +62,12 @@ export function schemaSql(): string {
 
 /** Applies the connection settings; `auto_vacuum` only takes effect before the first table of a new database. */
 export function configureConnection(db: DatabaseSync): void { db.exec(`PRAGMA auto_vacuum = INCREMENTAL; ${CONNECTION_PRAGMAS}`); }
+
+/** Also install indexes added after a database was created, without rewriting version 2 rows. */
+export function ensureIndexes(db: DatabaseSync): void {
+  const statements = AGGREGATES.flatMap((item) => item.tables.flatMap(indexSql));
+  transaction(db, () => db.exec(statements.join('\n')));
+}
 
 /** Creates the schema in an empty database, with the guard and the schema version, in one transaction. */
 export function createSchema(db: DatabaseSync): void {

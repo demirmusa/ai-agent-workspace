@@ -282,7 +282,8 @@ export class ControlService extends EventEmitter {
     for (const run of reattaching) delete run.pid;
     // A run with a known provider session continues by itself below; one without is left for the user to restart.
     const interruptedTasks = unfinished.filter((run) => !reattaching.includes(run)).filter((run) => this.completion.interrupt(run, 'Service restarted.')).map((run) => run.taskId);
-    for (const task of this.store.records.tasks({ statuses: ['done'] })) {
+    // Only unfinished deliveries can need recovery. An archived task may still need its worktree cleaned up.
+    for (const task of this.store.records.tasks({ statuses: ['done'], awaitingDelivery: true })) {
       if (!this.delivery.dependencySatisfied(task)) { task.status = 'completing'; if (task.worktree) task.worktree.mergeRequested = true; if (task.pullRequest) task.pullRequest.mergeRequested = true; }
     }
     this.projects.ensureGeneralWorkspace();
