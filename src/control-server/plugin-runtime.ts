@@ -18,6 +18,9 @@ export interface PluginServerStatus { declared: boolean; status: 'inactive' | 'a
 export interface PluginServerHost {
   /** The live state (service/state-view.ts liveRecords). */
   state(): unknown;
+  /** Every task and every run, read from the database on each call. */
+  tasks(): Task[];
+  runs(): Run[];
   /** A page of tasks or runs read from the database (db/record-pages.ts). */
   taskPage(query: TaskPageQuery): Page<Task>;
   runPage(query: RunPageQuery): Page<Run>;
@@ -89,6 +92,8 @@ export class PluginServerRuntimes {
     if (!manifest.server || !this.host || this.runtimes.has(id)) return;
     const runtime: ServerRuntime = { routes: [], listeners: new Map(), disposers: [], prompts: [], settingsListeners: new Set() };
     const host = this.host, data = this.data, log = (level: PluginLogEntry['level']) => (...parts: unknown[]) => this.log(id, level, parts);
+    // Reading every record grows with the history; the plugin log says so once per activation.
+    const warned = new Set<string>(), deprecated = (name: string): void => { if (!warned.has(name)) { warned.add(name); this.log(id, 'warn', [`${name} reads every record and will be removed; use ${name.replace('()', '.query()')} for a page.`]); } };
     const route = (method: string) => (pattern: string, handler: PluginRouteHandler) => {
       if (typeof handler !== 'function') fail('A route handler must be a function.');
       runtime.routes.push({ method, pattern, parts: routeParts(pattern), handler });
@@ -104,10 +109,10 @@ export class PluginServerRuntimes {
       // The provider is removed again when the plugin is turned off or its server code stops.
       codeHosts: { register: (provider: CodeHostProvider) => { const remove = host.registerCodeHost(id, provider); runtime.disposers.push(remove); return remove; } },
       aiws: {
-        // tasks.query() and runs.query() read a page.
+        // tasks() and runs() read every record; tasks.query() and runs.query() read a page.
         state: () => structuredClone(host.state()),
-        tasks: { query: (filter?: unknown) => host.taskPage(pluginTaskQuery(filter)) },
-        runs: { query: (filter?: unknown) => host.runPage(pluginRunQuery(filter)) },
+        tasks: Object.assign(() => { deprecated('aiws.tasks()'); return host.tasks(); }, { query: (filter?: unknown) => host.taskPage(pluginTaskQuery(filter)) }),
+        runs: Object.assign(() => { deprecated('aiws.runs()'); return host.runs(); }, { query: (filter?: unknown) => host.runPage(pluginRunQuery(filter)) }),
         task: (taskId: string) => structuredClone(host.task(taskId)),
         createTask: (input: unknown) => host.saveTask(input), updateTask: (taskId: string, input: unknown) => host.saveTask(input, taskId),
         setTaskData: (taskId: string, value: Record<string, unknown> | null) => host.saveTask({ pluginData: { [id]: value } }, taskId),
