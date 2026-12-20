@@ -285,6 +285,7 @@ export class ControlStore implements AuditStorage {
   private recordPages: RecordPages | undefined;
   /** The project statistics as of the last commit that changed tasks or runs; read again after the next one. */
   private stats: Record<string, ProjectStats> | undefined;
+  private refreshRunning = false;
   private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
   private maintenanceTimer: NodeJS.Timeout | undefined;
   private evictionTimer: NodeJS.Timeout | undefined;
@@ -546,7 +547,8 @@ export class ControlStore implements AuditStorage {
   private captured(terminal = false): void {
     const changes = this.capture?.take();
     for (const table of ['tasks', 'runs', 'questions'] as const) if (changes?.records.has(table)) this.queries.changed(table);
-    if (changes?.records.has('tasks') || changes?.records.has('runs')) this.stats = undefined;
+    if (changes?.records.has('tasks')) this.stats = undefined;
+    else if (changes?.records.has('runs')) this.refreshRunning = true;
     if (changes?.records.has('tasks')) this.records.tasksChanged();
     if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);
   }
@@ -557,7 +559,10 @@ export class ControlStore implements AuditStorage {
    */
   projectStats(): Record<string, ProjectStats> {
     if (this.closed || !this.db || !this.statsQuery) return this.stats ?? {};
-    return this.stats ??= this.statsQuery.read();
+    if (!this.stats) this.stats = this.statsQuery.read();
+    else if (this.refreshRunning) this.stats = this.statsQuery.withRunning(this.stats);
+    this.refreshRunning = false;
+    return this.stats;
   }
   /**
    * Pages of tasks, runs and questions read from the tables (db/record-pages.ts). A scheduled save is committed first,
