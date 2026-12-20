@@ -6,6 +6,18 @@ import { aggregate, integer, list, struct, text, union } from '../db/mapping.js'
 const fresh = (): DatabaseSync => { const db = new DatabaseSync(':memory:'); createSchema(db); return db; };
 
 describe('relational schema', () => {
+  it('shares one covering index for task status counts and active board cursors', () => {
+    const db = fresh();
+    try {
+      db.exec('DROP INDEX tasks_project_board; CREATE INDEX tasks_project ON tasks (project_id, status)');
+      ensureIndexes(db);
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'tasks_project'").get()).toBeUndefined();
+      const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE project_id = ? AND status = ?
+        AND archived_at IS NULL AND (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT 50`).all('p', 'done', 'now', 'last');
+      expect(plan).toEqual([expect.objectContaining({ detail: expect.stringContaining('SEARCH tasks USING COVERING INDEX tasks_project_board') })]);
+    } finally { db.close(); }
+  });
+
   it('installs missing page indexes on existing version 2 databases once', () => {
     const db = fresh();
     db.exec('DROP INDEX tasks_created');
