@@ -206,6 +206,29 @@ describe('marked saves', () => {
     expect(records.runSessionIds(['session-a', 'new-id'])).toEqual(new Set());
   });
 
+  it('probes exact continuation IDs without loading other providers or case variants and honors pending edits and removals', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    const resume = { provider: 'opencode' as const, sessionId: 'opaque-İD', sourceId: '', initialMessage: '', recorded: true };
+    store.state.tasks.push({ ...task('match'), historyResume: resume },
+      { ...task('other-case'), historyResume: { ...resume, sessionId: 'opaque-İd' } },
+      { ...task('other-provider'), historyResume: { ...resume, provider: 'claude' } });
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    const { records } = reopened;
+    const find = (sessionId: string) => records.tasks({ resumedSession: { provider: resume.provider, sessionId, exact: true } });
+    expect(find(resume.sessionId).map(entry => entry.id)).toEqual(['match']);
+    expect(reopened.state.tasks).toHaveLength(1);
+    const current = records.task('match')!;
+    current.historyResume!.sessionId = 'changed';
+    reopened.markChanged({ tasks: [current] });
+    expect(find(resume.sessionId)).toEqual([]);
+    expect(find('changed')).toEqual([current]);
+    records.removeTasks(new Set(['match']));
+    expect(find(resume.sessionId)).toEqual([]);
+    expect(find('changed')).toEqual([]);
+  });
+
   it('forgets empty polling results after commits and still finds changes before a save', () => {
     marksOnly(); vi.useFakeTimers();
     const store = open(), waiting = () => store.records.tasks({ awaitingSlot: true }).map((item) => item.id);

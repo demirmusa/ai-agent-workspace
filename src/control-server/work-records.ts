@@ -14,14 +14,14 @@
  * Under the change check (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a
  * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
  */
-import type { ControlState, HistoricalSession, Question, Run, Task, TaskStatus } from './types.js';
+import type { ControlState, HistoricalSession, HistoryResume, Question, Run, Task, TaskStatus } from './types.js';
 import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import { batches, matchesDependency, type DependencyRow, type WorkQueries } from './db/work-queries.js';
 import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-view.js';
 import { OPEN_TASK_STATUSES } from './db/codecs/tasks.js';
 
-type SessionKey = Pick<HistoricalSession, 'provider' | 'sessionId'>;
+type SessionKey = Pick<HistoryResume, 'provider' | 'sessionId'> & { exact?: true };
 
 export interface TaskQuery {
   projectId?: string | undefined;
@@ -136,9 +136,9 @@ type Item = Task | Run | Question;
 const splitKey = (key: string): [Collection, string] => { const at = key.indexOf(' '); return [key.slice(0, at) as Collection, key.slice(at + 1)]; };
 const NO_HANDLES: ReadonlyMap<string, unknown> = new Map();
 
-/** Sessions are scoped by provider. UUIDs from file names and recorded sessions can differ in case. */
+/** File UUIDs can differ in case. A continuation can also use an opaque provider ID, which must match exactly. */
 export function sameHistorySession(session: SessionKey, source?: { provider: string; sessionId?: string | undefined }): boolean {
-  return source?.provider === session.provider && source.sessionId?.toLowerCase() === session.sessionId.toLowerCase();
+  return source?.provider === session.provider && (session.exact ? source.sessionId === session.sessionId : source.sessionId?.toLowerCase() === session.sessionId.toLowerCase());
 }
 
 export class WorkRecords {

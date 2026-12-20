@@ -247,7 +247,7 @@ The broadcast does not read these marks. It first commits the pending save (`sto
 
 ### Finding tasks, runs and questions
 
-Converting a terminal without an assigned session ID checks the IDs of at most 100 recent sessions after the history scan. `WorkRecords.runSessionIds` overlays pending edits and deletions on the indexed run lookup. One `resumedSession` task query by provider and case-insensitive ID handles both duplicate detection and continuation reuse.
+Converting a terminal without an assigned session ID checks the IDs of at most 100 recent sessions after the history scan. `WorkRecords.runSessionIds` overlays pending edits and deletions on the indexed run lookup. The `resumedSession` task query uses the provider and session ID for duplicate detection and continuation reuse. History file UUIDs are compared without regard to case. A task continuation uses the same index and checks the exact ID because providers can issue case-sensitive session IDs.
 
 On Windows with Node 26, 100 lookups of 100 candidate IDs took 4.3 ms before and after with 30 runs, and fell from 281 ms to 4.5 ms with 3,000 runs. Finding the continuation among 3,000 tasks took 0.9 ms, down from 130 ms, and loaded one task. Medians of three freshly opened synthetic stores with one run per task, 1 KiB descriptions, one matching ID and no filesystem scan.
 
