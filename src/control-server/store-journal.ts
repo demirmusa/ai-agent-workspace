@@ -53,6 +53,7 @@ export interface RefusedEntry { what: string; error: Error }
 interface Waiting<T> { seq: number; entry: T }
 
 export class StoreJournal {
+  private readonly output;
   private readonly waiting: { events: Array<Waiting<ControlEvent>>; messages: Array<Waiting<TaskMessage>> } = { events: [], messages: [] };
   private readonly last: JournalCursor;
   /** The waiting entries as they were before the open transaction's `write`, put back if that transaction rolls back. */
@@ -66,6 +67,9 @@ export class StoreJournal {
   /** `open` tells whether the store's database is still open: once it is closed, reads find nothing and nothing is written. */
   constructor(private readonly db: DatabaseSync, private readonly tables: Repositories, private readonly refused: (entries: RefusedEntry[]) => void, private readonly open: () => boolean) {
     this.last = { epoch: randomUUID().replace(/-/g, ''), events: tables.events.last(), messages: tables.messages.last() };
+    this.output = db.prepare(`SELECT task_id, created_at, message FROM events WHERE run_id = ? AND type = 'stdout'
+      AND seq > COALESCE((SELECT seq FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)
+      ORDER BY seq DESC`);
   }
 
   /** Appends an event; returns its `seq`. */
@@ -148,6 +152,20 @@ export class StoreJournal {
     this.committed();
   }
 
+  /** Newest stdout within the same event window as eventsOf. Stop before decoding older rows or event data. */
+  runOutput(runId: string, characters: number): Pick<ControlEvent, 'createdAt' | 'message'>[] {
+    this.flush();
+    const chunks: Pick<ControlEvent, 'createdAt' | 'message'>[] = [];
+    if (!this.open()) return chunks;
+    for (const row of this.output.iterate(runId, runId, JOURNAL_READ_LIMIT.events)) {
+      if (row.task_id && this.deleting.has(String(row.task_id))) continue;
+      const message = String(row.message);
+      if (message.length > characters) break;
+      characters -= message.length;
+      chunks.push({ createdAt: String(row.created_at), message });
+    }
+    return chunks.reverse();
+  }
   /** The newest events that match, oldest first; see `JournalQuery`. */
   events(query: JournalQuery): JournalPage<ControlEvent> { this.flush(); return this.open() ? this.live(this.tables.events.page(query)) : { items: [], nextCursor: null }; }
   /** The newest task messages that match, oldest first (`projectId` and `types` are for events only). */

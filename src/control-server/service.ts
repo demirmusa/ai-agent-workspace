@@ -29,7 +29,7 @@ import { readTextHead } from './source-files.js';
 import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } from './skill-discovery.js';
 import { ControlStore } from './store.js';
 import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
-import { ControlError, type ContextWindowResult, type ControlEvent, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
+import { ControlError, type ContextWindowResult, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
 import type { StateChange } from './state-changes.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
@@ -198,7 +198,7 @@ export class ControlService extends EventEmitter {
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder, (ids) => this.changedRecords(ids));
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
-    this.agentGraph = new AgentGraph(this.history);
+    this.agentGraph = new AgentGraph(this.history, (id, limit) => this.store.journal.runOutput(id, limit));
     this.liveSessions = new LiveSessions(this.history, options.liveSessions, () => this.liveContext(), this.metrics.recorder);
     this.historyImporter = new HistoryTaskImporter(this.history, this.store, changed, (project, provider, sessionId) => this.liveSessions.activity(project, provider, sessionId));
     this.catalog = new ControlCatalog(this.store, changed);
@@ -410,8 +410,6 @@ export class ControlService extends EventEmitter {
   project(projectId: string): Project { return this.ctx.project(projectId); }
   task(taskId: string): Task { return this.ctx.task(taskId); }
   run(runId: string): Run { return this.ctx.run(runId); }
-  /** A run's events (the agent graph finds its session in them), read from the journal. */
-  runEvents(runId: string): ControlEvent[] { return this.store.journal.eventsOf({ runId }); }
   /** The workers (Jobs and pods) of the active execution mode, leftovers included; 409 when it has none to show. */
   workers(): Promise<WorkersReport> { return executionBackends.workloads(this.store.state.settings.executionMode); }
   /** The newest worker of a run, from the execution mode that runs it; 409 when that mode has no workers to show. */
@@ -519,8 +517,7 @@ export class ControlService extends EventEmitter {
   async runContext(runId: string, agentId?: string): Promise<ContextWindowResult> {
     const run = this.run(runId);
     if (!aiProviders.isHistoryProvider(run.provider)) return { agents: [], agentId: '', snapshot: null, warnings: [] };
-    const context = { run, events: this.runEvents(run.id) };
-    const source = await this.agentGraph.source(this.runProject(run), context, agentId);
+    const source = await this.agentGraph.source(this.runProject(run), { run }, agentId);
     const snapshot = source.pointer ? await this.contextWindows.read(source.pointer.path, aiProviders.require(source.node.provider)).catch(() => null) : null;
     return { agents: source.result.agentTree.agents, agentId: source.node.id, snapshot, warnings: source.result.warnings };
   }
