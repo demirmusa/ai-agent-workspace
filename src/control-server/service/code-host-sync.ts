@@ -35,7 +35,7 @@ export interface CodeHostSyncDependencies {
   trigger(project: Project, host: CodeHostProvider, account: CodeHostAccount | undefined, action: 'run' | 'answer'): CodeHostTrigger;
   learnLabels(projectId: string, tags: string[]): void;
   /** Applies the milestones a sync returned; `before` are the project's milestones when the sync started. */
-  applyMilestones(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): void;
+  applyMilestones(project: Project, before: ProjectMilestone[], result: MilestoneSync, host: CodeHostProvider): Task[];
   dependencySatisfied(task: Task): boolean;
   hasMergeTarget(task: Task): boolean;
   answer(questionId: string, input: unknown): Question;
@@ -163,7 +163,7 @@ export class CodeHostSync {
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
     this.syncingProjects.add(projectId);
     const before = ctx.records.tasks({ projectId }).map((task) => structuredClone(task)), milestonesBefore = structuredClone(project.milestones ?? []);
-    const projectUpdatedAt = project.updatedAt, startedAt = Date.now(); let dirty = false;
+    const projectUpdatedAt = project.updatedAt, startedAt = Date.now(), touched: Task[] = []; let dirty = false;
     const started = new Date(startedAt - 60_000).toISOString();
     state.codeHostWatch ??= {};
     const watch = state.codeHostWatch[projectId] ??= { connectedAt: now(), issuesSince: now(), commentsSince: now(), seenComments: [] };
@@ -173,7 +173,7 @@ export class CodeHostSync {
       const result = await host.workItems.sync(structuredClone(project), before, { defaultProvider: ctx.providerSettings(projectId).defaultProvider, intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, ignored: state.ignoredWorkItems?.[projectId] ?? [], images: this.deps.attachments });
       if (this.stopped(host)) return structuredClone(project);
       // Preserve edits that arrived while network requests were in flight, but retain remote IDs.
-      const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []), touched: Task[] = [];
+      const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []);
       for (const remote of result.tasks) {
         if (remote.workItem && state.ignoredWorkItems?.[projectId]?.includes(remote.workItem.number)) continue;
         const current = ctx.records.task(remote.id) ?? (remote.workItem ? ctx.records.tasks({ projectId, workItemNumber: remote.workItem.number })[0] : undefined);
@@ -199,7 +199,7 @@ export class CodeHostSync {
         this.leftOut.set(projectId, leftOut);
         if (leftOut) ctx.event(null, null, `${host.id}.issues.ignored`, `Left out board ${host.workItems.noun}(s) ${leftOut}: opened by people without write access. Only ${host.workItems.noun}s by owners, members and collaborators become tasks.`, { projectId, issues: result.untrusted });
       }
-      if (result.milestones) this.deps.applyMilestones(project, milestonesBefore, result.milestones, host);
+      if (result.milestones) touched.push(...this.deps.applyMilestones(project, milestonesBefore, result.milestones, host));
       const learned = mergeLabels(project.labels ?? [], result.labels ?? []);
       if (learned.added.length) project.labels = learned.labels;
       const tags = ctx.records.tasks({ projectId }).flatMap((task) => task.tags ?? []);
@@ -217,8 +217,8 @@ export class CodeHostSync {
         await this.processComments(project, host, comments, watch);
         if (started > watch.commentsSince) watch.commentsSince = started;
       } catch (error) { if (!ctx.closing) ctx.event(null, null, `${host.id}.comments.error`, (error as Error).message, { projectId }); }
-      ctx.event(null, null, `${host.id}.sync`, `Synchronized ${project.name}.`, { projectId }); ctx.changed(); return structuredClone(project);
-    } catch (error) { if (!ctx.closing) { this.changes.failed(projectId, error); ctx.event(null, null, `${host.id}.error`, (error as Error).message, { projectId }); ctx.changed(); } throw error; }
+      ctx.event(null, null, `${host.id}.sync`, `Synchronized ${project.name}.`, { projectId }); ctx.changed({ projects: [project], tasks: touched }); return structuredClone(project);
+    } catch (error) { if (!ctx.closing) { this.changes.failed(projectId, error); ctx.event(null, null, `${host.id}.error`, (error as Error).message, { projectId }); ctx.changed({ projects: [project], tasks: touched }); } throw error; }
     finally { this.syncingProjects.delete(projectId); }
   }
   /**
@@ -246,7 +246,7 @@ export class CodeHostSync {
       const learned = mergeLabels(project.labels ?? [], result.labels);
       if (learned.added.length) { project.labels = learned.labels; project.updatedAt = now(); }
       ctx.event(null, null, `${host.id}.issues`, `Downloaded ${imported.length} ${host.workItems.noun}(s) from ${result.repository}.${result.untrusted ? ` Skipped ${result.untrusted} opened by people without write access.` : ''}`, { projectId, repository: result.repository, imported: imported.length, untrusted: result.untrusted });
-      ctx.changed(); return { imported: imported.length, repository: result.repository };
+      ctx.changed({ projects: [project] }); return { imported: imported.length, repository: result.repository };
     } finally { this.syncingProjects.delete(projectId); }
   }
   /** Mirror the outcome of a run on its work item: the explicit reply, else the agent's last message. */
@@ -263,7 +263,7 @@ export class CodeHostSync {
   postComment(project: Project, task: Task, body: string, runId: string | null = null): void {
     const number = task.workItem?.number, host = this.workHost(project); if (!number || !host?.comments) return;
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
-      if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
+      if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed({});
     }).catch((error) => { if (!this.ctx.closing && this.ctx.records.has(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
   }
   /**

@@ -21,9 +21,9 @@ export class ControlContext {
 
   /**
    * `changed` persists and publishes a mutation of the state. Name the records the code changed in place (see
-   * `StateChange`); `changed()` without them is always correct but compares the whole state.
+   * `StateChange`); `{ full: true }` says anything may have changed, for the rare change whose records are not known.
    */
-  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change?: StateChange) => void, readonly worktrees: WorktreeFolders = worktreeFolders(store.directory)) {}
+  constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change: StateChange) => void, readonly worktrees: WorktreeFolders = worktreeFolders(store.directory)) {}
 
   get state(): ControlState { return this.store.state; }
   get records(): WorkRecords { return this.store.records; }

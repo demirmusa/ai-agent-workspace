@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { ControlStore } from './store.js';
+import type { StateChange } from './state-changes.js';
 import { jsonObject, jsonText } from './validation.js';
 import { ControlError, type Project, type Task, type WorkflowDefinition, type WorkflowStep } from './types.js';
 
 /** Named stages retain their exact order and agent identities across restart and hand-off. */
 export class WorkflowCatalog {
-  constructor(private readonly store: ControlStore, private readonly changed: () => void) {}
+  constructor(private readonly store: ControlStore, private readonly changed: (change: StateChange) => void) {}
   workflow(workflowId: string): WorkflowDefinition {
     const value = this.store.state.workflows.find((entry) => entry.id === workflowId);
     if (!value) throw new ControlError('Workflow not found.', 404); return value;
@@ -42,17 +43,17 @@ export class WorkflowCatalog {
     if (this.store.state.workflows.length >= 200) throw new ControlError('Workflow library limit is 200.');
     const timestamp = new Date().toISOString();
     const result = { id: `workflow_${randomUUID()}`, ...this.fields(input), revision: 1, createdAt: timestamp, updatedAt: timestamp };
-    this.store.state.workflows.push(result); this.changed(); return structuredClone(result);
+    this.store.state.workflows.push(result); this.changed({}); return structuredClone(result);
   }
   update(workflowId: string, input: unknown): WorkflowDefinition {
     const previous = this.workflow(workflowId);
     Object.assign(previous, this.fields(input, previous), { revision: previous.revision + 1, updatedAt: new Date().toISOString() });
-    this.changed(); return structuredClone(previous);
+    this.changed({ workflows: [previous] }); return structuredClone(previous);
   }
   delete(workflowId: string): void {
     this.workflow(workflowId);
     if (this.store.records.anyTask({ workflowId })) throw new ControlError('Workflow is assigned to tasks. Remove those assignments or finish its runs first.', 409);
-    this.store.state.workflows = this.store.state.workflows.filter((workflow) => workflow.id !== workflowId); this.changed();
+    this.store.state.workflows = this.store.state.workflows.filter((workflow) => workflow.id !== workflowId); this.changed({});
   }
 }
 

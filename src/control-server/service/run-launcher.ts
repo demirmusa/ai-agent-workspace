@@ -264,7 +264,7 @@ export class RunLauncher {
     // Stopped while it was being found.
     if (runEnded(run)) { void handle.stop().catch(() => {}); return true; }
     ctx.handles.set(run.id, handle); if (handle.pid) run.pid = handle.pid;
-    ctx.event(run.id, run.taskId, 'reattached', `Service restarted; the ${backend.id} agent is still working and was attached again.`); ctx.changed();
+    ctx.event(run.id, run.taskId, 'reattached', `Service restarted; the ${backend.id} agent is still working and was attached again.`); ctx.changed({ runs: [run] });
     return true;
   }
   /** The run's project, located at its workspace. */

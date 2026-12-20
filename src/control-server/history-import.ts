@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { pathKey } from '../shared/core/paths.js';
 import { HISTORY_LIMITS, SessionHistory } from './history.js';
 import { ControlStore } from './store.js';
+import type { StateChange } from './state-changes.js';
 import { ControlError, type AgentExecutionStatus, type HistoricalSession, type HistoryProvider, type Project, type Task, type TaskStatus } from './types.js';
 
 /** An observation of an existing provider session, never an executable AIWS run. */
@@ -23,7 +24,7 @@ const validStatus = (value: unknown): value is AgentExecutionStatus => ['running
 /** Explicit, bounded archive import. Browsing never calls this mutation. */
 export class HistoryTaskImporter {
   private pending = new Map<string, Promise<HistoryTaskImportResult>>();
-  constructor(private history: SessionHistory, private store: ControlStore, private changed: () => void, private activity?: SessionActivity) {}
+  constructor(private history: SessionHistory, private store: ControlStore, private changed: (change: StateChange) => void, private activity?: SessionActivity) {}
 
   import(project: Project): Promise<HistoryTaskImportResult> {
     const active = this.pending.get(project.id); if (active) return active;
@@ -116,7 +117,7 @@ export class HistoryTaskImporter {
           this.store.records.addTasks(task); this.store.scheduleSave({}); mutated = true; result.imported++; result.taskIds.push(task.id);
         } catch (error) { result.errors.push({ sourceId: candidate.id, message: error instanceof Error ? error.message : 'Session could not be imported.' }); }
       }
-    } finally { if (mutated) this.changed(); }
+    } finally { if (mutated) this.changed({}); }
     result.warnings = [...warnings]; return result;
   }
 
@@ -133,6 +134,6 @@ export class HistoryTaskImporter {
       if (task.status !== source.syncedStatus) continue; // The user deliberately moved this imported card.
       if (source.status === observed && task.status === next) continue;
       task.status = next; source.status = observed; source.syncedStatus = next; task.updatedAt = new Date().toISOString(); this.store.scheduleSave({ tasks: [task] }); mutated = true;
-    } } finally { if (mutated) this.changed(); }
+    } } finally { if (mutated) this.changed({}); }
   }
 }

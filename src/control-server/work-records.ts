@@ -1,7 +1,7 @@
 /**
  * The one owner of how the service finds, adds and removes tasks, runs and questions. Every lookup names what it wants
  * (a task's runs, a project's tasks, the unfinished runs, …) instead of scanning the state arrays. Records come back as
- * the instances the service edits in place; mark an edit with `changed()` as before.
+ * the instances the service edits in place; mark an edit with `changed({ tasks: [task] })`.
  *
  * Memory holds the working set: the live records (service/state-view.ts liveRecords) and the records taken since the
  * last eviction (the identity map). Every other record is only in the database. A lookup matches the records in memory
@@ -9,7 +9,7 @@
  * (`load`), as the same instance while anything still holds one that left (`held`). After each save, and shortly
  * after records were read, `evict` drops what is no longer live and was not taken this turn; a record whose rows differ
  * from it (an edit not stored yet) stays until a save stores it, and one changed without a mark is reported. A record
- * that left memory and is marked again (`changed()` after an await) comes back into memory, so the save writes it.
+ * that left memory and is marked again (named by `changed` after an await) comes back into memory, so the save writes it.
  *
  * Under the change check (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a
  * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
@@ -50,6 +50,8 @@ export interface TaskQuery {
   inheritsProviderOtherThan?: string | undefined;
   /** Tasks with something to deliver (service/common.ts hasMergeTarget) whose delivery is not settled (deliverySettled). */
   awaitingDelivery?: true | undefined;
+  /** Tasks whose queued continuation holds a run slot (`queuedContinuation.awaitingSlot`). */
+  awaitingSlot?: true | undefined;
 }
 export interface RunQuery {
   ids?: readonly string[] | undefined;
@@ -83,7 +85,8 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
   && (query.withDependencies === undefined || task.dependsOn.length > 0)
   && (query.inheritsProviderOtherThan === undefined || (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
-  && (query.awaitingDelivery === undefined || (hasMergeTarget(task) && !deliverySettled(task)));
+  && (query.awaitingDelivery === undefined || (hasMergeTarget(task) && !deliverySettled(task)))
+  && (query.awaitingSlot === undefined || Boolean(task.queuedContinuation?.awaitingSlot));
 const matchesRun = (run: Run, query: RunQuery): boolean =>
   (query.ids === undefined || query.ids.includes(run.id))
   && (query.taskId === undefined || run.taskId === query.taskId)
@@ -138,6 +141,8 @@ export class WorkRecords {
   private added: string[] = [];
   private clearing = false;
   private source: WorkRecordsSource | undefined;
+  /** `priorityTasks` as of the last change that named tasks. */
+  private priority: Task[] | undefined;
   /** Records that left memory, by `<collection> <id>`, while anything still holds them: read back as the same instance. */
   private readonly held = new Map<string, WeakRef<Item>>();
   private readonly finalizer = new FinalizationRegistry<string>((key) => {
@@ -160,7 +165,7 @@ export class WorkRecords {
   liveHandles: () => ReadonlyMap<string, unknown> = () => NO_HANDLES;
   constructor(private readonly state: () => ControlState) {}
   /** Lets the database answer the queries (the store, once its tables are open); undefined filters the state again. */
-  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.taken.clear(); this.starts.clear(); this.held.clear(); this.recentlyEvicted = []; }
+  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.priority = undefined; this.taken.clear(); this.starts.clear(); this.held.clear(); this.recentlyEvicted = []; }
 
   task(id: string): Task | undefined { return this.take('tasks', this.byId('tasks', id) as Task | undefined, true); }
   run(id: string): Run | undefined { return this.take('runs', this.byId('runs', id) as Run | undefined, true); }
@@ -173,9 +178,16 @@ export class WorkRecords {
   questions(query: QuestionQuery = {}): Question[] { return this.query('questions', (sql) => sql.questionIds(query), (question) => matchesQuestion(question, query)); }
   /**
    * The tasks whose dependencies raise priorities in the ready queue (service/common.ts readyQueue): the unfinished ones
-   * blocked by another task. Only a blocked task raises a priority, so the others are not read.
+   * blocked by another task. Only a blocked task raises a priority, so the others are not read. With a database the
+   * answer is kept until a change names tasks or a commit changes them (`tasksChanged`): a ready task waiting for a slot asks every second.
    */
-  priorityTasks(): Task[] { return this.tasks({ archived: false, statuses: OPEN_TASK_STATUSES, withDependencies: true }); }
+  priorityTasks(): Task[] {
+    const query = (): Task[] => this.tasks({ archived: false, statuses: OPEN_TASK_STATUSES, withDependencies: true });
+    // Under the change check every answer is asked again, so the cross-check still sees it.
+    return this.source && !checkingStateChanges() ? this.priority ??= query() : query();
+  }
+  /** Tasks were marked or committed: answers kept from before are asked again. */
+  tasksChanged(): void { this.priority = undefined; }
   /** A task's newest run in collection order. */
   latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
   /** The provider session ids of every run, lower case. */
@@ -207,7 +219,7 @@ export class WorkRecords {
   has(task: Task): boolean { return this.byId('tasks', task.id) === task; }
 
   /** A record added is marked for the next save at once: until then only memory has it. */
-  addTasks(...tasks: Task[]): void { this.state().tasks.push(...tasks); for (const task of tasks) { this.adding('tasks', task); this.added.push(task.id); } }
+  addTasks(...tasks: Task[]): void { this.state().tasks.push(...tasks); for (const task of tasks) { this.adding('tasks', task); this.added.push(task.id); } this.tasksChanged(); }
   addRun(run: Run): void { this.state().runs.push(run); this.adding('runs', run); }
   addQuestion(question: Question): void { this.state().questions.push(question); this.adding('questions', question); }
   private adding(name: Collection, item: Item): void { this.take(name, item); this.source?.mark({ [name]: [item] }); }
@@ -216,6 +228,7 @@ export class WorkRecords {
   addedSince(count: number): string[] { return this.added.slice(count); }
   /** Removes tasks with their runs and questions, also those only stored: their rows and terminal replays go with the next save. */
   removeTasks(ids: ReadonlySet<string>): void {
+    this.tasksChanged();
     const state = this.state(), sql = this.source?.flushed()?.queries;
     const stored = (read: (taskIds: readonly string[]) => string[]): string[] => sql ? batches([...ids], read) : [];
     const runs = new Set([...state.runs.filter((run) => ids.has(run.taskId)).map((run) => run.id), ...stored((taskIds) => sql!.runIds({ taskIds }))]);
@@ -231,12 +244,12 @@ export class WorkRecords {
   }
   /**
    * Records marked by a change: one that left memory comes back (the instance named, or the one still held for an id),
-   * so the save writes it. One removed, or no longer stored, does not. A change that names nothing may have changed any
+   * so the save writes it. One removed, or no longer stored, does not. A `full` change may have changed any
    * record anything holds: every held one that differs from its rows comes back, so the save writes it.
    */
-  adopt(change: StateChange | undefined): void {
+  adopt(change: StateChange): void {
     if (!this.source) return;
-    if (!change || change.full) {
+    if (change.full) {
       for (const name of COLLECTIONS) {
         // Only the held records that differ from their rows: the others need no write.
         for (const [key, ref] of [...this.held]) {

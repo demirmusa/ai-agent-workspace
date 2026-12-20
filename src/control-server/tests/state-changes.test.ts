@@ -39,7 +39,7 @@ const find = <T extends { id: string }>(items: T[], id: string): T => items.find
  * Creates, updates, reorders and deletes across tasks, runs, questions and projects, each with the change its code would
  * name. Tasks, runs and questions keep their stored places and are deleted only through `removeTasks`.
  */
-const script: Array<[string, (state: Collections, store: ControlStore) => StateChange | undefined]> = [
+const script: Array<[string, (state: Collections, store: ControlStore) => StateChange]> = [
   ['create a task and a run', (state) => { state.tasks.push(task('t4')); state.runs.push(run('r4', 't4')); return {}; }],
   ['rename a task', (state) => { find(state.tasks, 't2').title = 'Renamed'; return { tasks: ['t2'] }; }],
   ['change a run and a question through their task', (state) => { find(state.runs, 'r3').status = 'waiting'; find(state.questions, 'q1').status = 'answered'; find(state.tasks, 't1').status = 'waiting'; return { tasks: [find(state.tasks, 't1')] }; }],
@@ -51,19 +51,18 @@ const script: Array<[string, (state: Collections, store: ControlStore) => StateC
   ['delete a project and its task', (state, store) => { store.records.removeTasks(new Set(state.tasks.filter((item) => item.projectId === 'p2').map((item) => item.id))); state.projects = state.projects.filter((item) => item.id !== 'p2'); return {}; }],
   ['ask and answer a question', (state) => { state.questions.push(question('q3', 'r4', 't4')); find(state.questions, 'q2').status = 'cancelled'; return { questions: ['q2'] }; }],
   ['change only a top-level value', (state) => { state.settings = { theme: 'dark' }; return {}; }],
-  ['change several records without naming them', (state) => { find(state.tasks, 't4').title = 'Unnamed'; find(state.runs, 'r4').status = 'completed'; find(state.projects, 'p1').name = 'First'; return undefined; }],
+  ['change several records with a full change', (state) => { find(state.tasks, 't4').title = 'Unnamed'; find(state.runs, 'r4').status = 'completed'; find(state.projects, 'p1').name = 'First'; return { full: true }; }],
   ['nothing', () => ({})],
   ['delete every task', (state, store) => { store.records.removeTasks(new Set(state.tasks.map((item) => item.id))); return {}; }],
 ];
 
 describe('dirty records', () => {
-  it('marks listed records, a task with its runs and questions, and everything without a change', () => {
+  it('marks listed records, a task with its runs and questions, and everything with full', () => {
     const dirty = new DirtyRecords();
     dirty.add({ tasks: ['t1'], projects: [{ id: 'p1' }] });
     expect([dirty.has('tasks', 't1'), dirty.has('projects', 'p1'), dirty.has('runs', 'r1', 't1'), dirty.has('questions', 'q1', 't1')]).toEqual([true, true, true, true]);
     expect([dirty.has('tasks', 't2'), dirty.has('runs', 'r2', 't2'), dirty.has('projects', 'p2'), dirty.has('schedules', 't1', 't1'), dirty.all]).toEqual([false, false, false, false, false]);
-    dirty.add(); expect([dirty.all, dirty.has('tasks', 't2')]).toEqual([true, true]);
-    const full = new DirtyRecords(); full.add({ full: true }); expect(full.all).toBe(true);
+    dirty.add({ full: true }); expect([dirty.all, dirty.has('tasks', 't2')]).toEqual([true, true]);
   });
 
   it('gives every consumer its own set, which starts with everything', () => {
@@ -188,6 +187,7 @@ describe('marked saves', () => {
       ['command', { provider: 'codex', command: { executable: 'x', args: [] } }, false, false],
       ['current run', { provider: 'codex', currentRunId: 'r1' }, false, false],
       ['queued', { provider: 'claude', queuedContinuation: { instruction: 'go', confirmationRequired: false, queuedAt: '2026-01-02T00:00:00.000Z' } }, false, false],
+      ['holds slot', { provider: 'claude', status: 'review', queuedContinuation: { instruction: 'go', confirmationRequired: false, queuedAt: '2026-01-01T00:00:00.000Z', awaitingSlot: true } }, false, false],
     ];
     Object.assign(store.state, { projects: [project('p1')], tasks: tasks.map(([id, fields]) => ({ ...task(id), ...fields })), runs: [], questions: [] });
     store.save(); vi.advanceTimersByTime(60_000);
@@ -195,6 +195,12 @@ describe('marked saves', () => {
     expect(store.records.tasks({ withDependencies: true }).map((item) => item.id)).toEqual(tasks.filter(([, , blocked]) => blocked).map(([id]) => id));
     expect(store.records.tasks({ projectId: 'p1', inheritsProviderOtherThan: 'claude' }).map((item) => item.id)).toEqual(tasks.filter(([, , , inherits]) => inherits).map(([id]) => id));
     expect(store.records.latestContinuationQueuedAt()).toBe(Date.parse('2026-01-02T00:00:00.000Z'));
+    expect(store.records.tasks({ awaitingSlot: true }).map((item) => item.id)).toEqual(['holds slot']);
+    // The blocked open tasks (kept outside the change check until tasks change).
+    const priority = store.records.priorityTasks();
+    expect(priority.map((item) => item.id)).toEqual(['blocked']);
+    const unblocked = store.records.task('blocked')!; unblocked.dependsOn = []; store.scheduleSave({ tasks: [unblocked] }); vi.advanceTimersByTime(200);
+    expect(store.records.priorityTasks()).toEqual([]);
   });
 
   it('pick up an unmarked change by their sweep, and an explicit save compares everything', () => {

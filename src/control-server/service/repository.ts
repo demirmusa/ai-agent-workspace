@@ -40,7 +40,7 @@ export class RepositoryOperations {
     return this.exclusive(projectId, async () => {
       const auth = this.codeHosts.gitAuth;
       const message = command === 'fetch' ? await gitFetch(project, auth) : command === 'pull' ? await gitPull(project, auth) : command === 'commit' ? await gitCommit(project, value) : await gitPush(project, value, auth);
-      this.ctx.event(null, null, `git.${command}`, message, { projectId }); this.ctx.changed();
+      this.ctx.event(null, null, `git.${command}`, message, { projectId }); this.ctx.changed({});
       return { message };
     });
   }
@@ -59,16 +59,16 @@ export class RepositoryOperations {
       const working = (path: string) => this.ctx.busyRuns().some((run) => run.workspacePath && resolve(run.workspacePath) === path);
       const targets = all ? folders : folders.filter((folder) => folder.path === value.path);
       if (!all && !targets.length) throw new ControlError('Folder not found.', 404);
-      const removed: string[] = [], errors: Array<{ path: string; error: string }> = [];
+      const removed: string[] = [], cleaned: Task[] = [], errors: Array<{ path: string; error: string }> = [];
       for (const folder of targets) {
         if (folder.active || working(folder.path)) { if (!all) errors.push({ path: folder.path, error: 'A task is working in this folder.' }); continue; }
         try {
           removeManagedFolder(project.repositoryPath, folder.path); removed.push(folder.path);
           const owner = this.ctx.records.tasks({ withField: 'worktree' }).find((task) => resolve(task.worktree!.path) === folder.path);
-          if (owner?.worktree?.mergedSha && !owner.worktree.cleanedAt) { owner.worktree.cleanedAt = now(); delete owner.worktree.cleanupWarning; }
+          if (owner?.worktree?.mergedSha && !owner.worktree.cleanedAt) { owner.worktree.cleanedAt = now(); delete owner.worktree.cleanupWarning; cleaned.push(owner); }
         } catch (error) { errors.push({ path: folder.path, error: (error as Error).message }); }
       }
-      if (removed.length) { this.ctx.event(null, null, 'git.folders.deleted', `Deleted ${removed.length} task folder(s).`, { projectId }); this.ctx.changed(); }
+      if (removed.length) { this.ctx.event(null, null, 'git.folders.deleted', `Deleted ${removed.length} task folder(s).`, { projectId }); this.ctx.changed({ tasks: cleaned }); }
       return { removed, errors };
     });
   }
@@ -86,7 +86,7 @@ export class RepositoryOperations {
       const owner = path ? ctx.records.tasks({ withField: 'worktree' }).find((task) => !task.worktree!.cleanedAt && resolve(task.worktree!.path) === resolve(path)) : undefined;
       if (owner?.worktree) { owner.worktree.cleanedAt = now(); owner.updatedAt = now(); }
       const message = `Deleted ${[path ? `worktree ${path}` : '', branch ? `branch ${branch}` : ''].filter(Boolean).join(' and ')}.`;
-      ctx.event(null, null, 'git.deleted', message, { projectId }); ctx.changed();
+      ctx.event(null, null, 'git.deleted', message, { projectId }); ctx.changed({ tasks: owner ? [owner] : [] });
       return { message, warnings };
     });
   }
@@ -114,7 +114,7 @@ export class RepositoryOperations {
         return { status: 'conflict', branch, conflicts: error.files, message: error.message };
       }
       if (task.queuedContinuation?.mergeRecovery) return { status: 'resolving', branch, taskId: task.id, conflicts: await conflictedFiles(tree!.path).catch(() => []) };
-      task.updatedAt = now(); ctx.changed();
+      task.updatedAt = now(); ctx.changed({ tasks: [task] });
       return { status: 'merged', branch, sha: tree!.mergedSha!, warnings: tree!.cleanupError ? [tree!.cleanupError] : [], taskId: task.id };
     }
     // The source branch of a resolver task is merged through that task, which also retries a failed resolution.
@@ -125,7 +125,7 @@ export class RepositoryOperations {
       if (active(project.repositoryPath) || checkedOut.some((entry) => active(entry.path))) throw new ControlError('An agent is using this branch or the main workspace. Wait for it to exit before merging.', 409);
       const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep, this.codeHosts.gitAuth);
       if (result.status === 'merged') {
-        ctx.event(null, null, 'git.merge', `Merged ${branch} into ${mainBranch}${keep ? '.' : ' and deleted it.'}${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`, { projectId, sha: result.sha }); ctx.changed();
+        ctx.event(null, null, 'git.merge', `Merged ${branch} into ${mainBranch}${keep ? '.' : ' and deleted it.'}${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`, { projectId, sha: result.sha }); ctx.changed({});
         return result;
       }
       if (result.status !== 'conflict' || keep) return result;

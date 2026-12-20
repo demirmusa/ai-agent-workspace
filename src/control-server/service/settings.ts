@@ -53,6 +53,6 @@ export class SettingsManager {
     else if (settings.systemEnabled) this.drainingTasks.clear();
     this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, addedProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays, ...(settings.controllerClaims ? { controllerClaims: true } : {}), ...(repositoryDiscovery ? { repositoryDiscovery } : {}) };
     this.refreshInheritedProviders();
-    this.ctx.changed(); return structuredClone(this.ctx.state.settings);
+    this.ctx.changed({}); return structuredClone(this.ctx.state.settings);
   }
 }

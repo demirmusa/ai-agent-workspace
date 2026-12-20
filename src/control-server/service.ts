@@ -30,6 +30,7 @@ import { SkillDiscovery, parseSkillFrontmatter, type SkillDiscoveryOptions } fro
 import { ControlStore } from './store.js';
 import { configuredAgentUrl, DEFAULT_CONTROL_URL } from '../shared/core/control-endpoint.js';
 import { ControlError, type ContextWindowResult, type ControlEvent, type ControlSettings, type ControlState, type DefaultProvider, type Project, type ProjectTeam, type ProviderModelCatalog, type Question, type Run, type SkillDefinition, type Task, type TaskMessage, type TaskOrganization, type TaskSearchResult, type TaskSession, type TerminalPrompt } from './types.js';
+import type { StateChange } from './state-changes.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
 import { WorkflowCatalog } from './workflows.js';
@@ -191,7 +192,7 @@ export class ControlService extends EventEmitter {
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     // A run with a process stays in memory until the process is gone (state-view.ts liveRecords).
     this.store.records.liveHandles = () => ctx.handles;
-    const changed = (): void => ctx.changed();
+    const changed = (change: StateChange): void => ctx.changed(change);
     this.auditLog = new AuditLog(this.store, { redact: (value) => ctx.journal.redact(value), retentionDays: () => this.store.state.settings.auditRetentionDays, teamOf: (projectId) => { try { return this.teamOf(ctx.project(projectId)); } catch { return undefined; } } });
     this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder, (ids) => this.changedRecords(ids));
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
@@ -307,7 +308,7 @@ export class ControlService extends EventEmitter {
     this.ctx.background(this.launcher.reattach(run).then((attached) => {
       if (attached || runEnded(run) || this.ctx.closing) return;
       if (this.completion.interrupt(run, 'Service restarted.')) this.continueInterrupted(run.taskId);
-      this.ctx.changed();
+      this.ctx.changed({ runs: [run], tasks: [run.taskId] });
     }));
   }
   /** A task whose run was interrupted (by a restart or by the PTY host) carries on: the agent resumes its session and is told what happened. A session that cannot be resumed continues in a new conversation with the saved history. */
@@ -365,7 +366,7 @@ export class ControlService extends EventEmitter {
    */
   pluginsStarted(): void { this.codeHostSync.claims.checkUnclaimed(); }
   /** A plugin changed (a code host registered, left, or was turned on or off): claims are checked as at start, and clients receive the new state. */
-  pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed(); }
+  pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed({}); }
   /** The state clients receive: the live state (state-view.ts liveRecords), or with `all` every task, run and question. */
   publicState(includeJournal = true, all = false): ControlState { return this.view(includeJournal, all); }
   /** A page of tasks, runs or questions read from the database (db/record-pages.ts), as clients receive them. */

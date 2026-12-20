@@ -9,7 +9,7 @@ import { executionBackends } from '../execution-backends/index.js';
 import { validateProjectWorker } from '../execution-backends/worker.js';
 import { validateProjectProviderSettings } from '../provider-settings.js';
 import { validateRunScripts } from '../run-scripts.js';
-import { ControlError, type Project, type ProjectLabel } from '../types.js';
+import { ControlError, type Project, type ProjectLabel, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { validateBranch } from '../workspace.js';
 import { repositoryBranches, validateMainBranch } from '../worktrees.js';
@@ -59,7 +59,7 @@ export class ProjectManager {
   create(input: unknown): Project {
     const value = jsonObject(input), workspaceId = this.deps.workspace(value.workspaceId);
     const project: Project = { id: newId('project'), ...this.validate(value), ...(workspaceId ? { workspaceId } : {}), createdAt: now(), updatedAt: now() };
-    this.ctx.state.projects.push(project); this.ctx.changed();
+    this.ctx.state.projects.push(project); this.ctx.changed({});
     this.ctx.background(this.deps.codeHosts.warmGitAuth([project.repositoryPath]));
     if (project.connection) this.deps.connectionChanged(null, project);
     return structuredClone(project);
@@ -107,20 +107,21 @@ export class ProjectManager {
     // Marked before the task query below, which reads the database (work-records.ts).
     this.ctx.store.scheduleSave({ projects: [project] });
     this.deps.refreshInheritedProviders(projectId);
+    const unlinked = disconnected ? this.ctx.records.tasks({ projectId, withField: 'workItem' }) : [];
     if (disconnected) {
-      for (const task of this.ctx.records.tasks({ projectId, withField: 'workItem' })) delete task.workItem;
+      for (const task of unlinked) delete task.workItem;
       unlinkMilestones(project);
       if (this.ctx.state.ignoredWorkItems) delete this.ctx.state.ignoredWorkItems[projectId];
       if (this.ctx.state.codeHostWatch) delete this.ctx.state.codeHostWatch[projectId];
       this.deps.connectionChanged(before!, project);
     }
-    this.ctx.changed(); return structuredClone(project);
+    this.ctx.changed({ projects: [project], tasks: unlinked }); return structuredClone(project);
   }
   /** Moves a project to a team; `undefined` is the default team. Only the user and team directory calls it, after its checks. */
   setTeam(projectId: string, teamId: string | undefined): Project {
     const project = this.ctx.project(projectId);
     if (teamId) project.teamId = teamId; else delete project.teamId;
-    project.updatedAt = now(); this.ctx.changed(); return structuredClone(project);
+    project.updatedAt = now(); this.ctx.changed({ projects: [project] }); return structuredClone(project);
   }
   /** Stores the projects in the given order; projects missing from the list keep their relative order after it. */
   reorder(input: unknown): Project[] {
@@ -130,7 +131,7 @@ export class ProjectManager {
     if (ids.some((id) => !known.has(id))) throw new ControlError('Unknown project in projectIds.', 404);
     const rank = new Map(ids.map((id, index) => [id, index]));
     projects.sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
-    this.ctx.changed(); return structuredClone(projects);
+    this.ctx.changed({}); return structuredClone(projects);
   }
   delete(projectId: string): void {
     if (this.ctx.project(projectId).general) throw new ControlError('The general workspace cannot be deleted.', 409);
@@ -145,6 +146,7 @@ export class ProjectManager {
     if (state.ignoredWorkItems) delete state.ignoredWorkItems[projectId];
     if (state.codeHostWatch) delete state.codeHostWatch[projectId];
     this.deps.forget(projectId);
+    // Its tasks left with their journal entries: clients take the whole journal again. Rare, so the save compares everything.
     this.ctx.changed({ full: true });
   }
   /**
@@ -162,11 +164,12 @@ export class ProjectManager {
     }
     const labels = validateLabels(value.labels.map((entry: unknown) => { const { previousName: _previous, ...label } = jsonObject(entry); return label; }));
     const kept = new Set(labels.map((label) => labelKey(label.name))), known = new Set((project.labels ?? []).map((label) => labelKey(label.name)));
+    const retagged: Task[] = [];
     for (const task of this.ctx.records.tasks({ projectId }).filter((item) => item.tags?.length)) {
       const tags = canonicalTags(task.tags!.map((tag) => renames.get(labelKey(tag)) ?? tag).filter((tag) => kept.has(labelKey(tag)) || !known.has(labelKey(tag))), labels);
-      if (JSON.stringify(tags) !== JSON.stringify(task.tags)) { task.tags = tags; task.updatedAt = now(); }
+      if (JSON.stringify(tags) !== JSON.stringify(task.tags)) { task.tags = tags; task.updatedAt = now(); retagged.push(task); }
     }
-    project.labels = labels; project.updatedAt = now(); this.ctx.changed(); return structuredClone(project);
+    project.labels = labels; project.updatedAt = now(); this.ctx.changed({ projects: [project], tasks: retagged }); return structuredClone(project);
   }
   /** The connected code host's labels; only while its plugin is on. */
   private labelHost(project: Project): CodeHostProvider & Required<Pick<CodeHostProvider, 'labels'>> {
@@ -184,14 +187,14 @@ export class ProjectManager {
     const merged = mergeLabels(project.labels ?? [], remote, overwrite);
     project.labels = merged.labels; project.updatedAt = now();
     this.ctx.event(null, null, `${host.id}.labels`, `Imported ${merged.added.length} new and ${merged.updated.length} updated labels from ${host.name}.`, { projectId });
-    this.ctx.changed(); return { project: structuredClone(project), added: merged.added, updated: merged.updated };
+    this.ctx.changed({ projects: [project] }); return { project: structuredClone(project), added: merged.added, updated: merged.updated };
   }
   /** Creates or updates the project's labels in the connected repository. */
   async exportLabels(projectId: string): Promise<{ created: string[]; updated: string[] }> {
     const project = this.ctx.project(projectId), host = this.labelHost(project);
     const result = await host.labels.export(project, project.labels ?? []);
     this.ctx.event(null, null, `${host.id}.labels`, `Exported labels to ${host.name}: ${result.created.length} created, ${result.updated.length} updated.`, { projectId });
-    this.ctx.changed(); return result;
+    this.ctx.changed({}); return result;
   }
   /** Task tags that are not project labels yet become labels, so every tag can be colored and synchronized. */
   learnLabels(projectId: string, tags: string[]): void {

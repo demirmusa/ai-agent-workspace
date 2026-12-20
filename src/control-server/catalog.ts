@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { jsonObject } from './validation.js';
 import { ControlError, type AgentDefinition, type AgentTemplateSource, type SkillDefinition, type SkillFile, type Provider, type ExecutionSnapshot } from './types.js';
 import type { ControlStore } from './store.js';
+import type { StateChange } from './state-changes.js';
 import { aiProviders } from './ai-providers/index.js';
 import { providerNotAdded } from './provider-args.js';
 
@@ -43,7 +44,7 @@ export function validateSkillFiles(content: string, input: unknown): SkillFile[]
 }
 
 export class ControlCatalog {
-  constructor(private store: ControlStore, private changed: () => void) {}
+  constructor(private store: ControlStore, private changed: (change: StateChange) => void) {}
   agent(agentId: string): AgentDefinition {
     const item = this.store.state.agents.find((value) => value.id === agentId); if (!item) throw new ControlError('Agent profile not found.', 404); return item;
   }
@@ -95,16 +96,16 @@ export class ControlCatalog {
   createAgent(input: unknown): AgentDefinition {
     if (this.store.state.agents.length >= 200) throw new ControlError('Agent library limit is 200.');
     const timestamp = new Date().toISOString(); const value = { id: `agent_${randomUUID()}`, ...this.agentFields(jsonObject(input)), revision: 1, createdAt: timestamp, updatedAt: timestamp };
-    this.store.state.agents.push(value); this.changed(); return structuredClone(value);
+    this.store.state.agents.push(value); this.changed({}); return structuredClone(value);
   }
   updateAgent(agentId: string, input: unknown): AgentDefinition {
     const value = this.agent(agentId); const fields = this.agentFields(jsonObject(input), value);
-    delete value.model; delete value.reasoningEffort; delete value.command; delete value.templateSource; Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed(); return structuredClone(value);
+    delete value.model; delete value.reasoningEffort; delete value.command; delete value.templateSource; Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed({ agents: [value] }); return structuredClone(value);
   }
   deleteAgent(agentId: string): void {
     this.agent(agentId); if (this.store.records.anyTask({ agentId })) throw new ControlError('Agent is assigned to tasks. Unassign those tasks first.', 409);
     if (this.store.state.workflows.some((workflow) => workflow.steps.some((step) => step.agentId === agentId))) throw new ControlError('Agent is used by a workflow. Update that workflow first.', 409);
-    this.store.state.agents = this.store.state.agents.filter((item) => item.id !== agentId); this.changed();
+    this.store.state.agents = this.store.state.agents.filter((item) => item.id !== agentId); this.changed({});
   }
   private skillFields(input: Record<string, unknown>, previous?: SkillDefinition): Omit<SkillDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'> {
     const name = text(input.name, 'name', 200, previous?.name).trim(); if (!name) throw new ControlError('Skill name is required.');
@@ -114,16 +115,16 @@ export class ControlCatalog {
   createSkill(input: unknown): SkillDefinition {
     if (this.store.state.skills.length >= 200) throw new ControlError('Skill library limit is 200.');
     const timestamp = new Date().toISOString(); const value = { id: `skill_${randomUUID()}`, ...this.skillFields(jsonObject(input)), revision: 1, createdAt: timestamp, updatedAt: timestamp };
-    this.store.state.skills.push(value); this.changed(); return structuredClone(value);
+    this.store.state.skills.push(value); this.changed({}); return structuredClone(value);
   }
   updateSkill(skillId: string, input: unknown): SkillDefinition {
     const value = this.skill(skillId); const fields = this.skillFields(jsonObject(input), value);
-    Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed(); return structuredClone(value);
+    Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed({ skills: [value] }); return structuredClone(value);
   }
   deleteSkill(skillId: string): void {
     this.skill(skillId);
     if (this.store.state.agents.some((agent) => agent.skillIds.includes(skillId)) || this.store.records.anyTask({ skillId })) throw new ControlError('Skill is referenced by an agent or task. Remove those references first.', 409);
-    this.store.state.skills = this.store.state.skills.filter((skill) => skill.id !== skillId); this.changed();
+    this.store.state.skills = this.store.state.skills.filter((skill) => skill.id !== skillId); this.changed({});
   }
   /** Copies a skill folder of the server into the library, with the same limits as a skill written in the editor. */
   async importSkill(input: unknown): Promise<SkillDefinition> {
