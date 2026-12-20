@@ -37,6 +37,33 @@ async function setup() {
 interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 
 describe('record pages', () => {
+  it('streams complete collections in one authorized snapshot across concurrent commits', async () => {
+    const { server, project, task, get } = await setup();
+    const example = task('before', { status: 'done' }), store = server.service.store;
+    const copies = Array.from({ length: 125 }, (_, i) => ({ ...example, id: 'copy' + (i + 1) }));
+    store.state.tasks.push(...copies);
+    store.markChanged({ tasks: copies });
+    store.save();
+    const iterator = store.exportRecords([project.id]);
+    expect(iterator.next().value).toEqual({ name: 'tasks' });
+    const first = iterator.next().value!.items!;
+    expect(first.length).toBeLessThan(126);
+    const last = server.service.task('copy125');
+    last.title = 'after';
+    store.markChanged({ tasks: [last] });
+    store.save();
+    const rest = Array.from(iterator).flatMap(part => part.items ?? []);
+    expect(rest.at(-1)).toMatchObject({ id: 'copy125', title: 'before' });
+    const all = (await get<ControlState>('/state?all=true&journal=0')).body;
+    expect(all.tasks).toHaveLength(126);
+    expect(all.tasks.at(-1)).toMatchObject({ id: 'copy125', title: 'after' });
+    expect(all).not.toHaveProperty('events');
+    expect(Array.from(store.exportRecords([])).filter(part => part.items)).toEqual([]);
+    const abandoned = store.exportRecords();
+    abandoned.next(); abandoned.next(); abandoned.return();
+    expect(store.pages().tasks({ limit: 1 }).total).toBe(126);
+  });
+
   it('returns dashboard aggregates without hydrating history and validates the calendar', async () => {
     const { server, task, project, get } = await setup();
     const owner = task('Dashboard', { status: 'done' });

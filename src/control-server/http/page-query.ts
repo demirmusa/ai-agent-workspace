@@ -29,10 +29,14 @@ function time(query: URLSearchParams, name: string): string | undefined {
 }
 
 /** The projects a page may hold records of: the visible ones, narrowed to `projectId` when given; undefined for all. */
+export function visibleProjects(c: RouteContext): string[] | undefined {
+  if (c.access.unrestricted) return;
+  const state = c.service.store.state;
+  return [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].map((project) => project.id).filter((id) => c.access.sees(id));
+}
 function projects(c: RouteContext): string[] | undefined {
-  const asked = list(c.query, 'projectId');
-  if (c.access.unrestricted) return asked;
-  const state = c.service.store.state, visible = [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].map((project) => project.id).filter((id) => c.access.sees(id));
+  const asked = list(c.query, 'projectId'), visible = visibleProjects(c);
+  if (!visible) return asked;
   return asked ? asked.filter((id) => visible.includes(id)) : visible;
 }
 

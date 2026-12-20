@@ -20,7 +20,8 @@ import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-back
 import { transaction } from './db/records.js';
 import { backupDatabase, BACKUP_RESERVE, MB, megabytes, writeAtomically } from './db/backup.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
-import { RecordPages } from './db/record-pages.js';
+import { RecordPages, visibleBatches } from './db/record-pages.js';
+import { runView, taskViews } from './service/state-view.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
 import { ProjectStatsQuery } from './db/project-stats.js';
 import { configureConnection, createSchema, ensureIndexes, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
@@ -645,6 +646,23 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db || !this.recordPages) throw new ControlError('The control database is closed.', 503);
     this.commitPending();
     return this.recordPages;
+  }
+  /** One WAL snapshot for an entire export. Never hold a read transaction on the writer while the network drains. */
+  *exportRecords(projects?: readonly string[]) {
+    const db = openDatabase(this.path, true);
+    try {
+      db.exec('PRAGMA temp_store=FILE; BEGIN');
+      const tables = openRepositories(db), queries = new WorkQueries(db), now = Date.now();
+      const journal = new StoreJournal(db, tables, () => {}, () => true);
+      yield { name: 'tasks' };
+      for (const page of visibleBatches(tables.tasks, 'tasks', projects)) {
+        yield { items: taskViews(page, journal, queries.runUsage(page.map(task => task.id), [])) };
+      }
+      yield { name: 'runs' };
+      for (const page of visibleBatches(tables.runs, 'runs', projects)) yield { items: page.map(run => runView(run, now)) };
+      yield { name: 'questions' };
+      for (const page of visibleBatches(tables.questions, 'questions', projects)) yield { items: page };
+    } finally { db.close(); }
   }
   /**
    * Writes every change since the previous save in one transaction, comparing every record, also those that left memory

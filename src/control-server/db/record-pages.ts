@@ -119,6 +119,14 @@ class Conditions {
   get where(): string { return this.clauses.join(' AND '); }
 }
 
+/** Use the page authorization predicates for the complete collection too. */
+export function visibleBatches<T>(records: Records<T>, name: 'tasks' | 'runs' | 'questions', projects?: readonly string[]) {
+  const where = new Conditions();
+  if (name === 'tasks') where.in('project_id', projects);
+  else where.visibleTasks(name, projects, false);
+  return records.orderedBatches(where.where, where.params, PAGE_LIMIT.default);
+}
+
 export class RecordPages {
   private readonly imported;
   constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> },
