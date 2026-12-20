@@ -112,7 +112,7 @@ export class StateTables {
   /** Stored records of a collection by id, in collection order; read in batches, so a long list stays under SQLite's limit of parameters. */
   private stored(name: RecordCollection, ids: readonly string[], digests: boolean): Array<StoredRecord<Keyed>> {
     const records = this.collections[name];
-    const items = batches(ids, (batch) => records.query({ where: `${records.aggregate.keyColumn} IN (${batch.map(() => '?').join(', ')})`, params: [...batch] }, { digests }));
+    const items = batches(ids, (batch) => records.byKey(batch, digests));
     return items.sort((a, b) => a.order - b.order);
   }
   /**

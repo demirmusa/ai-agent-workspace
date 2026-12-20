@@ -4,7 +4,7 @@
  * service edits. The conditions mirror work-records.ts `matchesTask`, `matchesRun` and `matchesQuestion`.
  */
 import type { SQLInputValue } from 'node:sqlite';
-import { StatementCache } from './records.js';
+import { parameters as list, StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { TaskRunUsage } from '../service/state-view.js';
@@ -20,7 +20,6 @@ export function latestRunSelection(taskIds: readonly string[]): string {
 }
 
 type Condition = [sql: string, params: SQLInputValue[]];
-const list = (values: readonly string[]): string => values.map(() => '?').join(', ');
 /** Lists longer than this are read in batches, so that a statement stays under SQLite's limit of parameters. */
 export const BATCH = 500;
 /** Reads a long list of values in batches of BATCH and joins what each batch read. */

@@ -357,16 +357,15 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   const prototype = Object.getPrototypeOf(value) as unknown;
   return prototype === Object.prototype || prototype === null;
 };
-const blankRows = new WeakMap<TablePlan, string>();
+const blankRows = new WeakMap<TablePlan, Row>();
 /**
- * A new row of `table` with every column null (a flag 0). It is parsed from JSON, since V8 builds a parsed object with
- * all its properties at once: a wide row given its columns one by one becomes a dictionary several times the size, and
- * encoding or reading every record allocated mostly those.
+ * Every column starts null (a flag 0). Copy the table's flat template in one step to keep
+ * the shape of wide rows stable without parsing the same JSON for each record.
  */
 export function blankRow(table: TablePlan): Row {
-  let json = blankRows.get(table);
-  if (json === undefined) blankRows.set(table, json = JSON.stringify(Object.fromEntries(table.columns.map((column) => [column.name, column.check === 'flag' ? 0 : null]))));
-  return JSON.parse(json) as Row;
+  let row = blankRows.get(table);
+  if (!row) blankRows.set(table, row = Object.fromEntries(table.columns.map((column) => [column.name, column.check === 'flag' ? 0 : null])));
+  return { ...row };
 }
 /** A new row of a child table, with the parent columns taken from the parent row. */
 function childRow(table: TablePlan, parentRow: Row): Row {

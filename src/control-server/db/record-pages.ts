@@ -14,7 +14,7 @@ import type { Question, Task } from '../types.js';
 import { ControlError } from '../types.js';
 import { FINISHED_RUN, type RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
-import type { Records } from './records.js';
+import { parameters, type Records } from './records.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
 import { latestRunSelection } from './work-queries.js';
 
@@ -103,7 +103,7 @@ class Conditions {
   in(column: string, values: readonly string[] | undefined): void {
     if (values === undefined) return;
     if (!values.length) { this.add('0'); return; }
-    this.add(`${column} IN (${values.map(() => '?').join(', ')})`, ...values);
+    this.add(`${column} IN (${parameters(values)})`, ...values);
   }
   /** By-id lookups check the parent task by key instead of listing a project's entire history. */
   visibleTasks(table: 'runs' | 'questions', projectIds: readonly string[] | undefined, byId: boolean): void {

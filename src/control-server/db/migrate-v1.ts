@@ -28,7 +28,7 @@ import type { TaskDraft } from '../task-draft.js';
 import { isRecordCollection, RECORD_COLLECTIONS, type RecordCollection } from '../state-changes.js';
 import { CHANGE_FEED } from './codecs/code-host.js';
 import { backupDatabase, BACKUP_RESERVE, MB, megabytes, writeAtomically } from './backup.js';
-import { transaction, type Records } from './records.js';
+import { parameters, transaction, type Records } from './records.js';
 import { openRepositories, type Repositories } from './repositories.js';
 import { AUDIT_CUTOFF_META, SCHEMA_VERSION, schemaSql, V1_GUARD_SQL } from './schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, CONTROLLER_META, SCHEMA_MIGRATED_META, SETTINGS_UPGRADE_META, type Sealer, type StoredClaim } from './service-tables.js';
@@ -58,7 +58,7 @@ function record(row: LegacyRecord, name: string): Item {
 /** Only the catalogs and top-level values, as the old store read them (before normalizing). */
 export function readV1Catalog(db: DatabaseSync): Partial<ControlState> {
   const state: Record<string, unknown> = Object.create(null);
-  const unknown = db.prepare(`SELECT collection FROM records WHERE collection NOT IN (${RECORD_COLLECTIONS.map(() => '?').join(', ')}) LIMIT 1`).get(...RECORD_COLLECTIONS);
+  const unknown = db.prepare(`SELECT collection FROM records WHERE collection NOT IN (${parameters(RECORD_COLLECTIONS)}) LIMIT 1`).get(...RECORD_COLLECTIONS);
   if (unknown) throw new Error(`unknown record collection ${unknown.collection as string}`);
   const statement = db.prepare('SELECT id, data FROM records WHERE collection = ? ORDER BY position');
   for (const name of RECORD_COLLECTIONS) {
@@ -134,7 +134,7 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     }
     if (state.schemaVersion !== 1) throw new Error('unsupported meta value state.schemaVersion');
     // The v1 indexes and triggers share names with the new ones: drop them, and move the v1 tables aside.
-    const owned = db.prepare(`SELECT type, name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND sql IS NOT NULL AND tbl_name IN (${V1_TABLES.map(() => '?').join(', ')})`).all(...V1_TABLES) as Array<{ type: string; name: string }>;
+    const owned = db.prepare(`SELECT type, name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND sql IS NOT NULL AND tbl_name IN (${parameters(V1_TABLES)})`).all(...V1_TABLES) as Array<{ type: string; name: string }>;
     for (const item of owned) db.exec(`DROP ${item.type.toUpperCase()} "${item.name.replaceAll('"', '""')}"`);
     const present = V1_TABLES.filter((table) => tableExists(db, table));
     for (const table of present) db.exec(`ALTER TABLE ${table} RENAME TO ${aside(table)}`);
