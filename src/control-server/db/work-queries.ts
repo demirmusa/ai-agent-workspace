@@ -63,7 +63,12 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.milestoneId !== undefined) conditions.push(['milestone_id = ?', [query.milestoneId]]);
   if (query.workflowId !== undefined) conditions.push(["(workflow_id = ? OR EXISTS (SELECT 1 FROM task_workflow_progress WHERE task_workflow_progress.task_id = tasks.id AND def_id = ? AND status = 'running'))", [query.workflowId, query.workflowId]]);
   if (query.withField !== undefined) conditions.push([PRESENT[query.withField], []]);
-  if (query.resumedSession) conditions.push(['hr_session_id IS NOT NULL AND hr_provider = ? AND lower(hr_session_id) = ?', [query.resumedSession.provider, query.resumedSession.sessionId.toLowerCase()]]);
+  if (query.resumedSession) {
+    const { provider, sessionId, exact } = query.resumedSession;
+    // Use the same SQL normalization on both sides of the index probe, even for opaque non-ASCII IDs.
+    conditions.push(['hr_session_id IS NOT NULL AND hr_provider = ? AND lower(hr_session_id) = lower(?)', [provider, sessionId]]);
+    if (exact) conditions.push(['hr_session_id = ?', [sessionId]]);
+  }
   if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : [NOTHING, []]);
   if (query.withDependencies) conditions.push(['EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id)', []]);
   if (query.inheritsProviderOtherThan !== undefined) conditions.push([`${INHERITS_PROVIDER} AND provider <> ?`, [query.inheritsProviderOtherThan]]);

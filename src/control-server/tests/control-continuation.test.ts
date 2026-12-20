@@ -41,6 +41,20 @@ describe('closed task continuation and forks', () => {
     expect(next.historyResume).toBeUndefined(); expect(next.executionSnapshot?.context).toContain('Previous answer');
     expect(next.executionSnapshot?.task.description).toBe('New work');
   });
+  it('checks only the recorded provider session and refuses another task queued for that ID', async () => {
+    const { service, task, project } = await fixture();
+    const run = service.startTask(task.id), sessionId = randomUUID();
+    service.reportSession(run.id, { sessionId });
+    end(service, run.id);
+    const other = service.createTask({ projectId: project.id, title: 'Other', provider: 'codex', status: 'ready', autoStart: false });
+    const pending = service.task(other.id);
+    pending.historyResume = { provider: 'codex', sessionId, sourceId: '', initialMessage: '', recorded: true };
+    service.store.markChanged({ tasks: [pending] });
+    const lookups = vi.spyOn(service.store.records, 'tasks');
+    await expect(service.sendTaskMessage(task.id, { text: 'Follow up', continueSession: true })).rejects.toThrow('already queued or open in another task');
+    expect(lookups).toHaveBeenCalledWith({ resumedSession: { provider: 'codex', sessionId, exact: true } });
+    expect(launchRuntime).toHaveBeenCalledTimes(1);
+  });
   it.each([
     { confirmed: false, change: 'removed' }, { confirmed: false, change: 'moved' },
     { confirmed: true, change: 'removed' }, { confirmed: true, change: 'moved' },
