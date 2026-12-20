@@ -8,6 +8,8 @@ import { ControlStore, databaseStatistics, decodeReplay, encodeReplay, fullVacuu
 import { replayCut, replayTail } from '../replay-cut.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { terminalSize, type ProjectTerminal, type Run, type Task } from '../types.js';
+import { BATCH } from '../db/work-queries.js';
+import { writeV1Database } from './fixtures/db-v1.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], servers: RunningControlServer[] = [];
 const limits = { ...storageMaintenance };
@@ -138,6 +140,38 @@ afterEach(async () => {
 });
 
 describe('terminal replay storage', () => {
+  it('counts legacy replays in bytes and identifies owners before migration, even without a compressed table', () => {
+    const path = writeV1Database(directory(), {
+      records: { runs: [{ id: 'r1' }], terminals: [{ id: 't1' }] },
+      chunks: { r1: 'hi', t1: '🚀', gone: '?' },
+    });
+    makeOlder(path);
+    expect(databaseStatistics(path).replays).toEqual({
+      count: 3, runs: 1, terminals: 1, orphaned: 1, compressed: 0, bytes: 7, chunks: 3,
+      largest: { id: 't1', owner: 'terminals', chunks: 1, bytes: 4 },
+    });
+  });
+
+  it('yields after a page of short stored replays and follows the cursor to a later orphan', async () => {
+    const store = open(directory()), now = later(), encoded = encodeReplay('x');
+    expect(databaseStatistics(store.path).replays).toMatchObject({ count: 0, bytes: 0, largest: null });
+    store.state.tasks.push(task('task_a')); store.save();
+    const ids = Array.from({ length: BATCH + 1 }, (_, index) => `r_${index}`);
+    store.update((tables) => ids.forEach((id, index) => tables.runs.insertNew(run(id, 'task_a'), index)));
+    const db = new DatabaseSync(store.path);
+    try {
+      db.exec('BEGIN');
+      const insert = db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, 0, 1, ?, ?)');
+      for (const id of [...ids, 'z_orphan']) insert.run(id, REPLAY_ENCODING, encoded);
+      db.exec('COMMIT');
+    } finally { db.close(); }
+    expect(store.maintain(0, now)).toMatchObject({ more: true, removed: 0 });
+    expect(rows(store, 'terminal_replays', 'z_orphan')).toHaveLength(1);
+    expect(await drain(store, now, 0)).toMatchObject({ removed: 1, trimmed: 0 });
+    expect(databaseStatistics(store.path).replays).toMatchObject({ runs: ids.length, orphaned: 0, bytes: encoded.length * ids.length });
+    expect(store.state.runs).toHaveLength(0);
+  });
+
   it('encodes a replay as deflate and decodes it back with its colors and wide characters, and cuts a replay at a sequence boundary', () => {
     const text = output(200_000), data = encodeReplay(text);
     expect(data.length).toBeLessThan(Buffer.byteLength(text) / 5);
@@ -185,6 +219,11 @@ describe('terminal replay storage', () => {
     expect(rows(store, 'terminal_chunks', 'run_a')).toEqual([expect.objectContaining({ offset: 30_000 })]);
     expect(store.terminalOutput(store.records.runs()[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
     expect(store.records.runs()[0]!.terminalLength).toBe(30_013);
+    const bytes = encodeReplay(first).length + 13;
+    expect(databaseStatistics(store.path).replays).toEqual({
+      count: 2, runs: 2, terminals: 0, orphaned: 0, compressed: 1, bytes: bytes + 'still running'.length, chunks: 2,
+      largest: { id: 'run_a', owner: 'runs', chunks: 1, bytes },
+    });
     Object.assign(store.records.runs()[0]!, { status: 'failed', finishedAt: iso(Date.now()), exitCode: 1 }); store.save(); delete store.records.runs()[0]!.terminalOutput;
     expect(store.maintain(25, later())).toMatchObject({ compacted: 1 });
     expect(rows(store, 'terminal_chunks', 'run_a')).toHaveLength(0);

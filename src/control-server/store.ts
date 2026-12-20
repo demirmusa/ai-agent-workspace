@@ -11,7 +11,7 @@ import { mergeLabels, validateLabel } from './labels.js';
 import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE } from './types.js';
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
-import { replayCut } from './replay-cut.js';
+import { replayCut, type ReplayRun } from './replay-cut.js';
 import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, StateChanges, type StateChange } from './state-changes.js';
 import { liveRecords } from './service/state-view.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
@@ -27,7 +27,7 @@ import { configureConnection, createSchema, ensureIndexes, SCHEMA_VERSION, TERMI
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, SETTINGS_UPGRADE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
-import { WorkQueries } from './db/work-queries.js';
+import { BATCH, WorkQueries } from './db/work-queries.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
 import { backUpV1, isV1Database, migrateV1, readV1Catalog } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
@@ -51,12 +51,16 @@ export function decodeReplay(encoding: string, data: Uint8Array): string {
   if (encoding !== REPLAY_ENCODING) throw new Error(`Unknown terminal replay encoding: ${encoding}`);
   return inflateSync(data).toString('utf8');
 }
-/** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
-/** What the replay checks read of a run's stored row (`replayOwner`, `replayOwners`). */
-const REPLAY_OWNER_COLUMNS = 'runs.id AS id, runs.terminal_kind IS NOT NULL AS terminal, runs.status AS status, runs.started_at AS startedAt, runs.finished_at AS finishedAt';
-type ReplayOwnerRow = { id: string; terminal: number; status: Run['status']; startedAt: string; finishedAt: string | null };
-const replayOwner = (row: ReplayOwnerRow): { run: Run; terminal: boolean } => ({ run: { id: row.id, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt } as Run, terminal: Boolean(row.terminal) });
-const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
+/** The maintenance pass needs a run's timing and screen geometry. Only a cut needs its resize history. */
+const REPLAY_OWNER_COLUMNS = 'id, terminal_kind IS NOT NULL AS terminal, status, started_at AS startedAt, finished_at AS finishedAt, cols, rows, terminal_mode AS terminalMode';
+type ReplayOwner = Pick<Run, 'id' | 'status' | 'startedAt' | 'finishedAt'> & ReplayRun;
+type ReplayOwnerRow = Omit<ReplayOwner, 'terminalResizes'> & { terminal: number };
+type ReplayCheck = { run: ReplayOwner; terminal: boolean; stored?: boolean };
+const replayFinished = (run: ReplayOwner): boolean => Boolean(run.finishedAt) || runEnded(run);
+/** These are hints. Evicting one can repeat a trim or warning, but never discards replay data. */
+function limitReplayCache(cache: Set<string> | Map<string, number>): void {
+  if (cache.size > BATCH) cache.delete(cache.keys().next().value!);
+}
 /** Appends a PTY chunk to the run's in-memory replay and returns the chunk's offset in the run's terminal stream. */
 export function appendReplay(run: Run, previous: string, data: string): number {
   const offset = run.terminalLength ?? previous.length;
@@ -163,6 +167,34 @@ export interface DatabaseStatistics {
   replays: { count: number; runs: number; terminals: number; orphaned: number; chunks: number; compressed?: number; bytes: number; largest: { id: string; owner: 'runs' | 'terminals' | null; chunks: number; bytes: number } | null };
 }
 
+/** Count a resumed run's compressed row and subsequent chunks as one replay. The only MAX in the
+ * aggregate makes SQLite take the ungrouped id, owner and chunk count from the largest replay. */
+function replayStatistics(db: DatabaseSync, relational: boolean, hasCompressed: boolean): DatabaseStatistics['replays'] {
+  const compressed = hasCompressed ? 'SELECT run_id, length(data) AS bytes FROM terminal_replays' : 'SELECT NULL AS run_id, 0 AS bytes WHERE 0';
+  const owners = relational
+    ? "SELECT id, CASE WHEN terminal_kind IS NULL THEN 'runs' ELSE 'terminals' END AS owner FROM runs"
+    : "SELECT id, collection AS owner FROM records WHERE collection IN ('runs', 'terminals')";
+  const row = db.prepare(`WITH
+    compressed AS NOT MATERIALIZED (${compressed}),
+    chunks AS (SELECT run_id, COUNT(*) AS n, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id),
+    stored AS (
+      SELECT run_id, n, chunks.bytes + COALESCE(compressed.bytes, 0) AS size, compressed.bytes IS NOT NULL AS zipped
+      FROM chunks LEFT JOIN compressed USING (run_id)
+      UNION ALL
+      SELECT run_id, 0, bytes, 1 FROM compressed
+      WHERE NOT EXISTS (SELECT 1 FROM terminal_chunks WHERE terminal_chunks.run_id = compressed.run_id)
+    )
+    SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE owner = 'runs') AS runs,
+      COUNT(*) FILTER (WHERE owner = 'terminals') AS terminals, COUNT(*) FILTER (WHERE owner IS NULL) AS orphaned,
+      COALESCE(SUM(n), 0) AS chunks, COALESCE(SUM(zipped), 0) AS compressed, COALESCE(SUM(size), 0) AS bytes,
+      run_id AS id, owner, n AS largestChunks, MAX(size) AS largestBytes
+    FROM stored LEFT JOIN (${owners}) ON id = stored.run_id`).get() as unknown as Omit<DatabaseStatistics['replays'], 'largest'> & {
+      id: string | null; owner: 'runs' | 'terminals' | null; largestChunks: number; largestBytes: number;
+    };
+  const { id, owner, largestChunks, largestBytes, ...totals } = row;
+  return { ...totals, largest: id === null ? null : { id, owner, chunks: largestChunks, bytes: largestBytes } };
+}
+
 /** Statistics of a control database, read in one read-only transaction: safe while the service runs, and it takes no lock. */
 export function databaseStatistics(path: string): DatabaseStatistics {
   const db = openDatabase(path, true), size = (file: string): number => existsSync(file) ? statSync(file).size : 0;
@@ -177,27 +209,14 @@ export function databaseStatistics(path: string): DatabaseStatistics {
       .map(({ name }) => ({ name, rows: number(`SELECT COUNT(*) FROM "${name.replaceAll('"', '""')}"`), bytes: bytes(name, true), indexBytes: bytes(name, false) }));
     // A database an older version wrote (not upgraded yet) has no record tables to count.
     const relational = number('PRAGMA user_version') === SCHEMA_VERSION, repos = relational ? openRepositories(db) : undefined;
+    const counts = new Map(tables.map(({ name, rows }) => [name, rows]));
     const collections = repos ? RECORD_COLLECTIONS.map((name) => {
-      const aggregate = repos[name].aggregate, rows = repos[name].keys().length;
-      const shared = name === 'runs' || name === 'terminals' || name === 'projects' ? number(`SELECT COUNT(*) FROM ${aggregate.root.name}`) : rows;
+      const aggregate = repos[name].aggregate, shared = counts.get(aggregate.root.name)!;
+      const rows = name === 'runs' || name === 'terminals' || name === 'projects' ? repos[name].count('', []) : shared;
       const size = aggregate.tables.reduce((total, table) => total + (bytes(table.name, true) ?? 0) + (bytes(table.name, false) ?? 0), 0);
       return { name, rows, bytes: shared ? Math.round(size * rows / shared) : 0 };
     }).sort((a, b) => b.bytes - a.bytes) : [];
-    const owners = new Map(relational ? (db.prepare('SELECT id, terminal_kind IS NOT NULL AS terminal FROM runs').all() as Array<{ id: string; terminal: number }>).map((row) => [row.id, row.terminal ? 'terminals' as const : 'runs' as const]) : []);
-    // A database no service of this version has opened yet has no compressed replays.
-    const stored = new Map<string, { id: string; chunks: number; bytes: number }>();
-    for (const replay of db.prepare('SELECT run_id AS id, COUNT(*) AS chunks, SUM(length(CAST(data AS BLOB))) AS bytes FROM terminal_chunks GROUP BY run_id').all() as Array<{ id: string; chunks: number; bytes: number }>) stored.set(replay.id, replay);
-    let compressed = 0;
-    if (tables.some((table) => table.name === 'terminal_replays')) for (const replay of db.prepare('SELECT run_id AS id, length(data) AS bytes FROM terminal_replays').all() as Array<{ id: string; bytes: number }>) {
-      compressed++; const known = stored.get(replay.id);
-      if (known) known.bytes += replay.bytes; else stored.set(replay.id, { id: replay.id, chunks: 0, bytes: replay.bytes });
-    }
-    const replays: DatabaseStatistics['replays'] = { count: 0, runs: 0, terminals: 0, orphaned: 0, chunks: 0, compressed, bytes: 0, largest: null };
-    for (const replay of stored.values()) {
-      const owner = owners.get(replay.id) ?? null;
-      replays.count++; replays[owner ?? 'orphaned']++; replays.chunks += replay.chunks; replays.bytes += replay.bytes;
-      if (!replays.largest || replay.bytes > replays.largest.bytes) replays.largest = { ...replay, owner };
-    }
+    const replays = replayStatistics(db, relational, counts.has('terminal_replays'));
     const autoVacuum = (['none', 'full', 'incremental'] as const)[number('PRAGMA auto_vacuum')] ?? 'none';
     return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, autoVacuum, tables, collections, replays };
   } finally { db.close(); }
@@ -289,8 +308,8 @@ export class ControlStore implements AuditStorage {
   private replaysWritable = false;
   /** The run whose chunks the maintenance looked at last; the next step continues after it, so a restart simply starts over. */
   private chunkCursor = '';
-  /** Compressed replays left to check against their owner and the retention, and when the next check starts. */
-  private replayChecks: string[] = [];
+  /** Last compressed replay checked this pass. Undefined between hourly passes. */
+  private replayCursor: string | undefined;
   private replayCheckDue = 0;
   /** Replays that could not be decoded; they are left as they are. */
   private damagedReplays = new Set<string>();
@@ -417,9 +436,16 @@ export class ControlStore implements AuditStorage {
       writeReplay: db.prepare('INSERT INTO terminal_replays (run_id, offset, length, encoding, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET offset = excluded.offset, length = excluded.length, encoding = excluded.encoding, data = excluded.data'),
       trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
       deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
-      replayLengths: db.prepare('SELECT run_id, length FROM terminal_replays'),
       replayOwner: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM runs WHERE id = ?`),
-      replayOwners: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM terminal_replays JOIN runs ON runs.id = terminal_replays.run_id`),
+      replayResizes: db.prepare('SELECT offset, cols, rows FROM run_terminal_resizes WHERE run_id = ? ORDER BY position'),
+      // Seek one page, skipping short replays with an owner. Always return the last id so even an
+      // entire page of skipped replays advances the cursor and yields when the time budget expires.
+      replayPage: db.prepare(`WITH page AS MATERIALIZED (
+          SELECT run_id, length FROM terminal_replays WHERE run_id > ? ORDER BY run_id LIMIT ?
+        ), candidates AS MATERIALIZED (
+          SELECT run_id, length FROM page WHERE length > ? OR run_id = (SELECT MAX(run_id) FROM page)
+            OR NOT EXISTS (SELECT 1 FROM runs WHERE id = page.run_id)
+        ) SELECT run_id, length, ${REPLAY_OWNER_COLUMNS} FROM candidates LEFT JOIN runs ON id = run_id ORDER BY run_id`),
     };
   }
   /** The settings file and its text; undefined when there is none. */
@@ -537,9 +563,15 @@ export class ControlStore implements AuditStorage {
     let text = '', end = 0, damaged = false;
     if (replay) {
       try { text = decodeReplay(replay.encoding, replay.data); end = replay.offset + replay.length; }
-      catch (error) { damaged = true; if (!this.damagedReplays.has(runId)) { this.damagedReplays.add(runId); process.emitWarning(`AIWS terminal replay of ${runId} could not be read: ${(error as Error).message}`); } }
+      catch (error) {
+        damaged = true;
+        if (!this.damagedReplays.has(runId)) {
+          this.damagedReplays.add(runId); limitReplayCache(this.damagedReplays);
+          process.emitWarning(`AIWS terminal replay of ${runId} could not be read: ${(error as Error).message}`);
+        }
+      }
     }
-    for (const chunk of this.statements.readChunks!.all(runId) as Array<{ offset: number; data: string }>) { text += chunk.data; end = chunk.offset + chunk.data.length; }
+    for (const chunk of this.statements.readChunks!.iterate(runId) as Iterable<{ offset: number; data: string }>) { text += chunk.data; end = chunk.offset + chunk.data.length; }
     return { text, end, damaged };
   }
   /** Appends a PTY chunk and returns its offset in the run's terminal stream. */
@@ -621,7 +653,11 @@ export class ControlStore implements AuditStorage {
       const removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null);
       // A deleted run or terminal takes its replay with it.
       this.journal.write(true);
-      for (const runId of removed.runs) { this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
+      for (const runId of removed.runs) {
+        this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId);
+        this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); this.damagedReplays.delete(runId);
+        if (this.cut?.runId === runId) this.cut = undefined;
+      }
       this.writeTerminal();
       this.db.exec('COMMIT');
       this.stateTables.committed();
@@ -747,7 +783,10 @@ export class ControlStore implements AuditStorage {
     for (const [runId, chunk] of this.terminalPending) {
       statements.insertChunk!.run(runId, chunk.offset, chunk.data);
       const keepFrom = chunk.offset + chunk.data.length - TERMINAL_REPLAY_LIMIT;
-      if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) { statements.trimChunks!.run(runId, keepFrom); statements.trimReplay!.run(runId, keepFrom); this.terminalTrimmed.set(runId, keepFrom); }
+      if (keepFrom - (this.terminalTrimmed.get(runId) ?? 0) > TERMINAL_REPLAY_LIMIT / 4) {
+        statements.trimChunks!.run(runId, keepFrom); statements.trimReplay!.run(runId, keepFrom);
+        this.terminalTrimmed.set(runId, keepFrom); limitReplayCache(this.terminalTrimmed);
+      }
     }
     this.terminalPending.clear();
     for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
@@ -813,53 +852,53 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db) return step;
     const started = performance.now(), spent = (): boolean => performance.now() - started >= budgetMs, statements = this.statements;
     if (this.replaysWritable) {
-      // A replay's run: the instance in memory, else what the checks read of the stored one (a project terminal is always
-      // in memory); a stored run is read whole only for the replay it compacts.
-      const terminals = new Map(this.state.terminals.map((run) => [run.id, run]));
-      const owner = (runId: string): { run: Run; terminal: boolean; stored?: boolean } | undefined => {
+      // Look up owners only for actual candidates. Idle ticks without any replay need no map of terminals.
+      let terminals: Map<string, Run> | undefined;
+      const owner = (runId: string, stored?: ReplayOwnerRow): ReplayCheck | undefined => {
+        terminals ??= new Map(this.state.terminals.map((run) => [run.id, run]));
         const terminal = terminals.get(runId);
         if (terminal) return { run: terminal, terminal: true };
         const run = this.records.peek('runs', runId) as Run | undefined;
         if (run) return { run, terminal: false };
-        const row = statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
-        return row ? { ...replayOwner(row), stored: true } : undefined;
+        const row = stored ?? statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
+        return row?.id != null ? { run: row, terminal: Boolean(row.terminal), stored: true } : undefined;
       };
       this.pass.started ||= now;
-      const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
-        const found = owner(runId);
-        if (!found) return 'removed';
+      const handle = (runId: string, stored?: ReplayOwnerRow & { length: number }): 'removed' | ReturnType<ControlStore['compact']> => {
+        const found = owner(runId, stored);
+        if (!found) { this.damagedReplays.delete(runId); return 'removed'; }
+        const limit = this.replayLimit(found, now);
+        if (stored && stored.length <= limit) return 'skipped';
         if (!this.settled(found.run, now)) return 'skipped';
-        const run = found.stored ? this.tables.runs.get(runId) as Run | undefined : found.run;
-        return run ? this.compact(run, this.replayLimit(found, now)) : 'removed';
+        return this.compact(found.run, limit, found.stored);
       };
-      while (!step.more) {
+      while (!step.more && this.replayCursor === undefined) {
         const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
-        if (runId === undefined) { this.chunkCursor = ''; break; }
+        if (runId === undefined) {
+          this.chunkCursor = '';
+          if (now >= this.replayCheckDue) this.replayCursor = '';
+          break;
+        }
         this.chunkCursor = runId;
         const result = handle(runId);
         // The walk goes on from this replay once its cut is ready.
         if (result === 'waiting') { this.chunkCursor = cursor; step.waiting = this.cut!.ready; step.more = true; break; }
         if (result === 'removed') { statements.deleteChunks!.run(runId); step.removed++; }
         else if (result === 'compacted') step.compacted++;
-        else continue;
         step.more = spent();
       }
-      if (!step.more && !this.replayChecks.length && now >= this.replayCheckDue) {
-        this.replayCheckDue = now + REPLAY_CHECK_MS;
-        // What the limits read of each run, from the stored rows; a run in memory may be newer.
-        const stored = new Map((statements.replayOwners!.all() as ReplayOwnerRow[]).map((row) => [row.id, replayOwner(row)]));
-        const limits = (runId: string): { run: Run; terminal: boolean } | undefined => { const memory = terminals.get(runId) ?? this.records.peek('runs', runId) as Run | undefined; return memory ? { run: memory, terminal: terminals.has(runId) } : stored.get(runId); };
-        this.replayChecks = (statements.replayLengths!.all() as Array<{ run_id: string; length: number }>)
-          .filter(({ run_id: runId, length }) => { const found = limits(runId); return !found || length > this.replayLimit(found, now); }).map((row) => row.run_id);
-      }
-      while (!step.more && this.replayChecks.length) {
-        const runId = this.replayChecks.at(-1)!, result = handle(runId);
-        if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
-        this.replayChecks.pop();
-        if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
-        else if (result === 'compacted') step.trimmed++;
-        else continue;
-        step.more = spent();
+      while (!step.more && this.replayCursor !== undefined) {
+        const minimum = this.state.settings.replayRetentionDays > 0 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
+        const page = statements.replayPage!.all(this.replayCursor, BATCH, minimum) as Array<ReplayOwnerRow & { run_id: string; length: number }>;
+        if (!page.length) { this.replayCursor = undefined; this.replayCheckDue = now + REPLAY_CHECK_MS; break; }
+        for (const item of page) {
+          const runId = item.run_id, result = handle(runId, item);
+          if (result === 'waiting') { step.waiting = this.cut!.ready; step.more = true; break; }
+          this.replayCursor = runId;
+          if (result === 'removed') { statements.deleteReplay!.run(runId); step.removed++; }
+          else if (result === 'compacted') step.trimmed++;
+          if (spent()) { step.more = true; break; }
+        }
       }
       const pass = this.pass; pass.compacted += step.compacted; pass.trimmed += step.trimmed; pass.removed += step.removed;
       if (!step.more) {
@@ -875,12 +914,12 @@ export class ControlStore implements AuditStorage {
     return step;
   }
   /** A finished run whose output has settled: a closing PTY had time to flush, and nothing waits to be saved. */
-  private settled(run: Run, now: number): boolean {
+  private settled(run: ReplayOwner, now: number): boolean {
     const finished = Date.parse(run.finishedAt ?? '');
     return replayFinished(run) && !this.terminalPending.has(run.id) && !this.damagedReplays.has(run.id) && (Number.isNaN(finished) || now - finished >= COMPACT_GRACE_MS);
   }
   /** Characters a replay keeps: the full limit, or the retained tail for a task run that finished longer than replayRetentionDays ago (0 keeps every replay whole). */
-  private replayLimit({ run, terminal }: { run: Run; terminal: boolean }, now: number): number {
+  private replayLimit({ run, terminal }: ReplayCheck, now: number): number {
     const days = this.state.settings.replayRetentionDays, finished = Date.parse(run.finishedAt ?? run.startedAt);
     return !terminal && days > 0 && replayFinished(run) && now - (Number.isNaN(finished) ? 0 : finished) > days * 86_400_000 ? RETAINED_REPLAY_LIMIT : TERMINAL_REPLAY_LIMIT;
   }
@@ -890,7 +929,7 @@ export class ControlStore implements AuditStorage {
    * until the cut is ready this returns 'waiting', and a later call writes it, unless the stored replay grew or the limit
    * changed meanwhile. A replay that cannot be decoded is left alone.
    */
-  private compact(run: Run, limit: number): 'compacted' | 'waiting' | 'skipped' {
+  private compact(run: ReplayOwner, limit: number, stored = false): 'compacted' | 'waiting' | 'skipped' {
     const cut = this.cut;
     if (cut && cut.replay === undefined) return 'waiting';
     this.cut = undefined;
@@ -898,6 +937,7 @@ export class ControlStore implements AuditStorage {
     const { text, end, damaged } = this.storedReplay(run.id);
     if (damaged) return 'skipped';
     if (text.length <= limit) return this.writeReplay(run.id, text, end);
+    if (stored) run.terminalResizes = this.statements.replayResizes!.all(run.id) as NonNullable<Run['terminalResizes']>;
     const next: NonNullable<ControlStore['cut']> = { runId: run.id, end, limit, ready: Promise.resolve() };
     next.ready = replayCut(text, end - text.length, limit, run).then((replay) => { next.replay = replay; });
     this.cut = next;
