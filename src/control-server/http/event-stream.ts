@@ -14,6 +14,7 @@ export class EventStreams<T> {
   constructor(private readonly onDrop: (stream: ServerResponse, listener: T) => void) {}
 
   get size(): number { return this.streams.size; }
+  listener(stream: ServerResponse): T | undefined { return this.streams.get(stream); }
   /** The open connections and their listeners. */
   entries(): IterableIterator<[ServerResponse, T]> { return this.streams.entries(); }
 

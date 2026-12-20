@@ -68,6 +68,29 @@ async function mount({ supported = true } = {}) {
 }
 
 describe('terminal GPU rendering', () => {
+  it('subscribes before reading a replay and shares one subscription across duplicate terminal views', async () => {
+    const { window, document, AIWSTerminal, open } = await mount();
+    const sent: string[][] = [];
+    let accept!: () => void;
+    const pending = new Promise<void>(resolve => { accept = resolve; });
+    (window as any).AIWSTerminal.subscribe((ids: string[]) => { sent.push(ids); return pending; });
+    const load = vi.fn().mockResolvedValue({ output: 'ready', end: 5 });
+    const host = document.createElement('div'); document.body.append(host);
+    const a = AIWSTerminal.create(host, { run: { id: 'a', terminalMode: 'pty', status: 'running' }, load, onResize: vi.fn() });
+    const duplicate = open('a').view;
+    await vi.waitFor(() => expect(sent).toEqual([['a']]));
+    expect(load).not.toHaveBeenCalled();
+    a.receive(5, 'x'.repeat(4_000_001));
+    accept();
+    // The delayed replay did not cover the overflow, so recover from a new snapshot.
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    (window as any).AIWSTerminal.subscribe();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+    (window as any).AIWSTerminal.subscribe((ids: string[]) => sent.push(ids));
+    a.destroy(); duplicate.destroy();
+    await vi.waitFor(() => expect(sent).toEqual([['a'], []]));
+  });
+
   it('upgrades in place with the current output when xterm arrives and ignores closed panes', async () => {
     const { window, open, writes } = await mount();
     const Terminal = (window as any).Terminal;

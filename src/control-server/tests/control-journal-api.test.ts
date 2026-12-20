@@ -119,6 +119,29 @@ describe('journal API', () => {
     expect(journal.eventsOf({ taskId: other.id })).toEqual([]);
   });
 
+  it('narrows only one connection to mounted terminals and keeps other listeners compatible', async () => {
+    const { server } = await setup();
+    const url = server.url + '/api/events', controller = new AbortController();
+    const connect = async () => sse(await fetch(url, { headers, signal: controller.signal }));
+    const update = (subscription: string, terminals: unknown) => fetch(url, { method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ subscription, terminals }) });
+    try {
+      const first = await connect(), legacy = await connect();
+      const { subscription } = (await first()).data;
+      expect((await legacy()).data.subscription).not.toBe(subscription);
+      expect((await update('other', [])).status).toBe(404);
+      expect((await update(subscription, [false])).status).toBe(400);
+      expect((await update(subscription, ['a'])).ok).toBe(true);
+      const nextRun = async (next: typeof first) => {
+        for (;;) { const { data } = await next(); if (data.type === 'terminal') return data.runId; }
+      };
+      for (const runId of ['b', 'a']) server.service.emit('terminal', { runId, offset: 0, data: runId });
+      expect(await nextRun(first)).toBe('a');
+      expect(await nextRun(legacy)).toBe('b');
+      expect(await nextRun(legacy)).toBe('a');
+    } finally { controller.abort(); }
+  });
+
   it('streams new entries with the journal cursor and gives a reconnecting client exactly the entries it missed', async () => {
     const { server, task } = await setup(), journal = server.service.store.journal;
     for (let index = 0; index < 300; index++) journal.appendEvent(event(`old_${index}`, task.id));

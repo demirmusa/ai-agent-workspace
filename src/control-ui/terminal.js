@@ -7,6 +7,30 @@
   // in that stream, so a view can join at any time: it loads the replay (which
   // ends at a known offset) and then applies only the live data after it.
   const views = new Set();
+  // Serialize changes to this connection. A mount waits for its subscription
+  // before reading the replay so output cannot fall between the two requests.
+  let subscriptionFeed;
+  function subscribe(send) {
+    subscriptionFeed = send && { send, last: null, tail: Promise.resolve() };
+    if (subscriptionFeed) syncFeed();
+    // A reconnect can miss the final output even if no later chunk reports a gap.
+    if (send !== null) for (const view of views) if (view.interactive()) view.reload();
+  }
+  function syncFeed() {
+    const current = subscriptionFeed;
+    if (!current) return;
+    if (!current.pending) {
+      current.pending = current.tail = current.tail.then(() => {
+        current.pending = null;
+        if (current !== subscriptionFeed) return;
+        const ids = [...new Set(Array.from(views, view => view.runId))].sort();
+        if (current.last && ids.length === current.last.length && ids.every((id, i) => id === current.last[i])) return;
+        current.last = ids;
+        return current.send(ids);
+      });
+    }
+    return current.pending;
+  }
   // Several views can show one PTY, but only one may decide its size. The view
   // the user touched last (or the newest visible one) owns the dimensions.
   const sizeOwners = new Map();
@@ -159,6 +183,12 @@
     host.append(element);
     let current = run, replay = '', revision = 0, destroyed = false, frame = null, fitTimer = null, resizeTimer = null;
     let position = 0, replaying = false, replayId = 0, loading = null, queued = [], lastSize = '', sentSize = '', recorded = null;
+    let queuedSize = 0, missedUntil = 0;
+    function takeQueue() {
+      const pending = queued;
+      queued = []; queuedSize = 0;
+      return pending;
+    }
     let inputQueue = Promise.resolve(), outgoing = [], sending = false, lastSent = '';
     // Input latency (see `latency`): the last keydown, and the keys sent since the last live output.
     let keyDown = null, keys = [];
@@ -425,7 +455,15 @@
     const receive = (offset, data) => {
       if (destroyed || !data) return;
       if (!Number.isFinite(offset)) { position += data.length; writeLive(data); return; }
-      if (loading) { queued.push([offset, data]); return; }
+      if (loading) {
+        // Include a per-entry allowance so many tiny writes cannot hold millions of tuples.
+        queuedSize += data.length + 64;
+        if (queuedSize > HELD_LIMIT) {
+          takeQueue();
+          missedUntil = Math.max(missedUntil, offset + data.length);
+        } else queued.push([offset, data]);
+        return;
+      }
       const finish = offset + data.length;
       if (finish <= position) return; // Already part of the replay.
       if (offset > position) { reload(); return; } // A chunk was missed: start over from the replay.
@@ -434,15 +472,17 @@
     };
     const reload = () => {
       if (!load || destroyed) return;
-      const request = loading = Promise.resolve().then(load).then(snapshot => {
+      const request = loading = (subscriptionFeed?.tail || Promise.resolve()).then(() => !destroyed && loading === request ? load() : null).then(snapshot => {
         if (destroyed || loading !== request) return;
         loading = null; recorded = Number.isInteger(snapshot.cols) && Number.isInteger(snapshot.rows) ? { cols: snapshot.cols, rows: snapshot.rows } : null;
         element.classList.toggle('terminal-recorded', Boolean(recorded) && !interactive());
         if (recorded && !interactive()) resize();
         reset(snapshot.output || '', snapshot.end, snapshot.resizes);
-        const pending = queued; queued = [];
+        const pending = takeQueue();
+        if (missedUntil > position) { missedUntil = 0; reload(); return; }
+        missedUntil = 0;
         for (const [offset, data] of pending) receive(offset, data);
-      }).catch(error => { if (loading === request) { loading = null; queued = []; onError(error); } });
+      }).catch(error => { if (loading === request) { loading = null; takeQueue(); missedUntil = 0; onError(error); } });
       if (!terminal) renderFallback();
     };
     const update = (next) => {
@@ -469,7 +509,7 @@
       onViewportChange(listener) { listeners.add(listener); listener(viewport()); return () => listeners.delete(listener); },
       destroy() {
         if (destroyed) return;
-        destroyed = true; views.delete(api); gpu.remove(api); removePreview?.();
+        destroyed = true; views.delete(api); syncFeed(); gpu.remove(api); removePreview?.();
         if (sizeOwners.get(current.id) === api) sizeOwners.delete(current.id);
         if (frame !== null) cancelAnimationFrame(frame);
         clearTimeout(fitTimer); clearTimeout(resizeTimer);
@@ -481,6 +521,7 @@
       },
     };
     views.add(api);
+    syncFeed();
     const resources = window.AIWSUI?.loadVendors?.('terminal-assets', window.Terminal);
     if (!resources) openTerminal();
     else resources.then(() => {
@@ -502,5 +543,5 @@
   }
   /** The live terminal view that a focused element belongs to and accepts input, if any. */
   const inputOf = element => [...views].find(view => view.element.contains(element) && view.interactive()) || null;
-  window.AIWSTerminal = { create, receive, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
+  window.AIWSTerminal = { create, receive, subscribe, inputOf, setGpu: gpu.setEnabled, gpuTerminals: gpu.active, gpuLimit: GPU_LIMIT, latency };
 })();
