@@ -108,6 +108,8 @@ describe('helm chart', () => {
     const env = plainEnv(manifests);
     expect(kubernetesSettingsFromEnv(env)).toEqual({ connection: { namespace: 'aiws-runs' }, providerSecret: 'aiws-provider-keys', ttlSeconds: 600 });
     expect(env).toMatchObject({ AIWS_CONTROL_EXECUTION_MODE: 'kubernetes', AIWS_CONTROL_DATA_DIR: '/data', AIWS_CONTROL_DOCKER_IMAGE: 'ghcr.io/demirmusa/aiws-control-worker:0.2.0' });
+    expect(container.resources).toMatchObject({ requests: { memory: '256Mi' }, limits: { memory: '4Gi' } });
+    expect(env.NODE_OPTIONS).toBe('--max-semi-space-size=4');
     // Workers reach the service at its Service's cluster address.
     const service = one(manifests, 'Service');
     expect(new URL(env.AIWS_CONTROL_AGENT_URL!)).toMatchObject({ hostname: 'aiws-control.aiws.svc.cluster.local', port: String(service.spec.ports[0].port) });
@@ -116,6 +118,15 @@ describe('helm chart', () => {
     expect(token.valueFrom?.secretKeyRef).toEqual({ name: 'aiws-control-control-token', key: 'token' });
     expect(one(manifests, 'Secret', 'aiws-control-control-token').data.token).toMatch(/^[A-Za-z0-9+/=]{64}$/);
     expect(one(manifests, 'PersistentVolumeClaim').metadata.name).toBe(pod.volumes.find((item: { name: string }) => item.name === 'data').persistentVolumeClaim.claimName);
+  });
+
+  it.skipIf(!helm)('renders the smaller controller budget from the wiki without changing the native UI', () => {
+    const wiki = read('wiki/Kubernetes-Deployment.md');
+    const values = parse(/```yaml\r?\n([\s\S]*?)```/.exec(wiki.slice(wiki.indexOf('## Controller memory')))![1]!);
+    const manifests = render('aiws-control', 'aiws', '--set', 'ui.mode=separate', '--set-json', JSON.stringify(values));
+    expect(controlContainer(manifests).resources.limits.memory).toBe('1Gi');
+    expect(plainEnv(manifests).NODE_OPTIONS).toBe('--max-old-space-size=512 --max-semi-space-size=4');
+    expect(plainEnv(manifests, 'ui')).not.toHaveProperty('NODE_OPTIONS');
   });
 
   it.skipIf(!helm)('keeps secrets out of plain values and gives the service rights only in the runs namespace', () => {

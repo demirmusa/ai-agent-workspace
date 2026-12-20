@@ -1,6 +1,9 @@
 AI Agent Workspace ({{ .Values.mode }}{{ if eq .Values.mode "per-team" }}, team {{ .Values.team }}{{ end }}) is installed in {{ .Release.Namespace }}.
 Task turns run as Jobs in {{ include "aiws.runsNamespace" . }}.
 
+Before upgrading a v1 database, allow free space on /data for control.db.pre-v2 and the new tables.
+See the Kubernetes Deployment wiki for memory sizing and restoring a backup after a one-way upgrade.
+
 {{- if eq .Values.ui.mode "none" }}
 The service runs without a UI (ui.mode=none): only its API, for the CLI and automation. The desktop app needs
 ui.mode=combined or separate. Reach the API at:
