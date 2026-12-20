@@ -163,7 +163,7 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 | `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
 | `/api/questions` | GET | A page of questions (see [Live state](#live-state)) |
-| `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | Question record; answer with `{ "answer": "..." }` |
+| `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | GET returns the question. Add `?poll=1` for `{ status, answer }` plus `runStatus` while pending. POST answers with `{ "answer": "..." }` |
 
 ## Library
 

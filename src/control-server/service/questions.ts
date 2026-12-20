@@ -1,7 +1,10 @@
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import { ControlError, type Project, type Question, type Run, type Task, type TerminalPrompt } from '../types.js';
 import { jsonObject } from '../validation.js';
 import { newId, now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
+
+export const QUESTION_POLL_QUERY = NATIVE_CONTRACT.runs.questionPollQuery;
 
 export interface QuestionDependencies {
   launch(run: Run): void;
