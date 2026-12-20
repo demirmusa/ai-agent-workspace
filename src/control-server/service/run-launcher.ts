@@ -88,7 +88,7 @@ export class RunLauncher {
     const { ctx, deps } = this, state = ctx.state, task = ctx.task(taskId);
     if (task.archivedAt) throw new ControlError('Restore the archived task before starting it.', 409);
     if (task.queuedContinuation && !mergeRecovery && !deps.continuing(taskId)) throw new ControlError('Start the queued continuation to resume or confirm history fallback.', 409);
-    const previous = task.freshStart ? undefined : state.runs.filter((run) => run.taskId === taskId).at(-1);
+    const previous = task.freshStart ? undefined : ctx.records.latestRun(taskId);
     const workflowNext = task.workflowProgress?.status === 'running' && previous?.workflowId === task.workflowProgress.definition.id && previous.stageIndex !== task.workflowProgress.stepIndex;
     if (!state.settings.systemEnabled && !(workflowNext && deps.draining(taskId))) throw new ControlError('System is stopped. Enable the system to start new tasks.', 409);
     if (previous && aiProviders.isHistoryProvider(previous.provider) && runEnded(previous) && !workflowNext && !restarting && !deps.continuing(taskId)) throw new ControlError('Send a new instruction from Agent Console to continue the original provider session.', 409);
@@ -116,7 +116,7 @@ export class RunLauncher {
     const isolated = Boolean(task.worktree || (!project.general && !task.historyResume && !task.externalHistory && (project.useWorktree || (task.scheduleId && isRepository(project.repositoryPath)))));
     const workspacePath = task.worktree?.path ?? project.repositoryPath;
     // An earlier run of this same task that no longer has a process is a leftover record, not another agent.
-    if (state.runs.some((run) => (ctx.handles.has(run.id) || !runEnded(run) && (run.taskId !== task.id || run.id === task.currentRunId)) && (isolated && !task.worktree ? run.taskId === task.id : ctx.runWorkspace(run) === workspacePath))) throw new ControlError('Another agent is using this workspace. Use a separate Git worktree for parallel work.', 409);
+    if (ctx.busyRuns().some((run) => (ctx.handles.has(run.id) || !runEnded(run) && (run.taskId !== task.id || run.id === task.currentRunId)) && (isolated && !task.worktree ? run.taskId === task.id : ctx.runWorkspace(run) === workspacePath))) throw new ControlError('Another agent is using this workspace. Use a separate Git worktree for parallel work.', 409);
     const fresh = !mergeRecovery && !task.historyResume && !task.historyTransfer && !task.conversationContext;
     if (fresh && (!task.workflowProgress || task.workflowProgress.status !== 'running')) {
       const definition = selectWorkflow(task, project, state.workflows);
@@ -131,7 +131,7 @@ export class RunLauncher {
     if (fresh && !task.agentId && !task.command && state.agents.some((agent) => agent.provider === (task.providerOverride ?? task.provider))) {
       const candidate = deps.execution.chooseAgent(task); if (!candidate) throw new ControlError('No suitable agent is currently available.', 409); task.agentId = candidate.id;
     }
-    if (task.agentId && (deps.planningAgents.has(task.agentId) || state.runs.some((run) => run.executionSnapshot?.agent?.id === task.agentId && ctx.busy(run)))) throw new ControlError('Assigned agent is currently busy.', 409);
+    if (task.agentId && (deps.planningAgents.has(task.agentId) || ctx.busyRuns().some((run) => run.executionSnapshot?.agent?.id === task.agentId))) throw new ControlError('Assigned agent is currently busy.', 409);
     const executionSnapshot = mergeRecovery && previous?.executionSnapshot ? structuredClone(previous.executionSnapshot) : deps.execution.resolve(task);
     if (mergeRecovery) executionSnapshot.task = { title: task.title, description: `${mergeRecovery}\n\nOriginal task context:\n${task.description}` };
     task.provider = executionSnapshot.provider;
@@ -158,7 +158,7 @@ export class RunLauncher {
     run.inputDirectory = join(ctx.store.directory, 'runs', run.id, 'input'); mkdirSync(run.inputDirectory, { recursive: true, mode: 0o755 });
     // The run a code host request waited for is that request's: the event names who asked.
     if (task.triggeredBy) { run.triggeredBy = task.triggeredBy; delete task.triggeredBy; }
-    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); state.runs.push(run);
+    task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); ctx.records.addRun(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
     const asked = run.triggeredBy && `${run.triggeredBy.name ? `${run.triggeredBy.name} (@${run.triggeredBy.account})` : `@${run.triggeredBy.account}`} on ${run.triggeredBy.hostName}`;
     ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}${asked ? ` Requested by ${asked}.` : ''}`, run.triggeredBy ? { triggeredBy: run.triggeredBy } : undefined); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
@@ -218,7 +218,7 @@ export class RunLauncher {
     let total = occupied.length;
     const waiting = (item: Task): boolean => item.status === 'ready' && !item.archivedAt && Boolean(item.queuedContinuation?.awaitingSlot) && !item.queuedContinuation!.confirmationRequired;
     // A continuation whose project or team is full cannot use a free global slot, so it does not hold one.
-    for (const item of ctx.state.tasks.filter((item) => item.id !== task.id && waiting(item) && (!waiting(task) || continuationOrder(item, task) < 0)).sort(continuationOrder)) {
+    for (const item of ctx.records.tasks({ statuses: ['ready'], archived: false, withField: 'queuedContinuation' }).filter((item) => item.id !== task.id && waiting(item) && (!waiting(task) || continuationOrder(item, task) < 0)).sort(continuationOrder)) {
       if (!projectRoom(item.projectId) || !teamRoom(item.projectId)) continue;
       count(item.projectId); total++;
     }
@@ -232,8 +232,9 @@ export class RunLauncher {
    * only while it keeps its slot; once released, answering the review (a follow-up, a conflict recovery) waits for a free one.
    */
   private occupiedTasks(excludeTaskId: string): Task[] {
-    const working = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
-    return this.ctx.state.tasks.filter((task) => task.id !== excludeTaskId && (working.has(task.id)
+    const records = this.ctx.records, working = new Set(this.ctx.busyRuns().map((run) => run.taskId));
+    const candidates = new Set([...records.tasks({ ids: [...working] }), ...records.tasks({ archived: false, statuses: ['completing', 'review'] }), ...records.tasks({ archived: false, withField: 'queuedContinuation' })]);
+    return [...candidates].filter((task) => task.id !== excludeTaskId && (working.has(task.id)
       || (!task.archivedAt && (task.status === 'completing' || task.queuedContinuation?.mergeRecovery || (task.status === 'review' && this.deps.hasMergeTarget(task) && this.reviewKeepsSlot(task))))));
   }
   /** The project's reviewSlot, else the global one. */

@@ -29,7 +29,7 @@ export class RunReports {
   readonly waits = new Map<string, UsageLimitWait>();
   private readonly lookingUp = new Set<string>();
   constructor(private readonly ctx: ControlContext, private readonly deps: RunReportsDependencies) {
-    for (const task of ctx.state.tasks) {
+    for (const task of ctx.records.tasks({ withField: 'handoffRequest' })) {
       const req = task.handoffRequest;
       if (req && task.currentRunId === req.runId) {
         this.waits.set(req.runId, { taskId: task.id, reason: req.reason, ...(req.resetsAt ? { resetsAt: req.resetsAt } : {}), ...(req.resumeAt ? { resumeAt: req.resumeAt } : {}), lastLookupAt: 0 });
@@ -75,12 +75,12 @@ export class RunReports {
   clearWait(runId: string): void {
     const wait = this.waits.get(runId); if (!wait) return;
     this.waits.delete(runId);
-    const task = this.ctx.state.tasks.find((entry) => entry.id === wait.taskId);
+    const task = this.ctx.records.task(wait.taskId);
     if (task?.handoffRequest?.runId === runId) delete task.handoffRequest;
   }
   /** A provider reported that the account ran out of tokens: wait for the quota reset (+1 min) and let the user hand off earlier if desired. */
   detectUsageLimit(run: Run, output: string): void {
-    const task = this.ctx.state.tasks.find((entry) => entry.id === run.taskId);
+    const task = this.ctx.records.task(run.taskId);
     if (!task || this.waits.has(run.id) || task.handoffRequest?.runId === run.id || task.currentRunId !== run.id) return;
     const reason = usageLimitReason(output); if (!reason) return;
     const current = Date.now();
@@ -102,7 +102,7 @@ export class RunReports {
     const task = this.ctx.task(taskId); delete task.handoffRequest; task.updatedAt = now(); this.ctx.changed({ tasks: [task] }); return structuredClone(task);
   }
   tick(current: number): void {
-    for (const task of this.ctx.state.tasks) {
+    for (const task of this.ctx.records.tasks({ withField: 'handoffRequest' })) {
       const req = task.handoffRequest;
       if (!req || task.currentRunId !== req.runId) continue;
       const existing = this.waits.get(req.runId);
@@ -110,8 +110,8 @@ export class RunReports {
       else if (req.resumeAt && req.resumeAt !== existing.resumeAt) { if (req.resetsAt) existing.resetsAt = req.resetsAt; existing.resumeAt = req.resumeAt; }
     }
     for (const [runId, wait] of this.waits) {
-      const task = this.ctx.state.tasks.find((item) => item.id === wait.taskId);
-      const run = this.ctx.state.runs.find((item) => item.id === runId);
+      const task = this.ctx.records.task(wait.taskId);
+      const run = this.ctx.records.run(runId);
       if (!task || !run || task.archivedAt || task.currentRunId !== run.id || ['completed', 'cancelled'].includes(run.status)
         || (!this.ctx.handles.has(run.id) && runEnded(run) && !wait.resumeAt && !this.deps.usageSource() && !this.lookingUp.has(runId))) {
         this.waits.delete(runId); continue;
@@ -132,7 +132,7 @@ export class RunReports {
   private lookupResetAt(runId: string, current: number): void {
     const source = this.deps.usageSource(), wait = this.waits.get(runId);
     if (!source || !wait || this.lookingUp.has(runId)) return;
-    const run = this.ctx.state.runs.find((item) => item.id === runId);
+    const run = this.ctx.records.run(runId);
     if (!run) return;
     wait.lastLookupAt = current;
     this.lookingUp.add(runId);
@@ -142,7 +142,7 @@ export class RunReports {
       if (!resetMs || resetMs <= at) return;
       const times = this.resumeTimes(resetMs);
       Object.assign(wait, times);
-      const task = this.ctx.state.tasks.find((item) => item.id === wait.taskId);
+      const task = this.ctx.records.task(wait.taskId);
       if (!task || task.currentRunId !== run.id) return;
       if (task.handoffRequest?.runId === run.id) Object.assign(task.handoffRequest, times);
       if (!runEnded(run) && run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }

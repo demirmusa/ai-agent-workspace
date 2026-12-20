@@ -20,7 +20,7 @@ export class SettingsManager {
 
   draining(taskId: string): boolean { return this.drainingTasks.has(taskId); }
   /** Some stopped-system task still finishes its workflow. */
-  workflowDraining(): boolean { return this.ctx.state.tasks.some((task) => this.drainingTasks.has(task.id) && task.workflowProgress?.status === 'running'); }
+  workflowDraining(): boolean { return this.ctx.records.tasks({ ids: [...this.drainingTasks] }).some((task) => task.workflowProgress?.status === 'running'); }
   update(input: unknown): ControlSettings {
     const current = this.ctx.state.settings, value = jsonObject(input); const settings = { ...current, ...value };
     if (typeof settings.systemEnabled !== 'boolean') throw new ControlError('systemEnabled must be a boolean.');
@@ -49,7 +49,7 @@ export class SettingsManager {
     if (!Number.isInteger(settings.auditRetentionDays) || settings.auditRetentionDays < 0 || settings.auditRetentionDays > MAX_AUDIT_RETENTION_DAYS) throw new ControlError(`auditRetentionDays must be a whole number of days from 0 to ${MAX_AUDIT_RETENTION_DAYS}.`);
     if (settings.controllerClaims !== undefined && typeof settings.controllerClaims !== 'boolean') throw new ControlError('controllerClaims must be a boolean.');
     const repositoryDiscovery = value.repositoryDiscovery === undefined ? current.repositoryDiscovery : validateRepositoryDiscovery(value.repositoryDiscovery);
-    if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.taskId));
+    if (current.systemEnabled && !settings.systemEnabled) this.drainingTasks = new Set(this.ctx.busyRuns().map((run) => run.taskId));
     else if (settings.systemEnabled) this.drainingTasks.clear();
     this.ctx.state.settings = { taskMergeMode: settings.taskMergeMode ?? DEFAULT_TASK_MERGE_MODE, systemEnabled: settings.systemEnabled, defaultProvider: settings.defaultProvider, maxConcurrent: settings.maxConcurrent, reviewSlot: settings.reviewSlot ?? DEFAULT_REVIEW_SLOT, executionMode: settings.executionMode, dockerImage, worker, workerImages, autoSyncSeconds: settings.autoSyncSeconds, changeDetection: settings.changeDetection ?? DEFAULT_CHANGE_DETECTION, providerArgs, addedProviders, autoModeProviders, customProviders, ...modelPreferences, modelAutoMerge, agentTrigger: settings.agentTrigger, systemPrompt: settings.systemPrompt.trim(), voiceProvider: settings.voiceProvider, usageFooter: validateUsageFooter(settings.usageFooter), terminalGpu: settings.terminalGpu, replayRetentionDays: settings.replayRetentionDays, auditRetentionDays: settings.auditRetentionDays, ...(settings.controllerClaims ? { controllerClaims: true } : {}), ...(repositoryDiscovery ? { repositoryDiscovery } : {}) };
     this.refreshInheritedProviders();

@@ -47,7 +47,7 @@ export class RunCompletion {
   interrupt(run: Run, cause: string): boolean {
     const state = this.ctx.state;
     run.status = 'interrupted'; run.finishedAt = now(); delete run.pid;
-    const task = state.tasks.find((item) => item.id === run.taskId);
+    const task = this.ctx.records.task(run.taskId);
     const waitingLimit = Boolean(task?.handoffRequest?.runId === run.id && task.handoffRequest.resumeAt);
     // The session resumes in a new run of the current execution mode, which has to reach this machine's provider history.
     const resumable = Boolean(task && !task.archivedAt && run.sessionId && aiProviders.isHistoryProvider(run.provider) && executionBackends.capabilities(state.settings.executionMode).host && !waitingLimit);
@@ -162,7 +162,7 @@ export class RunCompletion {
       const started = Date.parse(run.startedAt); let answer = '';
       await readSessionPages(this.deps.history, pointer, (page) => { for (const event of page.events) if (Date.parse(event.createdAt) >= started) answer = providerAnswer(event.message) || answer; });
       answer = answer.trim();
-      if (!answer || !this.ctx.state.tasks.includes(task) || this.ctx.store.journal.messagesOf({ runId: run.id }).some((message) => message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
+      if (!answer || !this.ctx.records.has(task) || this.ctx.store.journal.messagesOf({ runId: run.id }).some((message) => message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
       this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed({});
     } catch { /* The provider history is optional evidence; the terminal replay remains. */ }
   }

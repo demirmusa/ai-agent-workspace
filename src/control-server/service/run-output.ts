@@ -110,7 +110,7 @@ export class RunOutput {
     // Only the visible screen counts: a limit notice the TUI shows, not one scrolling past in tool output.
     if (/limit|quota|exhaust|usage/i.test(value)) this.deps.detectUsageLimit(run, recent.logicalText().slice(-8).join('\n'));
     const lines = screen.text();
-    const pending = this.ctx.state.questions.filter((question) => question.runId === run.id && question.status === 'pending');
+    const pending = this.ctx.records.questions({ runId: run.id, status: 'pending' });
     const nativePrompt = pending.find((question) => question.source === 'terminal');
     // A resize after the prompt appeared makes the TUI repaint at the new size; until the repaint is through, the screen is a
     // blend of both sizes that would rewrite the prompt, resize the console that shows it, and trigger the next repaint.

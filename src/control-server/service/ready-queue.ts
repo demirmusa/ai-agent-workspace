@@ -1,3 +1,4 @@
+import { OPEN_TASK_STATUSES } from '../work-records.js';
 import { ControlError, type Run, type Task } from '../types.js';
 import { continuationOrder, ExecutionCapacityError, readyQueue } from './common.js';
 import type { ControlContext } from './context.js';
@@ -21,16 +22,16 @@ export class ReadyQueueDispatcher {
   constructor(private readonly ctx: ControlContext, private readonly deps: ReadyQueueDependencies) {}
 
   tick(current: number): void {
-    const { ctx, deps } = this, tasks = ctx.state.tasks;
+    const { ctx, deps } = this, records = ctx.records;
     const changed: Task[] = [];
     // A task that left the ready queue loses its manual position, so returning puts it at the end.
-    for (const task of tasks) if (task.queueOrder !== undefined && task.status !== 'ready') { delete task.queueOrder; changed.push(task); }
+    for (const task of records.tasks({ withField: 'queueOrder' })) if (task.status !== 'ready') { delete task.queueOrder; changed.push(task); }
     // A scheduled ready task waits for its time; a time already past (also after a restart) starts it now.
-    const ready = tasks.filter((item) => item.status === 'ready' && !item.archivedAt && (!item.externalHistory || item.queuedContinuation) && !(item.scheduledAt && Date.parse(item.scheduledAt) > current) && !deps.usageWaiting(item, current));
+    const ready = records.tasks({ statuses: ['ready'], archived: false }).filter((item) => (!item.externalHistory || item.queuedContinuation) && !(item.scheduledAt && Date.parse(item.scheduledAt) > current) && !deps.usageWaiting(item, current));
     // A continuation that cannot start now for another reason stops holding a slot.
-    for (const task of tasks) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; changed.push(task); }
+    for (const task of records.tasks({ withField: 'queuedContinuation' })) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; changed.push(task); }
     // Continuations go first: they reserve the slots they wait for, so a ready task cannot take one while their start is in progress.
-    for (const task of [...ready.filter((item) => item.queuedContinuation).sort(continuationOrder), ...readyQueue(ready.filter((item) => !item.queuedContinuation), tasks)]) {
+    for (const task of [...ready.filter((item) => item.queuedContinuation).sort(continuationOrder), ...readyQueue(ready.filter((item) => !item.queuedContinuation), records.tasks({ archived: false, statuses: OPEN_TASK_STATUSES }))]) {
       const queued = task.queuedContinuation;
       if (queued) {
         if (!queued.confirmationRequired && !deps.continuing(task.id) && ctx.state.settings.systemEnabled) {

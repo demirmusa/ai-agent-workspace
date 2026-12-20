@@ -36,7 +36,7 @@ export class Questions {
     if (fields.kind !== undefined && !['question', 'approval'].includes(String(fields.kind))) throw new ControlError('Invalid question kind.');
     const question: Question = { id: newId('question'), runId, taskId: run.taskId, text: questionText, kind: fields.kind === 'approval' ? 'approval' : 'question', source: fields.source === 'terminal' ? 'terminal' : 'agent', answer: null, status: 'pending', createdAt: now(), answeredAt: null };
     if (prompt) question.prompt = structuredClone(prompt);
-    this.ctx.state.questions.push(question);
+    this.ctx.records.addQuestion(question);
     const task = this.ctx.task(run.taskId);
     if (run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }
     this.ctx.event(runId, run.taskId, 'question', questionText, { questionId: question.id }); this.ctx.changed({ tasks: [task] });
@@ -45,7 +45,7 @@ export class Questions {
     return structuredClone(question);
   }
   answer(questionId: string, input: unknown): Question {
-    const question = this.ctx.state.questions.find((item) => item.id === questionId);
+    const question = this.ctx.records.question(questionId);
     if (!question) throw new ControlError('Question not found.', 404);
     if (question.status !== 'pending') throw new ControlError('Question is no longer pending.', 409);
     if (question.source === 'terminal') throw new ControlError('Respond to this request in the native terminal.', 409);
@@ -76,7 +76,7 @@ export class Questions {
     if (this.terminalChoices.has(question.id)) this.settleAnswered(question);
     else question.status = 'cancelled';
   }
-  private nativePrompt(runId: string): Question | undefined { return this.ctx.state.questions.find((question) => question.runId === runId && question.status === 'pending' && question.source === 'terminal'); }
+  private nativePrompt(runId: string): Question | undefined { return this.ctx.records.questions({ runId, status: 'pending' }).find((question) => question.source === 'terminal'); }
   private settleAnswered(question: Question): void {
     const choice = question.prompt?.options.find((option) => option.selected)?.label ?? null;
     this.terminalChoices.delete(question.id);
@@ -92,11 +92,11 @@ export class Questions {
     run.status = 'running'; this.ctx.task(run.taskId).status = 'running'; return true;
   }
   /** The run has an unanswered question or native prompt. */
-  pending(runId: string): boolean { return this.ctx.state.questions.some((question) => question.runId === runId && question.status === 'pending'); }
+  pending(runId: string): boolean { return this.ctx.records.questions({ runId, status: 'pending' }).length > 0; }
   /** Cancels the run's pending questions; `source` limits it to one kind. */
   cancel(runId: string, source?: Question['source']): boolean {
     let cancelled = false;
-    for (const question of this.ctx.state.questions) if (question.runId === runId && question.status === 'pending' && (!source || question.source === source)) { question.status = 'cancelled'; cancelled = true; }
+    for (const question of this.ctx.records.questions({ runId, status: 'pending' })) if (!source || question.source === source) { question.status = 'cancelled'; cancelled = true; }
     return cancelled;
   }
 }

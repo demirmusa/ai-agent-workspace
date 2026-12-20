@@ -23,14 +23,14 @@ export class UsageTriggers {
   /** Quota windows are only read while a ready task waits on one, at most once a minute. */
   private refresh(current: number): void {
     if (!this.source || this.refreshing || current - (this.snapshot?.at ?? 0) < 60_000) return;
-    if (!this.ctx.state.tasks.some((task) => task.usageTrigger && task.status === 'ready' && !task.archivedAt)) return;
+    if (!this.ctx.records.anyTask({ statuses: ['ready'], archived: false, withField: 'usageTrigger' })) return;
     this.refreshing = true;
     void this.source().then((providers) => { this.snapshot = { providers, at: Date.now() }; }, () => { this.snapshot = { providers: this.snapshot?.providers ?? [], at: Date.now() }; }).finally(() => { this.refreshing = false; });
   }
   /** A task waiting on a window its provider no longer has needs the user: it moves to "needs you" with the reason. */
   private failChanged(current: number): void {
-    for (const task of this.ctx.state.tasks) {
-      if (!task.usageTrigger || task.status !== 'ready' || task.archivedAt || usageTriggerState(task.usageTrigger, this.snapshot?.providers ?? [], current) !== 'changed') continue;
+    for (const task of this.ctx.records.tasks({ statuses: ['ready'], archived: false, withField: 'usageTrigger' })) {
+      if (!task.usageTrigger || usageTriggerState(task.usageTrigger, this.snapshot?.providers ?? [], current) !== 'changed') continue;
       task.status = 'failed'; task.queueReason = usageTriggerChangedMessage(task.usageTrigger.provider); task.updatedAt = now(); this.ctx.changed({ tasks: [task] });
     }
   }

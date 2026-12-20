@@ -31,7 +31,7 @@ export class ConnectionWatch {
   tick(current: number): void {
     const { ctx, deps } = this;
     for (const [runId] of ctx.handles) {
-      const run = ctx.state.runs.find((item) => item.id === runId); if (!run) continue;
+      const run = ctx.records.run(runId); if (!run) continue;
       const recovery = this.recoveries.get(run.id);
       if (run.terminalMode !== 'pty' || deps.isSettling(run.id) || !(run.status === 'running' || (run.status === 'waiting' && recovery?.offline))) continue;
       if (recovery?.probing || (recovery && recovery.nextAt > current)) continue;
