@@ -477,7 +477,7 @@ docker compose -f src/control-server/docker/compose.control.yaml --profile build
 
 The build compiles the server and the UI bundle (`npm run build`) once on the build machine (`$BUILDPLATFORM`); only the server's production dependencies, with the native `node-pty`, are installed per target platform. The Rust binary is cross-compiled on the build machine in the `native` stage (`rust:<release>-bookworm`, the release of `rust/rust-toolchain.toml`): `cargo zigbuild` links a static musl binary for each target platform with zig, the same toolchain and versions `rust.yml` builds the Linux binaries with (a test keeps `ZIG_VERSION` and `CARGO_ZIGBUILD_VERSION` equal). It is copied to `/app/native/bin/aiws`; the package's build skips it there (`AIWS_NATIVE_BIN`). The images:
 
-- `server`: Node.js, the server, the control UI, the docker CLI and the binary.
+- `server`: Node.js, the server, the control UI, the docker CLI and the binary. The image uses the browser files staged for the UI and a target build of node-pty. It omits Monaco development files, other platforms' PTY binaries, desktop code, declarations and server source maps.
 - `worker`: Node.js for the agent CLIs installed from npm, Git and the binary alone, without the TypeScript CLI: the binary owns every command a worker's run token allows, and any other command fails with the list of those it runs. It does not build on `server`.
 - `ui`: `gcr.io/distroless/static-debian12`, the binary and the files `scripts/stage-ui.mjs` stages in the build stage: `control-ui` without its tests, `dist/ui-bundle`, and the vendor libraries and Monaco the contract lists (`staticAssets.vendor`, `staticAssets.monaco`). The binary serves the package it sits in, so these sit at `/app` as in the package.
 

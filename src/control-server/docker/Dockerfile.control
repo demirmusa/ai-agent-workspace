@@ -36,6 +36,9 @@ COPY src ./
 RUN AIWS_NATIVE_BIN=/app/native/bin/aiws npm run build
 # The files the separate UI server serves, laid out as a package for the ui target (scripts/stage-ui.mjs).
 RUN node scripts/stage-ui.mjs /ui
+# The service runs the compiled JavaScript. Keep the UI maps served under /bundle, omit desktop and build tools.
+RUN rm -rf dist/desktop-app dist/scripts \
+ && find dist -path dist/ui-bundle -prune -o -type f \( -name '*.d.ts' -o -name '*.map' \) -exec rm {} +
 
 # Production dependencies, with node-pty compiled for the target platform.
 FROM node:22-bookworm-slim AS deps
@@ -44,6 +47,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 WORKDIR /app
 COPY src/package.json src/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm rebuild node-pty
+# The browser files come from the same contract-driven staging step as the separate UI. node-pty was built for
+# this Linux target above. Catch a missing native module before discarding prebuilds for other operating systems.
+RUN test -f node_modules/node-pty/build/Release/pty.node \
+ && rm -rf node_modules/node-pty/prebuilds node_modules/node-pty/src node_modules/node-pty/deps \
+    node_modules/node-pty/third_party node_modules/node-pty/scripts node_modules/node-pty/typings \
+ && rm -rf node_modules/monaco-editor node_modules/@types \
+ && node -e "require('node-pty')"
 
 FROM docker:27-cli AS docker-cli
 FROM node:22-bookworm-slim AS server
@@ -60,6 +70,7 @@ COPY --from=build /app/assets ./assets
 COPY --from=build /app/control-ui ./control-ui
 COPY --from=native /aiws ./native/bin/aiws
 COPY --from=deps /app/node_modules ./node_modules
+COPY --from=build /ui/node_modules ./node_modules
 # `aiws` is the native binary: workers and agents run its commands without Node.js, and it hands every other command to
 # the TypeScript CLI (node /app/dist/cli/index.js).
 RUN ln -s /app/native/bin/aiws /usr/local/bin/aiws
@@ -85,7 +96,12 @@ ARG CLAUDE_CODE_VERSION=2.1.227
 ARG CODEX_CLI_VERSION=0.147.0
 ARG OPENCODE_VERSION=1.18.31
 ARG COPILOT_CLI_VERSION=1.0.100
+# The installer selects a standalone executable. Retain that file without the alternate CPU package.
 RUN npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_CLI_VERSION}" "opencode-ai@${OPENCODE_VERSION}" "@github/copilot@${COPILOT_CLI_VERSION}" \
+ && opencode="$(npm root --global)/opencode-ai" \
+ && test -x "$opencode/bin/opencode.exe" && test ! -L "$opencode/bin/opencode.exe" \
+ && rm -rf "$opencode/node_modules" \
+ && opencode --version \
  && npm cache clean --force \
  && mkdir -p /workspace && chown node:node /workspace
 ENV NODE_ENV=production HOME=/home/node COPILOT_AUTO_UPDATE=false
