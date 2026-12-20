@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, rmdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
+import { inspectNative } from './native-inspect.js';
 import { taskTitle } from '../shared/core/task-title.js';
 import { mapLimit } from '../shared/core/concurrency.js';
 import { ControlError, type Project, type Task, type TaskStatus } from './types.js';
 import { validateMainBranch, deleteRemoteBranches, projectWorktreeRoots, taskFolderName, type BranchRemoval, type WorktreeFolders } from './worktrees.js';
-import { gitAsync as git, gitResult as run, gitWorktreeAddAsync, remoteGit, type GitAuthResolver } from './git.js';
+import { gitAsync as git, gitResult as run, gitDiffStream, gitWorktreeAddAsync, remoteGit, type GitAuthResolver } from './git.js';
 
 /** Git for the footer panel. Every command is asynchronous; network commands never prompt and get the code host's credentials through `auth`. */
 const NETWORK_TIMEOUT = 180_000;
@@ -61,19 +64,17 @@ export async function worktreeEntries(repository: string): Promise<Array<{ path:
     return { path: resolve(value('worktree') ?? ''), head: value('HEAD') ?? '', branch: branch?.startsWith('refs/heads/') ? branch.slice(11) : null, locked: value('locked') !== undefined, prunable: value('prunable') !== undefined, bare: fields.includes('bare') };
   });
 }
-async function changeCount(path: string): Promise<number> {
+async function changeCount(path: string): Promise<number | null> {
   if (!existsSync(path)) return 0;
-  try { return (await git(path, ['status', '--porcelain', '--untracked-files=normal'])).split('\n').filter(Boolean).length; } catch { return 0; }
+  try { return (await git(path, ['status', '--porcelain', '--untracked-files=normal'])).split('\n').filter(Boolean).length; } catch { return null; }
 }
 /** Lines added and removed in tracked files relative to HEAD; binary files count as zero. */
 async function changeLines(path: string): Promise<{ additions: number; deletions: number }> {
   const total = { additions: 0, deletions: 0 };
   if (!existsSync(path)) return total;
   try {
-    for (const line of (await git(path, ['diff', 'HEAD', '--numstat'])).split('\n')) {
-      const [added = '', removed = ''] = line.split('\t');
-      total.additions += Number(added) || 0; total.deletions += Number(removed) || 0;
-    }
+    const counts = gitDiffStream(path, ['diff', 'HEAD', '--numstat', '-z']);
+    await inspectNative(NATIVE_CONTRACT.inspection.totalsCommand, counts, row => Object.assign(total, row));
   } catch { /* No HEAD yet. */ }
   return total;
 }
@@ -104,7 +105,7 @@ export async function managedFolders(project: Project, tasks: Task[], worktrees:
   return mapLimit(folders, GIT_FAN_OUT, async ({ name, path }): Promise<GitFolder> => {
     const entry = entries.find(candidate => candidate.path === path);
     const owner = projectTasks.find(task => task.id === name || taskFolderName(task.id) === name || (task.worktree && resolve(task.worktree.path) === path));
-    return { name, path, registered: Boolean(entry), branch: entry?.branch ?? null, changes: await changeCount(path), active: Boolean(owner && ACTIVE_STATUSES.has(owner.status)), task: link(owner) };
+    return { name, path, registered: Boolean(entry), branch: entry?.branch ?? null, changes: await changeCount(path) ?? 0, active: Boolean(owner && ACTIVE_STATUSES.has(owner.status)), task: link(owner) };
   });
 }
 
@@ -137,17 +138,21 @@ export async function gitOverview(project: Project, tasks: Task[], folders: Work
   });
   branches.sort((a, b) => Number(b.main) - Number(a.main) || Number(b.current) - Number(a.current) || b.date.localeCompare(a.date));
   const current = branches.find(branch => branch.current);
-  const trees = await mapLimit(worktrees, GIT_FAN_OUT, async (entry): Promise<GitWorktree> => ({
-    path: entry.path, branch: entry.branch, head: entry.head.slice(0, 9), main: entry.path === rootPath, locked: entry.locked, prunable: entry.prunable,
-    changes: entry.prunable ? 0 : await changeCount(entry.path), ...(entry.prunable ? { additions: 0, deletions: 0 } : await changeLines(entry.path)), conflicts: entry.prunable || !existsSync(entry.path) ? [] : await conflictedFiles(entry.path).catch(() => []),
-    task: link(projectTasks.find(task => task.worktree && !task.worktree.cleanedAt && resolve(task.worktree.path) === entry.path) ?? (entry.branch ? taskForBranch(projectTasks, entry.branch) : undefined)),
-  }));
+  const trees = await mapLimit(worktrees, GIT_FAN_OUT, async (entry): Promise<GitWorktree> => {
+    const changes = entry.prunable ? 0 : await changeCount(entry.path);
+    return {
+      path: entry.path, branch: entry.branch, head: entry.head.slice(0, 9), main: entry.path === rootPath, locked: entry.locked, prunable: entry.prunable,
+      changes: changes ?? 0, ...(changes !== 0 ? await changeLines(entry.path) : { additions: 0, deletions: 0 }),
+      conflicts: changes !== 0 ? await conflictedFiles(entry.path).catch(() => []) : [],
+      task: link(projectTasks.find(task => task.worktree && !task.worktree.cleanedAt && resolve(task.worktree.path) === entry.path) ?? (entry.branch ? taskForBranch(projectTasks, entry.branch) : undefined)),
+    };
+  });
   const state = await operation(repository);
   const rootTree = trees.find(tree => tree.path === rootPath);
   const lines = rootTree ?? { ...(await changeLines(repository)) };
   return {
     repositoryPath: repository, mainBranch, currentBranch, upstream: current?.upstream ?? null, ahead: current?.ahead ?? 0, behind: current?.behind ?? 0,
-    changes: rootTree?.changes ?? await changeCount(repository), additions: lines.additions, deletions: lines.deletions, operation: state, conflicts: state ? await conflictedFiles(repository) : [],
+    changes: rootTree?.changes ?? await changeCount(repository) ?? 0, additions: lines.additions, deletions: lines.deletions, operation: state, conflicts: state ? await conflictedFiles(repository) : [],
     remotes: (await git(repository, ['remote'])).split('\n').filter(Boolean), branches, worktrees: trees, folders: await managedFolders(project, tasks, folders),
     commits: await recentCommits(repository),
   };
@@ -162,38 +167,36 @@ export interface GitChanges {
   files: GitChange[]; additions: number; deletions: number; truncated: boolean;
 }
 const MAX_CHANGES = 2000;
-const nameStatus: Record<string, GitChangeStatus> = { M: 'modified', T: 'modified', A: 'added', C: 'added', D: 'deleted', R: 'renamed', U: 'conflicted' };
-
-/**
- * Files that differ from `base`: the working tree of `cwd` (with untracked files and conflicts) or,
- * given `target`, that commit. Without a base (a repository with no commit yet) every file is untracked.
- */
-async function diffChanges(cwd: string, base: string | null, target?: string): Promise<Omit<GitChanges, 'root' | 'branch' | 'base'>> {
-  const files = new Map<string, GitChange>();
-  const range = base ? [base, ...(target ? [target] : [])] : [];
-  if (base) {
-    const status = (await run(cwd, ['diff', '--name-status', '-z', '-M', ...range, '--'])).stdout.split('\0');
-    for (let index = 0; index < status.length - 1;) {
-      const code = status[index]!.charAt(0), renamed = code === 'R' || code === 'C';
-      const oldPath = renamed ? status[index + 1]! : undefined, path = status[index + (renamed ? 2 : 1)]!;
-      index += renamed ? 3 : 2;
-      if (path) files.set(path, { path, ...(code === 'R' && oldPath ? { oldPath } : {}), status: nameStatus[code] ?? 'modified', additions: 0, deletions: 0 });
-    }
-    const numbers = (await run(cwd, ['diff', '--numstat', '-z', '-M', ...range, '--'])).stdout.split('\0');
-    for (let index = 0; index < numbers.length - 1;) {
-      const [added = '', removed = '', named = ''] = numbers[index]!.split('\t');
-      // A rename lists its old and new path as the next two fields.
-      const path = named || numbers[index + 2]!; index += named ? 1 : 3;
-      const entry = files.get(path); if (!entry) continue;
-      if (added === '-') entry.binary = true; else { entry.additions = Number(added) || 0; entry.deletions = Number(removed) || 0; }
-    }
-  }
+// One Git pass does rename detection once and returns both the raw status
+// and numstat sections. NUL boundaries also preserve tabs and line breaks.
+async function* changeFields(cwd: string, base: string | null, target?: string): AsyncGenerator<Buffer | string> {
+  if (base) yield* gitDiffStream(cwd, ['diff', '--no-color', '--raw', '--numstat', '-z', '-M', base, ...(target ? [target] : []), '--']);
   if (!target) {
-    for (const path of (await run(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean)) files.set(path, { path, status: 'untracked', additions: 0, deletions: 0 });
-    for (const path of await conflictedFiles(cwd).catch(() => [])) files.set(path, { ...(files.get(path) ?? { path, additions: 0, deletions: 0 }), status: 'conflicted' });
+    yield '\0';
+    yield* gitDiffStream(cwd, ['ls-files', '--others', '--exclude-standard', '-z']);
+    yield '\0';
+    yield* gitDiffStream(cwd, ['diff', '--name-only', '--diff-filter=U', '-z']);
   }
-  const all = [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
-  return { files: all.slice(0, MAX_CHANGES), additions: all.reduce((sum, file) => sum + file.additions, 0), deletions: all.reduce((sum, file) => sum + file.deletions, 0), truncated: all.length > MAX_CHANGES };
+}
+
+/** Files and counts for a commit range or the working tree. Keep the controller's
+ * locale ordering, selecting the top page in bounded batches as files arrive. */
+async function diffChanges(cwd: string, base: string | null, target?: string): Promise<Omit<GitChanges, 'root' | 'branch' | 'base'>> {
+  const files: GitChange[] = [];
+  let truncated = false, totals: Pick<GitChanges, 'additions' | 'deletions'> | undefined;
+  const select = () => {
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    if (files.length > MAX_CHANGES) { files.length = MAX_CHANGES; truncated = true; }
+  };
+  await inspectNative(NATIVE_CONTRACT.inspection.diffCommand, changeFields(cwd, base, target), (value) => {
+    const row = value as GitChange | Pick<GitChanges, 'additions' | 'deletions'>;
+    if (!('path' in row)) { totals = row; return; }
+    files.push(row);
+    if (files.length === 2 * MAX_CHANGES) select();
+  });
+  if (!totals) throw new ControlError('Incomplete Git changes.', 409);
+  select();
+  return { files, ...totals, truncated };
 }
 const hasHead = async (cwd: string): Promise<boolean> => (await run(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])).code === 0;
 
@@ -392,12 +395,18 @@ export function changeList({ patches: _patches, ...list }: GitChanges): GitChang
 export async function changeDiff(project: Project, changes: GitChanges, file: unknown): Promise<{ path: string; diff: string; truncated: boolean }> {
   const entry = typeof file === 'string' ? changes.files.find(item => item.path === file) : undefined;
   if (!entry) throw new ControlError('Select a changed file.', 404);
-  if (changes.patches) { const diff = changes.patches[entry.path] ?? ''; return { path: entry.path, diff: diff.slice(0, MAX_DIFF), truncated: diff.length > MAX_DIFF }; }
-  const cwd = changes.root ?? project.repositoryPath, paths = [entry.path, ...(entry.oldPath ? [entry.oldPath] : [])];
-  let output: string;
-  if (entry.binary) output = '';
-  else if (entry.status === 'untracked') output = (await run(cwd, ['diff', '--no-index', '--no-color', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', entry.path])).stdout;
-  else if (!changes.base) output = '';
-  else output = (await run(cwd, ['diff', '--no-color', '-M', changes.base, ...(changes.root || !changes.branch ? [] : [`refs/heads/${changes.branch}`]), '--', ...paths])).stdout;
+  let output = changes.patches?.[entry.path] ?? '';
+  if (!changes.patches && !entry.binary && (entry.status === 'untracked' || changes.base)) {
+    const cwd = changes.root ?? project.repositoryPath, paths = [entry.path, ...(entry.oldPath ? [entry.oldPath] : [])];
+    const args = entry.status === 'untracked'
+      ? ['diff', '--no-index', '--no-color', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', entry.path]
+      : ['diff', '--no-color', '-M', changes.base!, ...(changes.root || !changes.branch ? [] : [`refs/heads/${changes.branch}`]), '--', ...paths];
+    const decoder = new StringDecoder('utf8');
+    for await (const chunk of gitDiffStream(cwd, args)) {
+      output += decoder.write(chunk);
+      if (output.length > MAX_DIFF) break;
+    }
+    output += decoder.end();
+  }
   return { path: entry.path, diff: output.slice(0, MAX_DIFF), truncated: output.length > MAX_DIFF };
 }

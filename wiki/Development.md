@@ -130,6 +130,12 @@ export "$(node ../src/scripts/build-native.mjs --print-env)"
 node ..\src\scripts\build-native.mjs --print-env | ForEach-Object { $name, $value = $_ -split '=', 2; Set-Item "env:$name" $value }
 ```
 
+**Git changes.** The controller launches Git with its repository safety checks. It streams the
+NUL-delimited raw and numeric sections of a single diff into `control inspect diff`. Rust joins
+renames, binary flags, untracked paths and conflicts and counts every file. The controller keeps
+the first 2,000 paths in its locale order. `control inspect totals` uses the same parser for worktree
+counts without keeping file records. Patch requests stop reading Git at the display limit.
+
 **Session history.** After verifying the session identity and project scope, the controller sends changed
 files on the visible page to one offline `control inspect history` process. Rust scans one bounded JSONL
 tail at a time for turn state, timestamps and titles. The controller applies its shared public text and

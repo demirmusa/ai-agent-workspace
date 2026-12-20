@@ -17,6 +17,7 @@ dependencies = [
  "aiws-ui",
  "aiws-worker",
  "clap",
+ "indexmap",
  "libc",
  "serde",
  "serde_json",

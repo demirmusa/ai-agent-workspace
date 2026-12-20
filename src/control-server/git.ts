@@ -1,4 +1,5 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { redactSecrets } from '../shared/core/redact.js';
@@ -11,7 +12,7 @@ import { ControlError } from './types.js';
  * prompt, and none runs what an agent may have planted in the repository's `.git` (hooks, configuration that runs a
  * program): see git-safety.ts.
  */
-const MAX_BUFFER = 16 * 1024 * 1024;
+const MAX_BUFFER = NATIVE_CONTRACT.inspection.gitBytes;
 /** Windows rejects paths over 260 characters ("Filename too long") when Git checks out or removes deep worktree files. */
 const LONG_PATHS = ['-c', 'core.longpaths=true'];
 
@@ -172,6 +173,27 @@ export async function gitResult(cwd: string, args: string[], timeout = 30_000, a
     });
     if (options.input !== undefined) child.stdin?.end(options.input);
   });
+}
+
+/** Local diff streams share all Git safety rules. Stopping a patch at its display
+ * limit closes the pipe and the child, including when downstream parsing fails. */
+export async function* gitDiffStream(cwd: string, args: string[]): AsyncGenerator<Buffer> {
+  const run = await commandAsync(cwd, args);
+  const child = spawn('git', run.args, { cwd, windowsHide: true, timeout: 30_000, env: run.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let reason = '', failure: Error | undefined;
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { if (reason.length < 4096) reason += chunk.slice(0, 4096); });
+  child.once('error', (error) => { failure = error; });
+  const finished = new Promise<number | null>((done) => { child.once('close', done); });
+  try {
+    yield* child.stdout;
+    const code = await finished;
+    if (code !== 0 && !(code === 1 && args.includes('--no-index'))) {
+      throw new ControlError(`Git: ${clean(reason || failure?.message || 'diff failed')}`, 409);
+    }
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await finished;
+  }
 }
 
 /** Asynchronous Git that never stalls the service event loop; a non-zero exit becomes a ControlError. */
