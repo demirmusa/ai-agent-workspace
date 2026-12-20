@@ -368,13 +368,13 @@ Recording only adds numbers to preallocated per-second buckets, and the only tim
 ### Control service memory and state size, December 2026
 
 The table compares the service before the Rust and relational storage series (7eabaf2) with
-240689a, including the controller's new `--max-semi-space-size=4` setting. Each cell shows the
+d93e33e, including the controller's new `--max-semi-space-size=4` setting. Each cell shows the
 median of three fresh Windows processes running Node 26.13.0, before → after.
 
 | Backlog tasks | RSS (MiB) | Used JS heap (MiB) | Default state (bytes) | Build and encode state (ms) |
 | ---: | ---: | ---: | ---: | ---: |
-| 5,000 | 128.6 → 123.8 | 31.1 → 17.7 | 6,424,912 → 7,307 | 12.24 → 0.22 |
-| 20,000 | 213.6 → 170.2 | 70.1 → 17.7 | 25,704,912 → 7,309 | 59.04 → 0.84 |
+| 5,000 | 128.6 → 124.1 | 31.1 → 17.7 | 6,424,912 → 7,307 | 12.24 → 0.27 |
+| 20,000 | 213.6 → 155.2 | 70.1 → 17.7 | 25,704,912 → 7,309 | 59.04 → 0.98 |
 
 To repeat the comparison, seed a v1 ControlStore with one project and unarchived backlog tasks
 with a 1,024-character ASCII description each, no runs or journal entries. Start ControlService

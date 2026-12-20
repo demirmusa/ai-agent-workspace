@@ -103,8 +103,8 @@ describe('journal API', () => {
     let live; do live = await first.next(); while (!live.data.delta?.events?.length);
     const latency = performance.now() - sent;
     expect(live.data.delta.events.map((item: ControlEvent) => item.id)).toEqual(['live_1']);
-    // The first broadcast after a client connects is a full state, the next ones patches; either way the task's summary has the entry.
-    const tasks: Array<Task & { journal: { events: ControlEvent[] } }> = live.data.patch?.collections.tasks.upsert ?? live.data.state.tasks;
+    // A backlog task travels outside the live snapshot, including on the first full broadcast.
+    const tasks: Array<Task & { journal: { events: ControlEvent[] } }> = live.data.patch?.collections.tasks.upsert ?? live.data.records.tasks.upsert;
     expect(tasks.find((item) => item.id === task.id)!.journal.events.at(-1)!.id).toBe('live_1');
     expect(latency).toBeLessThan(1000);
     const seen = live.id!; first.close();
