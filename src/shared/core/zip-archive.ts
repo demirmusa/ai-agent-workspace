@@ -1,6 +1,10 @@
-import { lstatSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { closeSync, lstatSync, openSync, readdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
+import { NATIVE_CONTRACT } from '../contract/native-contract.js';
+import { NodeCommandRunner } from './command.js';
+import { nativeBinary } from './native-binary.js';
 
 /**
  * ZIP archives in and out (stored or deflated entries) and the checked file list of a folder to pack. Plugin packages
@@ -18,7 +22,7 @@ export type ArchiveFailure = (message: string) => never;
 // Windows cannot create these names (CON, NUL, COM1...), nor names ending in a dot or space.
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$|[. ]$/i;
 const MIB = 1024 * 1024;
-const FILE_MODE = 0o100644, EXECUTABLE_MODE = 0o100755;
+const PACK = ['control', 'transfer', NATIVE_CONTRACT.transfer.packCommand];
 
 /**
  * A relative file path inside an archive or folder, written with forward slashes, or undefined when it could leave it:
@@ -46,7 +50,7 @@ export function readZipEntries(data: Buffer, limits: ArchiveLimits, path: (name:
   for (let index = 0; index < count; index++) {
     if (offset + 46 > data.length || data.readUInt32LE(offset) !== 0x02014b50) fail('The ZIP central directory is damaged.');
     const flags = data.readUInt16LE(offset + 8), method = data.readUInt16LE(offset + 10), compressed = data.readUInt32LE(offset + 20), size = data.readUInt32LE(offset + 24);
-    const nameLength = data.readUInt16LE(offset + 28), extraLength = data.readUInt16LE(offset + 30), commentLength = data.readUInt16LE(offset + 32), attributes = data.readUInt32LE(offset + 38), local = data.readUInt32LE(offset + 42);
+    const checksum = data.readUInt32LE(offset + 16), nameLength = data.readUInt16LE(offset + 28), extraLength = data.readUInt16LE(offset + 30), commentLength = data.readUInt16LE(offset + 32), attributes = data.readUInt32LE(offset + 38), local = data.readUInt32LE(offset + 42);
     const name = data.subarray(offset + 46, offset + 46 + nameLength).toString(flags & 0x800 ? 'utf8' : 'latin1').replace(/\\/g, '/');
     offset += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith('/') || name.startsWith('__MACOSX/')) continue;
@@ -62,36 +66,37 @@ export function readZipEntries(data: Buffer, limits: ArchiveLimits, path: (name:
     if (method !== 0 && method !== 8) fail(`ZIP entry ${stored} uses an unsupported compression method.`);
     let content: Buffer;
     try { content = method === 0 ? Buffer.from(raw) : inflateRawSync(raw, { maxOutputLength: Math.max(size, 1) }); } catch { return fail(`ZIP entry ${stored} is damaged.`); }
-    if (content.length !== size) fail(`ZIP entry ${stored} is damaged.`);
+    if (content.length !== size || crc32(content) !== checksum) fail(`ZIP entry ${stored} is damaged.`);
     files.set(stored, { content, ...((mode & 0o111) && (mode & 0o170000) === 0o100000 ? { executable: true } : {}) });
   }
   return files;
 }
 
-/** Writes files as a ZIP archive with deflated entries; readZipEntries reads it back. */
-export function writeZipArchive(files: ReadonlyMap<string, Buffer | ArchiveFile>): Buffer {
-  const locals: Buffer[] = [], central: Buffer[] = []; let offset = 0;
-  for (const [path, file] of files) {
-    const { content, executable } = Buffer.isBuffer(file) ? { content: file, executable: false } : file;
-    const name = Buffer.from(path, 'utf8'), data = deflateRawSync(content), checksum = crc32(content);
-    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x800, 6); local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(checksum, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(content.length, 22); local.writeUInt16LE(name.length, 26);
-    // Version made by 3.20: Unix, so readers take the file mode from the high attribute bits.
-    const entry = Buffer.alloc(46); entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(0x0314, 4); entry.writeUInt16LE(20, 6); entry.writeUInt16LE(0x800, 8); entry.writeUInt16LE(8, 10);
-    entry.writeUInt32LE(checksum, 16); entry.writeUInt32LE(data.length, 20); entry.writeUInt32LE(content.length, 24); entry.writeUInt16LE(name.length, 28); entry.writeUInt32LE(((executable ? EXECUTABLE_MODE : FILE_MODE) << 16) >>> 0, 38); entry.writeUInt32LE(offset, 42);
-    locals.push(local, name, data); central.push(entry, name); offset += local.length + name.length + data.length;
-  }
-  const directory = Buffer.concat(central), end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.size, 8); end.writeUInt16LE(files.size, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
+/** A checked source for the native writer in aiws-worker/src/archive/write.rs. Only names and sizes cross
+ * the process boundary. The writer reads each file once and verifies that it still fits the checked size. */
+export interface ArchiveSource { root: string; path: string; entry?: string; size: number; executable: boolean }
+function manifest(files: readonly ArchiveSource[]): string {
+  return files.map(({ root, path, entry, size, executable }) => JSON.stringify([entry ?? path, root, path, size, executable])).join('\n');
+}
+
+/** Small archives the offline plugin command returns as a Buffer. */
+export function writeZipArchive(files: readonly ArchiveSource[], maxBuffer: number): Buffer {
+  return execFileSync(nativeBinary(), PACK, { input: manifest(files), maxBuffer, windowsHide: true });
+}
+
+/** Run input downloads go straight to a private file. Its caller owns cleanup even on failure. */
+export async function writeZipFile(files: readonly ArchiveSource[], path: string, timeoutMs: number): Promise<void> {
+  const stdoutFd = openSync(path, 'wx', 0o600);
+  try { await new NodeCommandRunner().run(nativeBinary(), PACK, { input: manifest(files), stdoutFd, timeoutMs }); }
+  finally { closeSync(stdoutFd); }
 }
 
 /**
  * The files of a folder to pack, as relative paths with forward slashes and their execute bit. Symbolic links are
  * refused (`what` names the folder in the message), `.git` folders are skipped and the folder must fit `limits`.
  */
-export function folderFiles(root: string, limits: ArchiveLimits, what: string, fail: ArchiveFailure): Array<{ path: string; executable: boolean }> {
-  const files: Array<{ path: string; executable: boolean }> = []; let total = 0;
+export function folderFiles(root: string, limits: ArchiveLimits, what: string, fail: ArchiveFailure): ArchiveSource[] {
+  const files: ArchiveSource[] = []; let total = 0;
   const visit = (relative: string): void => {
     for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
       const path = relative ? `${relative}/${entry.name}` : entry.name, info = lstatSync(join(root, path));
@@ -99,7 +104,7 @@ export function folderFiles(root: string, limits: ArchiveLimits, what: string, f
       if (info.isDirectory()) { if (entry.name !== '.git') visit(path); continue; }
       if (!info.isFile()) continue;
       if (info.size > limits.fileBytes) fail(`${path} is larger than ${limits.fileBytes / MIB} MiB.`);
-      total += info.size; files.push({ path, executable: (info.mode & 0o100) !== 0 });
+      total += info.size; files.push({ root, path, size: info.size, executable: (info.mode & 0o100) !== 0 });
       if (files.length > limits.files || total > limits.totalBytes) fail(`${what} may hold at most ${limits.files} files and ${limits.totalBytes / MIB} MiB.`);
     }
   };

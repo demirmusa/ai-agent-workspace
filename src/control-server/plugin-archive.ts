@@ -1,9 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { folderFiles, readZipEntries, writeZipArchive } from '../shared/core/zip-archive.js';
-import { PLUGIN_LIMITS, fail, pluginRelativePath, readManifest, type PluginManifest } from './plugin-manifest.js';
-
-export { writeZipArchive } from '../shared/core/zip-archive.js';
+import { PLUGIN_INSTALL_BODY_BYTES, PLUGIN_LIMITS, fail, pluginRelativePath, readManifest, type PluginManifest } from './plugin-manifest.js';
 
 /** Plugin packages: ZIP archives in and out (shared/core/zip-archive.ts), and the checked file list of a plugin folder. */
 /** Reads a plugin ZIP into path → content. Symbolic links, encrypted entries and paths outside the plugin folder are refused. */
@@ -20,8 +17,8 @@ export function readZipArchive(data: Buffer): Map<string, Buffer> {
 
 /** Validates a plugin folder and packs it as a ZIP that the Plugins page or `aiws control plugins install` accepts. */
 export function packPluginFolder(directory: string): { manifest: PluginManifest; archive: Buffer; files: number } {
-  const root = resolve(directory), manifest = readManifest(root), paths = walkFolder(root);
-  return { manifest, archive: writeZipArchive(new Map(paths.map((path) => [path, readFileSync(join(root, ...path.split('/')))]))), files: paths.length };
+  const root = resolve(directory), manifest = readManifest(root), files = walkFolder(root);
+  return { manifest, archive: writeZipArchive(files, PLUGIN_INSTALL_BODY_BYTES), files: files.length };
 }
 /** The files of a plugin folder; symbolic links and oversized folders are refused. */
-export function walkFolder(root: string): string[] { return folderFiles(root, PLUGIN_LIMITS, 'Plugins', fail).map((file) => file.path); }
+export function walkFolder(root: string) { return folderFiles(root, PLUGIN_LIMITS, 'Plugins', fail); }
