@@ -34,6 +34,24 @@ async function setup() {
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(servers.splice(0).map((server) => server.close())); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
 describe('read-only scoped provider session history', () => {
+  it('refreshes changed transcript summaries and keeps lifecycle, title and date fallbacks', async () => {
+    const { server, project, codex, claude } = await setup();
+    const first = claude(), second = codex();
+    const title = { type: 'custom-title', sessionId: first.sessionId, customTitle: 'Title' };
+    appendFileSync(first.path, jsonl([{ type: 'result', timestamp: '2090-01-01T00:00:00Z', is_error: true },
+      { type: 'user', message: { content: '<system-reminder>setup</system-reminder>' } }, title,
+      { ...title, customTitle: '\u0000  ' }, { ...title, sessionId: 'other', customTitle: 'Foreign', timestamp: 'bad' }]));
+    appendFileSync(second.path, jsonl([{ type: 'event_msg', payload: { type: 'task_complete' } }]));
+    const list = async () => (await server.service.history.list(project)).items;
+    const items = await list();
+    expect(items.find(item => item.sessionId === first.sessionId)).toMatchObject({ title: 'Title', status: 'failed', updatedAt: '2090-01-01T00:00:00.000Z' });
+    expect(items.find(item => item.sessionId === second.sessionId)?.status).toBe('completed');
+    expect(await list()).toEqual(items);
+    appendFileSync(first.path, jsonl([{ type: 'user', message: { content: '<task-notification>new work</task-notification>' } }]));
+    appendFileSync(second.path, '{"type":"turn.started"}\n{"broken":');
+    expect((await list()).map(item => item.status)).toEqual(['running', 'running']);
+  });
+
   it.each(['codex', 'claude'] as const)('keeps a %s session resumable after working in a project subfolder', async provider => {
     const { server, project, workspace, other, codex, claude } = await setup();
     const nested = join(workspace, 'src'); mkdirSync(nested);

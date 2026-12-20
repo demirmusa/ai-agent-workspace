@@ -125,5 +125,6 @@
     "rootOptions": { "-C": "value", "--cwd": "value", "-v": "flag", "--verbose": "flag" },
     "controlOptions": { "--url": "value", "--json": "flag" }
   },
-  "nativeCommands": ["control ask", "control reply", "control session", "control ui", "control complete", "control request", "control organize", "control transfer", "control runs complete"]
+  "inspection": { "historyCommand": "history", "historyBytes": 2097152 },
+  "nativeCommands": ["control ask", "control reply", "control session", "control ui", "control complete", "control request", "control organize", "control transfer", "control inspect", "control runs complete"]
 }

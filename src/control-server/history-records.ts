@@ -1,9 +1,10 @@
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 import { isoTimestamp, jsonRow } from './source-files.js';
 import { ControlError, type AgentActivity, type HistoryProvider } from './types.js';
 
 /** Provider-neutral reading of single Codex and Claude Code transcript records; only public conversation content leaves here. */
 
-export const HISTORY_LIMITS = { files: 3000, entries: 15000, scanBytes: 48 * 1024 * 1024, prefixBytes: 96 * 1024, firstUserBytes: 512 * 1024, pageBytes: 2 * 1024 * 1024, lineBytes: 1024 * 1024, searchCharacters: 200, searchTerms: 8, searchText: 4000, searchHydrate: 48 };
+export const HISTORY_LIMITS = { files: 3000, entries: 15000, scanBytes: 48 * 1024 * 1024, prefixBytes: 96 * 1024, firstUserBytes: 512 * 1024, pageBytes: NATIVE_CONTRACT.inspection.historyBytes, lineBytes: 1024 * 1024, searchCharacters: 200, searchTerms: 8, searchText: 4000, searchHydrate: 48 };
 
 export const stamp = (value: unknown, fallback: string): string => isoTimestamp(value) ?? fallback;
 export function contentText(content: unknown): string {
