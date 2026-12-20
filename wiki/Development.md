@@ -283,6 +283,7 @@ Rules of the mapping:
 - A value the mapping cannot hold (a field it does not know, a wrong type, a bigint or a value that contains itself) throws `UnstorableValueError` with its path; nothing is dropped. Add the field to the interface and the mapping in the same change.
 - A database created by this layer has a `records` view in place of the version 1 table, so a version that writes JSON records stops instead of running on the new tables.
 - Terminal replays keep their version 1 tables (`terminal_chunks`, `terminal_replays`). The store writes them in the same transaction as the records. The hourly retention check seeks up to 500 replay IDs per page, reads screen sizes only for candidates and loads the resize history only for a cut. Database statistics combine each compressed row and any later chunks in SQL.
+- Full saves and saves of terminal output share one transaction path. A failed `BEGIN` leaves the edits pending. Chunks stay in memory until `COMMIT` succeeds, so a retry can append any later output once. Trimming uses stored UTF-16 stream offsets and keeps the chunk that crosses the boundary, including when the text contains emoji.
 
 `settings.json`, `auth.json` and `plugins.json` stay files.
 

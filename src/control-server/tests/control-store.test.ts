@@ -141,19 +141,19 @@ describe('SQLite control store', () => {
     expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a', 'task_b']);
     // A removal whose save fails is done by the next save.
     store.records.removeTasks(new Set(['task_b']));
-    const failing = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    const failing = (store as unknown as { writeTerminal: () => void }).writeTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failing;
     expect(store.readPersisted().runs.map((item) => item.id)).toEqual(['run_b']);
     store.save();
     expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a']); expect(store.readPersisted().runs).toEqual([]);
     // A whole-held record deleted by a save that rolled back is deleted by the next save.
     store.state.projects.push({ ...project(root), id: 'project_gone' }); store.save();
     store.state.projects = store.state.projects.filter((item) => item.id !== 'project_gone');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full');
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failing;
     store.save();
     expect(store.readPersisted().projects.map((item) => item.id)).toEqual(['project_1']);
     // After a restart a new task is stored after the last stored place, not at its index in the array.
@@ -170,10 +170,10 @@ describe('SQLite control store', () => {
     store.journal.appendEvent(event('event_a', 'task_a')); store.journal.appendEvent(event('event_b', 'task_b'));
     // The save fails after the journal was written into its transaction: the entries wait again.
     store.state.settings.maxConcurrent = 3;
-    let calls = 0; const failingTerminal = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { calls++; throw new Error('disk full'); };
+    let calls = 0; const failingTerminal = (store as unknown as { writeTerminal: () => void }).writeTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = () => { calls++; throw new Error('disk full'); };
     expect(() => store.save()).toThrow('disk full'); expect(calls).toBe(1);
-    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failingTerminal;
+    (store as unknown as { writeTerminal: () => void }).writeTerminal = failingTerminal;
     expect(store.journal.pending).toBe(true);
     store.save();
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a', 'event_b']);
