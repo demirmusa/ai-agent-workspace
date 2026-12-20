@@ -99,6 +99,12 @@ You need minikube, Helm 3.14 or newer (Helm 4 works), Docker and a GitHub token 
 
 ## Workers screen
 
+While a worker streams its log, the controller opens one [pod watch](https://kubernetes.io/docs/reference/using-api/api-concepts/#efficient-detection-of-changes)
+for that Job from the pod list's resource version. A watch lasts at most 45 seconds on the API server.
+The next check reads a fresh list after an event, timeout or log disconnect. The controller continues
+polling during startup and final log collection, and when the Role permits listing but refuses watches.
+Stopping or detaching the worker cancels the watch.
+
 The service shows the Jobs and pods of the runs namespace itself: to system administrators on the **Workers** page of the UI, and to everyone who can view a project in the **Worker** line of its active run's summary. Both are described in [Board and Tasks](Board-and-Tasks#workers), the API in [Workers](HTTP-API#workers). The pods' events need the `events` rule in the runs Role; without it the Workers page shows a warning instead (see [Upgrade](#upgrade)).
 
 ## Connect the desktop app

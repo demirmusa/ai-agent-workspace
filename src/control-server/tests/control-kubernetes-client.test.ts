@@ -187,6 +187,38 @@ describe('Kubernetes client', () => {
     await expect((await connectKubernetes({})).listPods('a=b')).rejects.toThrow('HTTP protocol is not allowed when skipTLSVerify is not set or false');
   });
 
+  it('watches the exact pod-list snapshot and cancels a quiet connection', async () => {
+    const watches: URL[] = [];
+    let closed = 0;
+    const port = await listen(createServer((request, response) => {
+      const url = new URL(request.url!, 'http://localhost');
+      if (!url.searchParams.has('watch')) {
+        response.end(JSON.stringify({ metadata: { resourceVersion: 'v+1' }, items: [{ metadata: { resourceVersion: 'old' } }] }));
+        return;
+      }
+      watches.push(url);
+      response.on('close', () => { closed++; });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.flushHeaders();
+      if (watches.length === 1) response.write('{"type":"MODIFIED"}\n');
+    }));
+    const root = folder(); writeFileSync(join(root, 'config'), kubeconfig({ server: `http://127.0.0.1:${port}`, 'insecure-skip-tls-verify': true }));
+    vi.stubEnv('KUBECONFIG', join(root, 'config'));
+    const client = await connectKubernetes({});
+    let version = '';
+    await client.listPods('job=a', value => { version = value; });
+    const controller = new AbortController();
+    await client.waitForPodChange!('job=a', version, controller.signal);
+    expect(watches[0]!.searchParams.get('resourceVersion')).toBe('v+1');
+    expect(watches[0]!.searchParams.get('labelSelector')).toBe('job=a');
+    expect(Number(watches[0]!.searchParams.get('timeoutSeconds'))).toBeGreaterThan(0);
+    const pending = client.waitForPodChange!('job=a', version, controller.signal);
+    await vi.waitFor(() => expect(watches).toHaveLength(2));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(closed).toBe(2));
+  });
+
   it('reads and follows a container log', async () => {
     let follow: ((text: string) => void) | undefined, finish: (() => void) | undefined;
     const seen: string[] = [];

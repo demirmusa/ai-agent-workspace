@@ -74,7 +74,10 @@ export interface KubernetesClient {
   listJobs(labelSelector: string): Promise<V1Job[]>;
   /** Deletes a Job and, in the background, its pods; one that is already gone is fine. */
   deleteJob(name: string): Promise<void>;
-  listPods(labelSelector: string): Promise<V1Pod[]>;
+  /** The version is the list snapshot's, not the last change of any individual pod. */
+  listPods(labelSelector: string, version?: (resourceVersion: string) => void): Promise<V1Pod[]>;
+  /** Wake a running worker on the next pod change or watch timeout. */
+  waitForPodChange?(labelSelector: string, resourceVersion: string, signal: AbortSignal): Promise<void>;
   /**
    * At most `limit` events whose fields match `fieldSelector`, such as `involvedObject.kind=Pod,involvedObject.name=<pod>`;
    * for the workers screen (needs list on events). Kubernetes returns them in name order, which follows their creation.
@@ -111,6 +114,7 @@ const API_TIMEOUT_MS = 300_000;
 const CONNECT_TIMEOUT_MS = 10_000;
 /** How long an idle kept-alive connection stays open. */
 const IDLE_SOCKET_MS = 60_000;
+const WATCH_SECONDS = 45;
 /** How much of a refusal's body is read for its Status message. */
 const REFUSAL_BODY_LIMIT = 64 * 1024;
 const USER_AGENT = 'ai-agent-workspace';
@@ -199,17 +203,17 @@ function apiAgent(secure: boolean, proxyUrl: string | undefined): HttpAgent {
 }
 
 /** A request to the API server: path below the server URL, what it does (for errors), body, its content type, time limit. */
-interface ApiRequest { method: string; path: string; what: string; body?: unknown; contentType?: string; timeoutMs?: number }
+interface ApiRequest { method: string; path: string; what: string; body?: unknown; contentType?: string; timeoutMs?: number; signal?: AbortSignal }
 
 /** Sends requests to the target's API server; a 2xx answer resolves with the response, any other rejects with `kubernetesRefusal`'s error. */
 function kubernetesTransport(target: KubernetesTarget): (request: ApiRequest) => Promise<IncomingMessage> {
   const secure = target.server.startsWith('https:'), agent = apiAgent(secure, target.proxyUrl);
-  return async ({ method, path, what, body, contentType = 'application/json', timeoutMs }) => {
+  return async ({ method, path, what, body, contentType = 'application/json', timeoutMs, signal }) => {
     const { headers, ...tls } = await target.credentials();
     checkTransport(target.server, { headers, ...tls });
     const url = new URL(`${target.server}${path}`), payload = body === undefined ? undefined : JSON.stringify(body);
     return await new Promise<IncomingMessage>((resolve, reject) => {
-      const request = (secure ? httpsRequest : httpRequest)(url, { method, agent, ...(secure ? tls : {}), ...(timeoutMs ? { timeout: timeoutMs } : {}),
+      const request = (secure ? httpsRequest : httpRequest)(url, { method, agent, ...(signal ? { signal } : {}), ...(secure ? tls : {}), ...(timeoutMs ? { timeout: timeoutMs } : {}),
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT, ...headers, ...(payload === undefined ? {} : { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(payload) }) } }, (response) => {
         const status = response.statusCode ?? 0;
         if (status >= 200 && status < 300) { resolve(response); return; }
@@ -247,8 +251,8 @@ export async function connectKubernetes(connection: KubernetesConnection): Promi
   const call = async <T>(request: Omit<ApiRequest, 'timeoutMs'>): Promise<T> => JSON.parse(await text(await send({ ...request, timeoutMs: API_TIMEOUT_MS }))) as T;
   const query = (values: Record<string, string | number | undefined>): string => `?${new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))}`;
   const name = (value: string): string => encodeURIComponent(value);
-  const logRequest = (pod: string, values: Record<string, string>, timeoutMs?: number): Promise<IncomingMessage> =>
-    send({ method: 'GET', path: `${core}/pods/${name(pod)}/log${query(values)}`, what: `read the log of pod ${pod}`, ...(timeoutMs ? { timeoutMs } : {}) });
+  const logRequest = (pod: string, values: Record<string, string>, options: Pick<ApiRequest, 'timeoutMs' | 'signal'>): Promise<IncomingMessage> =>
+    send({ method: 'GET', path: `${core}/pods/${name(pod)}/log${query(values)}`, what: `read the log of pod ${pod}`, ...options });
   return {
     namespace,
     async createSecret(secret) { await call({ method: 'POST', path: `${core}/secrets`, what: `create secret ${secret.metadata?.name}`, body: secret }); },
@@ -263,24 +267,35 @@ export async function connectKubernetes(connection: KubernetesConnection): Promi
     async deleteJob(job) {
       await call({ method: 'DELETE', path: `${batch}/jobs/${name(job)}${query({ propagationPolicy: 'Background' })}`, what: `delete job ${job}` }).catch(ignoreMissing);
     },
-    async listPods(labelSelector) { return (await call<{ items?: V1Pod[] }>({ method: 'GET', path: `${core}/pods${query({ labelSelector })}`, what: 'list pods' })).items ?? []; },
+    async listPods(labelSelector, version) {
+      const page = await call<{ items?: V1Pod[]; metadata?: { resourceVersion?: string } }>({ method: 'GET', path: `${core}/pods${query({ labelSelector })}`, what: 'list pods' });
+      if (page.metadata?.resourceVersion) version?.(page.metadata.resourceVersion);
+      return page.items ?? [];
+    },
+    async waitForPodChange(labelSelector, resourceVersion, signal) {
+      const path = `${core}/pods${query({ labelSelector, resourceVersion, watch: 'true', timeoutSeconds: WATCH_SECONDS })}`;
+      const response = await send({ method: 'GET', path, what: 'watch pods', signal, timeoutMs: WATCH_SECONDS * 1000 + CONNECT_TIMEOUT_MS });
+      // Any event, including a watch error, warrants a fresh list. Read no more
+      // than one chunk and let the existing pod selection and exit logic decide.
+      for await (const _ of response) break;
+    },
     async listEvents(fieldSelector, limit) {
       return (await call<{ items?: CoreV1Event[] }>({ method: 'GET', path: `${core}/events${query({ fieldSelector, limit })}`, what: 'list events' })).items ?? [];
     },
-    async readLog(pod, container, tailLines) { return await text(await logRequest(pod, { container, tailLines: String(tailLines) }, API_TIMEOUT_MS)); },
+    async readLog(pod, container, tailLines) { return await text(await logRequest(pod, { container, tailLines: String(tailLines) }, { timeoutMs: API_TIMEOUT_MS })); },
     followLog(pod, container, sinceTime, sink) {
-      let stopped = false, response: IncomingMessage | undefined, ended = false;
-      const end = (error?: Error): void => { if (ended) return; ended = true; if (!stopped) sink.end(error); };
-      void logRequest(pod, { container, follow: 'true', timestamps: 'true', ...(sinceTime ? { sinceTime } : {}) }).then((opened) => {
-        response = opened;
-        if (stopped) { opened.destroy(); return; }
+      const controller = new AbortController(), { signal } = controller;
+      let ended = false;
+      const end = (error?: Error): void => { if (ended) return; ended = true; if (!signal.aborted) sink.end(error); };
+      void logRequest(pod, { container, follow: 'true', timestamps: 'true', ...(sinceTime ? { sinceTime } : {}) }, { signal }).then((opened) => {
+        if (signal.aborted) { opened.destroy(); return; }
         opened.setEncoding('utf8');
-        opened.on('data', (chunk: string) => { if (!stopped) sink.data(chunk); });
+        opened.on('data', (chunk: string) => { if (!signal.aborted) sink.data(chunk); });
         opened.on('end', () => end());
         opened.on('error', (error) => end(error));
         opened.on('close', () => end());
       }, (error: Error) => end(error));
-      return () => { stopped = true; response?.destroy(); };
+      return () => controller.abort();
     },
   };
 }
