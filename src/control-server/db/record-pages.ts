@@ -12,7 +12,7 @@ import { Buffer } from 'node:buffer';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Question, Task } from '../types.js';
 import { ControlError } from '../types.js';
-import type { RunRecord } from './codecs/runs.js';
+import { FINISHED_RUN, type RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
 import type { Records } from './records.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
@@ -50,6 +50,8 @@ export interface RunPageQuery extends Common {
   taskIds?: readonly string[] | undefined;
   /** Only the newest run and newest agent run of each specified task, as in the live state. */
   latest?: boolean | undefined;
+  /** Latest finished run of each of the most recently finished tasks within finishedSince. */
+  recentTasks?: number | undefined;
   statuses?: readonly string[] | undefined;
   /** Only runs that finished at or after this time (ISO 8601). */
   finishedSince?: string | undefined;
@@ -160,7 +162,7 @@ export class RecordPages {
 
   runs(query: RunPageQuery): Page<RunRecord> {
     const where = new Conditions();
-    where.visibleTasks('runs', query.projectIds, Boolean(query.ids || query.taskIds));
+    where.visibleTasks('runs', query.projectIds, Boolean(query.ids || query.taskIds || query.recentTasks));
     where.in('id', query.ids); where.in('status', query.statuses);
     if (query.latest) {
       if (!query.taskIds?.length || query.taskIds.length > PAGE_LIMIT.max) throw new ControlError(`latest requires 1..${PAGE_LIMIT.max} task ids.`);
@@ -169,6 +171,22 @@ export class RecordPages {
     if (query.finishedSince) where.add('finished_at >= ?', query.finishedSince);
     if (query.startedSince) where.add('started_at >= ?', query.startedSince);
     if (query.startedThrough) where.add('started_at <= ?', query.startedThrough);
+    if (query.recentTasks !== undefined) {
+      if (!query.finishedSince) throw new ControlError('recentTasks requires finishedSince.');
+      const cap = pageLimit(query.recentTasks), ids = new Map<string, string>();
+      // Stop the index walk as soon as the visible list is complete. Ranking every run by task would
+      // sort the entire time range even for a list of only a few recent tasks.
+      const rows = this.db.prepare(`SELECT task_id, id FROM runs WHERE ${FINISHED_RUN} AND ${where.where} ORDER BY finished_at DESC, id DESC`);
+      for (const row of rows.iterate(...where.params)) {
+        const task = String(row.task_id);
+        if (!ids.has(task)) ids.set(task, String(row.id));
+        if (ids.size === cap) break;
+      }
+      const keys = [...ids.values()];
+      if (!query.cursor && pageLimit(query.limit) >= keys.length) return { items: this.tables.runs.getMany(keys), nextCursor: null, total: keys.length };
+      const selected = new Conditions(); selected.in('id', keys);
+      return this.page(this.tables.runs, selected, 'finished_at', query);
+    }
     return this.page(this.tables.runs, where, 'started_at', query);
   }
 

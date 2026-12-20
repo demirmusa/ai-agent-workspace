@@ -16,8 +16,8 @@ function flag(query: URLSearchParams, name: string): boolean | undefined {
   if (value === '0' || value === 'false') return false;
   throw new ControlError(`${name} must be true or false.`);
 }
-function limit(query: URLSearchParams): number | undefined {
-  const value = query.get('limit');
+function limit(query: URLSearchParams, name = 'limit'): number | undefined {
+  const value = query.get(name);
   return value === null ? undefined : /^\d{1,4}$/.test(value) ? Number(value) : Number.NaN;
 }
 function time(query: URLSearchParams, name: string): string | undefined {
@@ -48,6 +48,7 @@ export function runPageQuery(c: RouteContext): RunPageQuery {
   const query = c.query;
   return {
     projectIds: projects(c), ids: list(query, 'id'), taskIds: list(query, 'taskId'), statuses: list(query, 'status'), latest: flag(query, 'latest'),
+    recentTasks: limit(query, 'recentTasks'),
     finishedSince: time(query, 'finishedSince'), startedSince: time(query, 'startedSince'), startedThrough: time(query, 'startedThrough'),
     cursor: text(query, 'cursor'), limit: limit(query),
   };

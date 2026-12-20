@@ -51,6 +51,26 @@ describe('record pages', () => {
     expect([during.runningAgents, stats().runningAgents]).toEqual([1, 0]);
   });
 
+  it('reads the recent finished task list by end time with one run per visible task', async () => {
+    const { task, run, get, project } = await setup();
+    const first = task('First', { status: 'done' }), next = task('Next', { status: 'done' }), old = task('Old', { status: 'done' });
+    run('ended-before', old.id, { startedAt: at(0), finishedAt: at(1) });
+    run('last-started', first.id, { startedAt: at(8), finishedAt: at(9) });
+    run('last-ended', first.id, { startedAt: at(2), finishedAt: at(10) });
+    run('next', next.id, { startedAt: at(6), finishedAt: at(7) });
+    run('still-active', next.id, { status: 'running', startedAt: at(8), finishedAt: null });
+    const path = `/runs?finishedSince=${at(2)}&recentTasks=8`;
+    const page = (await get<Page<Run>>(`${path}&projectId=${project.id}`)).body;
+    expect(page.total).toBe(2);
+    expect(page.items.map((item) => item.id)).toEqual(['last-ended', 'next']);
+    expect((await get<Page<Run>>(`${path}&projectId=other`)).body.total).toBe(0);
+    const subset = (await get<Page<Run>>(`${path}&limit=1`)).body;
+    expect((await get<Page<Run>>(`${path}&cursor=${subset.nextCursor}`)).body.items.map((item) => item.id)).toEqual(['next']);
+    for (const query of ['recentTasks=8', 'recentTasks=0', 'recentTasks=201', 'recentTasks=bad']) {
+      expect((await get(`/runs?${query}${query.endsWith('=8') ? '' : `&finishedSince=${at(0)}`}`)).status, query).toBe(400);
+    }
+  });
+
   it('limits board runs by task, keeps the latest agent and applies project and time filters', async () => {
     const { task, run, get, project } = await setup();
     const first = task('One', { status: 'done' }), second = task('Two', { status: 'done' });

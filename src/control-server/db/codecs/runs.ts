@@ -15,6 +15,10 @@ type DirectoryEntry = NonNullable<ExecutionSnapshot['directory']>[number];
 /** Compare offsets as instants. Ties keep the first run in collection order (state-view.ts latestRunIds). */
 export const RUN_RECENCY = ['julianday(started_at) DESC', 'position'];
 export const AGENT_RUN = "provider <> 'command'";
+/** Rows of task runs and of project terminals in the shared table. */
+export const TASK_RUNS = 'terminal_kind IS NULL', PROJECT_TERMINALS = 'terminal_kind IS NOT NULL';
+const ACTIVE_RUN = "status IN ('running', 'waiting', 'paused')";
+export const FINISHED_RUN = `${TASK_RUNS} AND finished_at IS NOT NULL AND NOT (${ACTIVE_RUN})`;
 
 const executionSnapshot = struct<ExecutionSnapshot>({
   agent: struct<AgentDefinition>(agentFields).nullable().prefix('agent_'),
@@ -58,11 +62,12 @@ export const runs = aggregate<RunRecord>({
   checks: ['CHECK ((task_id IS NULL) = (terminal_kind IS NOT NULL))'],
   indexes: [
     { name: 'runs_task', columns: ['task_id'], where: 'task_id IS NOT NULL' },
-    { name: 'runs_recent', columns: ['task_id', ...RUN_RECENCY], where: 'terminal_kind IS NULL' },
-    { name: 'runs_recent_agent', columns: ['task_id', ...RUN_RECENCY], where: `terminal_kind IS NULL AND ${AGENT_RUN}` },
-    { name: 'runs_started', columns: ['started_at', 'id'], where: 'terminal_kind IS NULL' },
+    { name: 'runs_recent', columns: ['task_id', ...RUN_RECENCY], where: TASK_RUNS },
+    { name: 'runs_recent_agent', columns: ['task_id', ...RUN_RECENCY], where: `${TASK_RUNS} AND ${AGENT_RUN}` },
+    { name: 'runs_started', columns: ['started_at', 'id'], where: TASK_RUNS },
+    { name: 'runs_finished', columns: ['finished_at', 'id', 'task_id'], where: FINISHED_RUN },
     { name: 'runs_project', columns: ['project_id'], where: 'project_id IS NOT NULL' },
-    { name: 'runs_live', columns: ['status'], where: "status IN ('running', 'waiting', 'paused')" },
+    { name: 'runs_live', columns: ['status'], where: ACTIVE_RUN },
     { name: 'runs_running', columns: ['task_id'], where: "status = 'running'" },
     // Terminal conversion checks candidate IDs across providers. Session links also constrain the provider.
     { name: 'runs_session_by_id', columns: ['lower(session_id)', 'provider'], where: 'session_id IS NOT NULL' },
@@ -70,5 +75,3 @@ export const runs = aggregate<RunRecord>({
     { name: 'run_snapshots_agent', table: 'run_snapshots', columns: ['agent_id'], where: 'agent_id IS NOT NULL' },
   ],
 });
-/** Rows of task runs and of project terminals in the shared table. */
-export const TASK_RUNS = 'terminal_kind IS NULL', PROJECT_TERMINALS = 'terminal_kind IS NOT NULL';
