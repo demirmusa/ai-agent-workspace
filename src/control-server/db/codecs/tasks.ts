@@ -6,8 +6,8 @@ import { command, historyResume, runTrigger, workflowFields } from './shared.js'
 
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
-export const ARCHIVED_TASK = 'archived_at IS NOT NULL', CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
-export const STATUS_GROUP = ['project_id', 'status', ARCHIVED_TASK, CONTINUATION_TASK];
+export const CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
+export const STATUS_GROUP = ['project_id', 'status'];
 export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
 
 export const tasks = aggregate<Task>({
@@ -61,8 +61,8 @@ export const tasks = aggregate<Task>({
     createdAt: text(), updatedAt: text(),
   },
   indexes: [
-    // Include the two raw columns too: SQLite needs them to recognize this as a covering expression index.
-    { name: 'tasks_stats', columns: [...STATUS_GROUP, 'updated_at', 'archived_at', 'session_continuation'] },
+    // Active board columns seek by project, status and NULL archive date. The same index covers status counts.
+    { name: 'tasks_project_board', columns: [...STATUS_GROUP, 'archived_at', 'updated_at', 'id', 'session_continuation'] },
     { name: 'tasks_milestones', columns: ['project_id', 'milestone_id', 'status'], where: MILESTONE_TASK },
     { name: 'tasks_status', columns: ['status', 'archived_at'] },
     { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
@@ -70,7 +70,6 @@ export const tasks = aggregate<Task>({
     { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
     { name: 'tasks_created', columns: ['created_at', 'id'] },
     { name: 'tasks_updated', columns: ['updated_at', 'id'] },
-    { name: 'tasks_board', columns: ['project_id', 'status', 'updated_at', 'id'], where: 'archived_at IS NULL' },
     { name: 'tasks_work_item', columns: ['project_id', 'wi_number'], where: 'wi_number IS NOT NULL' },
     { name: 'tasks_schedule', columns: ['schedule_id'], where: 'schedule_id IS NOT NULL' },
     { name: 'tasks_external_session', columns: ['eh_provider', 'lower(eh_session_id)', 'project_id'], where: 'eh_session_id IS NOT NULL' },

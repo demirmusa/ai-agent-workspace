@@ -66,7 +66,8 @@ export function configureConnection(db: DatabaseSync): void { db.exec(`PRAGMA au
 /** Also install indexes added after a database was created, without rewriting version 2 rows. */
 export function ensureIndexes(db: DatabaseSync): void {
   const statements = AGGREGATES.flatMap((item) => item.tables.flatMap(indexSql));
-  transaction(db, () => db.exec([...statements, 'DROP INDEX IF EXISTS tasks_project;', 'DROP INDEX IF EXISTS runs_session;', 'DROP INDEX IF EXISTS runs_session_folded;'].join('\n')));
+  const retired = ['tasks_project', 'tasks_board', 'tasks_stats', 'runs_session', 'runs_session_folded'];
+  transaction(db, () => db.exec([...statements, ...retired.map((name) => `DROP INDEX IF EXISTS ${name};`)].join('\n')));
 }
 
 /** Creates the schema in an empty database, with the guard and the schema version, in one transaction. */
