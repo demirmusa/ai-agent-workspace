@@ -62,6 +62,17 @@ export const readLocalText = async (path: string): Promise<string> => await read
 export const readLocalJson = async (path: string): Promise<unknown> => JSON.parse(await readLocalText(path));
 /** Path segment for an ID typed by the user. */
 export const segment = (value: string): string => encodeURIComponent(value);
+/**
+ * A journal command (a task's messages, a run's events): without options it prints every entry as before; with
+ * `--limit` or `--cursor`, one page `{ items, nextCursor }` of the newest entries, older ones with the page's nextCursor.
+ */
+export function journalCommand(command: Command, path: (id: string) => string): Command {
+  return command.option('--limit <count>', 'one page of the newest entries, at most 1000').option('--cursor <cursor>', 'the nextCursor of the previous page: the entries before it')
+    .action(async (id: string, options: { limit?: string; cursor?: string }, self: Command) => {
+      const search = new URLSearchParams(Object.entries({ limit: options.limit, cursor: options.cursor }).filter((entry): entry is [string, string] => Boolean(entry[1])));
+      print(await request(self, `${path(id)}${search.size ? `?${search}` : ''}`));
+    });
+}
 
 /** Validates a textual boolean option; undefined stays undefined. */
 export function booleanOption(value: string | undefined, flag: string): boolean | undefined {

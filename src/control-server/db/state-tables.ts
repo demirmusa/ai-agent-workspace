@@ -1,17 +1,20 @@
 /**
  * The control state in the relational tables (schema.ts): how the store reads it at startup and writes what changed.
- * The one owner of which part of `ControlState` lives in which repository.
+ * The one owner of which part of `ControlState` lives in which repository. The journals are not part of the state:
+ * store-journal.ts writes and reads them.
  *
  * A write compares nothing with a copy of the record: it keeps one digest per stored record (records.ts), taken from
  * the rows as they were read or last written, and passes it back to `Records.put`, which writes only the rows of the
  * parts that changed. Records outside the marks are not encoded at all, except a rotating slice of them
  * (state-changes.ts); under the change check every record is compared.
  *
- * Nothing is skipped: a record or journal entry the tables refuse fails the write, which the store rolls back and
- * reports, and saves again later. Values are checked where they enter the service, so that does not happen.
+ * Nothing is skipped: each record is written on its own savepoint, so one the tables refuse (a value the mapping cannot
+ * hold) is undone alone and listed in `refused`; the others are written, and the refused one is written again with
+ * every write until it is stored. Its last stored version stays in the database meanwhile, and the in-memory record
+ * keeps the change. Values are checked where they enter the service, so that does not happen.
  */
 import { createHash } from 'node:crypto';
-import type { ControlEvent, ControlState, Project, ProjectWorkspace, ProviderModelCatalog, CodeHostWatch, TaskMessage } from '../types.js';
+import type { ControlState, Project, ProjectWorkspace, ProviderModelCatalog, CodeHostWatch } from '../types.js';
 import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, swept, SWEEP_SLICES, type DirtyRecords, type RecordCollection } from '../state-changes.js';
 import type { RecordDigest, Records, StoredRecord } from './records.js';
 import type { Repositories } from './repositories.js';
@@ -42,11 +45,8 @@ const STORED_VALUES = {
 type StoredValueName = keyof typeof STORED_VALUES;
 const STORED_VALUE_NAMES = Object.keys(STORED_VALUES) as StoredValueName[];
 
-/** Journal entries the state holds in memory (and sends to clients); the database keeps a longer history. */
-export interface JournalWindow { events: number; eventCharacters: number; messages: number }
-
-/** What a write removed: the tasks (whose journal goes with them) and the runs and terminals (whose replays go). */
-export interface Removed { tasks: string[]; runs: string[] }
+/** What a write removed: the runs and terminals, whose replays go with them. */
+export interface Removed { runs: string[] }
 
 export class StateTables {
   private readonly collections: Record<RecordCollection, Records<Keyed>>;
@@ -57,13 +57,15 @@ export class StateTables {
   private pass = 0;
   /** Records not written because a row they reference is gone (`<collection> <id>`). */
   readonly orphans = new Set<string>();
+  /** Records the tables refused (`<collection> <id>`), with the error; each write tries them again. */
+  readonly refused = new Map<string, Error>();
   constructor(readonly tables: Repositories) {
     const t = tables as unknown as Record<RecordCollection, Records<Keyed>>;
     this.collections = Object.fromEntries(RECORD_COLLECTIONS.map((name) => [name, t[name]])) as Record<RecordCollection, Records<Keyed>>;
   }
 
-  /** The stored state without settings; with `track` it is also what the next write compares with. */
-  read(window: JournalWindow, track = true): Partial<ControlState> {
+  /** The stored state without settings and journals; with `track` it is also what the next write compares with. */
+  read(track = true): Partial<ControlState> {
     const state: Record<string, unknown> = {};
     // Each record's digest comes from the rows it was decoded from.
     const known = (items: Array<StoredRecord<unknown>>): Map<string, Stored> => new Map(items.map((item) => [item.key, { position: item.order, digest: item.digest!, digestPosition: item.order }]));
@@ -77,19 +79,7 @@ export class StateTables {
       state[name] = items.map((item) => item.value);
       if (track) this.known.set(name, known(items));
     }
-    state.events = this.newest(this.tables.events.records, window.events, window.eventCharacters);
-    state.messages = this.newest(this.tables.messages.records, window.messages);
     return state as Partial<ControlState>;
-  }
-  /** The newest journal entries, oldest first, at most `count` and (after the first) `characters` of message text. */
-  private newest<T extends ControlEvent | TaskMessage>(records: Records<T>, count: number, characters = Infinity): T[] {
-    const items: T[] = []; let total = 0;
-    for (const { value: entry } of records.query({ descending: true, limit: count })) {
-      total += 'message' in entry ? entry.message.length : 0;
-      if (total > characters && items.length) break;
-      items.push(entry);
-    }
-    return items.reverse();
   }
 
   /**
@@ -98,18 +88,18 @@ export class StateTables {
    */
   write(state: ControlState, marks: DirtyRecords | null): Removed {
     const check = marks !== null && checkingStateChanges(), sweep = marks && !check ? this.pass = (this.pass + 1) % SWEEP_SLICES : null;
-    const removed: Removed = { tasks: [], runs: [] }, source = state as unknown as Record<string, unknown>;
+    const removed: Removed = { runs: [] }, source = state as unknown as Record<string, unknown>;
     for (const name of STORED_VALUE_NAMES) {
       const current = fingerprint(source[name]);
       if (this.fingerprints.get(name) === current) continue;
       const definition = STORED_VALUES[name];
       this.writeAll(name, definition.records(this.tables), definition.entries(source[name]), null, null);
-      this.fingerprints.set(name, current);
+      // A value with a refused entry is written again next time.
+      if (![...this.refused.keys()].some((key) => key.startsWith(`${name} `))) this.fingerprints.set(name, current);
     }
     for (const name of RECORD_COLLECTIONS) {
       const items = (source[name] ?? []) as Keyed[];
-      const gone = this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || (sweep !== null && swept(position, sweep))), check);
-      if (name === 'tasks') removed.tasks.push(...gone);
+      const gone = this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check);
       if (name === 'runs' || name === 'terminals') removed.runs.push(...gone);
     }
     return removed;
@@ -127,7 +117,7 @@ export class StateTables {
       seen.add(key);
       const stored = known.get(key);
       if (!stored || !due || due(item, position)) this.put(name, records, key, item, position, stored);
-      else if (check && this.digestOf(name, records, key, item, stored.digestPosition) !== stored.digest) {
+      else if (check && this.digestOf(records, key, item, stored.digestPosition) !== stored.digest) {
         reportMissedChange(new MissedChangeError('save', name, key));
         this.put(name, records, key, item, position, stored);
       } else if (stored.position !== position) { records.move(key, position); stored.position = position; }
@@ -135,6 +125,7 @@ export class StateTables {
     const gone: string[] = [];
     // Every key of `entries` is in `known` unless its parent row is gone, so a key not seen is a removed record.
     for (const key of [...known.keys()]) if (!seen.has(key)) { records.delete(key); known.delete(key); gone.push(key); }
+    for (const key of [...this.refused.keys()]) if (key.startsWith(`${name} `) && !seen.has(key.slice(name.length + 1))) this.refused.delete(key);
     return gone;
   }
   /** Writes the named records of a collection now, at their places: runs whose terminal stream grew, between saves. */
@@ -146,23 +137,20 @@ export class StateTables {
     let known = this.known.get(name);
     if (!known) this.known.set(name, known = new Map());
     // A record whose parent row is gone (its project or task was deleted) cannot be stored; the foreign key removed its rows.
-    if (records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key))) { known.delete(key); this.orphans.add(`${name} ${key}`); return; }
-    known.set(key, { position, digest: storing(`${name} ${key}`, () => records.put(item, { key, position }, stored?.digest)), digestPosition: position });
+    const what = `${name} ${key}`;
+    if (records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key))) { known.delete(key); this.orphans.add(what); this.refused.delete(what); return; }
+    let digest: RecordDigest | undefined;
+    const error = this.tables.isolated(() => { digest = records.put(item, { key, position }, stored?.digest); });
+    if (error) { this.refused.set(what, error); return; }
+    this.refused.delete(what);
+    known.set(key, { position, digest: digest!, digestPosition: position });
   }
-  private digestOf<T>(name: string, records: Records<T>, key: string, item: T, position: number): RecordDigest {
-    return storing(`${name} ${key}`, () => records.digestOf(item, { key, position }));
-  }
-  /** Appends journal entries, all or (failing the write) none. */
-  append<T extends ControlEvent | TaskMessage>(records: Records<T>, entries: readonly T[]): void {
-    for (const entry of entries) storing(`journal entry ${entry.id}`, () => records.put(entry));
+  /** The digest a record would be written with; a record the mapping cannot hold has none, so it is written (and refused). */
+  private digestOf<T>(records: Records<T>, key: string, item: T, position: number): RecordDigest | undefined {
+    try { return records.digestOf(item, { key, position }); } catch { return undefined; }
   }
   /** Forgets what was written: after a failed transaction, the next write puts every record again. */
   forget(): void { this.known.clear(); this.fingerprints.clear(); }
-}
-
-/** Runs a write of `what`; an error names it, so a save that fails says which record the tables refused. */
-function storing<R>(what: string, work: () => R): R {
-  try { return work(); } catch (error) { throw new Error(`AIWS could not store ${what}: ${(error as Error).message}`, { cause: error }); }
 }
 /** A short hash of a value's JSON text: a change detector that is not kept as text. */
 const fingerprint = (item: unknown): string => item === undefined ? '' : createHash('sha1').update(JSON.stringify(item)).digest('base64');

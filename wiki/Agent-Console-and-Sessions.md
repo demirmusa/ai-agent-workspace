@@ -140,7 +140,7 @@ How the list stays cheap:
 - History reading is paginated and bounded; cut or damaged records are shown as warnings.
 - System and developer prompts, reasoning blocks and provider metadata are never shown.
 - Resuming a host session from a Docker worker is not supported.
-- The event log keeps 20000 records; very long provider output can be truncated.
+- The event log keeps the newest 200,000 records in the database; a task's console reads its newest 20,000. Very long provider output can be truncated.
 
 ## Related pages
 

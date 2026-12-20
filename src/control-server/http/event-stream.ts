@@ -5,6 +5,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
  * carries `T`, what its sender needs to know about the listener (state-stream.ts keeps who is listening).
  */
 const SLOW_CLIENT_BYTES = 4_000_000, HEARTBEAT_MS = 15_000;
+/** The `id:` line of a message; a message without one keeps the last id the client received. */
+const eventId = (id: string | undefined): string => id === undefined ? '' : `id: ${id}\n`;
 
 export class EventStreams<T> {
   private readonly streams = new Map<ServerResponse, { heartbeat: NodeJS.Timeout; listener: T }>();
@@ -13,9 +15,10 @@ export class EventStreams<T> {
   /** The open connections and their listeners. */
   entries(): [ServerResponse, T][] { return [...this.streams].map(([stream, { listener }]) => [stream, listener]); }
 
-  open(request: IncomingMessage, response: ServerResponse, initial: unknown, listener: T): void {
+  /** `id` is the message's event id: a client that reconnects sends the last one it received back as `Last-Event-ID`. */
+  open(request: IncomingMessage, response: ServerResponse, initial: unknown, listener: T, id?: string): void {
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    response.write(`retry: 1500\ndata: ${JSON.stringify(initial)}\n\n`);
+    response.write(`retry: 1500\n${eventId(id)}data: ${JSON.stringify(initial)}\n\n`);
     const heartbeat = setInterval(() => { response.write(': keepalive\n\n'); }, HEARTBEAT_MS); heartbeat.unref();
     this.streams.set(response, { heartbeat, listener });
     const drop = (): void => this.drop(response);
@@ -23,9 +26,9 @@ export class EventStreams<T> {
   }
 
   /** Sends one event to the given connections (by default every one); one that cannot keep up is disconnected, reconnects and receives a fresh full state. */
-  send(type: string, value: object, to: Iterable<ServerResponse> = this.streams.keys()): void {
+  send(type: string, value: object, to: Iterable<ServerResponse> = this.streams.keys(), id?: string): void {
     if (!this.streams.size) return;
-    const message = `data: ${JSON.stringify({ type, ...value })}\n\n`;
+    const message = `${eventId(id)}data: ${JSON.stringify({ type, ...value })}\n\n`;
     for (const stream of to) {
       if (!this.streams.has(stream)) continue;
       if (stream.writableLength > SLOW_CLIENT_BYTES) this.end(stream); else stream.write(message);

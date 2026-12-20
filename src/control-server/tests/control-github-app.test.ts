@@ -367,8 +367,9 @@ describe('GitHub App end to end', () => {
     const config = readFileSync(join(local, '.git', 'config'), 'utf8') + git(local, 'remote', '-v');
     expect(config).not.toContain('ghs_');
     expect(hosts.secrets()).toEqual(['ghs_11_1_secretpart']);
-    const state = { events: [], messages: [] };
-    const journal = new Journal({ state } as unknown as ControlStore, () => undefined, () => [], () => hosts.secrets());
+    const state = { events: [] as unknown[], messages: [] as unknown[] };
+    const store = { journal: { appendEvent: (entry: unknown) => state.events.push(entry), appendMessage: (entry: unknown) => state.messages.push(entry) } };
+    const journal = new Journal(store as unknown as ControlStore, () => undefined, () => [], () => hosts.secrets());
     journal.event(null, null, 'test', 'git said https://x-access-token:ghs_11_1_secretpart@github.com');
     expect(JSON.stringify(state)).not.toContain('ghs_11_1_secretpart');
     expect(JSON.stringify(state)).toContain('[redacted]');

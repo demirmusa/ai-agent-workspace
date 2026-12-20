@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ControlStore, databaseStatistics, emptyControlState } from '../store.js';
 import type { ControlState, Project, ProjectTerminal, Run, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
+import { storedEvents, storedMessages } from './helpers/journal.js';
 
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
@@ -33,8 +34,8 @@ describe('SQLite control store', () => {
     const root = directory(), legacy = emptyControlState();
     legacy.projects.push(project(root)); legacy.tasks.push(task('task_a'), task('task_b'));
     legacy.runs.push({ ...run('run_inline', 'task_a'), terminalOutput: 'inline replay' }, run('run_file', 'task_b'));
-    legacy.events.push({ id: 'event_keep', runId: 'run_inline', taskId: 'task_a', type: 'stdout', message: 'kept', createdAt: at },
-      { id: 'event_drop', runId: 'run_inline', taskId: 'task_a', type: 'terminal.output', message: 'duplicate', createdAt: at });
+    legacy.events = [{ id: 'event_keep', runId: 'run_inline', taskId: 'task_a', type: 'stdout', message: 'kept', createdAt: at },
+      { id: 'event_drop', runId: 'run_inline', taskId: 'task_a', type: 'terminal.output', message: 'duplicate', createdAt: at }];
     writeFileSync(join(root, 'state.json'), JSON.stringify(legacy));
     mkdirSync(join(root, 'runs', 'run_file'), { recursive: true }); writeFileSync(join(root, 'runs', 'run_file', 'terminal.log'), 'file replay');
     let store = open(root);
@@ -42,7 +43,7 @@ describe('SQLite control store', () => {
     expect(existsSync(join(root, 'runs', 'run_file', 'terminal.log'))).toBe(false);
     store = reopen(store);
     expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a', 'task_b']);
-    expect(store.state.events.map((item) => item.id)).toEqual(['event_keep']);
+    expect(storedEvents(store).map((item) => item.id)).toEqual(['event_keep']);
     expect(store.terminalOutput(store.state.runs[0]!)).toBe('inline replay'); expect(store.terminalOutput(store.state.runs[1]!)).toBe('file replay');
     expect(store.readPersisted().runs.every((item) => !('terminalOutput' in item))).toBe(true);
   });
@@ -63,7 +64,7 @@ describe('SQLite control store', () => {
   it('writes only changes, keeps order, appends terminal chunks and removes a deleted task with its journal and replay', () => {
     const root = directory(); let store = open(root);
     store.state.projects.push(project(root)); store.state.tasks.push(task('task_a'), task('task_b')); store.state.runs.push(run('run_b', 'task_b'));
-    store.state.events.push({ id: 'event_b', runId: 'run_b', taskId: 'task_b', type: 'stdout', message: 'b', createdAt: at });
+    store.journal.appendEvent({ id: 'event_b', runId: 'run_b', taskId: 'task_b', type: 'stdout', message: 'b', createdAt: at });
     store.appendTerminal(store.state.runs[0]!, 'hello '); store.appendTerminal(store.state.runs[0]!, 'world');
     store.save();
     expect(store.state.runs[0]!.terminalOutput).toBeUndefined();
@@ -73,22 +74,62 @@ describe('SQLite control store', () => {
     store = reopen(store);
     expect(store.state.tasks.map((item) => item.title)).toEqual(['task_b', 'renamed']);
     expect(store.terminalOutput(store.state.runs[0]!)).toBe('hello world'); expect(store.state.runs[0]!.terminalLength).toBe(11);
-    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_b'); store.state.runs = []; store.state.events = []; store.save();
+    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_b'); store.state.runs = []; store.journal.deleteTasks(new Set(['task_b'])); store.save();
     store = reopen(store);
     const raw = store.persistedSnapshot();
     expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a']); expect(raw).not.toContain('event_b'); expect(raw).not.toContain('hello');
   });
 
-  it('keeps settings in a readable settings.json and the journal beyond the in-memory window', () => {
+  it('keeps settings in a readable settings.json and the journal on disk only, read a page at a time', () => {
     const root = directory(); let store = open(root);
     store.state.settings.maxConcurrent = 7;
-    for (let index = 0; index < 20_050; index++) store.state.events.push({ id: `event_${index}`, runId: null, taskId: null, type: 'info', message: 'x', createdAt: at });
+    for (let index = 0; index < 20_050; index++) store.journal.appendEvent({ id: `event_${index}`, runId: null, taskId: index % 2 ? 'task_odd' : null, type: 'info', message: 'x', createdAt: at });
+    store.journal.appendMessage({ id: 'message_1', taskId: 'task_odd', runId: null, agentId: null, authorType: 'user', authorName: 'You', text: 'merhaba', createdAt: at });
+    // A read writes what waits first, so a page holds everything appended before it.
+    expect(store.journal.events({ limit: 1 }).items.map((item) => item.id)).toEqual(['event_20049']);
     store.save();
     store = reopen(store);
     expect(JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8')).maxConcurrent).toBe(7);
     expect(store.state.settings.maxConcurrent).toBe(7);
-    expect(store.state.events).toHaveLength(20_000); expect(store.state.events.at(-1)!.id).toBe('event_20049');
-    expect(store.persistedSnapshot()).toContain('"event_0"');
+    expect(store.state).not.toHaveProperty('events'); expect(store.state).not.toHaveProperty('messages');
+    expect(storedEvents(store)).toHaveLength(20_050);
+    // Pages of a task's events, newest first, each oldest first, through the cursor.
+    const first = store.journal.events({ taskId: 'task_odd', limit: 3 }), second = store.journal.events({ taskId: 'task_odd', limit: 3, before: first.nextCursor! });
+    expect(first.items.map((item) => item.id)).toEqual(['event_20045', 'event_20047', 'event_20049']);
+    expect(second.items.map((item) => item.id)).toEqual(['event_20039', 'event_20041', 'event_20043']);
+    // Seq goes on after a restart, and a task summary counts its messages and keeps its newest events.
+    const epoch = store.journal.cursor().epoch;
+    expect(store.journal.cursor()).toEqual({ epoch: expect.stringMatching(/^[0-9a-f]{32}$/), events: 20_050, messages: 1 });
+    expect(store.journal.summary('task_odd')).toMatchObject({ messages: 1, events: [{ id: 'event_20045' }, { id: 'event_20047' }, { id: 'event_20049' }] });
+    expect(store.journal.since({ epoch, events: 20_048, messages: 1 }, 10)).toEqual({ entries: { events: [expect.objectContaining({ id: 'event_20048' }), expect.objectContaining({ id: 'event_20049' })], messages: [] }, cursor: { epoch, events: 20_050, messages: 1 } });
+    expect(store.journal.since({ epoch, events: 0, messages: 0 }, 10)).toBeNull();
+    expect(store.journal.since({ epoch, events: 20_051, messages: 0 }, 10)).toBeNull();
+    // A cursor of another process (before a restart) is never resumed: its seqs may name other entries now.
+    expect(store.journal.since({ epoch: '0'.repeat(32), events: 20_048, messages: 1 }, 10)).toBeNull();
+  });
+
+  it('keeps journal entries of a save that rolls back, and deletes a task\'s journal only with the save that deletes the task', () => {
+    const root = directory(); const store = open(root);
+    store.state.projects.push(project(root)); store.state.tasks.push(task('task_a'), task('task_b')); store.save();
+    const event = (id: string, taskId: string) => ({ id, runId: null, taskId, type: 'info', message: 'x', createdAt: at });
+    store.journal.appendEvent(event('event_a', 'task_a')); store.journal.appendEvent(event('event_b', 'task_b'));
+    // The save fails after the journal was written into its transaction: the entries wait again.
+    store.state.settings.maxConcurrent = 3;
+    let calls = 0; const failingTerminal = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { calls++; throw new Error('disk full'); };
+    expect(() => store.save()).toThrow('disk full'); expect(calls).toBe(1);
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failingTerminal;
+    expect(store.journal.pending).toBe(true);
+    store.save();
+    expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a', 'event_b']);
+    // Deleting a task: its stored journal goes with the save that deletes the task row, not before.
+    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_b'); store.journal.deleteTasks(new Set(['task_b']));
+    const rows = () => (store as unknown as { db: { prepare: (sql: string) => { all: () => Array<{ id: string }> } } }).db.prepare('SELECT id FROM events ORDER BY seq').all().map((row) => row.id);
+    // Reads leave them out at once; the rows stay until the save.
+    expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a']); expect(rows()).toEqual(['event_a', 'event_b']);
+    expect(store.journal.deletesPending).toBe(true);
+    store.save();
+    expect(rows()).toEqual(['event_a']); expect(store.journal.deletesPending).toBe(false);
   });
 
   it('reads database statistics without the lock and without writing, while the store has the database open', () => {
@@ -196,30 +237,56 @@ describe('control store on the relational tables', () => {
     expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(3);
   });
 
-  it('fails a save that the tables refuse, and keeps everything for the next one', () => {
-    const store = open(directory());
-    fill(store.state); store.save();
-    const task = store.state.tasks[1]!, other = store.state.tasks[2]!;
-    other.title = 'Kaydedilecek';
-    (task as unknown as { priority: unknown }).priority = 'high';
-    store.state.events.push({ id: 'event_new', runId: null, taskId: null, type: 'x', message: 'kept', createdAt: at });
-    store.scheduleSave({ tasks: [task, other] });
-    // The error names the record; the transaction is rolled back, so nothing of this save is stored, nor dropped.
-    expect(() => store.save()).toThrow(/AIWS could not store tasks task_min: tasks\.priority: expected an integer/);
-    const stored = (): Task[] => store.read((tables) => tables.tasks.all())!;
-    expect(stored().find((item) => item.id === other.id)!.title).not.toBe('Kaydedilecek');
-    expect(store.read((tables) => tables.events.records.get('event_new'))).toBeUndefined();
-    // Fixed, the next save writes every change that waited.
-    task.priority = 1; store.save();
-    expect(stored().find((item) => item.id === other.id)!.title).toBe('Kaydedilecek');
-    expect(stored().find((item) => item.id === task.id)!.priority).toBe(1);
-    expect(store.read((tables) => tables.events.records.get('event_new'))?.message).toBe('kept');
+  it('leaves out only a record the tables refuse, reports it once, keeps it in memory and stores it once it can', () => {
+    const store = open(directory()), warnings = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    try {
+      fill(store.state); store.save();
+      const task = store.state.tasks[1]!, other = store.state.tasks[2]!;
+      other.title = 'Kaydedilecek';
+      (task as unknown as { priority: unknown }).priority = 'high';
+      store.journal.appendEvent({ id: 'event_new', runId: null, taskId: null, type: 'x', message: 'kept', createdAt: at });
+      store.scheduleSave({ tasks: [task, other] });
+      // The refused record is undone alone: everything else of the save is stored, and the record keeps its last stored version.
+      store.save(); store.save();
+      const stored = (): Task[] => store.read((tables) => tables.tasks.all())!;
+      expect(stored().find((item) => item.id === other.id)!.title).toBe('Kaydedilecek');
+      expect(stored().find((item) => item.id === task.id)!.priority).toBe(2);
+      expect(store.read((tables) => tables.events.records.get('event_new'))?.message).toBe('kept');
+      expect(warnings.mock.calls.map(([warning]) => String(warning))).toEqual([expect.stringMatching(/AIWS could not store tasks task_min, so it is kept in memory and stored again later: tasks\.priority: expected an integer/)]);
+      // Fixed, the next save writes it, without a new mark.
+      task.priority = 1; store.save();
+      expect(stored().find((item) => item.id === task.id)!.priority).toBe(1);
 
-    // A journal entry the tables refuse fails the save the same way.
-    store.state.messages.push({ id: 'message_bad', taskId: task.id, runId: null, agentId: null, authorType: 'user', authorName: 'Ayşe', text: 5 as unknown as string, createdAt: at });
-    store.scheduleSave();
-    expect(() => store.save()).toThrow(/AIWS could not store journal entry message_bad: messages\.text: expected text/);
-    store.state.messages.at(-1)!.text = 'beş'; store.save();
-    expect(store.read((tables) => tables.messages.records.get('message_bad'))?.text).toBe('beş');
+      // A journal entry the tables refuse waits alone; the entries after it are stored, and it keeps its place.
+      const bad = { id: 'message_bad', taskId: task.id, runId: null, agentId: null, authorType: 'user' as const, authorName: 'Ayşe', text: 5 as unknown as string, createdAt: at };
+      store.journal.appendMessage(bad);
+      store.journal.appendMessage({ ...bad, id: 'message_after', text: 'sonra' });
+      store.save(); store.save();
+      expect(storedMessages(store).map((item) => item.id)).toEqual(['message_after']);
+      expect(warnings.mock.calls.filter(([warning]) => /message_bad/.test(String(warning)))).toHaveLength(1);
+      bad.text = 'beş'; store.save();
+      expect(storedMessages(store).map((item) => item.text)).toEqual(['beş', 'sonra']);
+    } finally { warnings.mockRestore(); }
+  });
+
+  it('tries a refused record again after 1 s, then twice as long each time up to a minute, and stops once it is stored', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const store = open(directory()), warnings = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    try {
+      fill(store.state); store.save();
+      const task = store.state.tasks[1]!;
+      (task as unknown as { priority: unknown }).priority = 'high';
+      const saves = vi.spyOn(store as unknown as { write: (marked: boolean) => void }, 'write');
+      store.save();
+      const attempts = (): number => saves.mock.calls.length - 1;
+      for (const [wait, total] of [[999, 0], [1, 1], [2000, 2], [4000, 3], [8000, 4], [16_000, 5], [32_000, 6], [59_999, 6], [1, 7], [60_000, 8]] as const) {
+        vi.advanceTimersByTime(wait); expect(attempts()).toBe(total);
+      }
+      expect(warnings).toHaveBeenCalledTimes(1);
+      task.priority = 1; vi.advanceTimersByTime(60_000);
+      expect(attempts()).toBe(9);
+      expect(store.read((tables) => tables.tasks.get(task.id))!.priority).toBe(1);
+      vi.advanceTimersByTime(10 * 60_000); expect(attempts()).toBe(9);
+    } finally { warnings.mockRestore(); vi.useRealTimers(); }
   });
 });

@@ -4,6 +4,7 @@ import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
 import type { StateChange } from '../state-changes.js';
+import type { StoreJournal } from '../store-journal.js';
 import type { ControlState, Project, ProjectTeam, Run, TaskOrganization } from '../types.js';
 import { activeMs, activeTimeRunning, runEnded } from './common.js';
 
@@ -20,6 +21,8 @@ export interface StateViewSources {
   projectTeam: (project: Project) => ProjectTeam | undefined;
   /** This controller's id and the repository claims of the connected projects. */
   claims: () => CodeHostClaimsView;
+  /** The journal's newest page and each task's summary (store-journal.ts). */
+  journal: Pick<StoreJournal, 'newest' | 'summary'>;
 }
 
 /** Whether each agent profile can take work now, and the run or planning request that holds it. */
@@ -43,14 +46,16 @@ export function timedRecords(state: ControlState): StateChange { return { runs: 
 
 /**
  * A JSON-ready view sharing objects with the live state: serialize it at once.
- * Terminal replays are never part of the state; they stream separately.
+ * Terminal replays are never part of the state; they stream separately. Each task carries its journal summary
+ * (`journal`); with `includeJournal`, the view carries the newest page of the journal (`events`, `messages`).
  */
 export function stateView(state: ControlState, sources: StateViewSources, includeJournal = true): ControlState {
   const current = Date.now();
   const runs = state.runs.map(({ terminalOutput: _output, ...run }) => ({ ...run, activeMs: activeMs(run, current) }));
+  const tasks = state.tasks.map((task) => { const journal = sources.journal.summary(task.id); return journal ? { ...task, journal } : task; });
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
-  const { events: _events, messages: _messages, terminals: _terminals, ...rest } = state, claims = sources.claims();
-  return { ...rest, ...(includeJournal ? { events: state.events, messages: state.messages } : {}), runs, agentAvailability: agentAvailability(state, sources),
+  const { terminals: _terminals, ...rest } = state, claims = sources.claims();
+  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, agentAvailability: agentAvailability(state, sources),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
     controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),

@@ -2,7 +2,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { configuredAgentUrl, CONTROL_DATA_ENV, CONTROL_TOKEN_ENV, DEFAULT_CONTROL_PORT } from '../shared/core/control-endpoint.js';
 import { ControlService, type ControlServiceOptions } from './service.js';
 import { transferLimitsFromEnv } from './service/run-transfer.js';
-import { ControlError, type ControlEvent, type ControlState, type TaskMessage } from './types.js';
+import { ControlError, type ControlState } from './types.js';
 import { providerNotAdded } from './provider-args.js';
 import { executionBackends } from './execution-backends/index.js';
 import { TokenUsageMonitor, type TokenUsageOptions } from './token-usage.js';
@@ -14,6 +14,7 @@ import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, holdBody, listen, logged
 import { isServicePath, uiAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { DirtyRecords } from './state-changes.js';
+import type { JournalCursor, JournalEntries } from './store-journal.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
 import { Router } from './http/routes/index.js';
 import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
@@ -160,8 +161,9 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   attachVoiceRelay(server, voiceRelay);
 
   // Broadcasts are patches against the previous one; a client applies them to the full state it received on connect.
-  service.on('change', (state: ControlState, delta?: { events: ControlEvent[]; messages: TaskMessage[] }, dirty?: DirtyRecords) => stream.change(state, delta, dirty));
-  for (const type of ['terminal', 'shells', 'files', 'update', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
+  service.on('change', (state: ControlState, delta: JournalEntries | undefined, dirty: DirtyRecords, cursor: JournalCursor) => stream.change(state, delta, dirty, cursor));
+  service.on('update', (value: object, cursor?: JournalCursor) => stream.send('update', value, cursor));
+  for (const type of ['terminal', 'shells', 'files', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
   plugins.on('plugins', (value: { id: string }) => { stream.send('plugins', value); service.pluginsChanged(); });
   let url: string;
   try { url = await listen(server, host, port); } catch (error) { await plugins.close(); await service.close(); await auth.close(); throw error; }

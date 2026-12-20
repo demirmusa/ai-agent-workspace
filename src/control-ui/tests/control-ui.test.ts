@@ -948,6 +948,7 @@ describe('control center renderer with the real local API', () => {
     expect(host.querySelector('[data-aiws-conversation]')).toBeNull();
     (window as any).__openTranscript();
     await wait(() => expect(window.eval(`rootTranscriptPending('/runs/pty-run/agents',()=>{})`)).toBe(false));
+    await wait(() => expect(window.eval('loadTaskJournal(state.tasks[0].id).loaded')).toBe(true));
     window.eval('__mountPty()');
     expect(host.querySelector('.console-skeleton')).toBeNull();
     await wait(() => expect(host.textContent).toContain('Okunan sohbet'));
@@ -1069,7 +1070,7 @@ describe('control center renderer with the real local API', () => {
     const first=event('first',task.id,'started','First run started','2026-10-15T10:00:00Z','run_first');
     const second=event('second',task.id,'completed','Full result\n'+ 'detail '.repeat(40)+'<img src=x onerror=alert(1)>','2026-10-15T11:00:00Z','run_first');
     const third=event('third',task.id,'started','Second run started','2026-10-16T10:00:00Z','run_second');
-    server.service.store.state.events.push(third,first,second,event('other','another-task','failed','Unrelated task','2026-10-16T11:00:00Z',null),event('terminal',task.id,'terminal.output','Raw terminal control stream','2026-10-16T11:00:00Z','run_second'));
+    for(const entry of [third,first,second,event('other','another-task','failed','Unrelated task','2026-10-16T11:00:00Z',null),event('terminal',task.id,'terminal.output','Raw terminal control stream','2026-10-16T11:00:00Z','run_second')])server.service.store.journal.appendEvent(entry as never);
     server.service.updateTask(task.id,{priority:3});
     await wait(()=>expect(window.document.querySelectorAll('.task-activity-history li')).toHaveLength(3));
     expect([...window.document.querySelectorAll('.task-activity-history li')].map(row=>row.getAttribute('data-activity-id'))).toEqual(['first','second','third']);
@@ -1080,7 +1081,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-activity-id="first"] time').getAttribute('datetime')).toBe(first.createdAt);
     expect(element('[data-activity-id="third"] .task-activity-meta').textContent).toContain('SECOND');
     element('.detail-information').scrollTop=120;
-    server.service.store.state.events.push(event('fourth',task.id,'paused','Paused second run','2026-10-16T12:00:00Z','run_second'));
+    for(const entry of [event('fourth',task.id,'paused','Paused second run','2026-10-16T12:00:00Z','run_second')])server.service.store.journal.appendEvent(entry as never);
     server.service.updateTask(task.id,{priority:2});
     await wait(()=>expect(window.document.querySelectorAll('.task-activity-history li')).toHaveLength(4));
     expect(element('.detail-information').scrollTop).toBe(120);
@@ -1097,22 +1098,22 @@ describe('control center renderer with the real local API', () => {
   });
   it('closes a finished task with its reply or completion summary, not the agent\'s last chat line', async () => {
     await createProject();await createTask('Final status');click('[data-detail-tab="info"]');
-    const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
-    const message=(id:string,authorType:string,text:string,runId:string)=>({id,taskId:task.id,authorType,text,runId,createdAt});
+    const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,journal=server.service.store.journal,createdAt=new Date().toISOString();
+    const message=(id:string,authorType:string,text:string,runId:string)=>({id,taskId:task.id,agentId:null,authorName:authorType,authorType,text,runId,createdAt});
     const completed=(id:string,text:string,runId:string)=>({id,taskId:task.id,type:'completed',message:text,createdAt,runId});
     const finalStatus=()=>window.document.querySelector('.task-final-status .task-description')?.textContent?.trim();
     const refresh=(priority:number)=>{state.tasks.find((item:any)=>item.id===task.id).status='done';server.service.updateTask(task.id,{priority});};
-    state.messages.push(message('m1','agent','Önce videoları inceleyeyim.','run_exit'),message('m2','system','Execution completed.','run_exit'));
-    state.events.push(completed('e1','Provider finished. Review the workspace and results.','run_exit'));
+    for(const entry of [message('m1','agent','Önce videoları inceleyeyim.','run_exit'),message('m2','system','Execution completed.','run_exit')])journal.appendMessage(entry as never);
+    for(const entry of [completed('e1','Provider finished. Review the workspace and results.','run_exit')])journal.appendEvent(entry as never);
     refresh(1);
     await wait(()=>expect(finalStatus()).toBe('Önce videoları inceleyeyim.'));
-    state.messages.push(message('m3','agent','Yine ilk mesaj.','run_summary'),message('m4','system','Özet metni','run_summary'));
-    state.events.push(completed('e2','Özet metni','run_summary'));
+    for(const entry of [message('m3','agent','Yine ilk mesaj.','run_summary'),message('m4','system','Özet metni','run_summary')])journal.appendMessage(entry as never);
+    for(const entry of [completed('e2','Özet metni','run_summary')])journal.appendEvent(entry as never);
     refresh(2);
     await wait(()=>expect(finalStatus()).toBe('Özet metni'));
     state.runs.push({...structuredClone(state.runs[0]??{}),id:'run_reply',taskId:task.id,provider:'claude',status:'completed',startedAt:createdAt,reply:'Ajanın yanıtı'});
-    state.messages.push(message('m5','system','Başka özet','run_reply'));
-    state.events.push(completed('e3','Başka özet','run_reply'));
+    for(const entry of [message('m5','system','Başka özet','run_reply')])journal.appendMessage(entry as never);
+    for(const entry of [completed('e3','Başka özet','run_reply')])journal.appendEvent(entry as never);
     refresh(3);
     await wait(()=>expect(finalStatus()).toBe('Ajanın yanıtı'));
   });
@@ -1121,7 +1122,7 @@ describe('control center renderer with the real local API', () => {
     const task=server.service.snapshot().tasks[0]!,at=new Date().toISOString(),dialog=(rule:string)=>'☐ Kurulum\n\n```\nSunucuya kurayım mı?\n```\n\n1. Kur (Önerilen)\n2. Kurma\n3. Type something. '+rule+'\n4. Chat about this',reply='# Sonuç\n'+'satır\n'.repeat(10);
     expect(element('[data-info-more]').hasAttribute('open')).toBe(false);expect(element('[data-info-more] #info-scheduledAt')).not.toBeNull();expect(element('[data-info-more] #info-tags')).not.toBeNull();
     server.service.store.state.runs.push({id:'run_info',taskId:task.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',reply:reply.trim(),executionInfo:{model:'gpt-6.1-sol',cwd:'C:/very/long/path'},usage:{inputTokens:1000000,outputTokens:100000,cacheReadTokens:500000,cacheWriteTokens:0,totalTokens:1100000,costUsd:null,recordedAt:at}} as never);
-    for(const [id,type,message] of [['q1','question',dialog('───')],['q2','question',dialog('─────')],['r1','reply',reply.trim()]])server.service.store.state.events.push({id,taskId:task.id,runId:'run_info',type,message,createdAt:at} as never);
+    for(const [id,type,message] of [['q1','question',dialog('───')],['q2','question',dialog('─────')],['r1','reply',reply.trim()]])for(const entry of [{id,taskId:task.id,runId:'run_info',type,message,createdAt:at} as never])server.service.store.journal.appendEvent(entry as never);
     server.service.emit('change',server.service.snapshot());
     await wait(()=>expect(window.document.querySelectorAll('.issue-panel .usage-breakdown-bar').length).toBeGreaterThan(0));
     const usagePanel=element('#issue-usage-title').closest('.issue-panel')!;
@@ -1676,7 +1677,7 @@ describe('control center renderer with the real local API', () => {
     server.service.store.state.runs.push({...base,id:'run_first_agent',provider:'claude',status:'cancelled',startedAt:at(-60_000),finishedAt:at(-30_000),exitCode:130,sessionId:'claude-session'} as never,
       {...base,id:'run_second_agent',provider:'codex',status:'running',startedAt:at(-20_000),finishedAt:null,exitCode:null,handoff:{fromRunId:'run_first_agent',fromProvider:'claude',fromAgentName:'claude',mode:'fresh',reason:'5-hour limit reached'}} as never);
     const message=(id:string,runId:string,text:string,offset:number)=>({id,taskId:task.id,runId,agentId:null,authorType:'agent',authorName:'Agent',text,createdAt:at(offset)});
-    server.service.store.state.messages.push(message('m1','run_first_agent','FIRST_AGENT_WORK',-50_000) as never,message('m2','run_second_agent','SECOND_AGENT_WORK',-10_000) as never);
+    for(const entry of [message('m1','run_first_agent','FIRST_AGENT_WORK',-50_000) as never,message('m2','run_second_agent','SECOND_AGENT_WORK',-10_000) as never])server.service.store.journal.appendMessage(entry as never);
     Object.assign(server.service.store.state.tasks[0]!,{currentRunId:'run_second_agent',status:'running',provider:'codex'});
     server.service.emit('change',server.service.snapshot());click('#detail-tab-console');
     await wait(()=>expect(window.document.querySelectorAll('#task-panel .task-agent-row')).toHaveLength(2));

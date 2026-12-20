@@ -77,7 +77,7 @@ export class RunOutput {
           this.deps.detectUsageLimit(run, info.failure);
         }
         if (info.question) this.deps.ask(run.id, { text: info.question.text, kind: info.question.kind });
-        if (info.text?.trim() && this.ctx.state.messages.at(-1)?.text !== info.text) this.ctx.addMessage(task.id, 'agent', info.text, run);
+        if (info.text?.trim() && this.ctx.store.journal.messages({ limit: 1 }).items[0]?.text !== info.text) this.ctx.addMessage(task.id, 'agent', info.text, run);
       } catch { /* Provider log lines need not be JSON. */ if (run.provider !== 'command') this.deps.detectUsageLimit(run, chunk); }
     };
     return {

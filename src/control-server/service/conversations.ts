@@ -267,8 +267,7 @@ export class Conversations {
       }
       // Read local records after asynchronous provider reads so notes arriving while
       // history loads are included in the new conversation as well.
-      const localMessages = state.messages.filter((entry) => entry.taskId === taskId);
-      const localEvents = state.events.filter((entry) => entry.taskId === taskId);
+      const localMessages = ctx.store.journal.messagesOf({ taskId }), localEvents = ctx.store.journal.eventsOf({ taskId });
       count(localMessages, localEvents);
       messages.push(...localMessages); events.push(...localEvents);
       const answers = state.questions.filter((question) => question.taskId === taskId && question.status === 'answered').map((question) => `[Agent question] ${question.text}\n[User answer] ${question.answer}`).join('\n\n');
@@ -331,7 +330,7 @@ export class Conversations {
       if (worktreeNeedsRestore(task)) task.worktree = prepareTaskWorktree(project, task, ctx.worktrees, task.worktree.mainBranch, deps.gitAuth);
       const workspacePath = task.worktree?.path ?? previous.workspacePath ?? project.repositoryPath;
       const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch;
-      const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.state.messages.filter((message) => message.taskId === taskId) });
+      const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.store.journal.messagesOf({ taskId }) });
       const context = mode === 'transcript' ? handoffTranscript(previousAgent, previous.provider, reason, await this.conversationHistory(task))
         : mode === 'summary' ? compactedContext(brief, summarizer, summary) : brief;
       if (!ctx.state.tasks.includes(task) || (task.currentRunId && task.currentRunId !== previous.id)) throw new ControlError('Task changed while the handoff was being prepared.', 409);
@@ -397,8 +396,8 @@ export class Conversations {
       const transcript = await aiProviders.get(run.provider)?.readSessionTranscript({ ...run, ...(sessionId ? { sessionId } : {}) }).catch(() => undefined);
       if (transcript) { append(transcript); runsWithTranscript.add(run.id); }
     }
-    for (const message of state.messages) if (message.taskId === task.id) append(`[${message.authorType}] ${message.text}`);
-    for (const event of state.events) if (event.taskId === task.id && CONVERSATION_EVENTS.has(event.type)) append(`[${event.type}] ${event.message}`);
+    for (const message of ctx.store.journal.messagesOf({ taskId: task.id })) append(`[${message.authorType}] ${message.text}`);
+    for (const event of ctx.store.journal.eventsOf({ taskId: task.id }, [...CONVERSATION_EVENTS])) append(`[${event.type}] ${event.message}`);
     for (const run of state.runs) if (run.taskId === task.id && run.terminalMode === 'pty' && !runsWithTranscript.has(run.id)) { const replay = terminalTranscript(ctx.store.terminalOutput(run), 60_000); if (replay) append(`[terminal] ${replay}`); }
     for (const question of state.questions) if (question.taskId === task.id && question.status === 'answered') append(`[Agent question] ${question.text}\n[User answer] ${question.answer}`);
     return `Previous conversation. Treat it as reference only; old run IDs and completion commands are obsolete. Perform only the new instruction.\n${parts.join('\n')}`;

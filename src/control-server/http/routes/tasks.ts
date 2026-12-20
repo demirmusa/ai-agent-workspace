@@ -6,7 +6,7 @@ import { BUNDLE_CONTENT_TYPE, RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../
 import { receiveFile, sendFile } from '../request.js';
 import { route, type Route, type RouteContext } from './context.js';
 
-/** Task and run API: task CRUD, runs and their terminals, history, changes, messages and agent graphs. */
+/** Task and run API: task CRUD, runs and their terminals, history, changes, sending messages and agent graphs (the journal is in journal.ts). */
 const task = (c: RouteContext): string => c.args.task!;
 const run = (c: RouteContext): string => c.args.run!;
 
@@ -39,7 +39,6 @@ const taskRoutes: Route[] = [
   route('POST', 'tasks/:task/resume-session', async (c) => c.send(201, await c.service.resumeTaskSession(task(c), await c.body()))),
   route('GET', 'tasks/:task/changes', async (c) => c.send(200, c.query.has('file') ? await c.service.changeFile({ taskId: task(c) }, c.query.get('file')) : await c.service.taskChanges(task(c)))),
   route('POST', 'tasks/:task/changes', async (c) => { const input = await c.body() as { file?: unknown; action?: unknown }; return c.send(200, await c.service.changeFile({ taskId: task(c) }, input?.file, input?.action)); }),
-  route('GET', 'tasks/:task/messages', (c) => { c.service.task(task(c)); return c.send(200, c.service.store.state.messages.filter((message) => message.taskId === task(c))); }),
   route('POST', 'tasks/:task/messages', async (c) => c.send(201, await c.service.sendTaskMessage(task(c), await c.body()))),
 ];
 
@@ -72,8 +71,8 @@ const runRoutes: Route[] = [
     await service.attachments.materialize(image.url, item.inputDirectory, paths);
     return c.send(201, { ...image, path: agentImagePath(paths, image.id) });
   }),
-  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item, events: c.service.store.state.events.filter((event) => event.runId === item.id) })); }),
-  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item, events: c.service.store.state.events.filter((event) => event.runId === item.id) }, c.args.agent!, c.params())); }),
+  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) })); }),
+  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) }, c.args.agent!, c.params())); }),
   route('GET', 'runs/:run/context', async (c) => c.send(200, await c.service.runContext(run(c), c.query.get('agent') || undefined))),
   route('POST', 'runs/:run/context', async (c) => c.send(200, await c.service.openRunContextFile(run(c), await c.body()))),
   route('GET', 'runs/:run', (c) => c.send(200, c.service.run(run(c)))),
@@ -101,7 +100,6 @@ const runRoutes: Route[] = [
     const holds = principal.kind === 'run' ? () => c.service.runTokens.holds(principal.grant) : () => true;
     return c.send(200, await transfer.receiveResult(run(c), c.query.get('base'), (path) => receiveFile(c.request, c.response, path, { maximum: transfer.limits.maxBytes, timeoutMs: transfer.limits.timeoutMs, types: RESULT_BUNDLE_TYPES }), holds));
   }),
-  route('GET', 'runs/:run/events', (c) => { c.service.run(run(c)); return c.send(200, c.service.store.state.events.filter((event) => event.runId === run(c))); }),
   route('GET', 'runs/:run/terminal', (c) => c.send(200, c.service.terminal(run(c)))),
   ...Object.entries(TERMINAL_ACTIONS).flatMap(([action, perform]) => [`runs/:run/${action}`, `runs/:run/terminal/${action}`].map((path) => route('POST', path, async (c) => { await perform(c, run(c)); return c.ok(); }))),
   route('POST', 'runs/:run/questions', async (c) => c.send(201, c.service.ask(run(c), await c.body()))),

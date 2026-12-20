@@ -12,6 +12,7 @@ import { MASTER, call, ok, oidcOptions, signInTestKit, signedIn } from './helper
 import type { Project, Run, Task } from '../types.js';
 import { everyProvider } from './helpers/every-provider.js';
 import { aiProviders } from '../ai-providers/index.js';
+import { storedEvents, storedMessages } from './helpers/journal.js';
 
 const { temporary, provider, boot, start, stop } = signInTestKit();
 
@@ -190,10 +191,10 @@ describe('team provider credentials', () => {
     callbacks.output('stdout', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `I found ${KEYS.betaOpenai}` }] } })}\n`);
     callbacks.close(0);
     server.service.audit('test.leak', `value ${KEYS.beta}`);
-    expect(server.service.store.state.messages.find((message) => message.runId === run.id)?.text).toBe('I found [redacted]');
+    expect(storedMessages(server.service.store).find((message) => message.runId === run.id)?.text).toBe('I found [redacted]');
     const state = JSON.stringify(await ok(call(server, 'token', '/state')));
     for (const key of [KEYS.alpha, KEYS.beta, KEYS.betaOpenai]) expect(state).not.toContain(key);
-    expect(server.service.store.state.events.some((event) => event.message.includes('debug: key=[redacted] other=[redacted]'))).toBe(true);
+    expect(storedEvents(server.service.store).some((event) => event.message.includes('debug: key=[redacted] other=[redacted]'))).toBe(true);
   });
 
   it('reports usage per team by provider and credential source', async () => {
@@ -223,7 +224,7 @@ describe('team provider credentials', () => {
     const run = restarted.service.startTask(task.id);
     await vi.waitFor(() => expect(restarted.service.run(run.id).status).toBe('failed'));
     expect(backend.launches).toHaveLength(0);
-    expect(restarted.service.store.state.events.some((event) => event.runId === run.id && event.message.includes('cannot be decrypted'))).toBe(true);
+    expect(storedEvents(restarted.service.store).some((event) => event.runId === run.id && event.message.includes('cannot be decrypted'))).toBe(true);
     // A key shorter than 32 characters is refused at startup.
     await stop(restarted);
     vi.stubEnv(CREDENTIALS_KEY_ENV, 'short');

@@ -1,7 +1,8 @@
 import type { ControlStore } from '../store.js';
 import type { ServiceMetrics } from '../metrics.js';
-import type { ControlEvent, ControlState, TaskMessage } from '../types.js';
+import type { ControlState, TaskMessage } from '../types.js';
 import type { ChangeConsumer, StateChange } from '../state-changes.js';
+import { JOURNAL_DELTA, type JournalEntries, type JournalKind } from '../store-journal.js';
 import { activeMs, runEnded } from './common.js';
 import { timedRecords } from './state-view.js';
 
@@ -18,6 +19,10 @@ const TERMINAL_INTERVAL_MS = 16;
 /**
  * Persists state changes in the background and publishes them to clients: the compact
  * state at most once per frame interval, journal deltas, run output and PTY chunks.
+ *
+ * The journal is not in memory: the store hands each appended entry over (store-journal.ts), and only the entries
+ * since the previous broadcast are kept, to go out as its delta. Every broadcast carries the journal cursor it reaches,
+ * which the event stream sends as the message's `id`: a client that reconnects with it receives what it missed.
  */
 export class StateBroadcaster {
   private broadcastTimer: NodeJS.Timeout | undefined;
@@ -26,8 +31,12 @@ export class StateBroadcaster {
   private terminalImmediate: NodeJS.Immediate | undefined;
   private fullBroadcast = false;
   private lastBroadcast = 0;
-  private publishedEventId: string | undefined;
-  private publishedMessageId: string | undefined;
+  /** Entries appended since the previous broadcast; `overflow` once they were too many to send as a delta. */
+  private unpublished: JournalEntries = { events: [], messages: [] };
+  private unpublishedCharacters = 0;
+  private overflow = false;
+  /** Tasks whose journal summary (`task.journal` in the state view) changed since the previous state broadcast. */
+  private readonly touched = new Set<string>();
   private terminalPending = new Map<string, { offset: number; data: string }>();
   /** When each run's output last went out, for runs that sent within the last interval. */
   private terminalSent = new Map<string, number>();
@@ -38,7 +47,8 @@ export class StateBroadcaster {
   private readonly marks: ChangeConsumer;
 
   constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) {
-    this.marks = store.changes.consumer(); this.markPublished();
+    this.marks = store.changes.consumer();
+    store.journal.onAppend((kind, entry) => this.journaled(kind, entry));
   }
 
   /**
@@ -66,12 +76,20 @@ export class StateBroadcaster {
   }
   /** The revision of the state as it is right now. */
   get revision(): number { return this.changes; }
+  /** Keeps an appended entry for the next delta. */
+  private journaled(kind: JournalKind, entry: JournalEntries[JournalKind][number]): void {
+    if (entry.taskId) this.touched.add(entry.taskId);
+    if (this.overflow) return;
+    const entries = this.unpublished[kind] as Array<typeof entry>;
+    entries.push(entry); this.unpublishedCharacters += ((entry as TaskMessage).text ?? (entry as { message?: string }).message ?? '').length;
+    if (entries.length > JOURNAL_DELTA.entries || this.unpublishedCharacters > JOURNAL_DELTA.characters) { this.markPublished(); this.overflow = true; }
+  }
   /** Run output is published at most once a second, unless a state broadcast carries it first. */
   scheduleOutput(): void {
     if (!this.outputTimer) this.outputTimer = setTimeout(() => { this.outputTimer = undefined; if (!this.closed) this.publishOutput(); }, 1000);
   }
   /** A small run change (such as terminal dimensions) that clients apply at once. */
-  updateRun(run: Record<string, unknown> & { id: string }): void { this.emit('update', { events: [], messages: [], runs: [run] }); }
+  updateRun(run: Record<string, unknown> & { id: string }): void { this.emit('update', { events: [], messages: [], runs: [run], tasks: [] }); }
   /** PTY chunks are batched per run (see TERMINAL_INTERVAL_MS) and carry their offset, so clients can join a live stream exactly. */
   terminal(runId: string, offset: number, data: string): void {
     this.metrics?.terminalBytes.add(Buffer.byteLength(data));
@@ -97,41 +115,33 @@ export class StateBroadcaster {
   }
   /**
    * Its duration covers building the state view and what the listeners do with it (the server's patch and send). Listeners
-   * receive the view, the journal delta (absent when the view carries the journal) and the records changed since the previous broadcast.
+   * receive the view, the journal delta (absent when the view carries the newest page of the journal instead), the
+   * records changed since the previous broadcast and the journal cursor the broadcast reaches.
    */
   private broadcast(): void {
     const started = performance.now();
     this.lastBroadcast = Date.now();
     const delta = this.fullBroadcast ? null : this.journalDelta(), dirty = this.marks.take();
     dirty.add(timedRecords(this.store.state));
+    dirty.add({ tasks: [...this.touched] }); this.touched.clear();
     this.fullBroadcast = false; this.markPublished();
-    if (delta) this.emit('change', this.view(false), delta, dirty); else this.emit('change', this.view(true), undefined, dirty);
+    const cursor = this.store.journal.cursor();
+    if (delta) this.emit('change', this.view(false), delta, dirty, cursor); else this.emit('change', this.view(true), undefined, dirty, cursor);
     this.metrics?.broadcasts.record(performance.now() - started);
   }
-  /** Entries journaled so far count as delivered; clients load them with the full state. */
-  markPublished(): void { this.publishedEventId = this.store.state.events.at(-1)?.id; this.publishedMessageId = this.store.state.messages.at(-1)?.id; }
-  /** Unpublished journal entries, or null when a client must reload the full journal. */
-  private journalDelta(): { events: ControlEvent[]; messages: TaskMessage[] } | null {
-    const since = <T extends { id: string; text?: string; message?: string }>(entries: T[], published: string | undefined): T[] | null => {
-      if (!published) return entries.length > 2000 ? null : entries.slice();
-      let characters = 0;
-      for (let index = entries.length - 1; index >= 0; index--) {
-        if (entries[index]!.id === published) return entries.slice(index + 1);
-        characters += (entries[index]!.text ?? entries[index]!.message ?? '').length;
-        if (entries.length - index > 2000 || characters > 2_000_000) return null;
-      }
-      return null;
-    };
-    const events = since(this.store.state.events, this.publishedEventId), messages = since(this.store.state.messages, this.publishedMessageId);
-    return events && messages ? { events, messages } : null;
-  }
+  /** Entries journaled so far count as delivered; clients load the newest page with the full state. */
+  markPublished(): void { this.unpublished = { events: [], messages: [] }; this.unpublishedCharacters = 0; this.overflow = false; }
+  /** Unpublished journal entries, or null when they were too many and a client must reload the newest page. */
+  private journalDelta(): JournalEntries | null { return this.overflow ? null : this.unpublished; }
   private publishOutput(): void {
     if (this.broadcastTimer) return; // A state broadcast with the same entries is due.
     const delta = this.journalDelta();
     if (!delta) { this.changed({ full: true }); return; }
     const current = Date.now();
     const runs = this.store.state.runs.filter((run) => !runEnded(run)).map((run) => ({ id: run.id, status: run.status, executionInfo: run.executionInfo, lastActivityAt: run.lastActivityAt, activeMs: activeMs(run, current) }));
+    // The summaries of the tasks these entries belong to; the next state broadcast carries them in its patch as well.
+    const tasks = [...this.touched].flatMap((id) => { const journal = this.store.journal.summary(id); return journal ? [{ id, journal }] : []; });
     this.markPublished();
-    this.emit('update', { ...delta, runs });
+    this.emit('update', { ...delta, runs, tasks }, this.store.journal.cursor());
   }
 }

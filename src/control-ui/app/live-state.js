@@ -7,7 +7,7 @@ let resolveFirstState;const firstState=new Promise(resolve=>{resolveFirstState=r
 // A performance mark when it arrives: the startup measurement (wiki/Development.md, Performance) reads it, and DevTools shows it.
 void firstState.then(()=>performance.mark('aiws:first-state'));
 function applyState(data,delta,{deferRender=false}={}) {
-  stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data)journalVersion++;
+  stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data){journalVersion++;forgetTaskJournals();}
   if(data.aiProviders)applyAIProviders(data.aiProviders);
   // A full state (every one carries schemaVersion) without an access summary belongs to someone who may do everything.
   if('schemaVersion' in data&&!('access' in data))delete state.access;
@@ -40,36 +40,40 @@ function applyStatePatch(patch,delta){
   }
   applyState(data,delta,{deferRender:true});
 }
+// Live journal entries join the newest entries of the whole journal and the task journals the page keeps (app/task-journal.js).
 function mergeJournal(update) {
-  const merge=(current,incoming,limit)=>{if(!incoming?.length)return current;if(current.length>256&&incoming.length<=16){const tailIds=new Map();for(let i=current.length-256;i<current.length;i++)tailIds.set(current[i].id,i);if(incoming.every(item=>tailIds.has(item.id)||item.createdAt>=current.at(-1).createdAt)){let copy=null;for(const item of incoming){const idx=tailIds.get(item.id);if(idx!==undefined)Object.assign((copy||current)[idx],item);else{(copy??=[...current]).push(item);tailIds.set(item.id,copy.length-1);}}const merged=copy||current;return merged.length>limit?merged.slice(-limit):merged;}}const byId=new Map(current.map(item=>[item.id,item]));let appended=false;for(const item of incoming){const previous=byId.get(item.id);if(previous)Object.assign(previous,item);else{byId.set(item.id,item);appended=true;}}const merged=appended?[...byId.values()]:current;return merged.length>limit?merged.slice(-limit):merged;};
-  const events=merge(state.events,update.events,20000),messages=merge(state.messages||[],update.messages,10000);
-  if(update.events?.length||update.messages?.length)journalVersion++;
-  state.events=events;state.messages=messages;
+  if(!update.events?.length&&!update.messages?.length)return;
+  state.events=mergeJournalEntries(state.events||[],update.events,JOURNAL_ENTRIES_KEPT.events);state.messages=mergeJournalEntries(state.messages||[],update.messages,JOURNAL_ENTRIES_KEPT.messages);
+  mergeTaskJournals(update);journalVersion++;
 }
 function applyActivityUpdate(update) {
   mergeJournal(update);stateVersion++;
   for(const patch of update.runs||[]){const run=runById(patch.id);if(run){Object.assign(run,patch);if(typeof patch.activeMs==='number')runClockReceivedAt.set(run.id,Date.now());}}
+  // The summaries of the tasks the entries belong to (their message count and newest events).
+  for(const patch of update.tasks||[]){const item=taskById(patch.id);if(item)item.journal=patch.journal;}
   scheduleRender();
 }
-let streamLive=false,streamController;
+// The journal cursor of the last stream message that carried one (its `id`): a reconnect sends it back as Last-Event-ID
+// and receives exactly the journal entries it missed (control-server/http/state-stream.ts).
+let streamLive=false,streamController,streamCursor='';
 async function stream() {
   streamController?.abort(); streamController = new AbortController();
   const controller = streamController;
   while(!controller.signal.aborted) {
     try {
-      const response = await fetch('/api/events',{headers:token ? {Authorization:`Bearer ${token}`} : {},signal:controller.signal});
+      const response = await fetch('/api/events',{headers:{...(token ? {Authorization:`Bearer ${token}`} : {}),...(streamCursor ? {'Last-Event-ID':streamCursor} : {})},signal:controller.signal});
       if (!response.ok) { if(response.status === 401) void showSignInDialog(); throw new Error(globalThis.AIWSI18n.text('Canlı bağlantı kurulamadı')); }
       connection(true);
       // Search only newly received text for frame boundaries; rescanning a large
       // initial state on every network chunk is quadratic.
       const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '', scanned = 0;
-      while(true) { const {value,done} = await reader.read(); if(done) break; buffer += decoder.decode(value,{stream:true}).replace(/\r\n/g,'\n'); let split; while((split=buffer.indexOf('\n\n',Math.max(0,scanned-1))) !== -1) { const frame=buffer.slice(0,split); buffer=buffer.slice(split+2); scanned=0; const payload=frame.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trim()).join('\n'); if(payload) handleStreamEvent(JSON.parse(payload)); } scanned=buffer.length; }
+      while(true) { const {value,done} = await reader.read(); if(done) break; buffer += decoder.decode(value,{stream:true}).replace(/\r\n/g,'\n'); let split; while((split=buffer.indexOf('\n\n',Math.max(0,scanned-1))) !== -1) { const frame=buffer.slice(0,split); buffer=buffer.slice(split+2); scanned=0; const lines=frame.split('\n'),payload=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trim()).join('\n'),id=lines.findLast(line=>line.startsWith('id:')); if(payload) handleStreamEvent(JSON.parse(payload)); if(id!==undefined) streamCursor=id.slice(3).trim(); } scanned=buffer.length; }
     } catch { if(controller.signal.aborted) return; }
     streamLive=false; connection(false); await new Promise(resolve=>setTimeout(resolve,2500));
   }
 }
 function handleStreamEvent(event){
-  if(event.type==='state'){noteStateRevision(event.revision);if(event.patch)applyStatePatch(event.patch,event.delta);else{if(!event.delta)streamLive=true;applyState(event.state,event.delta,{deferRender:true});}}
+  if(event.type==='state'){noteStateRevision(event.revision);if(event.patch)applyStatePatch(event.patch,event.delta);else{streamLive=true;applyState(event.state,event.delta,{deferRender:true});}}
   else if(event.type==='update')applyActivityUpdate(event);
   else if(event.type==='draft')aiWorkspaceActivity(event);
   else if(event.type==='organize')organizeProgress(event);

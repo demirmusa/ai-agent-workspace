@@ -2,7 +2,20 @@
 // A project's code host sync status, the manual sync action and the work item download (which needs no board).
 // Sync journal events carry the code host's id as their prefix, such as <host>.sync and <host>.error.
 // Which controller owns the connected repository comes from `state.projectClaims` (service/code-host-claims.ts).
-function syncStatus(current){const host=current.connection?.host,types=[`${host}.sync`,`${host}.error`],syncEvents=derived('sync-events',journalVersion,()=>state.events.filter(event=>/\.(?:sync|error)$/.test(event.type)&&event.data?.projectId)).filter(event=>event.data.projectId===current.id&&types.includes(event.type)),latestSync=syncEvents.at(-1);return {text:latestSync?(latestSync.type===`${host}.error`?globalThis.AIWSI18n.text('Eşitleme hatası'):state.tasks.some(task=>task.projectId===current.id&&task.updatedAt>latestSync.createdAt)?globalThis.AIWSI18n.text('Değişiklikler eşitlemeyi bekliyor'):globalThis.AIWSI18n.template`Son eşitleme ${relative(latestSync.createdAt)}`):globalThis.AIWSI18n.text('İlk eşitleme bekleniyor'),title:latestSync?.message||globalThis.AIWSI18n.text('Otomatik eşitleme çalışma ayarlarından yönetilir.'),error:latestSync?.type===`${host}.error`};}
+// The newest sync event of each project: read once from the project's journal, then taken from the live entries.
+const projectSyncEvents=new Map();
+function latestSyncEvent(current){
+  const host=current.connection?.host,types=[`${host}.sync`,`${host}.error`],key=`${current.id}|${host}`;
+  let entry=projectSyncEvents.get(key);
+  if(!entry){
+    projectSyncEvents.set(key,entry={event:null});
+    void api(`/projects/${encodeURIComponent(current.id)}/events?${new URLSearchParams({type:types.join(','),limit:'1'})}`).then(page=>{const event=page.items?.[0];if(event&&(!entry.event||event.createdAt>entry.event.createdAt)){entry.event=event;scheduleRender();}},()=>{/* Shown as never synced until the page reloads. */});
+  }
+  const live=derived('sync-events',journalVersion,()=>(state.events||[]).filter(event=>/\.(?:sync|error)$/.test(event.type)&&event.data?.projectId)).findLast(event=>event.data.projectId===current.id&&types.includes(event.type));
+  if(live&&(!entry.event||live.createdAt>=entry.event.createdAt))entry.event=live;
+  return entry.event;
+}
+function syncStatus(current){const host=current.connection?.host,latestSync=latestSyncEvent(current);return {text:latestSync?(latestSync.type===`${host}.error`?globalThis.AIWSI18n.text('Eşitleme hatası'):state.tasks.some(task=>task.projectId===current.id&&task.updatedAt>latestSync.createdAt)?globalThis.AIWSI18n.text('Değişiklikler eşitlemeyi bekliyor'):globalThis.AIWSI18n.template`Son eşitleme ${relative(latestSync.createdAt)}`):globalThis.AIWSI18n.text('İlk eşitleme bekleniyor'),title:latestSync?.message||globalThis.AIWSI18n.text('Otomatik eşitleme çalışma ayarlarından yönetilir.'),error:latestSync?.type===`${host}.error`};}
 /** The owner row of a connected project whose host records repository claims: this controller, another one, none yet or an error. */
 function claimStatus(current){
   const t=globalThis.AIWSI18n.text,f=globalThis.AIWSI18n.format,claim=state.projectClaims?.[current.id],controller=state.controllerId||'';

@@ -13,6 +13,7 @@ import { prepareRuntime } from '../runner.js';
 import { seedCodexAgentFamily } from './helpers/agent-history-fixture.js';
 import { ControlError, type Task } from '../types.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { storedEvents } from './helpers/journal.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -504,7 +505,7 @@ describe('task pull request integration', () => {
       expect((service as any).delivery.dependencySatisfied(stored)).toBe(false);
       service.updateTask(item.id, { status: 'done' }); await finished(service, item.id, 'done');
     }
-    expect(stored.status, JSON.stringify(service.store.state.events.filter(event => event.taskId === item.id))).toBe(merged ? 'done' : 'failed');
+    expect(stored.status, JSON.stringify(storedEvents(service.store).filter(event => event.taskId === item.id))).toBe(merged ? 'done' : 'failed');
     expect(create).toHaveBeenCalledTimes(1);
     expect(merge).not.toHaveBeenCalled();
     const dependent = service.createTask({ projectId: project.id, title: 'Dependent', dependsOn: [item.id] });
@@ -699,7 +700,7 @@ describe('task pull request integration', () => {
     expect(audited('git.push')).toHaveLength(2);
     expect(audited('git.push')[0]).toMatchObject({ source: 'service', actor: { kind: 'service' }, taskId: item.id, data: { host: 'github', branch: service.task(item.id).taskBranch, number: 17 } });
     expect(audited('pull-request.opened')).toEqual([expect.objectContaining({ source: 'service', taskId: item.id, message: 'AIWS opened pull request #17 for task PR review on GitHub.' })]);
-    expect(service.store.state.events.filter((event) => event.taskId === item.id).map((event) => event.type)).toEqual(expect.arrayContaining(['github.branch.pushed', 'github.pull-request.opened']));
+    expect(storedEvents(service.store).filter((event) => event.taskId === item.id).map((event) => event.type)).toEqual(expect.arrayContaining(['github.branch.pushed', 'github.pull-request.opened']));
   }, 30000);
 
   it('creates PRs for tasks in the shared checkout too', async () => {

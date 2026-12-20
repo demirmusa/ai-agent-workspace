@@ -271,7 +271,7 @@ describe('project agent terminals', () => {
     const run = { id: 'run_session', taskId: task.id, provider: 'claude', sessionId: 'session-1234', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', workspacePath: worktree, pendingCommands: [], continuation: 0 };
     server.service.store.state.runs.push(run as never);
     expect((await api(`/runs/${run.id}/session-terminal`)).status).toBe(409);
-    run.status = 'failed';
+    run.status = 'failed'; server.service.store.scheduleSave({ runs: [run.id] });
     const opened = await api(`/runs/${run.id}/session-terminal`);
     expect(opened).toMatchObject({ status: 200, data: { terminalKind: 'agent', provider: 'claude', sessionId: 'session-1234', workspacePath: worktree } });
     const started = JSON.parse(readFileSync(await waitFor(() => proof('claude'), Boolean), 'utf8'));
