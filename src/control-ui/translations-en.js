@@ -675,6 +675,7 @@ window.AIWSTranslationsEn = {
   "Sunucuda erişilebilir kök klasör bulunamadı.": "No accessible root folders on the server.",
   "Daha fazla yükle": "Load more",
   "Önceki kayıtları yükle": "Load earlier entries",
+  "Önceki çalışmaları ve soruları yükle": "Load earlier runs and questions",
   "Daha fazla yükle ({count})": "Load more ({count})",
   "Görevler yükleniyor…": "Loading tasks…",
   "Görevler okunamadı; yeniden deneniyor": "Could not read tasks; trying again",

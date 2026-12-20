@@ -21,14 +21,7 @@ function mergeJournalEntries(current,incoming,limit){
   for(const item of incoming){const previous=byId.get(item.id);if(previous)Object.assign(previous,item);else{byId.set(item.id,item);appended=true;}}
   const merged=appended?[...byId.values()]:current;return merged.length>limit?merged.slice(-limit):merged;
 }
-function trimTaskJournals(){
-  if(!taskJournals.size)return;
-  const shown=new Set([selectedTaskId]);
-  for(const [key,view] of consoleViews){
-    if(!view.element.isConnected)continue;
-    if(key.startsWith('tile:'))shown.add(runById(key.slice(5))?.taskId);
-    else if(key.startsWith('task:')&&floatingConsoles.has(view.element))shown.add(key.slice(5));
-  }
+function trimTaskJournals(shown){
   for(const [id,entry] of taskJournals){
     if(shown.has(id))continue;
     entry.lookups?.clear();
@@ -79,17 +72,12 @@ function loadTaskJournal(taskId,more=false){
   });
   return entry;
 }
-function taskJournalButton(taskId){
-  const entry=taskJournals.get(taskId);
-  if(!entry?.loaded||!JOURNAL_KINDS.some(kind=>entry.older[kind]))return '';
-  const label=globalThis.AIWSI18n.text(entry.failedAt?'Yeniden dene':'Önceki kayıtları yükle');
-  return '<button type="button" class="button small" data-journal-more="'+esc(taskId)+'"'+(entry.reading?' disabled':'')+'>'+esc(label)+'</button>';
-}
 /** A task's closing note or an expanded run summary can predate the retained page. Look up only its last row. */
 function olderTaskEntry(taskId,kind,filter){
   const entry=taskJournals.get(taskId);
-  if(!entry?.older[kind])return;
-  const params=new URLSearchParams({limit:'1',...filter}),path=`/tasks/${encodeURIComponent(taskId)}/${kind}?${params}`;
+  if(!entry||!(kind==='runs'?taskRecordLoads.get(taskId)?.cursors.runs:entry.older[kind]))return;
+  const params=new URLSearchParams({limit:'1',...filter});
+  const path=kind==='runs'?`/runs?taskId=${encodeURIComponent(taskId)}&${params}`:`/tasks/${encodeURIComponent(taskId)}/${kind}?${params}`;
   const saved=entry.lookups??=new Map(),known=saved.get(path);
   if(known&&(!known.retryAt||Date.now()<known.retryAt))return known.value;
   const lookup={kind,filter};
@@ -103,10 +91,6 @@ function olderTaskEntry(taskId,kind,filter){
     reportClientError(failure,'journal summary');setTimeout(scheduleRender,RECORD_RETRY_MS);
   });
 }
-document.addEventListener('click',event=>{
-  const button=event.target.closest?.('[data-journal-more]');if(!button)return;
-  button.disabled=true;loadTaskJournal(button.dataset.journalMore,true);
-});
 /** Keep active journals current without growing them beyond the pages the user requested. */
 function mergeTaskJournals(update){
   if(!taskJournals.size)return;

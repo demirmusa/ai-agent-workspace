@@ -17,7 +17,7 @@
 import type { ControlState, HistoricalSession, Question, Run, Task, TaskStatus } from './types.js';
 import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
-import { batches, type WorkQueries } from './db/work-queries.js';
+import { batches, matchesDependency, type DependencyRow, type WorkQueries } from './db/work-queries.js';
 import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-view.js';
 
 /** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
@@ -181,7 +181,12 @@ export class WorkRecords {
   /** Tasks that match, in collection order. */
   tasks(query: TaskQuery = {}): Task[] { return this.query('tasks', (sql) => sql.taskIds(query), (task) => matchesTask(task, query)); }
   /** Whether any task matches. */
-  anyTask(query: TaskQuery, where: (task: Task) => boolean = () => true): boolean { return this.tasks(query).some(where); }
+  anyTask(query: TaskQuery, where?: (task: Task) => boolean): boolean {
+    if (where || checkingStateChanges()) return where ? this.tasks(query).some(where) : this.tasks(query).length > 0;
+    const source = this.source, sql = source?.flushed()?.queries;
+    if (this.state().tasks.some((task) => matchesTask(task, query))) return true;
+    return Boolean(sql?.anyTask(query, (id) => !this.inMemory('tasks', id) && !source!.removed('tasks', id)));
+  }
   runs(query: RunQuery = {}): Run[] { return this.query('runs', (sql) => sql.runIds(query), (run) => matchesRun(run, query)); }
   questions(query: QuestionQuery = {}): Question[] { return this.query('questions', (sql) => sql.questionIds(query), (question) => matchesQuestion(question, query)); }
   /**
@@ -196,11 +201,35 @@ export class WorkRecords {
   }
   /** Tasks were marked or committed: answers kept from before are asked again. */
   tasksChanged(): void { this.priority = undefined; }
+  private taskOverrides(): string[] {
+    return [...this.state().tasks.map((task) => task.id), ...this.source?.removedIds('tasks') ?? []];
+  }
+  /** Return only picker fields, including unsaved tasks, in creation order. Look ahead one row for the cursor. */
+  dependencyPage(projectId: string, q: string, number: number | null, excludeId: string | undefined, offset: number, limit: number) {
+    const sql = this.source?.flushed()?.queries, query = { projectId, statuses: OPEN_TASK_STATUSES, archived: false };
+    const lower = q.toLocaleLowerCase(), key = /^(?:aiws-)?([0-9a-f-]{2,})$/.exec(lower)?.[1] ?? null;
+    const rows: DependencyRow[] = [];
+    for (const task of this.state().tasks) {
+      const issue = task.workItem?.number ?? null;
+      if (task.id !== excludeId && matchesTask(task, query) && matchesDependency(task.id, task.title, issue, lower, key, number)) {
+        rows.push({ id: task.id, title: task.title, description: task.description, status: task.status, createdAt: task.createdAt, number: issue, url: task.workItem?.url ?? null });
+      }
+    }
+    // Even if every unsaved match sorts first, the rows before 'from' cannot reach this page.
+    // Retain one extra preceding row to distinguish a remote result at this offset from one already passed.
+    const from = Math.max(0, offset - rows.length - 1);
+    if (sql) {
+      const skip = this.taskOverrides();
+      if (excludeId) skip.push(excludeId);
+      for (const row of sql.dependencyWindow(query, lower, key, number, skip, from, offset - from + limit + 1)) rows.push(row);
+    }
+    rows.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    return { rows: rows.slice(offset - from, offset - from + limit + 1), pastEnd: offset - from > rows.length };
+  }
   /** A sync probe should never materialize a project's history just to test whether anything changed. */
   syncSummary(projectId: string): { count: number; latest: string; unsynced: boolean } {
     const source = this.source, sql = source?.flushed()?.queries, tasks = this.state().tasks;
-    const skip = [...tasks.map((task) => task.id), ...source?.removedIds('tasks') ?? []];
-    const result = sql?.syncSummary(projectId, skip) ?? { count: 0, latest: '', unsynced: false };
+    const result = sql?.syncSummary(projectId, this.taskOverrides()) ?? { count: 0, latest: '', unsynced: false };
     for (const task of tasks) {
       if (task.projectId !== projectId) continue;
       result.count++;

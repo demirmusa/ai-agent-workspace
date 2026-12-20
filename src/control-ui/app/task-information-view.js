@@ -44,7 +44,7 @@ function taskInformationHtml(item,run,active,usedAgent){
 function finalStatusText(item){
   const messages=taskMessages(item.id),completed=taskEvents(item.id).findLast(event=>event.type==='completed'&&event.message?.trim())
     ||olderTaskEntry(item.id,'events',{type:'completed'});
-  const reply=completed&&runById(completed.runId)?.reply?.trim();
+  const reply=completed?.runId&&(runById(completed.runId)||olderTaskEntry(item.id,'runs',{id:completed.runId}))?.reply?.trim();
   if(reply)return reply;
   if(completed&&(messages.some(entry=>entry.runId===completed.runId&&entry.authorType==='system'&&entry.text===completed.message)
     ||olderTaskEntry(item.id,'messages',{completionId:completed.id,...(completed.runId?{runId:completed.runId}:{})})))return completed.message.trim();
