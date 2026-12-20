@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { ControlStore } from '../store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { ChangeCapture, type CapturedChanges } from '../db/change-capture.js';
+import { ProjectStatsQuery } from '../db/project-stats.js';
 import { createSchema } from '../db/schema.js';
 import { openRepositories } from '../db/repositories.js';
 import type { Project, Question, Run, Task } from '../types.js';
@@ -24,21 +25,118 @@ const find = <T extends { id: string }>(items: T[], id: string): T => items.find
 const plain = (changes: CapturedChanges): Record<string, Record<string, unknown>> => Object.fromEntries([...changes.records].map(([kind, ids]) => [kind, Object.fromEntries(ids)]));
 
 describe('change capture', () => {
-  it('rolls back the label invalidation together with a failed record savepoint', () => {
+  it('rolls back label changes together with a failed record savepoint', () => {
     const db = new DatabaseSync(':memory:');
     try {
       createSchema(db);
       const tables = openRepositories(db);
       tables.projects.insertNew(project('p1'), 0);
       tables.tasks.insertNew({ ...task('t1'), tags: ['tag'] }, 0);
-      const capture = new ChangeCapture(db);
+      const capture = new ChangeCapture(db), query = new ProjectStatsQuery(db), first = query.read();
       db.exec(`BEGIN; UPDATE tasks SET title = 'edited'; SAVEPOINT one;
         DELETE FROM task_tags; ROLLBACK TO one; RELEASE one; COMMIT;`);
       const kept = capture.take();
       expect(kept.of('tasks').size).toBe(1);
-      expect(kept.labelsChanged).toBe(false);
+      expect(query.read(first).p1!.labels).toBe(first.p1!.labels);
       db.exec("BEGIN; DELETE FROM task_tags; UPDATE tasks SET status = 'done'; COMMIT;");
-      expect(capture.take().labelsChanged).toBe(true);
+      expect(capture.take().of('tasks').size).toBe(1);
+      expect(query.read(first).p1!.labels).toEqual({});
+    } finally { db.close(); }
+  });
+
+  it('matches a fresh grouping after upserts, rollback, moves, timestamp regression and cascades', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      createSchema(db);
+      const tables = openRepositories(db);
+      tables.projects.insertNew(project('p1'), 0);
+      tables.projects.insertNew(project('p2'), 1);
+      const first = { ...task('a'), tags: ['__proto__', 'Ö', 'ö'], milestoneId: '__proto__' };
+      tables.tasks.insertNew(first, 0);
+      tables.runs.insertNew(run('r', 'a'), 0);
+      const query = new ProjectStatsQuery(db);
+      let snapshot = query.read();
+      const check = () => {
+        const published = JSON.stringify(snapshot);
+        const next = query.read(snapshot);
+        expect(JSON.stringify(snapshot)).toBe(published);
+        expect(next).toEqual(query.read());
+        snapshot = next;
+      };
+      const latest = '2026-03-01T01:00:00.000Z';
+      db.exec('BEGIN');
+      tables.tasks.put({ ...first, status: 'cancelled', updatedAt: latest, tags: ['lost'] });
+      expect(query.read(snapshot)).toBe(snapshot);
+      db.exec('ROLLBACK');
+      check();
+      expect(snapshot.p1!.labels['__proto__']).toBe(1);
+      expect(snapshot.p1!.labels['ö']).toBe(1);
+      tables.tasks.put({ ...task('b'), status: 'done', updatedAt: latest, milestoneId: '__proto__', tags: ['ö'] }, { position: 1 });
+      check();
+      expect(snapshot.p1!.latestUpdatedAt).toBe(latest);
+      expect(snapshot.p1!.milestones['__proto__']).toEqual({ open: 1, closed: 1 });
+      tables.tasks.put({ ...task('b'), archivedAt: at, sessionContinuation: true, milestoneId: 'other', tags: ['Ö'] }, { position: 1 });
+      check();
+      expect(snapshot.p1!.latestUpdatedAt).toBe(at);
+      expect(snapshot.p1!.archived).toBe(1);
+      const untouched = snapshot.p1!;
+      tables.tasks.insertNew(task('c', 'p2'), 2);
+      check();
+      expect(snapshot.p1).toBe(untouched);
+      tables.tasks.put({ ...first, status: 'done', archivedAt: at });
+      tables.tasks.put({ ...first, status: 'cancelled', projectId: 'p2', tags: ['One', 'one'] });
+      check();
+      expect(snapshot.p2!.runningAgents).toBe(1);
+      expect(snapshot.p2!.labels).toEqual({ one: 1 });
+      db.exec("UPDATE task_tags SET name = 'New' WHERE task_id = 'a' AND position = 0");
+      check();
+      expect(snapshot.p2!.labels).toEqual({ new: 1, one: 1 });
+      tables.tasks.delete('b');
+      tables.tasks.insertNew({ ...first, id: 'b' }, 1);
+      check();
+      tables.projects.delete('p2');
+      check();
+      expect(snapshot.p2).toBeUndefined();
+      tables.tasks.delete('b');
+      check();
+      expect(snapshot).toEqual({});
+    } finally { db.close(); }
+  });
+
+  it('builds from existing rows on reopen and publishes only committed changes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
+    const store = new ControlStore(root); stores.push(store);
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push({ ...task('a'), tags: ['Title', 'TITLE'], milestoneId: 'm' });
+    store.save();
+    const before = store.projectStats();
+    store.close();
+    const reopened = new ControlStore(root); stores.push(reopened);
+    expect(reopened.projectStats()).toEqual(before);
+    reopened.records.task('a')!.status = 'done';
+    expect(reopened.projectStats()).toEqual(before);
+    reopened.save();
+    expect(reopened.projectStats().p1!.milestones.m).toEqual({ open: 0, closed: 1 });
+    expect(before.p1!.milestones.m).toEqual({ open: 1, closed: 0 });
+  });
+
+  it('does not refold unrelated tags when one task changes', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      createSchema(db);
+      const tables = openRepositories(db);
+      tables.projects.insertNew(project('p1'), 0);
+      for (let i = 0; i < 100; i++) tables.tasks.insertNew({ ...task('t' + i), tags: ['tag'] }, i);
+      const query = new ProjectStatsQuery(db);
+      const first = query.read();
+      let calls = 0;
+      db.function('aiws_label_key', { deterministic: true }, (tag) => { calls++; return tag; });
+      db.exec("UPDATE tasks SET status = 'done' WHERE id = 't0'");
+      const second = query.read(first);
+      expect(calls).toBe(0);
+      db.exec("UPDATE task_tags SET name = 'edited' WHERE task_id = 't0'");
+      expect(query.read(second).p1!.labels).toEqual({ tag: 99, edited: 1 });
+      expect(calls).toBe(2);
     } finally { db.close(); }
   });
 

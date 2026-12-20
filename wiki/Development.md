@@ -406,10 +406,32 @@ and browser rendering are outside this measurement. The memory sample precedes t
 of ten. RSS is a point sample, so a sub-MiB difference in a small process should be treated as noise.
 
 The new indexes consume extra disk space. Sharing a covering index between the board and project status counts
-saved 0.82 MiB in the large case. Changes to tags, archive state or project membership invalidate label counts.
-Other edits reuse the counts. The service reuses the most recent bounded SQL usage page until the run table or
+saved 0.82 MiB in the large case. The service reuses the most recent bounded SQL usage page until the run table or
 working set changes. In-memory counters are added on every read. A full export, the first aggregation and a search
 for arbitrary title substrings can still cost more as history grows.
+
+**Incremental project statistics.** The first request groups the database and enables connection-local TEMP
+triggers in `db/project-stats.ts`. Each commit compares the original and final contributions of changed task IDs
+to status, archive, milestone and distinct case-folded label counts. The triggers record the original labels only
+when membership can change. SQLite rolls back these notes with a failed write or savepoint. The controller
+consumes them after each task commit and reuses untouched parts of the published snapshot. Removing or
+backdating the newest task can require a fresh maximum for that project. Reopening a store rebuilds the counts
+from the current rows. No new permanent tables, indexes or migration are required.
+
+The following isolated SQLite test used Windows, Node 26.13 and one project with ten milestones and three tags
+per task, two equivalent under case folding. Each timed batch included 30 separate transactions, each followed
+by change capture and a statistics read. The table shows medians in milliseconds from three fresh processes per
+case compared with `e2c7cdf`. The first read includes installing the statistics triggers.
+
+| Measurement | 100 before | 100 after | 50,000 before | 50,000 after |
+|---|---:|---:|---:|---:|
+| First read | 0.8 | 1.6 | 216.1 | 220.4 |
+| 30 status, timestamp and milestone edits | 4.25 | 3.89 | 476.19 | 4.73 |
+| 30 tag edits | 8.92 | 1.68 | 8,469.95 | 1.58 |
+
+At 50,000 tasks the peak RSS increase over both batches and initial read fell from 49.61 to 30.77 MiB.
+The main database remained 27,865,088 bytes and the WAL after the two batches remained 1,236,032 bytes.
+These figures exclude HTTP serialization and UI work.
 
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
