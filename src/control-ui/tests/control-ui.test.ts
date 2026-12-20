@@ -2865,7 +2865,7 @@ describe('control center renderer with the real local API', () => {
     await createProject();
     const projectId=server.service.snapshot().projects[0]!.id;
     const task=server.service.createTask({projectId,title:'Stored backlog'});
-    const live=server.service.createTask({projectId,title:'Ready task',status:'ready'});
+    const live=server.service.createTask({projectId,title:'Under review',status:'review',autoStart:false});
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));
     window.eval(`mergeLoadedRecords({runs:Array.from({length:RECORD_PAGE_MAX},(_,i)=>({id:'old-'+i,taskId:'${task.id}',status:'completed'})),
       questions:[{id:'answered',taskId:'${task.id}',status:'answered'}]})`);
