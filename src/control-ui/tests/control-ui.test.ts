@@ -3756,6 +3756,54 @@ describe('control center renderer with the real local API', () => {
     click(`.dashboard-projects [data-overview-new-task="${quiet.id}"]`);
     expect(element('#modal').hasAttribute('open')).toBe(true);expect(element<HTMLSelectElement>('#field-projectId').value).toBe(quiet.id);
   });
+  it('windows large lists and columns while retaining keyboard access, selections and plugin badges', async () => {
+    await createProject();
+    const source=server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Window base',status:'review'});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Window base'));
+    await wait(()=>expect(window.eval('typeof AIWSPlugins.list')).toBe('function'));
+    window.eval(`AIWSPlugins.activate({id:'acme.rows'},{activate(aiws){aiws.taskCard.addBadge({id:'row',label:'Row',render:item=>'Badge '+item.id});}});
+      const source=taskById(${JSON.stringify(source.id)});
+      state.tasks=Array.from({length:900},(_,i)=>({...source,id:'row'+i,title:'Example '+i,createdAt:new Date(1700000000000+i).toISOString(),updatedAt:new Date(1700000000000+i).toISOString()}));
+      stateVersion++;renderBoard();`);
+    const mounted=()=>window.document.querySelectorAll('#board [data-open-task]').length;
+    expect(mounted()).toBeLessThan(40);
+    expect(window.eval('visibleBoardTaskIds().length')).toBe(900);
+    const column=element('[data-board-column="review"]');
+    column.scrollTop=50000;column.dispatchEvent(new window.Event('scroll') as unknown as Event);
+    await wait(()=>expect(element('[data-open-task="row400"]').textContent).toContain('Badge row400'));
+    click('[data-board-column="review"] [data-select-column]');
+    expect(window.eval('selectedBoardTasks.size')).toBe(900);
+    click('#list-view');
+    expect(element('.task-list').getAttribute('aria-rowcount')).toBe('901');
+    expect(mounted()).toBeLessThan(48);
+    expect(element('[data-open-task="row0"]').getAttribute('aria-pressed')).toBe('true');
+    click('#clear-task-selection');selectTask('row0');
+    const board=element('#board');board.scrollTop=15200;board.dispatchEvent(new window.Event('scroll') as unknown as Event);
+    await wait(()=>expect(element('[data-open-task="row400"]').getAttribute('aria-rowindex')).toBe('402'));
+    const row=element('[data-open-task="row400"]');
+    row.dispatchEvent(new window.MouseEvent('click',{shiftKey:true,bubbles:true}) as unknown as Event);
+    expect(window.eval('selectedBoardTasks.size')).toBe(401);
+    row.focus();row.dispatchEvent(new window.KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(window.document.activeElement?.getAttribute('data-open-task')).toBe('row899');
+    const last=element('[data-open-task="row899"]');
+    last.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    expect(window.document.activeElement?.getAttribute('data-open-task')).toBe('row898');
+    expect(mounted()).toBeLessThan(48);
+    input('#search','Example 345');element('#search').dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);
+    expect(mounted()).toBe(1);expect(window.eval('[...selectedBoardTasks]')).toEqual(['row345']);
+    // Dragging to a different part of the ready queue keeps the drag source connected
+    // and includes every unmounted task in the reorder request.
+    window.eval(`query='';view='board';listSort=null;
+      state.tasks.forEach(item=>item.status='ready');stateVersion++;renderBoard();
+      reorderReadyTasks=async ids=>{window.__readyOrder=ids;};showTaskRow('row400');`);
+    const card=element('[data-open-task="row400"]'),ready=element('[data-board-column="ready"]');
+    dragEvent('dragstart',card);window.eval("showTaskRow('row850')");
+    expect(card.isConnected).toBe(true);
+    dragEvent('dragover',ready);dragEvent('drop',ready);
+    expect(window.eval('window.__readyOrder?.length')).toBe(900);
+    expect(window.eval('window.__readyOrder.at(-1)')).toBe('row400');
+    expect(window.eval('window.__readyOrder[400]')).toBe('row401');
+  });
   it('sorts the list view from its headers, toggles direction and remembers the choice', async () => {
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
     server.service.createTask({projectId,title:'Bravo',status:'review'});server.service.createTask({projectId,title:'alpha'});server.service.createTask({projectId,title:'Charlie',status:'ready'});

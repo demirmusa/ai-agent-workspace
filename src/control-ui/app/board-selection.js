@@ -2,17 +2,28 @@
 // Multi-selection of board cards and the bulk selection controls (move, milestone, archive, clear).
 const selectedBoardTasks=new Set();
 let boardSelectionAnchor=null,boardSelectionScope='',bulkMoveBusy=false,draggedIds=[],boardRenderDeferred=false,dropColumn=null,archiveView=false;
-function visibleBoardTaskIds(){return [...new Set([...document.querySelectorAll('#board [data-open-task]:not(.organize-locked)')].map(element=>element.dataset.openTask))];}
+function visibleBoardTaskIds(){return [...new Set(selectableIds($('#board')))];}
 // A swimlane header selects its column across every project.
 const columnCardIds=header=>header.dataset.selectColumn?[...document.querySelectorAll(`#board [data-lane-column="${header.dataset.selectColumn}"]`)].flatMap(selectableIds):selectableIds(header.closest('table,section'));
-const selectableIds=container=>[...container.querySelectorAll('[data-open-task]:not(.organize-locked)')].map(item=>item.dataset.openTask);
+function selectableIds(container){
+  const ids=[];
+  for(const element of container.querySelectorAll('[data-task-window],[data-open-task]:not([data-window-index]):not(.organize-locked)')){
+    if(element.dataset.openTask)ids.push(element.dataset.openTask);
+    else for(const item of taskWindows.get(element).items)if(!organizeLocked(item))ids.push(item.id);
+  }
+  return ids;
+}
+function syncBoardCard(element){
+  const selected=selectedBoardTasks.has(element.dataset.openTask);
+  element.classList.toggle('bulk-selected',selected);element.setAttribute('aria-pressed',String(selected));
+}
 function isTaskBoardPage(){return activeScreen==='overview'&&overviewTab()==='board'||activeScreen==='board'&&projectTab()==='board';}
 function syncBoardSelection(){
   const available=isTaskBoardPage(),scope=(activeScreen==='overview'?'overview':projectId)+':'+archiveView;
-  const visible=new Set(available?visibleBoardTaskIds():[]);
+  const visible=new Set(available&&selectedBoardTasks.size?visibleBoardTaskIds():[]);
   if(boardSelectionScope!==scope||!available){selectedBoardTasks.clear();boardSelectionAnchor=null;boardSelectionScope=scope;}
   for(const id of selectedBoardTasks)if(!visible.has(id))selectedBoardTasks.delete(id);
-  for(const element of $$('#board [data-open-task]')){const selected=selectedBoardTasks.has(element.dataset.openTask);element.classList.toggle('bulk-selected',selected);element.setAttribute('aria-pressed',String(selected));}
+  for(const element of $$('#board [data-open-task]'))syncBoardCard(element);
   $('#task-selection-controls').hidden=!available||!selectedBoardTasks.size;
   $('#board').classList.toggle('has-task-selection',selectedBoardTasks.size>0);
   $('#task-selection-count').textContent=globalThis.AIWSI18n.template`${selectedBoardTasks.size} görev seçili`;

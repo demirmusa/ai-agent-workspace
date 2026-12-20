@@ -9,10 +9,11 @@ function renderTaskViews(){
   // Tasks the live state leaves out are read a page at a time (app/task-pages.js); each view renders again as they arrive.
   boardTaskPages();
   if(timeline){renderTimeline();return;}
-  const items=filteredBoardTasks();
-  if(list)renderTaskList(items);
-  else if(overview)setHtml(board,renderOverview(items));
-  else renderBoardColumns(items);
+  const items=filteredBoardTasks(),windows=[];
+  if(list)renderTaskList(items,windows);
+  else if(overview)setHtml(board,renderOverview(items,windows));
+  else renderBoardColumns(items,windows);
+  mountTaskWindows(board,windows);
 }
 function renderBoardPage(){
   const tab=activeScreen==='board'?projectTab():'';

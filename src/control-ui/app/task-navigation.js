@@ -9,7 +9,7 @@ function savePendingDescription(){
 }
 function openTask(id) {if(organizeLocked(state.tasks.find(item=>item.id===id)))return;if(id!==selectedTaskId)savePendingDescription();if(!$('#task-panel').contains(document.activeElement))detailReturnFocus=document.activeElement;selectedHistory=null;selectedTaskId=id;const opened=state.tasks.find(item=>item.id===id);detailTab=neverRun(opened)||opened?.status==='done'?'info':'console'; render(); $('#close-panel')?.focus({preventScroll:true}); }
 // Focus returns to what opened the panel, else to the card or session entry it showed.
-function closedPanelOrigin(id,history){const key=CSS.escape(String(history?history.id:id));return document.querySelector(history?history.external?`[data-external-session="${key}"]`:`[data-history-session="${key}"] [data-history-open]`:`[data-open-task="${key}"]`);}
+function closedPanelOrigin(id,history){if(!history&&id){const row=showTaskRow(id);if(row)return row;}const key=CSS.escape(String(history?history.id:id));return document.querySelector(history?history.external?`[data-external-session="${key}"]`:`[data-history-session="${key}"] [data-history-open]`:`[data-open-task="${key}"]`);}
 function closePanel() {savePendingDescription();closeAgentScreen(false);closeChildAgent(false);finishDetailResize();const closedId=selectedTaskId,closedHistory=selectedHistory;selectedTaskId=null;selectedHistory=null;sessionFullscreen=false;render();const target=detailReturnFocus?.isConnected?detailReturnFocus:closedPanelOrigin(closedId,closedHistory);target?.focus();}
 // Clicking outside the open task detail panel closes it. Clicks on other cards, menus or dialogs keep their own behavior.
 // Registered before the feature click handlers, so it sees the click before they re-render or open a dialog.

@@ -15,23 +15,25 @@ function overviewColumnHead(column,items,pages){
   const count=columnTaskCount(items.filter(item=>column.statuses.includes(item.status)).length,pages[column.id]);
   return globalThis.AIWSI18n.template`<div class="swimlane-head-cell"><button type="button" class="column-select" data-select-column="${column.id}" aria-pressed="false" aria-label="${esc(column.name)} sütunundaki tüm görevleri seç"><span class="column-dot ${column.id}"></span>${esc(column.name)}<span class="column-count">${count}</span></button></div>`;
 }
-function overviewCell(item,column,items){
+function overviewCell(item,column,items,windows){
   const cards=columnCards(column,items.filter(task=>column.statuses.includes(task.status)));
-  return `<section class="overview-column" data-board-column="${column.id}" data-lane-column="${column.id}"${column.drop===false?'':` data-drop-status="${column.id}"`} data-drop-states="${column.statuses.join(' ')}" data-drop-project="${esc(item.id)}" aria-label="${esc(item.name)} · ${esc(column.name)}">${cards.map(card).join('')}</section>`;
+  return `<section class="overview-column" data-board-column="${column.id}" data-lane-column="${column.id}"${column.drop===false?'':` data-drop-status="${column.id}"`} data-drop-states="${column.statuses.join(' ')}" data-drop-project="${esc(item.id)}" aria-label="${esc(item.name)} · ${esc(column.name)}">${taskRows(cards,card,windows)}</section>`;
 }
-function overviewLane(item,items){
+function overviewLane(item,items,windows){
   const t=globalThis.AIWSI18n,live=items.filter(task=>activeRun(runById(task.currentRunId))).length,latest=projectLatest(item.id),collapsed=collapsedLanes.has(item.id);
   const toggle=`<button type="button" class="swimlane-toggle" data-lane-toggle="${esc(item.id)}" aria-expanded="${!collapsed}" aria-label="${esc(item.name)} · ${esc(t.text(collapsed?'Genişlet':'Daralt'))}">${window.AIWSUI.icon('arrow-right')}</button>`;
   const meta=`${live?t.template`<span class="overview-live"><span class="ui-dot is-live" data-tone="running"></span>${live} agent çalışıyor</span>`:''}<span>${t.template`${items.length} görev`}</span>${latest?`<span>${esc(relative(latest))}</span>`:''}<button type="button" class="button small ghost" data-overview-new-task="${esc(item.id)}">+ ${esc(t.text('Görev'))}</button>`;
-  return `<section class="project-board-group${collapsed?' is-collapsed':''}" data-lane="${esc(item.id)}"><header class="swimlane-row"><div class="swimlane-row-inner">${toggle}<button class="project-group-link" data-project="${esc(item.id)}" title="${esc(item.repositoryPath)}">${projectBadge(item)}<span class="project-group-name"><strong>${esc(item.name)}</strong></span></button><div class="project-group-meta">${meta}</div></div></header>${collapsed?'':`<div class="project-status-grid">${columns.map(column=>overviewCell(item,column,items)).join('')}</div>`}</section>`;
+  return `<section class="project-board-group${collapsed?' is-collapsed':''}" data-lane="${esc(item.id)}"><header class="swimlane-row"><div class="swimlane-row-inner">${toggle}<button class="project-group-link" data-project="${esc(item.id)}" title="${esc(item.repositoryPath)}">${projectBadge(item)}<span class="project-group-name"><strong>${esc(item.name)}</strong></span></button><div class="project-group-meta">${meta}</div></div></header>${collapsed?'':`<div class="project-status-grid">${columns.map(column=>overviewCell(item,column,items,windows)).join('')}</div>`}</section>`;
 }
-function renderOverview(visible){
+function renderOverview(visible,windows){
   const t=globalThis.AIWSI18n.text,projects=workspaceProjects();
   if(!state.projects.length)return t('<div class="empty-search">Başlamak için ilk projeni oluştur.</div>');
   if(!projects.length)return `<div class="empty-search">${esc(globalThis.AIWSI18n.format('{name} çalışma alanında henüz proje yok.',{name:workspaceName(currentWorkspace())}))}</div>`;
   // Every project keeps its lane; a filter or the archive narrows the board to the projects with matching tasks.
   const narrowed=Boolean(query||providerFilter)||archiveView;
-  const lanes=projects.map(item=>[item,visible.filter(task=>task.projectId===item.id)]).filter(([,items])=>!narrowed||items.length).map(([item,items])=>overviewLane(item,items)).join('');
+  const groups=new Map();
+  for(const item of visible){let group=groups.get(item.projectId);if(!group)groups.set(item.projectId,group=[]);group.push(item);}
+  const lanes=projects.map(item=>[item,groups.get(item.id)||[]]).filter(([,items])=>!narrowed||items.length).map(([item,items])=>overviewLane(item,items,windows)).join('');
   if(!lanes)return `<div class="empty-search">${esc(t(query||providerFilter?'Filtreye uyan görev yok.':'Arşivde görev yok.'))}</div>`;
   const pages=boardTaskPages();
   return `<div class="swimlane-board"><div class="swimlane-head">${columns.map(column=>overviewColumnHead(column,visible,pages)).join('')}</div>${lanes}${loadMoreAllTasksButton(pages)}</div>`;
