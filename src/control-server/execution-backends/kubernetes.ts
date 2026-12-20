@@ -84,10 +84,11 @@ function logPosition(run: Run, job: string): string | undefined {
 }
 const runSelector = (run: Pick<Run, 'id'>): string => `${KUBERNETES_LABELS.run}=${labelValue(run.id)}`;
 const jobSelector = (job: string): string => `${KUBERNETES_LABELS.job}=${job}`;
-const newest = <T extends { metadata?: { creationTimestamp?: string } }>(items: T[]): T | undefined => {
-  const created = (item: T): number => Date.parse(item.metadata?.creationTimestamp ?? '') || 0;
-  return [...items].sort((a, b) => created(b) - created(a))[0];
+const newer = <T extends { metadata?: { creationTimestamp?: string } }>(previous: T | undefined, item: T): T => {
+  const created = (value: T): number => Date.parse(value.metadata?.creationTimestamp ?? '') || 0;
+  return !previous || created(item) > created(previous) ? item : previous;
 };
+const newest = <T extends V1Pod | V1Job>(items: T[]): T | undefined => items.reduce<T | undefined>(newer, undefined);
 
 /**
  * Runs each provider turn as a Kubernetes Job of one pod in the configured namespace. The pod shares no disk with the
@@ -185,11 +186,15 @@ export class KubernetesBackend implements ExecutionBackend {
     const selector = runId ? `${WORKER_SELECTOR},${runSelector({ id: runId })}` : WORKER_SELECTOR;
     const [jobs, pods] = await Promise.all([client.listJobs(selector), client.listPods(selector)]);
     const followed = new Set([...this.workers.values()].map((worker) => worker.job));
-    const podsByJob = new Map<string, V1Pod[]>();
-    for (const pod of pods) { const job = pod.metadata?.labels?.[KUBERNETES_LABELS.job]; if (job) podsByJob.set(job, [...podsByJob.get(job) ?? [], pod]); }
+    const byName = new Map<string, V1Job>(), podsByJob = new Map<string, V1Pod>();
+    for (const job of jobs) if (job.metadata?.name) byName.set(job.metadata.name, job);
+    for (const pod of pods) {
+      const job = pod.metadata?.labels?.[KUBERNETES_LABELS.job];
+      if (job) podsByJob.set(job, newer(podsByJob.get(job), pod));
+    }
     // A pod whose Job is already gone is still shown while it terminates.
-    const names = [...new Set([...jobs.map((job) => job.metadata?.name ?? ''), ...podsByJob.keys()].filter(Boolean))];
-    const workers = names.map((name) => workload(client.namespace, name, jobs.find((job) => job.metadata?.name === name), newest(podsByJob.get(name) ?? []), followed.has(name)))
+    const names = new Set([...byName.keys(), ...podsByJob.keys()]);
+    const workers = Array.from(names, name => workload(client.namespace, name, byName.get(name), podsByJob.get(name), followed.has(name)))
       .sort((a, b) => Date.parse(b.createdAt ?? '') - Date.parse(a.createdAt ?? '') || 0);
     const { read, refused } = await readEvents(client, workers);
     // A report that needed no events (every worker running cleanly, or none) says nothing about the rights for them.
@@ -357,13 +362,15 @@ function logTime(value: string): bigint | undefined {
 }
 
 /**
- * One followed Job: polls its pod, streams the agent container's log and reports the end once the pod is done and the
+ * One followed Job: monitors its pod, streams the agent container's log and reports the end once the pod is done and the
  * log read to its end. Log lines carry timestamps, so following again (a broken connection, a restart) skips what
  * was already reported.
  */
 class KubernetesWorker implements RuntimeHandle {
   readonly pid = undefined;
   private timer: NodeJS.Timeout | undefined;
+  private watch: AbortController | undefined;
+  private watchRefused = false;
   private closed = false;
   private pod: string | undefined;
   private log: { stop(): void; startedAfterExit: boolean } | undefined;
@@ -409,16 +416,29 @@ class KubernetesWorker implements RuntimeHandle {
     if (this.closed) return;
     try {
       const client = await this.client$;
-      await this.check(client);
+      const version = await this.check(client);
       this.failingSince = undefined;
+      // A running worker already has a log stream. Hold off polling while both
+      // that stream and a bounded watch from the list snapshot stay open.
+      if (version && !this.closed && this.log && !this.exit && !this.watchRefused && client.waitForPodChange) {
+        this.watch = new AbortController();
+        try { await client.waitForPodChange(jobSelector(this.job), version, this.watch.signal); }
+        catch (error) {
+          // A Role can grant list without watch. Keep polling then. Transient
+          // errors (including an expired version) retry from the next list.
+          if ([400, 403, 404, 405].includes((error as { code: number }).code)) this.watchRefused = true;
+        } finally { this.watch = undefined; }
+      }
     } catch (error) {
       this.failingSince ??= Date.now();
       if (Date.now() - this.failingSince >= API_OUTAGE_MS) { this.finish(1, `Lost contact with the Kubernetes API: ${(error as Error).message}`); return; }
     }
     this.schedule();
   }
-  private async check(client: KubernetesClient): Promise<void> {
-    const pod = newest(await client.listPods(jobSelector(this.job)));
+  private async check(client: KubernetesClient): Promise<string | undefined> {
+    let version: string | undefined;
+    const pod = newest(await client.listPods(jobSelector(this.job), value => { version = value; }));
+    if (this.closed) return;
     if (!pod) {
       // Removed by someone else after the agent ended: what it reported stands.
       if (this.exit) { this.finish(this.exit.code, this.exit.error); return; }
@@ -432,6 +452,7 @@ class KubernetesWorker implements RuntimeHandle {
     const status = pod.status, download = status?.initContainerStatuses?.find((item) => item.name === CONTAINERS.download)?.state?.terminated;
     if (download && download.exitCode !== 0) {
       const output = await client.readLog(this.pod!, CONTAINERS.download, 50).catch(() => '');
+      if (this.closed) return;
       if (output) this.callbacks.output('stderr', output);
       this.finish(download.exitCode || 1, `The worker could not download the run's workspace (exit code ${download.exitCode}).`); return;
     }
@@ -450,6 +471,7 @@ class KubernetesWorker implements RuntimeHandle {
     // The pod ended, but its log could not be read to the end in a few polls: what arrived is the output.
     if (this.exit && ++this.drainAttempts > 5) { this.finish(this.exit.code, this.exit.error); return; }
     if (!this.log) this.follow(client, pod);
+    return version;
   }
   private follow(client: KubernetesClient, pod: V1Pod): void {
     const startedAfterExit = Boolean(this.exit);
@@ -458,6 +480,7 @@ class KubernetesWorker implements RuntimeHandle {
       end: () => {
         if (this.log !== log) return;
         this.log = undefined;
+        this.watch?.abort();
         // A log that ended after the container did holds everything; otherwise the next poll follows again from the last line.
         if (this.exit && log.startedAfterExit) this.finish(this.exit.code, this.exit.error);
       },
@@ -481,6 +504,7 @@ class KubernetesWorker implements RuntimeHandle {
   private end(): void {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
+    this.watch?.abort();
     this.log?.stop(); this.log = undefined;
     this.released(this);
   }

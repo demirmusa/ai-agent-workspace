@@ -49,7 +49,11 @@ class FakeCluster implements KubernetesClient {
     if (!this.jobs.delete(name)) return;
     for (const [pod, value] of this.pods) if (value.metadata!.labels![KUBERNETES_LABELS.job] === name) { this.pods.delete(pod); this.endLogs(pod); }
   }
-  async listPods(selector: string) { return [...this.pods.values()].filter((pod) => matches(pod.metadata!.labels!, selector)).map((pod) => structuredClone(pod)); }
+  waitForPodChange?: NonNullable<KubernetesClient['waitForPodChange']>;
+  async listPods(selector: string, version?: (value: string) => void) {
+    version?.('list-version');
+    return [...this.pods.values()].filter((pod) => matches(pod.metadata!.labels!, selector)).map((pod) => structuredClone(pod));
+  }
   async listEvents(selector: string, limit: number) {
     this.eventRequests.push({ selector, limit });
     return this.events.filter((event) => `involvedObject.kind=${event.involvedObject.kind},involvedObject.name=${event.involvedObject.name}` === selector).slice(0, limit).map((event) => structuredClone(event));
@@ -188,6 +192,48 @@ describe('Kubernetes execution backend', () => {
     expect(job.spec!.template.spec!.volumes!.find((volume) => volume.name === 'token')!.secret!.items).toEqual([{ key: 'token', path: 'token' }]);
     await service.stop(run.id);
     expect(cluster.secrets.has(`${name}-token`)).toBe(false);
+  });
+
+  it('suspends repeated lists until the pod changes or the log breaks and cancels its watch when stopped', async () => {
+    const { service, task } = await fixture();
+    const lists = vi.spyOn(cluster, 'listPods');
+    const watches: Array<{ selector: string; version: string; signal: AbortSignal; change(): void }> = [];
+    cluster.waitForPodChange = (selector, version, signal) => new Promise<void>(resolve => {
+      watches.push({ selector, version, signal, change: resolve });
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(cluster.pods.size).toBe(1));
+    cluster.downloaded();
+    await vi.waitFor(() => expect(watches).toHaveLength(1));
+    expect(watches[0]!.version).toBe('list-version');
+    expect(watches[0]!.selector).toBe(lists.mock.calls.at(-1)![0]);
+    const pending = lists.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(lists).toHaveBeenCalledTimes(pending);
+    watches[0]!.change();
+    await vi.waitFor(() => expect(watches).toHaveLength(2));
+    cluster.endLogs();
+    await vi.waitFor(() => expect(watches).toHaveLength(3));
+    expect(watches[1]!.signal.aborted).toBe(true);
+    await service.stop(run.id);
+    expect(watches[2]!.signal.aborted).toBe(true);
+  });
+
+  it('re-lists after an expired version and polls when a Role refuses pod watches', async () => {
+    const { service, task } = await fixture();
+    const lists = vi.spyOn(cluster, 'listPods');
+    const watch = vi.fn().mockRejectedValueOnce({ code: 410 }).mockRejectedValue({ code: 403 });
+    cluster.waitForPodChange = watch;
+    const run = service.startTask(task.id);
+    await vi.waitFor(() => expect(cluster.pods.size).toBe(1));
+    cluster.downloaded();
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledTimes(2));
+    const before = lists.mock.calls.length;
+    await vi.waitFor(() => expect(lists.mock.calls.length).toBeGreaterThan(before));
+    expect(watch).toHaveBeenCalledTimes(2);
+    cluster.exited(0);
+    await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'));
   });
 
   it('streams the pod log, takes the exit code from the pod status and removes the Job and its token', async () => {
