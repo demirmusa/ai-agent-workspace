@@ -181,7 +181,12 @@ export class WorkRecords {
   /** Tasks that match, in collection order. */
   tasks(query: TaskQuery = {}): Task[] { return this.query('tasks', (sql) => sql.taskIds(query), (task) => matchesTask(task, query)); }
   /** Whether any task matches. */
-  anyTask(query: TaskQuery, where: (task: Task) => boolean = () => true): boolean { return this.tasks(query).some(where); }
+  anyTask(query: TaskQuery, where?: (task: Task) => boolean): boolean {
+    if (where || checkingStateChanges()) return where ? this.tasks(query).some(where) : this.tasks(query).length > 0;
+    const source = this.source, sql = source?.flushed()?.queries;
+    if (this.state().tasks.some((task) => matchesTask(task, query))) return true;
+    return Boolean(sql?.anyTask(query, (id) => !this.inMemory('tasks', id) && !source!.removed('tasks', id)));
+  }
   runs(query: RunQuery = {}): Run[] { return this.query('runs', (sql) => sql.runIds(query), (run) => matchesRun(run, query)); }
   questions(query: QuestionQuery = {}): Question[] { return this.query('questions', (sql) => sql.questionIds(query), (question) => matchesQuestion(question, query)); }
   /**

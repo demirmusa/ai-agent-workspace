@@ -219,6 +219,24 @@ describe('marked saves', () => {
     expect(waiting()).toEqual([]);
   });
 
+  it('stops at the first visible task id and never caches an unsaved edit as an empty table', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...['a', 'b'].map((id) => ({ ...task(id), workItem: { number: 42 } })));
+    store.save();
+    marksOnly();
+    const any = () => store.records.anyTask({ projectId: 'p1', workItemNumber: 42 });
+    expect(any()).toBe(true);
+    expect(store.state.tasks).toHaveLength(0);
+    delete store.records.task('a')!.workItem;
+    expect(any()).toBe(true);
+    expect(store.state.tasks).toHaveLength(1);
+    store.records.removeTasks(new Set(['b']));
+    expect(any()).toBe(false);
+    store.records.task('a')!.workItem = { number: 42 };
+    expect(any()).toBe(true);
+  });
+
   it('pages dependency candidates without restoring task graphs and overlays pending edits', () => {
     const store = open();
     store.state.projects.push(project('p1'));

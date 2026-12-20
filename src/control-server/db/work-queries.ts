@@ -116,6 +116,9 @@ export class WorkQueries extends StatementCache {
   changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
 
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
+  anyTask(query: TaskQuery, accept: (id: string) => boolean): boolean {
+    return this.ids('tasks', taskConditions(query), accept).length > 0;
+  }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
   questionIds(query: QuestionQuery): string[] { return this.ids('questions', questionConditions(query)); }
   /** Matching task and run ids only. Session keys are provider UUIDs compared without case. */
@@ -206,20 +209,31 @@ export class WorkQueries extends StatementCache {
     return totals;
   }
 
-  private ids(table: string, conditions: Condition[]): string[] {
+  private ids(table: string, conditions: Condition[], first?: (id: string) => boolean): string[] {
     // A condition that matches nothing (an empty list) needs no statement.
     if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
     const params = conditions.flatMap(([, params]) => params);
     const key = params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
     if (key && this.empty.get(table)?.has(key)) return [];
-    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...params) as Array<{ id: string }>;
-    if (!rows.length && key) {
+    const select = `SELECT id FROM ${table}${where}`;
+    let matched = false;
+    if (first) {
+      // A stored match hidden by an unsaved edit is not a cacheable miss. Stop at the first visible id.
+      for (const { id } of this.statement(select).iterate(...params)) {
+        matched = true;
+        if (first(id as string)) return [id as string];
+      }
+    } else {
+      const rows = this.statement(`${select} ORDER BY position`).all(...params) as Array<{ id: string }>;
+      if (rows.length) return rows.map((row) => row.id);
+    }
+    if (!matched && key) {
       let absent = this.empty.get(table);
       if (!absent) this.empty.set(table, absent = new Set());
       if (absent.size >= 32) absent.delete(absent.values().next().value!);
       absent.add(key);
     }
-    return rows.map((row) => row.id);
+    return [];
   }
 }

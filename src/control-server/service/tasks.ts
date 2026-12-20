@@ -115,9 +115,13 @@ export class TaskManager {
     const items: TaskSearchResult['items'] = rows.map((task) => ({ id: task.id, reference: task.id, code: task.number !== null ? `#${task.number}` : task.id, title: taskTitle(task), status: task.status, projectId: project.id, remote: false,
       ...(task.number !== null ? { workItemNumber: task.number, ...(task.url ? { workItemUrl: task.url } : {}) } : {}) }));
     const host = this.deps.activeHost(project);
-    if (number !== null && host?.workItems && !pastEnd && items.length <= limit && !this.ctx.records.anyTask({ projectId: project.id, workItemNumber: number })) {
+    const linked = (workItemNumber: number) => this.ctx.records.anyTask({ projectId: project.id, workItemNumber });
+    if (number !== null && host?.workItems && !pastEnd && items.length <= limit && !linked(number)) {
       if (!Number.isSafeInteger(number)) throw new ControlError(`Invalid ${host.workItems.noun} number.`);
-      try { const remote = await host.workItems.lookup(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, workItemNumber: remote.number, workItemUrl: remote.url, remote: true }); }
+      try {
+        const remote = await host.workItems.lookup(project, number);
+        if (remote.state !== 'closed' && !linked(remote.number)) items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, workItemNumber: remote.number, workItemUrl: remote.url, remote: true });
+      }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }
     }
     return { items: items.slice(0, limit), nextCursor: items.length > limit ? String(offset + limit) : null };
