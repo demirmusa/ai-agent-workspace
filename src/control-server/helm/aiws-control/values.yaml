@@ -126,7 +126,8 @@ ui:
   # keeps it across upgrades.
   proxySecret:
     existingSecret: ""
-  # The native UI server measured 6.5 to 10 MB resident while serving the UI and forwarding the API.
+  # The native UI server measured 6.5 to 10 MB resident while serving the UI (Monaco and the gzipped bundle included)
+  # and forwarding the API.
   resources:
     requests:
       cpu: 50m

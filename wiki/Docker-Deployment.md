@@ -10,7 +10,7 @@ You can run the control center as a container on a server and let each task run 
 | `worker` | `aiws-control-worker:local` | `ghcr.io/demirmusa/aiws-control-worker` | Codex, Claude Code, OpenCode, GitHub Copilot CLI (on Node.js) and the `aiws` CLI; no server, control UI or docker CLI | One container per task run, removed when the run ends |
 | `ui` | `aiws-control-ui:local` | `ghcr.io/demirmusa/aiws-control-ui` | The static native `aiws` binary and the UI's files, on a distroless base without a shell | Optional: the [separate UI](#separate-ui) |
 
-In every image `aiws` is the native binary ([Native binary (Rust)](Development#native-binary-rust)). The server and the worker also carry the TypeScript CLI, which runs the commands the binary does not own; the UI image runs only `aiws control ui`.
+In every image `aiws` is the native binary ([Native binary (Rust)](Development#native-binary-rust)). The server and the worker also carry the TypeScript CLI, which runs the commands the binary does not own; the UI image runs only `aiws control ui`. The worker no longer builds on the server image, so it has no docker CLI and no server dependencies; an agent that needs more tools needs a worker image of your own.
 
 ## Published images
 

@@ -281,6 +281,8 @@ open connections, such as the event stream and the voice WebSocket, are not time
   and `ui.image.tag` may name it or another image. They mount no service account token and run as user 1000 with a
   read-only root file system and no writable folder. The native server stays at about 6.5 to 10 MB resident, so the
   defaults request 16Mi and limit the pods to 64Mi.
+  Upgrading from chart 0.2.x: the UI pods no longer run the service's image. If `image.repository` names a mirror or
+  your own build, push the UI image next to it as `<image.repository>-ui`, or set `ui.image.repository`.
 - **Network.** The service's NetworkPolicy lets the UI pods in; the UI's own policy opens only its port 4318, to
   `networkPolicy.controlIngressFrom` (anyone when it is empty).
 

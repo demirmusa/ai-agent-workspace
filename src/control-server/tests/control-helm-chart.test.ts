@@ -351,6 +351,8 @@ describe('helm chart', () => {
     expect(find(own, 'Secret', 'aiws-control-ui-proxy')).toHaveLength(0);
     expect(secretOf(controlContainer(own, 'ui'))).toEqual({ name: 'my-proxy', key: 'secret' });
     expect(controlContainer(own, 'ui').image).toBe('registry.example/aiws-ui:0.2.0');
+    // A mirror of the service's image gets the UI image next to it.
+    expect(controlContainer(render('aiws-control', 'aiws', '--set', 'ui.mode=separate', '--set', 'image.repository=registry.corp/aiws-control'), 'ui').image).toBe('registry.corp/aiws-control-ui:0.2.0');
     expect(deployment(own, 'ui').spec.replicas).toBe(3);
     // Without an Ingress the notes point at the UI's Service.
     expect(notes('--set', 'ui.mode=separate')).toContain(`port-forward svc/aiws-ui 14318:${DEFAULT_UI_PORT}\n  then http://127.0.0.1:14318/`);
