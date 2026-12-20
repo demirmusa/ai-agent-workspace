@@ -1,0 +1,12 @@
+[
+  { "values": ["br, gzip"], "gzip": true },
+  { "values": ["GZip; q=1.000"], "gzip": true },
+  { "values": ["gzip;q=0.001, br"], "gzip": true },
+  { "values": ["gzip; q=0.05"], "gzip": true },
+  { "values": ["br", "GZIP; Q=0.7"], "gzip": true },
+  { "values": ["gzip;q=0"], "gzip": false },
+  { "values": ["gzip; q=0.000, br"], "gzip": false },
+  { "values": ["br", "gzip;q=0"], "gzip": false },
+  { "values": ["gzip-other"], "gzip": false },
+  { "values": [], "gzip": false }
+]

@@ -80,6 +80,7 @@ export class UiBundle {
     if (this.manifest?.key !== key) {
       let value: BundleManifest | undefined;
       try { const parsed = JSON.parse(await readFile(file, 'utf8')) as BundleManifest; if (parsed.version === BUNDLE_MANIFEST_VERSION) value = parsed; } catch { value = undefined; }
+      this.hashes.clear();
       this.manifest = { key, value };
     }
     return this.manifest.value;

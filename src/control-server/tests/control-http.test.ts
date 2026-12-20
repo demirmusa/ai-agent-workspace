@@ -21,9 +21,9 @@ async function boot(token?: string): Promise<{ server: RunningControlServer; ui:
   return { server, ui };
 }
 /** A raw request, so Host and other forbidden fetch headers can be set. */
-function raw(url: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
+function raw(url: string, headers: Record<string, string | string[]>, method = 'GET'): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    const request = httpRequest(url, { headers }, (response) => {
+    const request = httpRequest(url, { headers, method }, (response) => {
       const chunks: Buffer[] = []; response.on('data', (chunk: Buffer) => chunks.push(chunk));
       response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks) }));
     });
@@ -72,6 +72,18 @@ describe('control HTTP server', () => {
     expect(page.headers.get('cross-origin-resource-policy')).toBe('same-origin');
     expect((await fetch(`${server.url}/..%2f..%2fdata%2fcontrol.json`)).status).toBe(403);
     expect((await fetch(`${server.url}/%E0%A4%A`)).status).toBe(400);
+  });
+
+  it('negotiates gzip like the native server and preserves the GET length on HEAD', async () => {
+    const { server } = await boot(), url = `${server.url}/app.js`;
+    const cases = JSON.parse(readFileSync(new URL('../../shared/contract/vectors/gzip.json', import.meta.url), 'utf8')) as { values: string[]; gzip: boolean }[];
+    await Promise.all(cases.map(async ({ values, gzip }) => {
+      const headers = { 'Accept-Encoding': values }, get = await raw(url, headers), head = await raw(url, headers, 'HEAD');
+      expect(get.headers['content-encoding'], String(values)).toBe(gzip ? 'gzip' : undefined);
+      expect(head.headers['content-length']).toBe(String(get.body.length));
+      expect(head.headers.etag).toBe(get.headers.etag);
+      expect(head.body.length).toBe(0);
+    }));
   });
 
   it('serves every vendor script and stylesheet the interface page loads from its package', async () => {
