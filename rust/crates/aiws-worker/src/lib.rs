@@ -21,7 +21,7 @@ pub use ask::Ask;
 pub use complete::{Complete, Runs};
 pub use run::{Reply, Session};
 pub use task::{Organize, Request};
-pub use transfer::Transfer;
+pub use transfer::{Transfer, pack_zip};
 
 use aiws_client::{Client, Vars};
 use serde_json::Value;
