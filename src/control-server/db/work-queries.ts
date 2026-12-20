@@ -135,32 +135,44 @@ export class WorkQueries extends StatementCache {
   latestContinuationQueuedAt(): string | undefined {
     return (this.statement('SELECT MAX(qc_queued_at) AS latest FROM tasks WHERE qc_instruction IS NOT NULL').get() as { latest: string | null } | undefined)?.latest ?? undefined;
   }
+  /** Aggregate the stored rows outside the working set. In-memory edits are applied by WorkRecords. */
+  private excluding<T>(skip: string[], query: (condition: string, params: string[]) => T): T {
+    if (!skip.length) return query('', []);
+    if (skip.length <= BATCH) return query(` AND id NOT IN (${list(skip)})`, skip);
+    // A large working set must not exceed SQLite's bind limit. The temporary rows never outlive the query.
+    this.db.exec('CREATE TEMP TABLE IF NOT EXISTS work_skip(id TEXT PRIMARY KEY) WITHOUT ROWID');
+    try {
+      const insert = this.statement('INSERT OR IGNORE INTO temp.work_skip VALUES (?)');
+      for (const id of skip) insert.run(id);
+      return query(' AND id NOT IN (SELECT id FROM temp.work_skip)', []);
+    } finally { this.db.exec('DELETE FROM temp.work_skip'); }
+  }
+  syncSummary(projectId: string, skip: string[]): { count: number; latest: string; unsynced: boolean } {
+    return this.excluding(skip, (exclude, params) => {
+      const row = this.statement(`SELECT COUNT(*) AS n, MAX(updated_at) AS latest,
+        MAX(wi_number IS NULL OR (wi_last_synced_at <> '' AND updated_at > wi_last_synced_at)) AS unsynced
+        FROM tasks WHERE project_id = ?${exclude}`).get(projectId, ...params)!;
+      return { count: Number(row.n), latest: String(row.latest ?? ''), unsynced: Boolean(row.unsynced) };
+    });
+  }
   /** One total per task. In-memory runs are counted separately so unsaved edits replace their stored values. */
   runUsage(taskIds: readonly string[] | undefined, skip: string[]): Map<string, TaskRunUsage> {
     const totals = new Map<string, TaskRunUsage>();
     if (taskIds && !taskIds.length) return totals;
-    // A large working set must not exceed SQLite's bind limit. The temporary rows never outlive the query.
-    const large = skip.length > BATCH;
-    const exclude = large ? ' AND id NOT IN (SELECT id FROM temp.usage_skip)' : skip.length ? ` AND id NOT IN (${list(skip)})` : '';
-    const read = (batch?: readonly string[]): void => {
-      const sql = `SELECT task_id AS taskId, TOTAL(u_input_tokens) AS inputTokens, TOTAL(u_output_tokens) AS outputTokens,
-        TOTAL(u_cache_read_tokens) AS cacheReadTokens, TOTAL(u_cache_write_tokens) AS cacheWriteTokens, TOTAL(u_total_tokens) AS totalTokens,
-        SUM(u_cost_usd) AS costUsd, COUNT(u_cost_usd) = COUNT(*) AS costComplete, COUNT(*) AS runs
-        FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}${exclude} GROUP BY task_id`;
-      for (const row of this.statement(sql).iterate(...(batch ?? []), ...(large ? [] : skip))) {
-        const { taskId, ...total } = row;
-        totals.set(String(taskId), { ...total, costComplete: Boolean(total.costComplete) } as unknown as TaskRunUsage);
-      }
-    };
-    if (large) this.db.exec('CREATE TEMP TABLE IF NOT EXISTS usage_skip(id TEXT PRIMARY KEY) WITHOUT ROWID');
-    try {
-      if (large) {
-        const insert = this.statement('INSERT OR IGNORE INTO temp.usage_skip VALUES (?)');
-        for (const id of skip) insert.run(id);
-      }
+    this.excluding(skip, (exclude, params) => {
+      const read = (batch?: readonly string[]): void => {
+        const sql = `SELECT task_id AS taskId, TOTAL(u_input_tokens) AS inputTokens, TOTAL(u_output_tokens) AS outputTokens,
+          TOTAL(u_cache_read_tokens) AS cacheReadTokens, TOTAL(u_cache_write_tokens) AS cacheWriteTokens, TOTAL(u_total_tokens) AS totalTokens,
+          SUM(u_cost_usd) AS costUsd, COUNT(u_cost_usd) = COUNT(*) AS costComplete, COUNT(*) AS runs
+          FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}${exclude} GROUP BY task_id`;
+        for (const row of this.statement(sql).iterate(...(batch ?? []), ...params)) {
+          const { taskId, ...total } = row;
+          totals.set(String(taskId), { ...total, costComplete: Boolean(total.costComplete) } as unknown as TaskRunUsage);
+        }
+      };
       if (!taskIds) read();
       else for (let start = 0; start < taskIds.length; start += BATCH) read(taskIds.slice(start, start + BATCH));
-    } finally { if (large) this.db.exec('DELETE FROM temp.usage_skip'); }
+    });
     return totals;
   }
 

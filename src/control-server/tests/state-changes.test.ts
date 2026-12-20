@@ -193,6 +193,22 @@ describe('marked saves', () => {
     expect(waiting()).toEqual([]);
   });
 
+  it('checks project sync timestamps without reading history, including unsaved edits and removals', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push(...['a', 'b'].map((id) => ({ ...task(id), workItem: { number: 42, lastSyncedAt: at } })));
+    store.save();
+    const summary = () => store.records.syncSummary('p1');
+    expect(summary()).toEqual({ count: 2, latest: at, unsynced: false });
+    expect(store.state.tasks).toHaveLength(0);
+    const edit = store.records.task('a')!;
+    edit.updatedAt = '2026-02-01T00:00:00.000Z';
+    expect(summary()).toEqual({ count: 2, latest: edit.updatedAt, unsynced: true });
+    store.records.removeTasks(new Set(['a']));
+    expect(summary()).toEqual({ count: 1, latest: at, unsynced: false });
+    expect(store.state.tasks).toHaveLength(0);
+  });
+
   it('find the tasks awaiting delivery in the database as in memory', () => {
     vi.useFakeTimers();
     const store = open();

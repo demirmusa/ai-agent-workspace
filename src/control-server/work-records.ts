@@ -120,6 +120,7 @@ export interface WorkRecordsSource {
   compare(name: Collection, item: Item): 'same' | 'changed' | 'unknown';
   /** Whether a record is removed and its rows not deleted yet: the queries still find them. */
   removed(name: Collection, id: string): boolean;
+  removedIds(name: Collection): Iterable<string>;
   /** A record left memory. */
   evicted(name: Collection, id: string): void;
   /** A record that left memory is held by nothing any more. */
@@ -190,6 +191,20 @@ export class WorkRecords {
   }
   /** Tasks were marked or committed: answers kept from before are asked again. */
   tasksChanged(): void { this.priority = undefined; }
+  /** A sync probe should never materialize a project's history just to test whether anything changed. */
+  syncSummary(projectId: string): { count: number; latest: string; unsynced: boolean } {
+    const source = this.source, sql = source?.flushed()?.queries, tasks = this.state().tasks;
+    const skip = [...tasks.map((task) => task.id), ...source?.removedIds('tasks') ?? []];
+    const result = sql?.syncSummary(projectId, skip) ?? { count: 0, latest: '', unsynced: false };
+    for (const task of tasks) {
+      if (task.projectId !== projectId) continue;
+      result.count++;
+      if (task.updatedAt > result.latest) result.latest = task.updatedAt;
+      const synced = task.workItem?.lastSyncedAt;
+      if (!task.workItem || (synced && task.updatedAt > synced)) result.unsynced = true;
+    }
+    return result;
+  }
   /** A task's newest run in collection order. */
   latestRun(taskId: string): Run | undefined {
     const id = this.source?.flushed()?.queries.lastRun(taskId);

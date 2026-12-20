@@ -141,6 +141,7 @@ export class StateTables {
   position(name: RecordCollection, id: string): number | undefined { return this.known.get(name)?.get(id)?.position; }
   /** Whether a work record is removed and not deleted yet. */
   removed(name: RecordCollection, id: string): boolean { return Boolean(this.removals.get(name)?.has(id)); }
+  removedIds(name: RecordCollection): Iterable<string> { return this.removals.get(name) ?? []; }
   /**
    * Whether a record in memory is what its rows hold: 'same', 'changed' (an edit the writes have not stored), or
    * 'unknown' when no write since a failed transaction compared it. A record that left memory compares with what its rows
