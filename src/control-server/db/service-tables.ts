@@ -10,6 +10,8 @@ import type { RunScriptEntry } from '../run-script-memory.js';
 export const META_SQL = 'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;';
 /** The meta values (besides the audit cutoff, see schema.ts): this controller's id (service/code-host-claims.ts) and when the database was upgraded to this schema (migrate-v1.ts). */
 export const CONTROLLER_META = 'controller-id', SCHEMA_MIGRATED_META = 'schema-migrated-at';
+/** Cleared once the file beside a just-upgraded database has also been updated. */
+export const SETTINGS_UPGRADE_META = 'settings-upgrade-pending';
 /** When the copy taken before stored terminal replays were first rewritten was made, and its file name (none for a database that needed none; see store.ts). */
 export const REPLAY_BACKUP_AT_META = 'replay-backup-at', REPLAY_BACKUP_FILE_META = 'replay-backup-file';
 export const CLAIMS_SQL = 'CREATE TABLE code_host_claims (project_id TEXT NOT NULL, repository TEXT NOT NULL, owner TEXT, checked_at TEXT NOT NULL, error TEXT, PRIMARY KEY (project_id, repository)) STRICT;';

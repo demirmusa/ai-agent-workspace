@@ -172,6 +172,12 @@ export class Records<T> {
     });
     return digest;
   }
+  /** The initial load into empty tables. Reject duplicate records and skip the digest and child deletes of an update. */
+  insertNew(value: T, position: number): void {
+    for (const [table, rows] of encodeRecord(this.aggregate, value, { position })) {
+      for (const row of rows) this.insert(table, row);
+    }
+  }
   /** The digest `put` would return for a record, without writing it. */
   digestOf(value: T, options: { key?: string; position?: number } = {}): RecordDigest { return this.digest(encodeRecord(this.aggregate, value, options)); }
   private digest(encoded: Encoded): RecordDigest {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, fsyncSync, readdirSync, chmodSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, fsyncSync, readdirSync, chmodSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -18,17 +18,18 @@ import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { transaction } from './db/records.js';
+import { backupDatabase, BACKUP_RESERVE, MB, megabytes } from './db/backup.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
 import { RecordPages } from './db/record-pages.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
 import { ProjectStatsQuery } from './db/project-stats.js';
 import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
-import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
+import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, SETTINGS_UPGRADE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
 import { WorkQueries } from './db/work-queries.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
-import { backUpV1, isV1Database, migrateV1, readV1State } from './db/migrate-v1.js';
+import { backUpV1, isV1Database, migrateV1, readV1Catalog } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
 import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
@@ -80,7 +81,6 @@ const lockHeartbeatMs = 10_000;
  * rewrites its replay as one compressed row (terminal_replays: the stream offset and length of the text, its encoding
  * and the data). A run that starts again (a restarted terminal, a resumed run) appends new chunks after that row.
  */
-const MB = 1024 * 1024;
 /** Wait after a run finishes before its replay is compacted: a closing PTY may still flush output. */
 const COMPACT_GRACE_MS = 60_000;
 /** How often stored replays are checked against their owner and the retention setting. */
@@ -122,7 +122,6 @@ export function fullVacuumPlan(info: PageInfo, freeDiskBytes: () => number, requ
  */
 export interface MaintenanceStep { compacted: number; trimmed: number; removed: number; vacuumedPages: number; more: boolean; waiting?: Promise<void> }
 export interface VacuumReport { mode: 'full' | 'incremental'; durationMs: number; before: { fileBytes: number; freeBytes: number }; after: { fileBytes: number; freeBytes: number; walBytes: number } }
-const megabytes = (bytes: number): string => `${(bytes / MB).toFixed(1)} MB`;
 
 /** The SQLite database of a control data directory. */
 export const CONTROL_DATABASE_FILE = 'control.db';
@@ -225,8 +224,8 @@ function normalizeSettings(settings: Partial<ControlSettings> | undefined): Cont
 /** What the store does besides storing: the built-in plugins' upgrade of legacy fields (see `upgrade`). */
 export interface ControlStoreOptions {
   /**
-   * Moves fields older AIWS versions stored into their current place. It runs once, on data written before the
-   * relational schema: a database being upgraded (db/migrate-v1.ts) or the JSON state imported from state.json.
+   * Moves fields older AIWS versions stored into their current place. The v1 database upgrade passes the catalog
+   * first and each batch of work records separately. The older state.json import passes the whole state once.
    */
   upgrade?(state: ControlState): void;
 }
@@ -315,17 +314,28 @@ export class ControlStore implements AuditStorage {
       // SQLite creates its files with the process umask; task text, prompts and terminal output stay private to the owner.
       for (const file of [this.path, `${this.path}-wal`, `${this.path}-shm`]) { try { chmodSync(file, 0o600); } catch { /* Not created yet, or a file system without POSIX modes. */ } }
       const version = scalar(db, 'PRAGMA user_version');
-      if (isV1Database(db)) this.upgradeV1();
+      let upgraded: ControlSettings | undefined;
+      if (isV1Database(db)) upgraded = this.upgradeV1();
       else if (version === 0) createSchema(db);
       // The replay tables keep the shape of version 1, which created them at every start: a database copied without them gets them back.
       else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
       this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables); this.queries = new WorkQueries(db);
+      // A crash between committing the database and writing settings.json must not lose legacy settings.
+      if (upgraded || this.tables.meta.get(SETTINGS_UPGRADE_META)) {
+        if (!upgraded) {
+          const recovery = { ...emptyControlState(), settings: normalizeSettings(this.readSettings()?.value) };
+          this.options.upgrade?.(recovery);
+          upgraded = recovery.settings;
+        }
+        writeAtomically(this.settingsPath, JSON.stringify(upgraded, null, 2));
+        this.tables.meta.delete(SETTINGS_UPGRADE_META);
+      }
       this.journal = new StoreJournal(db, this.tables, (entries) => this.refusedEntries(entries), () => Boolean(this.db) && !this.closed);
       this.journal.onAppend((kind) => { if (kind === 'events') this.insertsSincePrune++; this.schedule(1000); });
       this.prepare();
       if (fresh && existsSync(this.legacyPath)) this.state = this.importLegacy();
-      else { this.state = this.load(); this.normalize((projectId) => this.tables.tasks.query({ where: 'project_id = ?', params: [projectId] }).map((item) => item.value)); }
+      else { this.state = this.load(); this.normalize(); this.adoptLabels(db); }
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
       this.prepareStorage(fresh);
@@ -354,22 +364,24 @@ export class ControlStore implements AuditStorage {
    * Upgrades a database an older version wrote (db/migrate-v1.ts): backup first, then the records normalized as that
    * version loaded them, written in one transaction. Any failure leaves the database as it was and stops the start.
    */
-  private upgradeV1(): void {
+  private upgradeV1(): ControlSettings {
     const db = this.db!, log = (message: string): void => this.log(message);
-    let backup: string;
+    let backup: ReturnType<typeof backUpV1>;
     try { backup = backUpV1(db, this.path, this.settingsPath, () => storageMaintenance.freeDiskBytes(this.directory), log); }
     catch (error) { log((error as Error).message); throw error; }
     try {
-      this.state = { ...emptyControlState(), ...readV1State(db), settings: this.readSettings()?.value ?? emptyControlState().settings };
+      this.state = { ...emptyControlState(), ...readV1Catalog(db), settings: this.readSettings()?.value ?? emptyControlState().settings };
       this.normalize(); this.options.upgrade?.(this.state);
-      migrateV1(db, this.state, runScriptSealer(this.directory), log);
+      migrateV1(db, this.state, runScriptSealer(this.directory), log, {
+        backup, upgrade: (name, items) => this.options.upgrade?.({ ...emptyControlState(), [name]: items }),
+        adoptLabels: () => this.adoptLabels(db),
+      });
     } catch (error) {
-      const message = `Upgrading ${CONTROL_DATABASE_FILE} to the new storage failed, so it stays as it was (its backup ${backup} is kept): ${(error as Error).message}`;
+      const message = `Upgrading ${CONTROL_DATABASE_FILE} to the new storage failed, so it stays as it was (its backup ${backup.path} is kept): ${(error as Error).message}`;
       log(message);
       throw new Error(message, { cause: error });
     }
-    // The settings as the upgrade left them (legacy fields moved); settings.json.pre-v2 keeps the file as it was.
-    writeAtomically(this.settingsPath, JSON.stringify(this.state.settings, null, 2));
+    return this.state.settings;
   }
   private acquire(): void {
     try {
@@ -433,7 +445,7 @@ export class ControlStore implements AuditStorage {
     if (state.schemaVersion !== 1 || !['projects', 'tasks', 'runs', 'questions'].every((key) => Array.isArray((state as unknown as Record<string, unknown>)[key]))) {
       throw new Error('Unsupported or damaged control state');
     }
-    this.state = state; this.normalize(); this.options.upgrade?.(state);
+    this.state = state; this.normalize(); this.adoptLabels(); this.options.upgrade?.(state);
     // Older versions duplicated every PTY chunk as an event.
     for (const event of state.events ?? []) if (event.type !== 'terminal.output') this.journal.appendEvent(event);
     for (const message of state.messages ?? []) this.journal.appendMessage(message);
@@ -456,15 +468,32 @@ export class ControlStore implements AuditStorage {
     // Interrupted JSON saves of older versions.
     for (const name of readdirSync(this.directory)) if (/^\.state-.*\.tmp$/.test(name)) { try { unlinkSync(join(this.directory, name)); } catch { /* Keep. */ } }
   }
-  /** `projectTasks`: where a project's tasks are read (the stored ones, when memory holds only the working set). */
-  private normalize(projectTasks = (projectId: string) => (this.state.tasks ?? []).filter((item) => item.projectId === projectId)): void {
+  /** Projects from before labels existed adopt their task tags in order, without loading historical tasks. */
+  private adoptLabels(db?: DatabaseSync): boolean {
+    const state = this.state;
+    function* tags(projectId: string): Iterable<string> {
+      if (db) {
+        const rows = db.prepare('SELECT name FROM task_tags JOIN tasks ON tasks.id = task_tags.task_id WHERE tasks.project_id = ? ORDER BY tasks.position, task_tags.position');
+        for (const row of rows.iterate(projectId)) yield row.name as string;
+      } else for (const task of state.tasks) if (task.projectId === projectId) yield* task.tags ?? [];
+    }
+    function* labels(projectId: string): Iterable<ProjectLabel> {
+      for (const name of tags(projectId)) {
+        try { yield validateLabel({ name }); } catch { /* Not a valid label name. */ }
+      }
+    }
+    let changed = false;
+    for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
+      if (!project.labels) { project.labels = mergeLabels([], labels(project.id)).labels; changed = true; }
+    }
+    return changed;
+  }
+  private normalize(): void {
     const state = this.state;
     state.settings = normalizeSettings(state.settings);
     for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
       if (project.providerSettings) { delete (project.providerSettings as Record<string, unknown>).providerEnv; migrateProjectProviders(project.providerSettings as Record<string, unknown>, state.settings); }
       project.useWorktree ??= false; project.mainBranch ??= 'main';
-      // Projects from before labels existed adopt the tags their tasks already use.
-      if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of projectTasks(project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
     }
     state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
     if (!Array.isArray(state.agents) || !Array.isArray(state.skills)) throw new Error('Damaged control agent or skill catalog');
@@ -956,22 +985,17 @@ export class ControlStore implements AuditStorage {
   }
   /** Copies the database, without its free pages, to control.db.pre-compaction. Returns whether the copy exists; without one, stored replays stay as they are. */
   private backUp(): boolean {
-    const target = `${this.path}.pre-compaction`, temporary = `${target}.tmp`, info = this.pageInfo(), needed = (info.pageCount - info.freelistCount) * info.pageSize + 64 * MB;
+    const target = `${this.path}.pre-compaction`, info = this.pageInfo(), needed = (info.pageCount - info.freelistCount) * info.pageSize + BACKUP_RESERVE;
     let free = Infinity;
     try { free = storageMaintenance.freeDiskBytes(this.directory); } catch { /* Unknown: a full disk fails the copy instead. */ }
     if (free < needed) { this.log(`Stored terminal replays are not compacted yet: the backup of ${CONTROL_DATABASE_FILE} taken first needs about ${megabytes(needed)} of free disk space. It is tried again at the next start.`); return false; }
-    const started = performance.now(), partial = [temporary, `${temporary}-journal`];
+    const started = performance.now();
     try {
-      // What an interrupted copy left behind.
-      for (const file of partial) rmSync(file, { force: true });
-      this.db!.prepare('VACUUM INTO ?').run(temporary);
-      try { chmodSync(temporary, 0o600); } catch { /* A file system without POSIX modes. */ }
-      renameSync(temporary, target);
+      backupDatabase(this.db!, target);
       this.update((tables) => { tables.meta.set(REPLAY_BACKUP_AT_META, new Date().toISOString()); tables.meta.set(REPLAY_BACKUP_FILE_META, basename(target)); });
       this.log(`Backed up ${CONTROL_DATABASE_FILE} to ${basename(target)} (${megabytes(statSync(target).size)} in ${((performance.now() - started) / 1000).toFixed(1)} s) before compacting the stored terminal replays. Delete it once the app works as expected.`);
       return true;
     } catch (error) {
-      try { for (const file of partial) rmSync(file, { force: true }); } catch { /* Removed at the next attempt. */ }
       this.log(`Stored terminal replays are not compacted yet: backing up ${CONTROL_DATABASE_FILE} failed (${(error as Error).message}). It is tried again at the next start.`);
       return false;
     }

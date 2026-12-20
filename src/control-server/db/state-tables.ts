@@ -58,13 +58,13 @@ const STORED_VALUES = {
   providerModels: value<Record<string, ProviderModelCatalog>, ProviderModelCatalog>({ records: (tables) => tables.providerCatalogs, entries: (items) => Object.entries(items ?? {}).filter((entry): entry is [string, ProviderModelCatalog] => Boolean(entry[1])), read: (items) => Object.fromEntries(items.map((item) => [item.key, item.value])) }),
 } satisfies Partial<Record<keyof ControlState, StoredValue<unknown, unknown>>>;
 type StoredValueName = keyof typeof STORED_VALUES;
-const STORED_VALUE_NAMES = Object.keys(STORED_VALUES) as StoredValueName[];
+export const STORED_VALUE_NAMES: readonly StoredValueName[] = Object.keys(STORED_VALUES) as StoredValueName[];
 
 /** What a write removed: the runs and terminals, whose replays go with them. */
 export interface Removed { runs: string[] }
 
 export class StateTables {
-  private readonly collections: Record<RecordCollection, Records<Keyed>>;
+  readonly collections: Readonly<Record<RecordCollection, Records<Keyed>>>;
   /** Each stored record by collection and id; a value's records by value name and key. */
   private readonly known = new Map<string, Map<string, Stored>>();
   /** What the rows of a work record that left memory held, while work-records.ts still holds it (`compare`, `release`). */
@@ -241,12 +241,16 @@ export class StateTables {
       this.put(name, this.collections[name], item.id, item, work ? this.placeOf(name, stored) : index, stored);
     });
   }
+  /** The parent check also applies to the first import into empty tables. */
+  missingParent<T>(records: Records<T>, item: T): boolean {
+    return records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key));
+  }
   private put<T>(name: string, records: Records<T>, key: string, item: T, position: number, stored: Stored | undefined): void {
     let known = this.known.get(name);
     if (!known) this.known.set(name, known = new Map());
     // A record whose parent row is gone (its project or task was deleted) cannot be stored; the foreign key removed its rows.
     const what = `${name} ${key}`;
-    if (records.parents(item).some((parent) => !this.tables.exists(parent.table, parent.key))) { known.delete(key); this.orphans.add(what); this.refused.delete(what); return; }
+    if (this.missingParent(records, item)) { known.delete(key); this.orphans.add(what); this.refused.delete(what); return; }
     let digest: RecordDigest | undefined;
     const error = this.tables.isolated(() => { digest = records.put(item, { key, position }, stored?.digest); });
     if (error) { this.refused.set(what, error); return; }

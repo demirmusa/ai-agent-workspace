@@ -9,6 +9,8 @@ const MAX_HISTORY = 5, MAX_BYTES = 100_000;
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 /** One remembered set of parameters: the argument line, or the values of named parameters. */
 export type RunScriptEntry = string | Record<string, string | boolean>;
+export const isRunScriptEntry = (item: unknown): item is RunScriptEntry => typeof item === 'string'
+  || (item !== null && typeof item === 'object' && !Array.isArray(item) && Object.values(item).every((value) => typeof value === 'string' || typeof value === 'boolean'));
 
 /** Seals and opens remembered parameters with the key of a control data directory; every value is sealed on its own. */
 export function runScriptSealer(directory: string): Sealer {
@@ -43,7 +45,7 @@ export class RunScriptMemory {
     if (!Array.isArray(value)) throw new ControlError('Script parameter history must be a list.');
     const seen = new Set<string>();
     return value.filter((item): item is RunScriptEntry => {
-      if (typeof item !== 'string' && (!item || typeof item !== 'object' || Array.isArray(item) || Object.values(item).some((value) => typeof value !== 'string' && typeof value !== 'boolean'))) return false;
+      if (!isRunScriptEntry(item)) return false;
       const key = JSON.stringify(typeof item === 'string' ? item : Object.entries(item).sort(([a], [b]) => a.localeCompare(b)));
       if (seen.has(key)) return false;
       seen.add(key);
