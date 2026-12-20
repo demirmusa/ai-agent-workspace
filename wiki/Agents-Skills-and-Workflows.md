@@ -122,7 +122,7 @@ How they behave:
 A stage with a condition such as `deploy_requested` runs only when the task carries the matching requested action.
 
 - In AI planning, a request like "ship it to the server when it is done" becomes `requestedActions: ["deploy"]`.
-- A running agent that understands the request can enable the stage itself with `aiws control tasks update ... --requested-actions deploy`.
+- A running agent that understands the request can enable the stage itself with `aiws control request deploy` (the run's own task; the operator's equivalent is `aiws control tasks update ... --requested-actions deploy`).
 - AIWS does not create deployment credentials. If the server or access is missing, the deploy agent should ask a question or report failure.
 
 AIWS workflow stages are separate from a provider's own subagents, which are shown in the [Agent Console](Agent-Console-and-Sessions).

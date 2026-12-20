@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
-import { stageUi, vendorPackages, vendorPaths } from '../stage-ui.mjs';
+import { stageUi, vendorPaths } from '../stage-ui.mjs';
 
 const folders: string[] = [];
 const temp = () => { const folder = mkdtempSync(join(tmpdir(), 'aiws-stage-ui-')); folders.push(folder); return folder; };
@@ -29,12 +29,6 @@ describe('stage-ui', () => {
     expect(existsSync(join(target, 'node_modules', monaco.root, 'loader.js'))).toBe(true);
     for (const relative of Object.values(vendor)) expect(existsSync(join(target, 'node_modules', relative)), relative).toBe(true);
     expect(existsSync(join(target, 'node_modules/other'))).toBe(false);
-  });
-
-  it('names each vendor package once, with its scope, for the worker image to leave out', () => {
-    expect(vendorPackages()).toEqual(expect.arrayContaining(['monaco-editor', 'dompurify', '@xterm/xterm', '@xterm/addon-fit']));
-    expect(new Set(vendorPackages()).size).toBe(vendorPackages().length);
-    for (const name of vendorPackages()) expect(name).not.toMatch(/\/(dist|lib|min|css)\b/);
   });
 
   it('names a missing file instead of staging an incomplete UI', () => {

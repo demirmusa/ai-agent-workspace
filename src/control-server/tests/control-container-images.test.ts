@@ -108,14 +108,10 @@ describe('container images', () => {
   it('builds the worker apart from the server: Node.js for the agent CLIs, the native binary first as aiws', () => {
     const worker = dockerfile.slice(dockerfile.indexOf(' AS worker\n'), dockerfile.indexOf(' AS ui\n'));
     expect(dockerfile).toMatch(/^FROM node:22-bookworm-slim AS worker$/m);
-    expect(worker).not.toMatch(/^COPY .*(docker-cli|control-ui|--from=deps )/m);
+    // The binary alone: it owns every command a run token allows, so the TypeScript CLI (dist, node_modules) stays out.
+    expect(worker.match(/^COPY .*$/gm)).toEqual([`COPY --from=native /${NATIVE_CONTRACT.nativeBinary.name} /app/${NATIVE_CONTRACT.nativeBinary.directory}/${NATIVE_CONTRACT.nativeBinary.name}`]);
     const { directory, name } = NATIVE_CONTRACT.nativeBinary;
-    expect(worker).toContain(`COPY --from=native /${name} ./${directory}/${name}`);
     expect(worker).toContain(`RUN ln -s /app/${directory}/${name} /usr/local/bin/aiws`);
-    // The commands the binary hands over still run: the TypeScript CLI with dependencies installed without native builds.
-    expect(worker).toContain('COPY --from=cli-deps /app/node_modules ./node_modules');
-    expect(dockerfile).toMatch(/^FROM --platform=\$BUILDPLATFORM node:22-bookworm-slim AS cli-deps$/m);
-    expect(dockerfile).toContain('RUN npm ci --omit=dev --ignore-scripts && node scripts/stage-ui.mjs --prune node_modules\n');
     expect(worker).toContain('git config --system user.name "AI Agent Workspace"');
     expect(worker).toMatch(/^USER node$/m);
   });

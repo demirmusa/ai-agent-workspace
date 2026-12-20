@@ -120,6 +120,8 @@ aiws control ask "Does this screen look right?" --run <own-run-id> --image shot1
 aiws control reply "Final answer for the requester" --run <own-run-id>
 aiws control session --run <own-run-id> [provider-session-id] [--model <own-model-id>]
 aiws control complete --run <own-run-id> --summary "Changes and tests" --reply "Final answer"
+aiws control request deploy --run <own-run-id>   # ask for the own task's deploy stage
+aiws control organize <task-id> --depends-on <ids> --priority <n> --status ready   # the task queue organizer only
 aiws control code-hosts list
 aiws control code-hosts status [host]      # default: the first code host, e.g. github
 aiws control code-hosts authorize [host]

@@ -45,16 +45,6 @@ WORKDIR /app
 COPY src/package.json src/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm rebuild node-pty
 
-# The TypeScript CLI's dependencies without native builds, for the worker: it runs only commands the native binary hands
-# over (such as `aiws control tasks update`), none of which loads node-pty or the UI's vendor libraries (Monaco and the
-# others the contract lists, removed here). Plain files, so built once.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS cli-deps
-WORKDIR /app
-COPY src/package.json src/package-lock.json ./
-COPY src/shared/contract/native-contract.json shared/contract/native-contract.json
-COPY src/scripts/stage-ui.mjs scripts/stage-ui.mjs
-RUN npm ci --omit=dev --ignore-scripts && node scripts/stage-ui.mjs --prune node_modules
-
 FROM docker:27-cli AS docker-cli
 FROM node:22-bookworm-slim AS server
 # Commits need an identity (delivery's commit, merges, an agent's commit in a worker). This one is Git's system level,
@@ -83,17 +73,13 @@ VOLUME ["/data"]
 CMD ["sh", "-c", "umask 0002; scope=--system; [ \"$(id -u)\" = 0 ] || scope=--global; [ -z \"$AIWS_GIT_USER_NAME\" ] || git config $scope user.name \"$AIWS_GIT_USER_NAME\"; [ -z \"$AIWS_GIT_USER_EMAIL\" ] || git config $scope user.email \"$AIWS_GIT_USER_EMAIL\"; exec node dist/cli/index.js control serve"]
 
 # One container per task run: the agent CLIs (installed from npm, so the image keeps Node.js) and `aiws`. It does not
-# build on the server image: no control UI, server dependencies or docker CLI. `aiws` is the native binary; the commands
-# it does not own yet (such as `aiws control tasks update`) go to the TypeScript CLI next to it.
+# build on the server image: no control UI, server dependencies, docker CLI or TypeScript CLI. `aiws` is the native
+# binary alone: it owns every command a worker's run token allows, and any other command fails.
 FROM node:22-bookworm-slim AS worker
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && git config --system user.name "AI Agent Workspace" && git config --system user.email "aiws@localhost"
-WORKDIR /app
-COPY --from=build /app/package.json ./
-COPY --from=build /app/dist ./dist
-COPY --from=cli-deps /app/node_modules ./node_modules
-COPY --from=native /aiws ./native/bin/aiws
+COPY --from=native /aiws /app/native/bin/aiws
 RUN ln -s /app/native/bin/aiws /usr/local/bin/aiws
 ARG CLAUDE_CODE_VERSION=2.1.227
 ARG CODEX_CLI_VERSION=0.147.0

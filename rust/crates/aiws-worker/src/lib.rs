@@ -1,5 +1,6 @@
 //! The commands agents and workers run inside a task run with a run token: `control ask`, `reply`, `session`,
-//! `complete` (and the operator's `runs complete`, which sends the same completion) and `transfer download/upload`,
+//! `complete` (and the operator's `runs complete`, which sends the same completion), `request` and `organize` (the task
+//! changes a worker's token allows) and `transfer download/upload`,
 //! with the run input ZIP reader and the Git invocations they need. Each is listed in `nativeCommands` of the contract;
 //! the TypeScript CLI hands them to this binary.
 //!
@@ -11,6 +12,7 @@ mod ask;
 mod complete;
 mod git;
 mod run;
+mod task;
 mod temp;
 mod transfer;
 
@@ -18,6 +20,7 @@ pub use aiws_client::Error;
 pub use ask::Ask;
 pub use complete::{Complete, Runs};
 pub use run::{Reply, Session};
+pub use task::{Organize, Request};
 pub use transfer::Transfer;
 
 use aiws_client::{Client, Vars};

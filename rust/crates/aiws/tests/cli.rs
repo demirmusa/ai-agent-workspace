@@ -77,5 +77,6 @@ fn any_other_command_goes_to_the_typescript_cli_of_its_package() {
         let error = text(&output.stderr);
         assert!(error.starts_with("✗ The TypeScript CLI that runs this command was not found at "), "{error}");
         assert!(error.contains("dist"), "{error}");
+        assert!(error.contains("This aiws runs only: aiws control ask, "), "{error}");
     }
 }
