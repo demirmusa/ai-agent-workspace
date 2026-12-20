@@ -107,6 +107,11 @@ export class Records<T> {
     const conditions = [where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
     return Number(this.rows(`SELECT COUNT(*) AS count FROM ${this.aggregate.root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}`, params)[0]?.count ?? 0);
   }
+  /** The highest stored `position`; -1 without records. */
+  maxPosition(): number {
+    const { root } = this.aggregate;
+    return Number(this.rows(`SELECT MAX(position) AS position FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''}`)[0]?.position ?? -1);
+  }
   keys(): string[] {
     const { root, keyColumn } = this.aggregate;
     return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''} ORDER BY ${root.orderBy.join(', ')}`).map((row) => row.key as string);

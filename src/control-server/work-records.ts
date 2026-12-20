@@ -93,6 +93,8 @@ export interface WorkRecordsSource {
   flushed(name: Collection): { queries: WorkQueries; marked: DirtyRecords } | undefined;
   /** Marks a record for the next save, without scheduling one. */
   mark(change: StateChange): void;
+  /** Deletes records from the tables with the next save: a record missing from the state is not deleted. */
+  remove(name: Collection, ids: readonly string[]): void;
   /** Records only in memory: the tables refused them, or their parent row is gone (`<collection> <id>`). */
   unstored(): ReadonlySet<string>;
 }
@@ -144,7 +146,11 @@ export class WorkRecords {
     const state = this.state(), removed = state.runs.filter((run) => ids.has(run.taskId));
     state.tasks = state.tasks.filter((task) => !ids.has(task.id));
     state.runs = state.runs.filter((run) => !ids.has(run.taskId));
+    const questions = state.questions.filter((question) => ids.has(question.taskId));
     state.questions = state.questions.filter((question) => !ids.has(question.taskId));
+    this.source?.remove('tasks', [...ids]);
+    this.source?.remove('runs', removed.map((run) => run.id));
+    this.source?.remove('questions', questions.map((question) => question.id));
     return removed;
   }
 
