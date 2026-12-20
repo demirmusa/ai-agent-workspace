@@ -110,19 +110,14 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         }
     };
     let Command::Control { url, command, .. } = cli.command;
-    let command = match command {
-        // The UI server talks to the controller its own options name, not to the control URL.
-        Control::Ui(ui) => {
-            return ui.run(forward::package_folder()).map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS);
-        }
-        other => other,
-    };
-    let mut stdout = std::io::stdout().lock();
-    let mut context = Context {
+    // The UI has its own controller and ZIP packing is offline. Neither needs the local service
+    // lock or the process lookup (tasklist on Windows) used to construct a worker client.
+    let mut stdout = std::io::stdout();
+    let mut context = std::cell::LazyCell::new(|| Context {
         client: Client::new(control_url(url.as_deref(), &process_vars), &process_vars),
         vars: &process_vars,
         out: &mut stdout,
-    };
+    });
     let result = match command {
         Control::Ask(ask) => ask.run(&mut context),
         Control::Reply(reply) => reply.run(&mut context),
@@ -130,9 +125,11 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Complete(complete) => complete.run(&mut context),
         Control::Request(request) => request.run(&mut context),
         Control::Organize(organize) => organize.run(&mut context),
-        Control::Transfer(transfer) => transfer.run(&mut context),
+        Control::Transfer(Transfer::Download(download)) => download.run(&mut context),
+        Control::Transfer(Transfer::Upload(upload)) => upload.run(&mut context),
+        Control::Transfer(Transfer::Pack) => aiws_worker::pack_zip(),
         Control::Runs(runs) => runs.run(&mut context),
-        Control::Ui(_) => unreachable!("the UI server runs above"),
+        Control::Ui(ui) => ui.run(forward::package_folder()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
