@@ -3,7 +3,8 @@
  * stored records that match, in collection order (`position`). work-records.ts resolves the ids to the instances the
  * service edits. The conditions mirror work-records.ts `matchesTask`, `matchesRun` and `matchesQuestion`.
  */
-import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
+import { StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { RunStart, UsageRun } from '../service/state-view.js';
@@ -81,12 +82,10 @@ function questionConditions(query: QuestionQuery): Condition[] {
   return conditions;
 }
 
-export class WorkQueries {
-  private readonly statements = new Map<string, StatementSync>();
+export class WorkQueries extends StatementCache {
   // No stored matches is the common answer to the service's one-second polls. Memory is always
   // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
   private readonly empty = new Map<string, Set<string>>();
-  constructor(private readonly db: DatabaseSync) {}
 
   changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
 
@@ -144,11 +143,5 @@ export class WorkQueries {
       absent.add(key);
     }
     return rows.map((row) => row.id);
-  }
-  /** Statements are prepared once per shape; a list's length is part of the shape. */
-  private statement(sql: string): StatementSync {
-    let statement = this.statements.get(sql);
-    if (!statement) { if (this.statements.size > 500) this.statements.clear(); this.statements.set(sql, statement = this.db.prepare(sql)); }
-    return statement;
   }
 }

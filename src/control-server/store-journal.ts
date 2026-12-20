@@ -4,14 +4,14 @@
  * An entry gets its `seq` (the journal's cursor) when it is appended and waits in memory only until the next write,
  * which the store's save does in its transaction, or until a read: every read writes the waiting entries first, so a
  * page always holds everything appended before it. Listeners (the broadcaster) receive each entry as it is appended,
- * with its `seq`, so live clients get it without a read. The one thing kept per task is its summary for the state view:
- * the message count and the newest events (`TaskJournalSummary`), read from the tables once and then kept up to date.
+ * with its `seq`, so live clients get it without a read. The state view requests summaries only for the tasks it shows.
  */
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { taskJournalCounts, type Journal, type JournalPage, type JournalQuery } from './db/journal.js';
 import type { Repositories } from './db/repositories.js';
 import { transaction } from './db/records.js';
+import { BATCH } from './db/work-queries.js';
 import type { ControlEvent, TaskJournalSummary, TaskMessage } from './types.js';
 
 /** Events each task summary keeps: enough for a board card's latest activity line. */
@@ -60,8 +60,8 @@ export class StoreJournal {
   /** Deleted tasks whose stored journal the next save deletes, in the transaction that deletes the tasks. */
   private readonly deleting = new Set<string>();
   private deleted: string[] = [];
-  /** Read on first use; tool processes that open the store never need them. */
-  private summaries: Map<string, TaskJournalSummary> | undefined;
+  /** At most a page of summaries, including misses, invalidated on append, deletion or retention. */
+  private readonly summaries = new Map<string, TaskJournalSummary | undefined>();
   private readonly listeners = new Set<JournalListener>();
   /** `open` tells whether the store's database is still open: once it is closed, reads find nothing and nothing is written. */
   constructor(private readonly db: DatabaseSync, private readonly tables: Repositories, private readonly refused: (entries: RefusedEntry[]) => void, private readonly open: () => boolean) {
@@ -72,8 +72,7 @@ export class StoreJournal {
   appendEvent(entry: ControlEvent): number {
     const seq = ++this.last.events;
     this.waiting.events.push({ seq, entry });
-    const summary = entry.taskId ? this.summaries && this.summaryOf(entry.taskId) : undefined;
-    if (summary) { summary.events.push(entry); if (summary.events.length > TASK_JOURNAL_EVENTS) summary.events.shift(); }
+    if (entry.taskId) this.summaries.delete(entry.taskId);
     for (const listener of this.listeners) listener('events', entry, seq);
     return seq;
   }
@@ -81,7 +80,7 @@ export class StoreJournal {
   appendMessage(entry: TaskMessage): number {
     const seq = ++this.last.messages;
     this.waiting.messages.push({ seq, entry });
-    if (this.summaries) this.summaryOf(entry.taskId).messages++;
+    this.summaries.delete(entry.taskId);
     for (const listener of this.listeners) listener('messages', entry, seq);
     return seq;
   }
@@ -166,21 +165,30 @@ export class StoreJournal {
     return { entries: { events: events.map((item) => item.entry).filter(kept), messages: messages.map((item) => item.entry).filter(kept) }, cursor: this.cursor() };
   }
 
-  /** A task's summary for the state view; undefined while it has no journal. */
-  summary(taskId: string): TaskJournalSummary | undefined {
-    if (!this.summaries) {
-      if (!this.open()) return undefined;
-      this.flush();
-      const counts = taskJournalCounts(this.db, this.tables.events, TASK_JOURNAL_EVENTS), summaries = this.summaries = new Map<string, TaskJournalSummary>();
-      for (const [task, messages] of counts.messages) summaries.set(task, { messages, events: [] });
-      for (const [task, events] of counts.events) { const entry = summaries.get(task); if (entry) entry.events = events; else summaries.set(task, { messages: 0, events }); }
+  /** Only the requested summaries. A full export cannot displace the live page. */
+  summariesFor(taskIds: readonly string[]): Map<string, TaskJournalSummary> {
+    const result = new Map<string, TaskJournalSummary>(), missing = new Set<string>();
+    if (!this.open()) return result;
+    for (const id of taskIds) {
+      if (this.deleting.has(id)) continue;
+      if (!this.summaries.has(id)) missing.add(id);
+      else { const summary = this.summaries.get(id); if (summary) result.set(id, summary); }
     }
-    return this.summaries.get(taskId);
-  }
-  private summaryOf(taskId: string): TaskJournalSummary {
-    let summary = this.summaries!.get(taskId);
-    if (!summary) this.summaries!.set(taskId, summary = { messages: 0, events: [] });
-    return summary;
+    if (!missing.size) return result;
+    this.flush();
+    const ids = [...missing];
+    for (let start = 0; start < ids.length; start += BATCH) {
+      const batch = ids.slice(start, start + BATCH);
+      const counts = taskJournalCounts(this.db, this.tables.events, batch, TASK_JOURNAL_EVENTS);
+      for (const id of batch) {
+        const summary = counts.get(id);
+        if (summary) result.set(id, summary);
+        if (taskIds.length > JOURNAL_PAGE || this.pending || this.db.isTransaction) continue;
+        if (this.summaries.size >= JOURNAL_PAGE) this.summaries.delete(this.summaries.keys().next().value!);
+        this.summaries.set(id, summary);
+      }
+    }
+    return result;
   }
   /**
    * Deletes the journal of deleted tasks: what waits at once, what is stored with the save that deletes the tasks (the
@@ -189,8 +197,8 @@ export class StoreJournal {
   deleteTasks(taskIds: ReadonlySet<string>): void {
     const kept = ({ entry }: Waiting<ControlEvent | TaskMessage>): boolean => !entry.taskId || !taskIds.has(entry.taskId);
     this.waiting.events = this.waiting.events.filter(kept); this.waiting.messages = this.waiting.messages.filter(kept);
-    for (const taskId of taskIds) { this.summaries?.delete(taskId); this.deleting.add(taskId); }
+    for (const taskId of taskIds) { this.summaries.delete(taskId); this.deleting.add(taskId); }
   }
   /** The retention of the event journal: keeps the newest `count` events. */
-  keepNewestEvents(count: number): void { this.flush(); if (this.open()) this.tables.events.keepNewest(count); }
+  keepNewestEvents(count: number): void { this.flush(); if (this.open() && this.tables.events.keepNewest(count)) this.summaries.clear(); }
 }

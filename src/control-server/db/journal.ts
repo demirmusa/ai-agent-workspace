@@ -1,7 +1,7 @@
 /** The journals (events, task messages) and the audit log, read a page at a time by their `seq` cursor. */
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { AuditFilter, AuditRecord } from '../audit-log.js';
-import type { ControlEvent, TaskMessage } from '../types.js';
+import type { ControlEvent, TaskJournalSummary, TaskMessage } from '../types.js';
 import { AUDIT_ACTOR, audit, events, messages } from './codecs/journal.js';
 import type { Aggregate, SqlValue } from './mapping.js';
 import { likeText, Records } from './records.js';
@@ -15,8 +15,6 @@ export interface JournalPage<T> { items: T[]; nextCursor: number | null }
  * than `before`. A page is the newest `limit` of them.
  */
 export interface JournalQuery { taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number }
-/** A task's message count and newest events (see `TaskJournalSummary`). */
-export interface TaskJournalCounts { messages: Map<string, number>; events: Map<string, ControlEvent[]> }
 
 /**
  * One journal on disk: entries are appended with the `seq` the store gave them (store.ts keeps the counter, so an entry
@@ -64,13 +62,19 @@ export class Journal<T extends ControlEvent | TaskMessage> {
 export const openEvents = (db: DatabaseSync): Journal<ControlEvent> => new Journal(db, events);
 export const openMessages = (db: DatabaseSync): Journal<TaskMessage> => new Journal(db, messages);
 
-/** Each task's message count and its newest `count` events, oldest first: what the state view summarizes per task. */
-export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, count: number): TaskJournalCounts {
-  const messageCounts = new Map((db.prepare('SELECT task_id AS task, COUNT(*) AS n FROM messages GROUP BY task_id').all() as Array<{ task: string; n: number }>).map((row) => [row.task, Number(row.n)]));
-  const newest = new Map<string, ControlEvent[]>();
-  const rows = events.records.query({ where: 'seq IN (SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY seq DESC) AS n FROM events WHERE task_id IS NOT NULL) WHERE n <= ?)', params: [Math.max(1, Math.trunc(count))] });
-  for (const { value } of rows) { const list = newest.get(value.taskId!); if (list) list.push(value); else newest.set(value.taskId!, [value]); }
-  return { messages: messageCounts, events: newest };
+/** One batch of visible tasks. The correlated limits walk only the newest events in each task's index range. */
+export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, ids: readonly string[], count: number): Map<string, TaskJournalSummary> {
+  const found = new Map<string, TaskJournalSummary>();
+  const wanted = `WITH wanted(task) AS (VALUES ${ids.map(() => '(?)').join(', ')})`;
+  const messages = db.prepare(`${wanted} SELECT task, COUNT(*) AS n FROM wanted JOIN messages ON task_id = task GROUP BY task`);
+  for (const { task, n } of messages.iterate(...ids)) found.set(String(task), { messages: Number(n), events: [] });
+  const rows = events.records.query({ where: `seq IN (${wanted} SELECT e.seq FROM wanted CROSS JOIN events e
+    WHERE e.seq IN (SELECT seq FROM events WHERE task_id = task ORDER BY seq DESC LIMIT ?))`, params: [...ids, count] });
+  for (const { value } of rows) {
+    const task = value.taskId!, summary = found.get(task);
+    if (summary) summary.events.push(value); else found.set(task, { messages: 0, events: [value] });
+  }
+  return found;
 }
 
 

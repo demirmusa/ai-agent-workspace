@@ -22,6 +22,20 @@ const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex
 afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('SQLite control store', () => {
+  it('limits journal summaries to visible tasks and refreshes them on writes, pruning and pending deletion', () => {
+    const { journal } = open(directory());
+    const append = (taskId: string, id: string) => journal.appendEvent({ id, taskId, runId: null, type: 'stdout', message: 'text', createdAt: at });
+    for (let i = 0; i < 520; i++) append(String(i), 'e' + i);
+    expect(journal.summariesFor(['1', 'unknown'])).toEqual(new Map([['1', { messages: 0, events: [expect.objectContaining({ id: 'e1' })] }]]));
+    expect(journal.summariesFor(Array.from({ length: 520 }, (_, i) => String(i))).size).toBe(520);
+    append('unknown', 'new');
+    expect(journal.summariesFor(['unknown']).get('unknown')?.events[0]?.id).toBe('new');
+    journal.keepNewestEvents(1);
+    expect(journal.summariesFor(['1']).size).toBe(0);
+    journal.deleteTasks(new Set(['unknown']));
+    expect(journal.summariesFor(['unknown']).size).toBe(0);
+  });
+
   it('defaults new and legacy settings to PR mode while preserving an explicit branch choice', () => {
     expect(emptyControlState().settings.taskMergeMode).toBe('pull-request');
     const root=directory();
@@ -104,7 +118,7 @@ describe('SQLite control store', () => {
     // Seq goes on after a restart, and a task summary counts its messages and keeps its newest events.
     const epoch = store.journal.cursor().epoch;
     expect(store.journal.cursor()).toEqual({ epoch: expect.stringMatching(/^[0-9a-f]{32}$/), events: 20_050, messages: 1 });
-    expect(store.journal.summary('task_odd')).toMatchObject({ messages: 1, events: [{ id: 'event_20045' }, { id: 'event_20047' }, { id: 'event_20049' }] });
+    expect(store.journal.summariesFor(['task_odd']).get('task_odd')).toMatchObject({ messages: 1, events: [{ id: 'event_20045' }, { id: 'event_20047' }, { id: 'event_20049' }] });
     expect(store.journal.since({ epoch, events: 20_048, messages: 1 }, 10)).toEqual({ entries: { events: [expect.objectContaining({ id: 'event_20048' }), expect.objectContaining({ id: 'event_20049' })], messages: [] }, cursor: { epoch, events: 20_050, messages: 1 } });
     expect(store.journal.since({ epoch, events: 0, messages: 0 }, 10)).toBeNull();
     expect(store.journal.since({ epoch, events: 20_051, messages: 0 }, 10)).toBeNull();

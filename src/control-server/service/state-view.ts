@@ -21,7 +21,7 @@ export interface StateViewSources {
   /** This controller's id and the repository claims of the connected projects. */
   claims: () => CodeHostClaimsView;
   /** The journal's newest page and each task's summary (store-journal.ts). */
-  journal: Pick<StoreJournal, 'newest' | 'summary'>;
+  journal: Pick<StoreJournal, 'newest' | 'summariesFor'>;
   /** Task counts per project (db/project-stats.ts). */
   projectStats: () => NonNullable<ControlState['projectStats']>;
   /** The usage of every run of these tasks, also of runs not in memory (work-records.ts usageRuns). */
@@ -112,9 +112,12 @@ export function taskRunUsage(runs: Iterable<UsageRun>, taskIds?: ReadonlySet<str
   return totals;
 }
 /** A task as clients receive it: with its journal summary (`journal`: message count and newest events) and its summed run usage. */
-export function taskView(task: Task, journal: StateViewSources['journal'], usage?: ReadonlyMap<string, TaskRunUsage>): Task {
-  const summary = journal.summary(task.id), runUsage = usage?.get(task.id);
-  return summary || runUsage ? { ...task, ...(summary ? { journal: summary } : {}), ...(runUsage ? { runUsage } : {}) } as Task : task;
+export function taskViews(tasks: Task[], journal: StateViewSources['journal'], usage?: ReadonlyMap<string, TaskRunUsage>): Task[] {
+  const summaries = journal.summariesFor(tasks.map((task) => task.id));
+  return tasks.map((task) => {
+    const summary = summaries.get(task.id), runUsage = usage?.get(task.id);
+    return summary || runUsage ? { ...task, ...(summary ? { journal: summary } : {}), ...(runUsage ? { runUsage } : {}) } as Task : task;
+  });
 }
 /** The views of tasks, runs and questions read outside the state view (pages, the changed records of a broadcast). */
 export interface RecordViews { tasks?: Task[]; runs?: Run[]; questions?: Question[] }
@@ -128,7 +131,7 @@ export interface RecordViews { tasks?: Task[]; runs?: Run[]; questions?: Questio
 export function stateView(state: ControlState, sources: StateViewSources, includeJournal = true, all = false): ControlState {
   const current = Date.now(), records = all ? sources.allRecords() : liveRecords(state, sources.handles);
   const runs = records.runs.map((run) => runView(run, current)), taskIds = records.tasks.map((task) => task.id);
-  const usage = taskRunUsage(sources.usageRuns(taskIds), new Set(taskIds)), tasks = records.tasks.map((task) => taskView(task, sources.journal, usage));
+  const usage = taskRunUsage(sources.usageRuns(taskIds), new Set(taskIds)), tasks = taskViews(records.tasks, sources.journal, usage);
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
   const { terminals: _terminals, ...rest } = state, claims = sources.claims();
   return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),

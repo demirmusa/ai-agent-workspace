@@ -162,7 +162,7 @@ export class StateBroadcaster {
     const current = Date.now();
     const runs = this.store.records.runs({ unfinished: true }).map((run) => ({ id: run.id, status: run.status, executionInfo: run.executionInfo, lastActivityAt: run.lastActivityAt, activeMs: activeMs(run, current) }));
     // The summaries of the tasks these entries belong to; the next state broadcast carries them in its patch as well.
-    const tasks = [...this.touched].flatMap((id) => { const journal = this.store.journal.summary(id); return journal ? [{ id, journal }] : []; });
+    const tasks = Array.from(this.store.journal.summariesFor([...this.touched]), ([id, journal]) => ({ id, journal }));
     this.markPublished();
     this.emit('update', { ...delta, runs, tasks }, this.store.journal.cursor());
   }
