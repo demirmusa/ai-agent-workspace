@@ -1,8 +1,72 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
+import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 
 describe('image description editor', () => {
+  it('loads the editor once on demand and preserves input while skipping disposed forms', async () => {
+    const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+    const { window } = new JSDOM(html, { url: 'http://localhost', runScripts: 'outside-only', pretendToBeVisual: true });
+    window.focus = () => {};
+    window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+    window.Range.prototype.getClientRects = () => [] as any;
+    try {
+      const { document } = window;
+      expect(document.querySelectorAll('script[src^="/vendor/"],link[href^="/vendor/"]')).toHaveLength(0);
+      for (const path of ['../i18n.js', '../ui-common.js', '../images/attachments.js', '../images/file-mentions.js', '../images/markdown-editor.js']) {
+        window.eval(await readFile(new URL(path, import.meta.url), 'utf8'));
+      }
+      const onError = vi.fn(), onChange = vi.fn();
+      const add = () => {
+        const form = document.createElement('form'), area = document.createElement('textarea');
+        form.append(area); document.body.append(form);
+        window.AIWSImages.editor(area, { api: vi.fn(), onError, onChange });
+        return area;
+      };
+      const closed = add(), active = add();
+      closed.form!.dispatchEvent(new window.Event('modalreset'));
+      active.focus(); active.value = 'Typed before download'; active.setSelectionRange(1, 4);
+      const scripts = document.querySelectorAll('script[src^="/vendor/"]');
+      expect(scripts).toHaveLength(2);
+      expect(document.querySelector('script[src*="xterm"]')).toBeNull();
+      const vendor = NATIVE_CONTRACT.staticAssets.vendor;
+      for (const tag of scripts) {
+        const file = vendor[tag.getAttribute('src') as keyof typeof vendor];
+        window.eval(await readFile(new URL(`../../node_modules/${file}`, import.meta.url), 'utf8'));
+      }
+      for (const tag of [...scripts, document.querySelector('link[href^="/vendor/"]')!]) tag.dispatchEvent(new window.Event('load'));
+      await vi.waitFor(() => expect(document.querySelectorAll('.CodeMirror')).toHaveLength(1));
+      const cm = (active.form!.querySelector('.CodeMirror') as any).CodeMirror;
+      expect(cm.getValue()).toBe('Typed before download');
+      expect(cm.getSelection()).toBe('ype');
+      cm.setValue('Edited'); expect(onChange).toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      active.form!.dispatchEvent(new window.Event('modalreset'));
+    } finally { window.close(); }
+  });
+  it('shares pending vendor loads with Monaco and retries only the unavailable asset', async () => {
+    const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+    const { window } = new JSDOM(html, { url: 'http://localhost', runScripts: 'outside-only' });
+    try {
+      window.eval(await readFile(new URL('../ui-common.js', import.meta.url), 'utf8'));
+      const { loadVendors, installAmd } = window.AIWSUI;
+      const first = loadVendors('terminal-assets'), amd = installAmd('/loader.js');
+      expect(window.document.querySelector('script[src="/loader.js"]')).toBeNull();
+      for (const tag of window.document.querySelectorAll('script[src^="/vendor/"],link[href^="/vendor/"]')) {
+        tag.dispatchEvent(new window.Event(tag.getAttribute('src') === '/vendor/addon-fit.js' ? 'error' : 'load'));
+      }
+      await expect(first).rejects.toThrow(/fit/);
+      await vi.waitFor(() => expect(window.document.querySelector('script[src="/loader.js"]')).not.toBeNull());
+      const retries: string[] = [];
+      window.define = { amd: {} };
+      window.require = ([url]: string[], resolve: (module: object) => void) => { retries.push(url!); resolve({ loaded: true }); };
+      window.document.querySelector('script[src="/loader.js"]')!.dispatchEvent(new window.Event('load'));
+      await amd;
+      await loadVendors('terminal-assets', true);
+      expect(retries).toEqual(['/vendor/addon-fit.js']);
+      expect(window.FitAddon.loaded).toBe(true);
+    } finally { window.close(); }
+  });
   it('uses the real editor for Markdown, upload, safe previews and cleanup', async () => {
     const { window } = new JSDOM('', { url: 'http://localhost', runScripts: 'outside-only', pretendToBeVisual: true });
     window.focus = () => {};

@@ -55,5 +55,50 @@
   const floatConsole = (element, title) => floatingConsoleHandlers.open?.(element, title);
   const closeFloatingConsole = element => floatingConsoleHandlers.close?.(element);
 
-  global.AIWSUI = Object.freeze({ configureFloatingConsole, floatConsole, closeFloatingConsole, esc, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
+  // Inert templates in index.html keep the build's versioned URLs and the source page in sync.
+  // An anonymous UMD script must finish before Monaco installs AMD, or be requested through AMD.
+  const assets = new Map(), groups = new Map();
+  let installingAmd;
+  function loadAsset(url, name, before) {
+    if (assets.has(url)) return assets.get(url);
+    const pending = new Promise((resolve, reject) => {
+      if (name && global.define?.amd && typeof global.require === 'function') {
+        global.require([url], value => {
+          global[name] = name === 'Terminal' ? value.Terminal : value;
+          resolve();
+        }, reject);
+        return;
+      }
+      const style = before && !name, tag = document.createElement(style ? 'link' : 'script');
+      if (style) { tag.rel = 'stylesheet'; tag.href = url; }
+      else tag.src = url;
+      tag.onload = () => resolve();
+      tag.onerror = () => { tag.remove(); reject(new Error(url)); };
+      if (before) before.before(tag); else document.head.append(tag);
+    });
+    assets.set(url, pending);
+    pending.catch(() => assets.delete(url));
+    return pending;
+  }
+  function loadVendors(id, present = false) {
+    // A partial load can leave a constructor installed without its CSS or addons.
+    // Retain successful assets and retry the missing ones when the feature reopens.
+    if (groups.has(id) && groups.get(id) !== null) return groups.get(id);
+    const template = document.getElementById(id);
+    if (!template || (present && !groups.has(id))) return;
+    const start = () => Promise.all(Array.from(template.content.children, tag =>
+      loadAsset(tag.getAttribute('src') || tag.getAttribute('href'), tag.dataset.export, template)));
+    const pending = installingAmd ? installingAmd.then(start, start) : start();
+    groups.set(id, pending);
+    pending.then(() => groups.set(id, undefined), () => groups.set(id, null));
+    return pending;
+  }
+  function installAmd(url) {
+    if (!installingAmd) {
+      installingAmd = Promise.allSettled(assets.values()).then(() => loadAsset(url));
+      installingAmd.catch(() => { installingAmd = undefined; });
+    }
+    return installingAmd;
+  }
+  global.AIWSUI = Object.freeze({ loadVendors, installAmd, loadAsset, configureFloatingConsole, floatConsole, closeFloatingConsole, esc, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
 })(window);

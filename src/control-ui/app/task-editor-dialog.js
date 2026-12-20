@@ -58,9 +58,7 @@ function taskModal(edit=false,initialStatus='backlog',createAnother=false,prefil
     label.innerHTML=globalThis.AIWSI18n.text('<input type="checkbox" name="createAnother" id="task-create-another"> Başka bir görev oluştur');
     if(!prefill){$('.modal-footer-right').before(label);$('#task-create-another').checked=createAnother;}
   }
-  const description=window.AIWSImages?.editor($('#field-description'),{api,projectId:()=>$('#field-projectId')?.value||taskProjectId,onError:error=>toast(error.message)});
-  // Pasted paths and uploaded images change the description without an input event on the form.
-  if(saveDraft)description?.codemirror.on('change',saveDraft);
+  window.AIWSImages?.editor($('#field-description'),{api,projectId:()=>$('#field-projectId')?.value||taskProjectId,onError:error=>toast(error.message),onChange:saveDraft});
   if(edit)$('#field-title').focus();else{const descriptionEditor=$('#field-description').closest('.form-field')?.querySelector('.CodeMirror')?.CodeMirror;if(descriptionEditor)descriptionEditor.focus();else $('#field-description').focus();}
 }
 function configureTaskEditor(item,base=item) {
