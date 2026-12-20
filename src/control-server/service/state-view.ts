@@ -4,7 +4,8 @@ import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
 import type { StoreJournal } from '../store-journal.js';
-import type { ControlState, Project, ProjectTeam, Question, Run, Task, TaskOrganization, TaskStatus, TokenCounts } from '../types.js';
+import type { ControlState, Project, ProjectTeam, Question, Run, Task, TaskOrganization, TokenCounts } from '../types.js';
+import { LIVE_TASK_STATUSES } from '../db/codecs/tasks.js';
 import { activeMs, runEnded } from './common.js';
 
 const aiProviderInfo = aiProviders.info();
@@ -47,7 +48,6 @@ function projectTeams(projects: readonly Project[], team: StateViewSources['proj
 }
 
 /** Task statuses of active work: such a task, unless archived, is part of the live state. */
-export const LIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set(['ready', 'running', 'waiting', 'paused', 'review', 'completing']);
 export const liveTask = (task: Pick<Task, 'status' | 'archivedAt'>): boolean => !task.archivedAt && LIVE_TASK_STATUSES.has(task.status);
 
 /** A backlog task waiting for its start time (the schedules tab lists them): part of the live state like active work. */

@@ -471,6 +471,16 @@ continuations took 69.45 and 1.53 ms respectively. At 100 tasks these pairs took
 0.90 and 0.88 ms. The test alternated both count paths for eleven samples after three warmups, with half of
 one project's tasks done. It includes reading task records and excludes HTTP encoding and journal summaries.
 
+**Reopening the store.** Sparse indexes locate scheduled backlog tasks, unfinished runs and project terminals.
+The first insertion into each of tasks, runs and questions looks up its last stored position once, including
+rows outside the working set. A read-only session avoids those three scans.
+
+On Windows with Node 26.13 a synthetic store with one million tasks, runs, questions and messages each and
+200,000 retained events reopened in 96.1 ms compared with 1,555.6 ms before. On 100 tasks the corresponding
+times were 18.7 and 19.6 ms. These are medians of three fresh processes timing `ControlStore` alone after a
+warmup. The first open that installed the two indexes on the large fixture took 1,150.4 ms. The figures exclude
+the first insertion, the first statistics read and any one-time deletion of events above the retention limit.
+
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
 and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's

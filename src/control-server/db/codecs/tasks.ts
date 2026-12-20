@@ -7,10 +7,13 @@ import { command, historyResume, runTrigger, workflowFields } from './shared.js'
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
 export const CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
-export const OPEN_TASK_STATUSES: readonly Task['status'][] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
+export const LIVE_TASK_STATUSES: ReadonlySet<Task['status']> = new Set(['ready', 'running', 'waiting', 'paused', 'review', 'completing']);
+export const OPEN_TASK_STATUSES: readonly Task['status'][] = ['backlog', ...LIVE_TASK_STATUSES, 'failed'];
 /** Use the identical predicate in the partial index and the picker so LIMIT stops the ordered scan. */
 export const UNARCHIVED_TASK = "(archived_at IS NULL OR archived_at = '')";
 export const DEPENDENCY_CANDIDATE = `${UNARCHIVED_TASK} AND status IN ('${OPEN_TASK_STATUSES.join("', '")}')`;
+const SCHEDULED_BACKLOG = "status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''";
+export const LIVE_TASK = `${UNARCHIVED_TASK} AND (status IN ('${[...LIVE_TASK_STATUSES].join("', '")}') OR (${SCHEDULED_BACKLOG}))`;
 export const STATUS_GROUP = ['project_id', 'status'];
 export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
 
@@ -69,6 +72,7 @@ export const tasks = aggregate<Task>({
     { name: 'tasks_project_board', columns: [...STATUS_GROUP, 'archived_at', 'updated_at', 'id', 'session_continuation'] },
     { name: 'tasks_milestones', columns: ['project_id', 'milestone_id', 'status'], where: MILESTONE_TASK },
     { name: 'tasks_status', columns: ['status', 'archived_at'] },
+    { name: 'tasks_scheduled', columns: ['status', 'scheduled_at'], where: SCHEDULED_BACKLOG },
     { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
     { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },
     { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },

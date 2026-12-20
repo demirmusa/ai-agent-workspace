@@ -3,10 +3,25 @@ import { describe, expect, it } from 'vitest';
 import { AGGREGATES, createSchema, ensureIndexes, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
 import { aggregate, integer, list, struct, text, union } from '../db/mapping.js';
 import { WorkQueries } from '../db/work-queries.js';
+import { PROJECT_TERMINALS, TASK_RUNS, UNFINISHED_RUN } from '../db/codecs/runs.js';
+import { LIVE_TASK } from '../db/codecs/tasks.js';
 
 const fresh = (): DatabaseSync => { const db = new DatabaseSync(':memory:'); createSchema(db); return db; };
 
 describe('relational schema', () => {
+  it('restores sparse startup indexes and avoids scanning backlog, ended runs and task history', () => {
+    const db = fresh();
+    try {
+      db.exec('DROP INDEX tasks_scheduled; DROP INDEX runs_workspace');
+      ensureIndexes(db);
+      const plan = (table: string, where: string) => db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM ${table} WHERE ${where} ORDER BY position`)
+        .all().map((row) => String(row.detail)).join('\n');
+      expect(plan('tasks', LIVE_TASK)).toContain('tasks_scheduled');
+      expect(plan('runs', PROJECT_TERMINALS)).toContain('runs_workspace');
+      expect(plan('runs', `${TASK_RUNS} AND ${UNFINISHED_RUN}`)).toContain('runs_workspace');
+    } finally { db.close(); }
+  });
+
   it('stops matching after the first dependency page in creation order', () => {
     const db = fresh();
     try {
