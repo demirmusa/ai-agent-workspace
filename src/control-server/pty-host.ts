@@ -12,6 +12,7 @@
  * programs a terminal started and left behind on purpose (a browser, an editor) keep running, and exits.
  */
 import { spawn as spawnPty, type IPty } from 'node-pty';
+import { TERMINAL_COLOR_ENV, terminalEnv } from './terminal-env.js';
 import { containInJob, killWindowsProcessTree, releaseJob, windowsLauncher } from './windows-launch.js';
 
 /**
@@ -87,12 +88,12 @@ function kill(session: Session): Promise<void> {
 
 function start(message: Message): void {
   const { id } = message;
-  const command = windowsLauncher(message.executable as string, message.args as string[], { ...message.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' });
+  const command = windowsLauncher(message.executable as string, message.args as string[], terminalEnv(message.env ?? {}));
   // A shell carrying on below earlier output: ConPTY keeps the screen instead of clearing it, and asks once where the cursor is.
   const cursor = message.cursor as Session['cursor'];
   // The bundled ConPTY (not the system's) honours ClearPseudoConsole, which the console's clear button relies on. The
   // service always sends the size (terminalSize in types.ts); this host imports nothing from the server.
-  const terminal = spawnPty(command.executable, command.args, { name: 'xterm-256color', cols: message.cols as number, rows: message.rows as number, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
+  const terminal = spawnPty(command.executable, command.args, { name: TERMINAL_COLOR_ENV.TERM, cols: message.cols as number, rows: message.rows as number, cwd: message.cwd, env: command.env as Record<string, string>, useConpty: true, useConptyDll: true, ...(cursor ? { conptyInheritCursor: true } : {}) });
   const session: Session = { id, terminal, startedAt: Date.now(), ended: false, cursor, output: '', nextOutputAt: 0, writing: false, held: false };
   sessions.set(id, session);
   terminal.onData((data) => {

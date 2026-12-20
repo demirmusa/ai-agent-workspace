@@ -12,10 +12,14 @@ const transpile = (file: string): string => ts.transpileModule(readFileSync(new 
  * Compiles the production helper once per test run so tests started from source use the real PTY path.
  */
 export function compilePtyHelper(root: string): string {
-  const windowsHelper = join(root, 'windows-launch.mjs'), helper = join(root, 'pty-host.mjs'), nativeModule = createRequire(import.meta.url).resolve('node-pty');
-  writeFileSync(windowsHelper, transpile('windows-launch.ts'));
-  writeFileSync(helper, transpile('pty-host.ts')
-    .replace(/from ['"]node-pty['"]/, `from ${JSON.stringify(pathToFileURL(nativeModule).href)}`).replace(/from ['"]\.\/windows-launch\.js['"]/, `from ${JSON.stringify(pathToFileURL(windowsHelper).href)}`));
+  const helper = join(root, 'pty-host.mjs'), nativeModule = createRequire(import.meta.url).resolve('node-pty');
+  // The host imports only node-pty and modules next to it (which import nothing): each of them is compiled beside it.
+  const source = transpile('pty-host.ts').replace(/from ['"]node-pty['"]/, `from ${JSON.stringify(pathToFileURL(nativeModule).href)}`)
+    .replace(/from ['"]\.\/([\w-]+)\.js['"]/g, (_, name: string) => {
+      const file = join(root, `${name}.mjs`); writeFileSync(file, transpile(`${name}.ts`));
+      return `from ${JSON.stringify(pathToFileURL(file).href)}`;
+    });
+  writeFileSync(helper, source);
   return helper;
 }
 

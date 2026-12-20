@@ -63,6 +63,15 @@ setTimeout(() => { process.stdout.write('first\r\n'); setTimeout(() => process.s
     expect(plain(opened.output)).toMatch(/opening[\s\S]*first[\s\S]*last/);
   }, 30_000);
 
+  it('gives the program a color terminal even when the service runs with colors turned off', async () => {
+    const root = temp(), script = join(root, 'env.cjs');
+    writeFileSync(script, "const e=process.env;setTimeout(()=>process.stdout.write('ENV:'+[e.NO_COLOR,e.CODEX_CI,e.FORCE_COLOR,e.TERM,e.COLORTERM,process.stdout.getColorDepth()].join('|')+':END\\r\\n'),100)");
+    vi.stubEnv('NO_COLOR', '1'); vi.stubEnv('CODEX_CI', '1'); vi.stubEnv('FORCE_COLOR', '0');
+    const opened = open(new PtyHosts(), script, [], root);
+    await waitFor(() => opened.exited, Boolean);
+    expect(plain(opened.output).replace(/\s+/g, '')).toContain('ENV:|||xterm-256color|truecolor|24:END');
+  }, 30_000);
+
   it('runs every PTY in one host and keeps their output, input, resizes and exits apart', async () => {
     const root = temp(), script = join(root, 'program.cjs'); writeFileSync(script, PROGRAM);
     const hosts = new PtyHosts(), order: string[] = [];
