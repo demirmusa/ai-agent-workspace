@@ -8,6 +8,13 @@ import { runEnded } from './service/common.js';
 import type { BroadcastChanges } from './db/change-capture.js';
 import type { Page, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 
+// Task readers decode fresh database objects, but taskView attaches the store's shared journal summaries.
+// Detach those alone, so a legacy full-history reader never needs a second copy of all tasks.
+function detachTaskJournals(tasks: Task[]): Task[] {
+  for (const task of tasks) if ('journal' in task) task.journal = structuredClone(task.journal);
+  return tasks;
+}
+
 /**
  * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
  * code hosts (context.codeHosts) and per-plugin logs. Server code runs inside the control server with its rights. Docs: src/assets/agent-skills/aiws-plugin-development.
@@ -111,7 +118,13 @@ export class PluginServerRuntimes {
       aiws: {
         // tasks() and runs() read every record; tasks.query() and runs.query() read a page.
         state: () => structuredClone(host.state()),
-        tasks: Object.assign(() => { deprecated('aiws.tasks()'); return host.tasks(); }, { query: (filter?: unknown) => host.taskPage(pluginTaskQuery(filter)) }),
+        tasks: Object.assign(() => { deprecated('aiws.tasks()'); return detachTaskJournals(host.tasks()); }, {
+          query: (filter?: unknown) => {
+            const page = host.taskPage(pluginTaskQuery(filter));
+            detachTaskJournals(page.items);
+            return page;
+          },
+        }),
         runs: Object.assign(() => { deprecated('aiws.runs()'); return host.runs(); }, { query: (filter?: unknown) => host.runPage(pluginRunQuery(filter)) }),
         task: (taskId: string) => structuredClone(host.task(taskId)),
         createTask: (input: unknown) => host.saveTask(input), updateTask: (taskId: string, input: unknown) => host.saveTask(input, taskId),

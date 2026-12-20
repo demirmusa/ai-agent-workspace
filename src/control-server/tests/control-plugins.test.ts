@@ -214,6 +214,15 @@ describe('plugin manager through the control API', () => {
     const { running, root, call } = await server();
     const directory = plugin(root, { id: 'acme.reader', name: 'Reader', version: '1.0.0', server: 'server.js' }, {
       'server.js': `export function activate(context) {
+  context.routes.get('/mutate', () => {
+    const read = () => context.aiws.tasks.query({ status: 'ready' }).items[0].journal;
+    const first = read();
+    first.messages = -1;
+    const second = context.aiws.tasks().find(task => task.status === 'ready').journal;
+    const messages = second.messages;
+    second.events.length = 0;
+    return { messages, events: read().events.length };
+  });
   context.routes.get('/all', () => ({ tasks: context.aiws.tasks().map((task) => task.title).sort(), runs: context.aiws.runs().length, live: context.aiws.state().tasks.map((task) => task.title) }));
   context.routes.get('/page', (request) => context.aiws.tasks.query({ status: request.query.status, limit: 1, cursor: request.query.cursor }));
   context.routes.get('/runs', (request) => context.aiws.runs.query({ taskId: request.query.taskId }));
@@ -224,6 +233,11 @@ describe('plugin manager through the control API', () => {
     const project = (await call('/api/projects', 'POST', { name: 'Reader', repositoryPath: repository })).body;
     for (const [title, status] of [['Idea', 'backlog'], ['Shipped', 'done'], ['Also shipped', 'done'], ['Up next', 'ready']]) await call('/api/tasks', 'POST', { projectId: project.id, title, description: '', status });
     expect((await call('/api/plugins/acme.reader/routes/all')).body).toEqual({ tasks: ['Also shipped', 'Idea', 'Shipped', 'Up next'], runs: 0, live: ['Up next'] });
+    const ready = running.service.snapshot().tasks.find((task) => task.status === 'ready')!;
+    running.service.store.journal.appendEvent({ id: 'reader_event', runId: null, taskId: ready.id, type: 'info', message: 'Original', createdAt: ready.createdAt });
+    const summary = (await call('/api/plugins/acme.reader/routes/mutate')).body;
+    expect(summary.messages).toBeGreaterThanOrEqual(0);
+    expect(summary.events).toBeGreaterThan(0);
     const first = (await call('/api/plugins/acme.reader/routes/page?status=done')).body;
     expect(first).toMatchObject({ items: [{}], total: 2, nextCursor: expect.any(String) });
     const second = (await call(`/api/plugins/acme.reader/routes/page?status=done&cursor=${encodeURIComponent(first.nextCursor)}`)).body;
