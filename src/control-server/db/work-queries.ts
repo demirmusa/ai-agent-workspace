@@ -11,7 +11,7 @@ import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { TaskRunUsage } from '../service/state-view.js';
 import { sessionLinksSql } from './session-links.js';
 import { AGENT_RUN, RUN_RECENCY, TASK_RUNS, UNFINISHED_RUN } from './codecs/runs.js';
-import { DEPENDENCY_CANDIDATE, LIVE_TASK, UNARCHIVED_TASK } from './codecs/tasks.js';
+import { DEPENDENCY_CANDIDATE, filled, LIVE_TASK, PENDING_DELIVERY_TARGET, UNARCHIVED_TASK, VERIFIED_DELIVERY } from './codecs/tasks.js';
 
 /** Latest run and latest agent run per selected task. Both probes stop at the first matching index entry. */
 export function latestRunSelection(taskIds: readonly string[]): string {
@@ -42,10 +42,16 @@ const PRESENT: Record<NonNullable<TaskQuery['withField']>, string> = {
   queuedContinuation: 'qc_instruction IS NOT NULL', queueOrder: 'queue_order IS NOT NULL', workItem: 'wi_number IS NOT NULL',
 };
 
-const filled = (column: string): string => `COALESCE(${column}, '') <> ''`;
-/** `TaskQuery.awaitingDelivery`: service/common.ts hasMergeTarget and not deliverySettled. */
-const AWAITING_DELIVERY = `(EXISTS (${WORKTREE}) OR ${filled('task_branch')} OR COALESCE(pr_number, 0) <> 0 OR COALESCE(wi_number, 0) <> 0)
-  AND NOT (status = 'done' AND ${filled('delivery_verified_at')} AND NOT EXISTS (${WORKTREE} AND NOT (${filled('merged_sha')} AND ${filled('cleaned_at')} AND NOT ${filled('cleanup_error')})))`;
+/** Filter status inside both branches. An outer status filter would walk the entire done history.
+ * A verified task can still need worktree cleanup. IN combines overlapping targets only once. */
+function awaitingDelivery(statuses: TaskQuery['statuses']): Condition {
+  if (statuses && !statuses.length) return [NOTHING, []];
+  const filter = statuses ? ` AND status IN (${list(statuses)})` : '';
+  return [`rowid IN (SELECT rowid FROM tasks WHERE ${PENDING_DELIVERY_TARGET}${filter}
+    UNION ALL SELECT t.rowid FROM task_worktrees w CROSS JOIN tasks t ON t.id = w.task_id
+    WHERE NOT (${VERIFIED_DELIVERY} AND ${filled('merged_sha')} AND ${filled('cleaned_at')} AND NOT ${filled('cleanup_error')})${filter})`,
+    statuses ? [...statuses, ...statuses] : []];
+}
 
 /** `TaskQuery.inheritsProviderOtherThan` without the provider: the task has no provider source of its own. */
 const INHERITS_PROVIDER = `NOT ${filled('agent_id')} AND NOT ${filled('provider_override')} AND command_executable IS NULL AND NOT ${filled('current_run_id')} AND hr_source_id IS NULL AND eh_source_id IS NULL`;
@@ -54,7 +60,8 @@ function taskConditions(query: TaskQuery): Condition[] {
   const conditions: Condition[] = [];
   if (query.projectId !== undefined) conditions.push(['project_id = ?', [query.projectId]]);
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
-  if (query.statuses !== undefined) conditions.push(among('status', query.statuses));
+  if (query.awaitingDelivery) conditions.push(awaitingDelivery(query.statuses));
+  else if (query.statuses !== undefined) conditions.push(among('status', query.statuses));
   if (query.archived !== undefined) conditions.push([query.archived ? "archived_at IS NOT NULL AND archived_at <> ''" : UNARCHIVED_TASK, []]);
   if (query.workItemNumber !== undefined) conditions.push(['wi_number = ?', [query.workItemNumber]]);
   if (query.agentId !== undefined) conditions.push(['agent_id = ?', [query.agentId]]);
@@ -67,7 +74,6 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : [NOTHING, []]);
   if (query.withDependencies) conditions.push(['EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id)', []]);
   if (query.inheritsProviderOtherThan !== undefined) conditions.push([`${INHERITS_PROVIDER} AND provider <> ?`, [query.inheritsProviderOtherThan]]);
-  if (query.awaitingDelivery) conditions.push([AWAITING_DELIVERY, []]);
   if (query.awaitingSlot) conditions.push(['qc_awaiting_slot = 1', []]);
   return conditions;
 }

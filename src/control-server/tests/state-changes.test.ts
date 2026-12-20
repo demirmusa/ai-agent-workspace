@@ -292,6 +292,8 @@ describe('marked saves', () => {
       ['work item', { status: 'done', workItem: { number: 7, url: 'u' } as Task['workItem'] }, true],
       ['worktree', { status: 'completing', worktree: worktree() }, true],
       ['verified', { status: 'done', deliveryVerifiedAt: at, taskBranch: 'b' }, false],
+      ['both targets', { status: 'done', taskBranch: 'b', worktree: worktree() }, true],
+      ['both verified', { status: 'done', taskBranch: 'b', deliveryVerifiedAt: at, worktree: cleaned }, false],
       ['verified, not done', { status: 'review', deliveryVerifiedAt: at, worktree: cleaned }, true],
       ['verified and cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: cleaned }, false],
       ['verified, not cleaned', { status: 'done', deliveryVerifiedAt: at, worktree: worktree({ mergedSha: 'abc' }) }, true],
@@ -302,6 +304,9 @@ describe('marked saves', () => {
     expect(store.records.peek('tasks', 'pull request')).toBeUndefined();
     const expected = tasks.filter(([, , awaiting]) => awaiting).map(([id]) => id);
     expect(store.records.tasks({ awaitingDelivery: true }).map((item) => item.id)).toEqual(expected);
+    const done = tasks.filter(([, fields, awaiting]) => awaiting && fields.status === 'done').map(([id]) => id);
+    expect(store.records.tasks({ statuses: ['done'], awaitingDelivery: true }).map(item => item.id)).toEqual(done);
+    expect(store.records.tasks({ statuses: [], awaitingDelivery: true })).toEqual([]);
   });
 
   it('find blocked tasks, tasks inheriting another provider and the latest continuation in the database as in memory', () => {
