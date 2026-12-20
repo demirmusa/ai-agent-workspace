@@ -2,8 +2,24 @@
 (function () {
   'use strict';
   const { data, isImage, warnLarge, hydrate, authHeaders, fileMentions, insertPath, pathType } = window.AIWSImages;
-  function editor(textarea, { api, onError, projectId }) {
-    if (!window.EasyMDE || !window.DOMPurify) return;
+  function editor(textarea, options) {
+    const present = window.EasyMDE && window.DOMPurify;
+    const form = textarea.form, loading = window.AIWSUI?.loadVendors?.('markdown-assets', present);
+    if (!loading) return present ? enhance(textarea, options) : undefined;
+    if (!form) return;
+    let closed = false;
+    const cancel = () => { closed = true; };
+    form.addEventListener('modalreset', cancel, { once: true });
+    loading.then(() => {
+      if (closed || textarea.form !== form || !window.EasyMDE || !window.DOMPurify) return;
+      const focused = textarea === document.activeElement, start = textarea.selectionStart, end = textarea.selectionEnd;
+      const cm = enhance(textarea, options).codemirror;
+      if (focused) { cm.focus(); cm.setSelection(cm.posFromIndex(start), cm.posFromIndex(end)); }
+    }).catch(() => {
+      if (!closed && textarea.isConnected) options.onError(new Error(globalThis.AIWSI18n.text('Editör yüklenemedi.')));
+    }).finally(() => form.removeEventListener('modalreset', cancel));
+  }
+  function enhance(textarea, { api, onError, projectId, onChange }) {
     const form = textarea.form;
     let pending = 0, disposed = false, lastError = '';
     const blobs = new Set();
@@ -70,6 +86,8 @@
       },
     };
     const instance = new window.EasyMDE(options);
+    // Uploads and pasted paths can change the description without a form input event.
+    if (onChange) instance.codemirror.on('change', onChange);
     instance.codemirror.getInputField().setAttribute('aria-label', globalThis.AIWSI18n.text('Görev açıklaması'));
     const mentions = fileMentions(instance.codemirror, { api, projectId });
     // A path dragged from the project files panel lands where it is dropped. Capturing on the

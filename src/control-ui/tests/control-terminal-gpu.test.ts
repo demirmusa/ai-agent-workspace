@@ -68,6 +68,22 @@ async function mount({ supported = true } = {}) {
 }
 
 describe('terminal GPU rendering', () => {
+  it('upgrades in place with the current output when xterm arrives and ignores closed panes', async () => {
+    const { window, open, writes } = await mount();
+    const Terminal = (window as any).Terminal;
+    let ready!: () => void;
+    const resources = new Promise<void>(resolve => { ready = resolve; });
+    Object.assign(window, { Terminal: undefined, AIWSUI: { loadVendors: () => resources }, AIWSI18n: { text: (value: string) => value } });
+    const current = open('live').view, closed = open('closed').view;
+    current.receive(0, 'early'); closed.destroy();
+    expect(current.element.textContent).toBe('early');
+    Object.assign(window, { Terminal }); ready(); await resources;
+    expect(current.terminal).toBeInstanceOf(Terminal);
+    expect(closed.terminal).toBeNull();
+    current.receive(5, 'late');
+    expect(writes).toEqual(['early', 'late']);
+    current.destroy();
+  });
   it('gives WebGL only to shown terminals, at most twelve, and passes a context on when a terminal is hidden or closed', async () => {
     const { AIWSTerminal, open, show, hide, size, gpuOf, state, document } = await mount();
     expect(AIWSTerminal.gpuLimit).toBe(12);

@@ -167,19 +167,12 @@
     let sized = true, measured = !window.ResizeObserver, held = [], heldSize = 0, heldReload = false;
     const shown = () => sized && !host.closest('[hidden]');
     const listeners = new Set(), subscriptions = [];
-    const terminal = window.Terminal ? new window.Terminal({
-      cursorBlink: true, convertEol: run.terminalMode !== 'pty',
-      fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
-      ...themeOptions(host),
-    }) : null;
+    let terminal = null, fit = null, themeObserver, fallbackResizes, fallbackTrimmed = false;
     // Theme switches and plugin themes repaint the terminal without touching its contents; the GPU renderer also redraws
     // the glyphs it cached in the old colors. A view off the page (a hidden tab, a minimized pane) has no theme tokens to
     // read, so it takes the new colors when it is shown again.
     let themeStale = false;
     const applyTheme = () => { themeStale = !host.isConnected; if (themeStale) return; Object.assign(terminal.options, themeOptions(host)); gpu.refresh(api); };
-    const themeObserver = terminal && window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
-    themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
-    const fit = terminal && window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
     const interactive = () => current.terminalMode === 'pty' && ['running', 'waiting'].includes(current.status);
     const visible = () => !destroyed && sized && element.isConnected && !element.closest('[hidden]');
     const viewport = () => {
@@ -312,7 +305,17 @@
       inputQueue = inputQueue.then(() => { if (!destroyed && interactive()) return onInput(text); }).catch(onError);
     };
     host.addEventListener('dragover', dragOver, true); host.addEventListener('dragleave', dragLeave, true); host.addEventListener('drop', dropPath, true);
-    if (terminal) {
+    const openTerminal = () => {
+      if (destroyed || !window.Terminal) return;
+      element.replaceChildren();
+      terminal = new window.Terminal({
+        cursorBlink: true, convertEol: run.terminalMode !== 'pty',
+        fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
+        ...themeOptions(host),
+      });
+      themeObserver = window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
+      themeObserver?.observe(host.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-plugin-theme'] });
+      fit = window.FitAddon?.FitAddon ? new window.FitAddon.FitAddon() : null;
       if (fit) terminal.loadAddon(fit);
       terminal.open(element);
       // Let the browser dispatch copy and paste to xterm's clipboard handlers.
@@ -332,7 +335,8 @@
         if (interactive()) scheduleSize();
       }));
       subscriptions.push(terminal.onScroll?.(publish), terminal.onWriteParsed?.(publish));
-    }
+      gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
+    };
     // A terminal without a layout box (a hidden tab, a cached console) holds its writes: xterm redraws every row on
     // each scroll and, at zero width, re-measures every glyph with a forced layout of the whole page. The held work
     // runs in order once the terminal is shown again (its next size report, write or update); past HELD_LIMIT characters a
@@ -385,7 +389,7 @@
       revision++;
       const arrived = performance.now();
       if (terminal) xterm(() => { if (!feeding && data.length <= WRITE_PIECE) parse(data, reply, written, arrived); else { pieces.push({ data, written, reply, arrived }); if (!feeding) feed(); } }, data.length);
-      else { replay = (replay + data).slice(-1_000_000); renderFallback(); }
+      else { const limit = 1_000_000; fallbackTrimmed ||= replay.length + data.length > limit; replay = (replay + data).slice(-limit); renderFallback(); }
     };
     // A TUI is redrawn at whatever size the PTY had; replaying it all at the final size garbles every earlier frame.
     const replayWithSizes = (output, start, resizes) => {
@@ -409,6 +413,7 @@
       }, output.length);
     };
     const reset = (output, endOffset, resizes) => {
+      if (!terminal) { fallbackResizes = resizes; fallbackTrimmed = false; }
       replayId++; replaying = false; held = []; heldSize = 0; heldReload = false; pieces = [];
       if (revision && terminal) xterm(() => { terminal.reset?.(); markScrollback(); });
       replay = ''; position = Number.isFinite(endOffset) ? endOffset : output.length;
@@ -454,7 +459,7 @@
     const api = {
       // resize() is batched to the next frame and throttled while a layout is animating.
       // Output written from outside ends where the stream stands now; replayed output (`replayed`) is never answered.
-      element, terminal, fit, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
+      element, get terminal() { return terminal; }, get fit() { return fit; }, runId: run.id, update, write: (data, written, replayed = false) => write(data, written, replayed ? null : position), resize: scheduleResize, fitNow: resize, receive, reload, visible, interactive,
       /** Text typed for the user (dictation), in order with their keystrokes; the last input tells whether a space is needed. */
       typeText(text) { settle(); send(text.replace(/[\x00-\x1f\x7f]+/g, ' ')); },
       lastInput: () => unsettled || lastSent,
@@ -476,7 +481,19 @@
       },
     };
     views.add(api);
-    if (terminal) gpu.add(api, terminal, element, () => measured && shown() && element.isConnected);
+    const resources = window.AIWSUI?.loadVendors?.('terminal-assets', window.Terminal);
+    if (!resources) openTerminal();
+    else resources.then(() => {
+      if (destroyed) return;
+      openTerminal();
+      if (!terminal) throw new Error();
+      // The existing replay and stream stay connected while the libraries load.
+      // If the bounded fallback already trimmed output, read a complete screen.
+      if (load && fallbackTrimmed) reload();
+      else reset(replay, position, fallbackResizes);
+      fallbackResizes = null;
+      update(current);
+    }).catch(() => { if (!destroyed) onError(new Error(globalThis.AIWSI18n.text('Terminal açılamadı.'))); });
     if (load) { loading = null; reload(); } else reset(output, end);
     update(run);
     // The newest console takes over the PTY size unless the user is typing elsewhere.

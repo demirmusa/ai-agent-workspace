@@ -1323,6 +1323,9 @@ describe('control center renderer with the real local API', () => {
   });
   it('starts from the production bundle with the board, plugins and plugin themes working', async () => {
     const bundle=join(directory,'ui-bundle');await buildUiBundle(fileURLToPath(new URL('../',import.meta.url)),bundle);
+    const builtHtml=await readFile(join(bundle,'index.html'),'utf8');
+    expect(builtHtml).toMatch(/<template id="terminal-assets">[\s\S]*?src="\/vendor\/xterm\.js\?v=/);
+    expect(builtHtml).toMatch(/<template id="markdown-assets">[\s\S]*?src="\/vendor\/purify\.js\?v=/);
     vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer();
     // The page runs the minified bundle, not the separate files.
     expect(window.eval('String(applyState)')).not.toContain('\n');
