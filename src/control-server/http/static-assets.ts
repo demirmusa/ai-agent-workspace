@@ -36,6 +36,7 @@ export function isServicePath(path: string): boolean {
 const COMPRESSIBLE = new Set(assets.compressible);
 const CACHE_LIMITS = assets.cacheLimits;
 const gzipAsync = promisify(gzip);
+const GZIP = new RegExp(assets.gzipPattern, 'i');
 const notFound = (): ControlError => new ControlError('UI asset not found. Build/install the control center assets.', 404);
 const moduleLookup = createRequire(import.meta.url).resolve;
 
@@ -49,7 +50,7 @@ function moduleFile(relative: string): string | undefined {
 }
 
 /** `bytes` reserves room for the gzip copy made on first compressed request. */
-interface CachedAsset { tag: string; body: Buffer; gzip?: Buffer; bytes: number }
+interface CachedAsset { tag: string; body: Promise<Buffer>; gzip?: Promise<Buffer>; bytes: number }
 
 export class StaticAssets {
   private readonly cache = new Map<string, CachedAsset>();
@@ -109,16 +110,21 @@ export class StaticAssets {
     if (!info?.isFile()) throw notFound();
     const pageBody = built ? await readFile(built) : page ? await this.stampedPage(file) : undefined;
     const extension = extname(file).toLowerCase(), size = pageBody?.length ?? info.size;
-    const compress = COMPRESSIBLE.has(extension) && size >= CACHE_LIMITS.compressMin && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
+    const compress = COMPRESSIBLE.has(extension) && size >= CACHE_LIMITS.compressMin && GZIP.test(String(request.headers['accept-encoding'] ?? ''));
     // The page follows the files it stamps, so only its content validates it.
     const version = pageBody ? `p${createHash('sha1').update(pageBody).digest('base64url').slice(0, 16)}` : `${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}`;
     const tag = `W/"${version}${compress ? '-gz' : ''}"`;
     const headers: Record<string, string> = { 'Content-Type': CONTENT_TYPES[extension] ?? 'application/octet-stream', 'Cache-Control': versioned && !page ? 'public, max-age=31536000, immutable' : 'no-cache', ETag: tag,
       ...(page ? {} : { 'Last-Modified': info.mtime.toUTCString() }), ...(COMPRESSIBLE.has(extension) ? { Vary: 'Accept-Encoding' } : {}) };
     if (fresh(request, tag, page ? Number.NaN : info.mtimeMs)) { response.writeHead(304, headers); response.end(); return; }
-    const asset: CachedAsset = pageBody ? { tag, body: pageBody, bytes: pageBody.length } : await this.load(file, tag.replace(/-gz"$/, '"'), info.size);
-    let body = asset.body;
-    if (compress) { asset.gzip ??= await gzipAsync(asset.body); body = asset.gzip; headers['Content-Encoding'] = 'gzip'; }
+    if (method === 'HEAD' && !compress) { response.writeHead(200, { ...headers, 'Content-Length': String(size) }); response.end(); return; }
+    const asset: CachedAsset = pageBody ? { tag, body: Promise.resolve(pageBody), bytes: pageBody.length } : this.load(file, tag.replace(/-gz"$/, '"'), info.size);
+    let body = await asset.body;
+    if (compress) {
+      asset.gzip ??= gzipAsync(body);
+      try { body = await asset.gzip; } catch (error) { delete asset.gzip; throw error; }
+      headers['Content-Encoding'] = 'gzip';
+    }
     headers['Content-Length'] = String(body.length);
     response.writeHead(200, headers); response.end(method === 'HEAD' ? undefined : body);
   }
@@ -134,13 +140,15 @@ export class StaticAssets {
   }
 
   /** File contents, kept in a small LRU cache keyed by the file's size and modification time. */
-  private async load(file: string, tag: string, size: number): Promise<CachedAsset> {
+  private load(file: string, tag: string, size: number): CachedAsset {
     const cached = this.cache.get(file);
     if (cached?.tag === tag) { this.cache.delete(file); this.cache.set(file, cached); return cached; }
     if (cached) this.forget(file, cached);
-    let body: Buffer;
-    try { body = await readFile(file); } catch { throw notFound(); }
-    const asset: CachedAsset = { tag, body, bytes: body.length * 2 };
+    // Reserve the entry before yielding. Concurrent requests share the same read and gzip and count it once.
+    const asset: CachedAsset = { tag, bytes: size * 2, body: readFile(file).catch(() => {
+      if (this.cache.get(file) === asset) this.forget(file, asset);
+      throw notFound();
+    }) };
     if (size > CACHE_LIMITS.fileBytes) return asset;
     this.cache.set(file, asset); this.cachedBytes += asset.bytes;
     for (const [key, entry] of this.cache) { if (this.cache.size <= CACHE_LIMITS.entries && this.cachedBytes <= CACHE_LIMITS.bytes) break; this.forget(key, entry); }

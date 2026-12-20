@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const NOT_FOUND: &str = "UI asset not found. Build/install the control center assets.";
 const INVALID: &str = "Invalid asset path.";
 static GZIP: LazyLock<regex_lite::Regex> =
-    LazyLock::new(|| regex_lite::Regex::new(r"\bgzip\b").expect("a valid pattern"));
+    LazyLock::new(|| regex_lite::Regex::new(&format!("(?i){}", contract::GZIP_PATTERN)).expect("the gzip pattern"));
 
 /// The UI files of one package.
 pub struct Assets {
@@ -377,6 +377,29 @@ mod tests {
             assert_eq!(inside(root, "C:/Windows/win.ini"), None);
             assert_eq!(inside(root, "a\\..\\..\\secret"), None);
         }
+    }
+
+    #[test]
+    fn gzip_negotiation_matches_the_control_service() {
+        let package = folder("negotiation");
+        std::fs::write(package.join("control-ui").join("app.js"), "x".repeat(2000)).unwrap();
+        let assets = Assets::new(&package, false);
+        let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../src/shared/contract/vectors/gzip.json"
+        )))
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let headers = case["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| ("accept-encoding", value.as_str().unwrap()))
+                .collect::<Vec<_>>();
+            let response = get(&assets, "/app.js", &headers).unwrap();
+            assert_eq!(header(&response, "content-encoding") == "gzip", case["gzip"].as_bool().unwrap(), "{case}");
+        }
+        let _ = std::fs::remove_dir_all(package);
     }
 
     #[test]
