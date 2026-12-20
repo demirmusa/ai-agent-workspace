@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { validateTimezone, wall, zonedTime } from '../schedules.js';
 import { ControlError } from '../types.js';
 import { ACTIVE_RUN, TASK_RUNS } from './codecs/runs.js';
+import { CONTINUATION_TASK } from './codecs/tasks.js';
 
 const DAY = 86_400_000;
 export interface DashboardQuery { projectIds: readonly string[] | undefined; days: number; timeZone: string }
@@ -90,9 +91,9 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
       WHERE (c.started >= $previous OR active) AND c.started <= $now
     ), durations AS (
       SELECT duration FROM sample WHERE duration IS NOT NULL
-    ), completed AS (
+    ), completed AS MATERIALIZED (
       SELECT project_id, ROUND(unixepoch(updated_at, 'subsec') * 1000) AS updated,
-        (archived_at IS NULL OR archived_at = '') AND COALESCE(session_continuation, 0) = 0 AS board
+        (archived_at IS NULL OR archived_at = '') AND NOT (${CONTINUATION_TASK}) AS board
       FROM tasks t WHERE status = 'done' AND updated_at >= $taskRange${visible}
     )
     ${group('slot', `CAST((started - $chart) / ${SLOT} AS INTEGER) * ${SLOT} + $chart`, 'WHERE started >= $chart GROUP BY label')}
