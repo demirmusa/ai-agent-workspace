@@ -6,6 +6,10 @@ import { command, historyResume, runTrigger, workflowFields } from './shared.js'
 
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
+export const ARCHIVED_TASK = 'archived_at IS NOT NULL', CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
+export const STATUS_GROUP = ['project_id', 'status', ARCHIVED_TASK, CONTINUATION_TASK];
+export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
+
 export const tasks = aggregate<Task>({
   table: 'tasks', owner: 'task_id', prefix: 'task', key: { field: 'id' }, order: 'position',
   fields: {
@@ -57,7 +61,9 @@ export const tasks = aggregate<Task>({
     createdAt: text(), updatedAt: text(),
   },
   indexes: [
-    { name: 'tasks_project', columns: ['project_id', 'status'] },
+    // Include the two raw columns too: SQLite needs them to recognize this as a covering expression index.
+    { name: 'tasks_stats', columns: [...STATUS_GROUP, 'updated_at', 'archived_at', 'session_continuation'] },
+    { name: 'tasks_milestones', columns: ['project_id', 'milestone_id', 'status'], where: MILESTONE_TASK },
     { name: 'tasks_status', columns: ['status', 'archived_at'] },
     { name: 'tasks_queue_order', columns: ['position'], where: 'queue_order IS NOT NULL' },
     { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },

@@ -5,6 +5,7 @@ import { openRepositories, type Repositories } from '../db/repositories.js';
 import { blankRow, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
 import { dashboard } from '../db/dashboard.js';
+import { WorkQueries } from '../db/work-queries.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
 import { CHANGE_FEED } from '../db/codecs/code-host.js';
@@ -88,6 +89,28 @@ describe('relational records', () => {
       expect(page.heatmap.flat().reduce((sum, count) => sum + count, 0)).toBe(1);
       expect(page.previous.total).toBe(1);
       expect(page.nextExpiry).toBe(Date.parse(earlier) + 7 * 86_400_000 + 1);
+    } finally { db.close(); }
+  });
+
+  it('keeps a bounded usage page independent of working copies, writes and rollbacks', () => {
+    const { db, repos } = open();
+    try {
+      transaction(db, () => seed(repos));
+      const query = new WorkQueries(db), run = fixtures.fullRun, id = run.taskId!;
+      const read = (skip: string[] = []) => query.runUsage([id], skip).get(id);
+      const first = read()!, original = first.totalTokens;
+      expect(original).toBeGreaterThan(0);
+      first.totalTokens = 0;
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('BEGIN; UPDATE runs SET u_total_tokens = 0;');
+      expect(read()!.totalTokens).toBe(0);
+      db.exec('ROLLBACK;');
+      expect(read()!.totalTokens).toBe(original);
+      expect(read([run.id])?.totalTokens ?? 0).toBe(0);
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('UPDATE runs SET u_total_tokens = 0');
+      query.changed('runs');
+      expect(read()!.totalTokens).toBe(0);
     } finally { db.close(); }
   });
 

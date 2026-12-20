@@ -1,16 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { NATIVE_CONTRACT } from '../shared/contract/native-contract.js';
 import { archivePath } from '../shared/core/zip-archive.js';
 import { ControlError } from './types.js';
 import { jsonObject } from './validation.js';
 
 /** plugin.json: limits, validation and reading, plus the per-task plugin data. Docs: src/assets/agent-skills/aiws-plugin-development. */
 export const PLUGIN_API_VERSION = 1;
-export const PLUGIN_LIMITS = { files: 1_000, fileBytes: 10 * 1024 * 1024, totalBytes: 50 * 1024 * 1024, storageBytes: 1024 * 1024, settingsBytes: 256 * 1024, taskDataBytes: 64 * 1024, themes: 20, styles: 20, settings: 50, logs: 200 };
+export const PLUGIN_LIMITS = { ...NATIVE_CONTRACT.transfer.pluginLimits, storageBytes: 1024 * 1024, settingsBytes: 256 * 1024, taskDataBytes: 64 * 1024, themes: 20, styles: 20, settings: 50, logs: 200 };
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/;
 /** A base64 ZIP of the largest allowed plugin, with room for the JSON around it. */
-export const PLUGIN_INSTALL_BODY_BYTES = Math.ceil(PLUGIN_LIMITS.totalBytes * 1.6);
+export const PLUGIN_INSTALL_BODY_BYTES = NATIVE_CONTRACT.transfer.pluginArchiveBytes;
 const SETTING_TYPES = ['text', 'textarea', 'password', 'number', 'boolean', 'select', 'color'] as const;
 type SettingType = typeof SETTING_TYPES[number];
 /** Plain text or one text per interface language, such as { "tr": "Merhaba", "en": "Hello" }. */

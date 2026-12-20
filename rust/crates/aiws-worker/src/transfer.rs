@@ -42,6 +42,9 @@ pub enum Transfer {
     /// Internal: pack checked files from stdin as a ZIP on stdout.
     #[command(hide = true, name = transfer::PACK_COMMAND)]
     Pack,
+    /// Internal: unpack a bounded in-memory plugin ZIP from stdin, returning files to the installer.
+    #[command(hide = true, name = transfer::UNPACK_COMMAND)]
+    Unpack(archive::Unpack),
 }
 
 /// The offline archive command needs only the manifest and its destination.

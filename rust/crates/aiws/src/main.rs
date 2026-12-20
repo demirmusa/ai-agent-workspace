@@ -128,6 +128,7 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Transfer(Transfer::Download(download)) => download.run(&mut context),
         Control::Transfer(Transfer::Upload(upload)) => upload.run(&mut context),
         Control::Transfer(Transfer::Pack) => aiws_worker::pack_zip(),
+        Control::Transfer(Transfer::Unpack(command)) => command.run(),
         Control::Runs(runs) => runs.run(&mut context),
         Control::Ui(ui) => ui.run(forward::package_folder()),
     };

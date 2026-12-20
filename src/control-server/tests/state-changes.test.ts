@@ -156,8 +156,13 @@ describe('marked saves', () => {
     usage.costUsd = null; usage.totalTokens = 4;
     const total = { runs: 513, costUsd: 512, costComplete: false, totalTokens: 516 };
     expect(reopened.records.runUsage(['active', 'active']).get('active')).toMatchObject(total);
+    usage.totalTokens++;
+    expect(reopened.records.runUsage(['active']).get('active')?.totalTokens).toBe(517);
+    usage.totalTokens--;
+    expect(reopened.records.runUsage(['active']).get('active')).toMatchObject(total);
     expect(reopened.records.runUsage().get('active')!.inputTokens).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
     expect(reopened.records.runs({ taskId: 'active' })).toHaveLength(513);
+    expect(reopened.records.runUsage(['active']).get('active')).toMatchObject(total);
     expect(reopened.records.runUsage().get('active')).toMatchObject(total);
     reopened.markChanged({ runs: ['first'] });
   });
