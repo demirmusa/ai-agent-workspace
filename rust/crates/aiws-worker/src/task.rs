@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 /// Ask for follow-up actions of the current run's task, such as deploy; a workflow with a matching stage runs them.
 #[derive(clap::Args, Debug)]
 pub struct Request {
-    /// the actions to request, such as deploy (they replace the task's requested actions)
+    /// the actions to request, such as deploy, as separate or comma-separated words (they replace the task's requested actions)
     #[arg(required = true, value_name = "action")]
     pub actions: Vec<String>,
     /// run ID (default: AIWS_RUN_ID)
@@ -20,7 +20,15 @@ pub struct Request {
 impl Request {
     pub fn run(self, context: &mut Context) -> Result<(), Error> {
         let run = context.run_id(self.run.as_deref(), "Use --run or AIWS_RUN_ID.")?;
-        let actions = self.actions.into_iter().filter(|action| !action.is_empty()).collect::<Vec<_>>();
+        // As `tasks update --requested-actions` reads them: comma-separated lists are accepted too.
+        let actions = self
+            .actions
+            .iter()
+            .flat_map(|action| action.split(','))
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         if actions.is_empty() {
             return Err("Name at least one action, such as deploy.".into());
         }
