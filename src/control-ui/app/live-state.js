@@ -1,7 +1,24 @@
 'use strict';
 // Applying server state and the live event stream.
 // Consoles of deleted tasks are closed and destroyed with them.
-function dropRemovedTaskConsoles(){const taskIds=new Set(state.tasks.map(task=>`task:${task.id}`)),runIds=new Set(state.runs.map(run=>`tile:${run.id}`));for(const [id,view] of consoleViews)if((id.startsWith('task:')&&!taskIds.has(id))||(id.startsWith('tile:')&&!runIds.has(id))){floatingConsoles.get(view.element)?.close();view.controller.destroy();consoleViews.delete(id);}const projectIds=new Set([...state.projects.map(item=>item.id),...(state.generalWorkspace?[state.generalWorkspace.id]:[])]);for(const [id,entry] of projectShells)if(!projectIds.has(id)){for(const runId of [...entry.views.keys()])forgetTerminalPane(entry,runId);projectShells.delete(id);}}
+function dropRemovedTaskConsoles(){
+  if(consoleViews.size){
+    const taskIds=new Set(state.tasks.map(task=>`task:${task.id}`)),runIds=new Set(state.runs.map(run=>`tile:${run.id}`));
+    for(const [id,view] of consoleViews)if((id.startsWith('task:')&&!taskIds.has(id))||(id.startsWith('tile:')&&!runIds.has(id))){
+      floatingConsoles.get(view.element)?.close();view.controller.destroy();consoleViews.delete(id);
+    }
+  }
+  if(!projectShells.size&&!deferredShellReads.size)return;
+  const projectIds=new Set(state.projects.map(item=>item.id));
+  if(state.generalWorkspace)projectIds.add(state.generalWorkspace.id);
+  const allowed=id=>projectIds.has(id)&&canDo('terminal',id);
+  for(const id of deferredShellReads)if(!allowed(id))deferredShellReads.delete(id);
+  for(const [id,entry] of projectShells)if(!allowed(id)){
+    for(const run of entry.items)if(sessionWorkspace?.views.has(run.id))forgetTerminalPane(sessionWorkspace,run.id);
+    for(const runId of [...entry.views.keys()])forgetTerminalPane(entry,runId);
+    projectShells.delete(id);
+  }
+}
 // The first state the page receives, from the event stream or a state read.
 let resolveFirstState;const firstState=new Promise(resolve=>{resolveFirstState=resolve;});
 // A performance mark when it arrives: the startup measurement (wiki/Development.md, Performance) reads it, and DevTools shows it.
@@ -27,6 +44,8 @@ function applyState(data,delta,{deferRender=false,fresh=false,records=null}={}) 
   notifyInputRequests();notifyOrganizations();aiNoticeTasks();
   if(selectedHistory&&!selectedHistory.external&&!state.projects.some(project=>project.id===selectedHistory.projectId))selectedHistory=null;
   dropRemovedTaskConsoles();
+  // A reconnect may have missed a shells event such as a rename. Refresh only workspaces already opened.
+  if(fresh)for(const id of projectShells.keys())void loadProjectShells(id);
   // Run clocks count on from the moment their reported active time arrived; finished or removed runs are forgotten.
   if('runs' in data){runClockReceivedAt.clear();for(const run of state.runs)runClockReceivedAt.set(run.id,stateReceivedAt);}
   // A project that went away gives its place to the first project of the open workspace (app/workspaces.js); an empty workspace keeps none open.
@@ -131,7 +150,7 @@ function handleStreamEvent(event){
   else if(event.type==='draft')aiWorkspaceActivity(event);
   else if(event.type==='organize')organizeProgress(event);
   else if(event.type==='terminal')window.AIWSTerminal?.receive(event.runId,event.offset,event.data);
-  else if(event.type==='shells')void loadProjectShells(event.projectId);
+  else if(event.type==='shells')projectShellsChanged(event);
   else if(event.type==='files')projectFilesChanged(event);
   else if(event.type==='plugins')void window.AIWSPlugins?.reload();
 }

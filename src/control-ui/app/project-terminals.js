@@ -176,6 +176,76 @@ function updateShell(id){
   const away=terminalStageMinimized(entry)?'minimized':entry.items.length&&!entry.layout?'docked':null,empty=element.querySelector('[data-terminal-empty]'),showEmpty=(!entry.items.length||away)&&!entry.pending.length&&(entry.loaded||!entry.loading);empty.hidden=!showEmpty;
   if(showEmpty){const html=terminalEmptyHtml(away);if(entry.emptyHtml!==html){empty.innerHTML=html;entry.emptyHtml=html;}}
 }
-async function loadProjectShells(id){const entry=shellEntry(id);if(entry.loading)return;entry.loading=true;const version=entry.version;if(terminalVisible(id))updateShell(id);try{const items=await api(`/projects/${id}/terminals`);if(entry.version!==version)return;const previous=new Map(entry.items.map(run=>[run.id,run]));entry.items=[...items.map(run=>{const known=previous.get(run.id);return known&&JSON.stringify(known)===JSON.stringify(run)?known:run;}),...entry.items.filter(run=>run.taskId)];for(const run of entry.items)if(run.terminalKind==='login'&&run.status!=='running'&&previous.has(run.id)&&previous.get(run.id)!==run)void loadProviderAccounts(run.provider,true);for(const runId of [...entry.views.keys()])if(!entry.items.some(run=>run.id===runId))forgetTerminalPane(entry,runId);entry.error='';entry.loaded=true;}catch(error){entry.error=error.message;}finally{entry.loading=false;if(entry.version!==version&&!entry.loaded)void loadProjectShells(id);else if(terminalVisible(id)||allTerminalsVisible()||workspaceHasFloatingConsole(entry))updateShell(id);else scheduleRender();}}
-// Opening a project fetches its (in-memory) terminal list early, so the Terminal tab renders at once.
-function prefetchProjectShells(id){const entry=shellEntry(id);if(!entry.loaded&&!entry.loading)void loadProjectShells(id);}
+const deferredShellReads=new Set();
+function projectShellsChanged({projectId:id,running}){
+  if(!canDo('terminal',id))return;
+  if(state.projectTerminalStatus&&running!==undefined){
+    if(running===null)delete state.projectTerminalStatus[id];
+    else state.projectTerminalStatus[id]=running;
+    // No terminal names or output are needed to refresh a sidebar dot.
+    if(!projectShells.has(id)){scheduleRender();return;}
+  }
+  void loadProjectShells(id);
+}
+// A service that predates the summary still needs a list read to determine the sidebar dots.
+function projectHasShells(id){
+  return canDo('terminal',id)&&(!state.projectTerminalStatus||Object.hasOwn(state.projectTerminalStatus,id)||
+    Boolean(projectShells.get(id)?.items.some(run=>!run.taskId)));
+}
+function prefetchProjectShells(id){
+  if(!canDo('terminal',id))return;
+  let entry=projectShells.get(id);
+  if(entry?.loaded||entry?.loading||entry?.error)return;
+  if(!projectHasShells(id)){
+    if(!entry&&(!state.runs.length||!savedProjectSessions(id).length))return;
+    entry||=shellEntry(id);entry.loaded=true;syncProjectSessions(id,entry);
+    return;
+  }
+  void loadProjectShells(id);
+}
+function prefetchVisibleShells(current){
+  if(document.hidden)return;
+  for(const id of deferredShellReads)void loadProjectShells(id);
+  deferredShellReads.clear();
+  // An empty project leaves neither its hidden DOM nor its poll behind.
+  if(state.projectTerminalStatus)for(const [id,entry] of projectShells){
+    if(id!==current?.id&&entry.loaded&&!entry.loading&&!entry.busy&&!entry.pending.length&&!entry.items.length&&
+      !entry.sessions.length&&!entry.views.size&&!Object.hasOwn(state.projectTerminalStatus,id))projectShells.delete(id);
+  }
+  if(!state.projectTerminalStatus||allTerminalsVisible()){
+    const projects=state.projectTerminalStatus?workspaceProjects():state.projects;
+    for(const item of projects)if(projectHasShells(item.id))prefetchProjectShells(item.id);
+  }
+  if(activeScreen==='board'&&current)prefetchProjectShells(current.id);
+  const detail=selectedTaskId&&taskById(selectedTaskId);
+  if(detail&&(activeScreen!=='board'||detail.projectId!==current?.id))prefetchProjectShells(detail.projectId);
+}
+async function loadProjectShells(id){
+  if(!canDo('terminal',id))return;
+  if(document.hidden){deferredShellReads.add(id);return;}
+  const entry=shellEntry(id);
+  // A shell may open or exit between requesting a list and drawing its response.
+  if(entry.loading){entry.again=true;return;}
+  entry.loading=true;const version=entry.version;
+  if(terminalVisible(id))updateShell(id);
+  try{
+    const items=await api('/projects/'+encodeURIComponent(id)+'/terminals');
+    if(projectShells.get(id)!==entry||!canDo('terminal',id)||entry.version!==version)return;
+    const previous=new Map(entry.items.map(run=>[run.id,run]));
+    entry.items=[...items.map(run=>{
+      const known=previous.get(run.id);
+      return known&&JSON.stringify(known)===JSON.stringify(run)?known:run;
+    }),...entry.items.filter(run=>run.taskId)];
+    for(const run of entry.items)if(run.terminalKind==='login'&&run.status!=='running'&&previous.has(run.id)&&previous.get(run.id)!==run)void loadProviderAccounts(run.provider,true);
+    for(const runId of [...entry.views.keys()])if(!entry.items.some(run=>run.id===runId))forgetTerminalPane(entry,runId);
+    entry.error='';entry.loaded=true;
+  }catch(error){entry.error=error.message;}
+  finally{
+    entry.loading=false;entry.lastRead=Date.now();
+    if(projectShells.get(id)===entry&&canDo('terminal',id)){
+      if(entry.again||entry.version!==version&&!entry.loaded){entry.again=false;void loadProjectShells(id);}
+      else if(terminalVisible(id)||allTerminalsVisible()||workspaceHasFloatingConsole(entry))updateShell(id);
+      else scheduleRender();
+    }
+  }
+}

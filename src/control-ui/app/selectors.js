@@ -77,5 +77,9 @@ const taskMatchesMilestone=item=>!milestoneFilter||activeScreen!=='board'||(mile
 /** The board tasks the toolbar shows: the archive or the open tasks, narrowed by the search, the agent and the milestone filter. */
 function filteredBoardTasks(){const needle=searchFold(query);return boardTasks().filter(item=>Boolean(item.archivedAt)===archiveView&&taskMatchesQuery(item,needle)&&(!providerFilter||taskProvider(item)===providerFilter)&&taskMatchesMilestone(item));}
 // Whether a project has running terminals or agent runs; the projects with running agents are found once per state.
-function projectTerminalsRunning(id){return Boolean(projectShells.get(id)?.items.some(run=>run.status==='running'));}
+function projectTerminalsRunning(id){
+  if(!canDo('terminal',id))return false;
+  const entry=projectShells.get(id);
+  return entry?.loaded?entry.items.some(run=>run.status==='running'):state.projectTerminalStatus?.[id]===true;
+}
 const projectsWithRunningAgents=()=>derived('runningProjects',stateVersion,()=>{const owner=new Map(state.tasks.map(task=>[task.id,task.projectId]));return new Set(state.runs.filter(run=>run.status==='running').map(run=>owner.get(run.taskId)).filter(Boolean));});

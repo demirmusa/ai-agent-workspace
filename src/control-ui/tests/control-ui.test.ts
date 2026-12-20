@@ -5117,6 +5117,45 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('.run-script-card').textContent).toContain('Renamed'));click('[data-remove-run-script]');
     await wait(()=>expect(server.service.snapshot().projects.find(item=>item.id===project.id)?.runScripts).toEqual([]));
   },15000);
+  it('reads only requested project terminals, coalesces shell events and keeps sidebar dots without offscreen panes', async () => {
+    await createProject();
+    expect(server.service.publicState(false).projectTerminalStatus).toEqual({});
+    window.eval(`(()=>{
+      const real=api;window.__requests=0;
+      window.api=async(path,...args)=>{
+        if(!/^\\/projects\\/[^/]+\\/terminals$/.test(path))return real(path,...args);
+        window.__requests++;
+        if(window.__requests===1)await new Promise(resolve=>{window.__release=resolve;});
+        return [];
+      };
+      const original=state.projects;
+      state.projects=[...original,...Array.from({length:500},(_,i)=>({...original[0],id:'extra'+i}))];
+      state.projectTerminalStatus={extra15:true,extra25:false};
+      prefetchVisibleShells(project());
+      handleStreamEvent({type:'shells',projectId:'extra16',running:true});
+      window.__checks=[projectTerminalsRunning('extra15'),projectTerminalsRunning('extra25'),projectTerminalsRunning('extra16'),projectShells.size];
+      handleStreamEvent({type:'shells',projectId:'extra16',running:null});
+      window.__checks.push(projectHasShells('extra16'));
+      state.projects=original;state.projectTerminalStatus={};
+    })()`);
+    expect(window.eval('window.__checks')).toEqual([true,false,true,0,false]);
+    expect(window.eval('window.__requests')).toBe(0);
+    window.eval("for(let i=0;i<10;i++)handleStreamEvent({type:'shells',projectId})");
+    expect(window.eval('window.__requests')).toBe(1);
+    window.eval('window.__release()');
+    await wait(()=>expect(window.eval('window.__requests')).toBe(2));
+    await wait(()=>expect(window.eval('projectShells.get(projectId).loading')).toBe(false));
+    expect(window.eval('window.__requests')).toBe(2);
+    window.eval(`(()=>{
+      const access=state.access;
+      state.access={roles:{[projectId]:'viewer'},actions:{terminal:'member'}};
+      dropRemovedTaskConsoles();
+      handleStreamEvent({type:'shells',projectId});
+      state.access=access;
+    })()`);
+    expect(window.eval('projectShells.size')).toBe(0);
+    expect(window.eval('window.__requests')).toBe(2);
+  });
   it('opens a project shell, sends input, preserves it across tabs, and isolates and closes terminals', async () => {
     await loadFloatingConsoleStyles();
     let onInput!: (value:string)=>void, onResize!: (size:{cols:number;rows:number})=>void;
@@ -5131,7 +5170,8 @@ describe('control center renderer with the real local API', () => {
       onResize(callback:typeof onResize){onResize=callback;}
       dispose(){} focus(){}
     }
-    (window as unknown as {Terminal:unknown}).Terminal=ShellProbe;
+    const useShellProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=ShellProbe;};
+    useShellProbe();
     await usePtyHelper();
     await createProject();click('#project-tab-terminal');
     expect(element('#project-tab-terminal').getAttribute('aria-selected')).toBe('true');
@@ -5141,6 +5181,7 @@ describe('control center renderer with the real local API', () => {
     const project=server.service.snapshot().projects[0]!;
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
     await wait(()=>expect(element('.project-shell-host .terminal-instance')).toBeTruthy());
+    expect(server.service.publicState(false).projectTerminalStatus).toEqual({[project.id]:true});
     const run=server.service.projectTerminals.list(project.id)[0]!;
     const instance=element('.project-shell-host .terminal-instance');
     click('[data-terminal-float]');const floating=element('.floating-console');
@@ -5167,10 +5208,9 @@ describe('control center renderer with the real local API', () => {
     expect((await fetch(server.url+path+'/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:'bad'})})).status).toBe(404);
     const invalid=await fetch(`${server.url}/api/projects/${project.id}/terminals/${run.id}/resize`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cols:0,rows:30})});expect(invalid.status).toBe(400);
     await closeWindow(window, pageIdle);
-    await mountRenderer({['aiws.project-tab.'+project.id]:'terminal'});
+    await mountRenderer({['aiws.project-tab.'+project.id]:'terminal'},useShellProbe);
     await wait(()=>expect(element('.project-shell-host').textContent).toContain('PROJECT_SHELL_OK'));
     expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);
-    (window as unknown as {Terminal:unknown}).Terminal=ShellProbe;
     click('[data-shell-close]');await wait(()=>expect(element('#modal').textContent).toContain('Tüm terminaller kapatılsın mı?'));click('#modal [data-action="close-modal"]');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);click('[data-shell-close]');await confirmDialog();await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(0));
     await wait(()=>expect(window.document.querySelector('.project-shell-host .terminal-instance')).toBeNull());
     click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
