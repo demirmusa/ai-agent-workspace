@@ -622,7 +622,7 @@ export class ControlService extends EventEmitter {
   }
   private view(includeJournal = true, all = false): ControlState {
     return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats(),
-      usageRuns: (taskIds) => this.store.records.usageRuns(taskIds), allRecords: () => ({ tasks: this.store.records.tasks(), runs: this.store.records.runs(), questions: this.store.records.questions() }) }, includeJournal, all);
+      usageRuns: (taskIds) => this.store.records.usageRuns(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
   }
   /** What live session discovery knows of the service's own work: its unfinished runs with their tasks (live-sessions.ts). */
   private liveContext(): LiveContext {

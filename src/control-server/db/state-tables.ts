@@ -28,6 +28,7 @@ import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMiss
 import type { RecordDigest, Records, StoredRecord } from './records.js';
 import type { Repositories } from './repositories.js';
 import type { IgnoredWorkItems } from './codecs/code-host.js';
+import { batches } from './work-queries.js';
 
 type Keyed = { id: string } & Record<string, unknown>;
 /**
@@ -66,6 +67,8 @@ export class StateTables {
   private readonly collections: Record<RecordCollection, Records<Keyed>>;
   /** Each stored record by collection and id; a value's records by value name and key. */
   private readonly known = new Map<string, Map<string, Stored>>();
+  /** What the rows of a work record that left memory held, while work-records.ts still holds it (`compare`, `release`). */
+  private readonly away = new Map<string, Stored>();
   /** A fingerprint of each value as last written; a value is small and compared whole at every write. */
   private readonly fingerprints = new Map<StoredValueName, string>();
   private pass = 0;
@@ -92,6 +95,7 @@ export class StateTables {
    */
   read(track = true, work?: Partial<Record<RecordCollection, readonly string[]>>): Partial<ControlState> {
     const state: Record<string, unknown> = {};
+    if (track) this.away.clear();
     for (const name of STORED_VALUE_NAMES) {
       const definition = STORED_VALUES[name], items = definition.records(this.tables).query({}, { digests: track });
       if (items.length) state[name] = definition.read(items);
@@ -107,11 +111,8 @@ export class StateTables {
   }
   /** Stored records of a collection by id, in collection order; read in batches, so a long list stays under SQLite's limit of parameters. */
   private stored(name: RecordCollection, ids: readonly string[], digests: boolean): Array<StoredRecord<Keyed>> {
-    const records = this.collections[name], items: Array<StoredRecord<Keyed>> = [];
-    for (let start = 0; start < ids.length; start += 500) {
-      const batch = ids.slice(start, start + 500);
-      items.push(...records.query({ where: `${records.aggregate.keyColumn} IN (${batch.map(() => '?').join(', ')})`, params: [...batch] }, { digests }));
-    }
+    const records = this.collections[name];
+    const items = batches(ids, (batch) => records.query({ where: `${records.aggregate.keyColumn} IN (${batch.map(() => '?').join(', ')})`, params: [...batch] }, { digests }));
     return items.sort((a, b) => a.order - b.order);
   }
   /**
@@ -124,24 +125,29 @@ export class StateTables {
     const removals = this.removals.get(name), wanted = [...new Set(ids)].filter((id) => !known.has(id) && !removals?.has(id));
     if (!wanted.length) return [];
     const items = this.stored(name, wanted, true);
-    for (const item of items) known.set(item.key, stored(item));
+    for (const item of items) { known.set(item.key, stored(item)); this.away.delete(`${name} ${item.key}`); }
     return items.map((item) => item.value);
   }
   /** A work record left memory (work-records.ts eviction): it is read again when needed. */
   evict(name: RecordCollection, id: string): void {
-    this.known.get(name)?.delete(id);
+    const known = this.known.get(name), entry = known?.get(id);
+    if (entry) this.away.set(`${name} ${id}`, entry);
+    known?.delete(id);
     this.refused.delete(`${name} ${id}`); this.orphans.delete(`${name} ${id}`);
   }
+  /** A record that left memory is no longer held anywhere: nothing compares it again. */
+  release(name: RecordCollection, id: string): void { this.away.delete(`${name} ${id}`); }
   /** Where a record in memory is stored; undefined for one not stored yet. */
   position(name: RecordCollection, id: string): number | undefined { return this.known.get(name)?.get(id)?.position; }
   /** Whether a work record is removed and not deleted yet. */
   removed(name: RecordCollection, id: string): boolean { return Boolean(this.removals.get(name)?.has(id)); }
   /**
    * Whether a record in memory is what its rows hold: 'same', 'changed' (an edit the writes have not stored), or
-   * 'unknown' when no write since a failed transaction compared it.
+   * 'unknown' when no write since a failed transaction compared it. A record that left memory compares with what its rows
+   * held when it left.
    */
   compare(name: RecordCollection, item: Keyed): 'same' | 'changed' | 'unknown' {
-    const known = this.known.get(name)?.get(item.id);
+    const known = this.known.get(name)?.get(item.id) ?? this.away.get(`${name} ${item.id}`);
     if (!known?.digest) return 'unknown';
     return this.digestOf(this.collections[name], item.id, item, known.digestPosition) === known.digest ? 'same' : 'changed';
   }
@@ -177,7 +183,7 @@ export class StateTables {
     if (!WORK_COLLECTIONS.has(name)) throw new Error(`${name} records are deleted by leaving the state.`);
     let removals = this.removals.get(name);
     if (!removals) this.removals.set(name, removals = new Set());
-    for (const id of ids) { removals.add(id); this.refused.delete(`${name} ${id}`); this.orphans.delete(`${name} ${id}`); }
+    for (const id of ids) { removals.add(id); this.away.delete(`${name} ${id}`); this.refused.delete(`${name} ${id}`); this.orphans.delete(`${name} ${id}`); }
   }
   /** After the write's transaction committed: its deletions are done. */
   committed(): void {

@@ -51,6 +51,10 @@ export function decodeReplay(encoding: string, data: Uint8Array): string {
   return inflateSync(data).toString('utf8');
 }
 /** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
+/** What the replay checks read of a run's stored row (`replayOwner`, `replayOwners`). */
+const REPLAY_OWNER_COLUMNS = 'runs.id AS id, runs.terminal_kind IS NOT NULL AS terminal, runs.status AS status, runs.started_at AS startedAt, runs.finished_at AS finishedAt';
+type ReplayOwnerRow = { id: string; terminal: number; status: Run['status']; startedAt: string; finishedAt: string | null };
+const replayOwner = (row: ReplayOwnerRow): { run: Run; terminal: boolean } => ({ run: { id: row.id, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt } as Run, terminal: Boolean(row.terminal) });
 const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
 /** Appends a PTY chunk to the run's in-memory replay and returns the chunk's offset in the run's terminal stream. */
 export function appendReplay(run: Run, previous: string, data: string): number {
@@ -336,7 +340,9 @@ export class ControlStore implements AuditStorage {
         load: (name, ids) => stateTables.load(name, ids) as unknown as Array<Task | Run | Question>,
         position: (name, id) => stateTables.position(name, id),
         compare: (name, item) => stateTables.compare(name, item as unknown as { id: string } & Record<string, unknown>),
+        removed: (name, id) => stateTables.removed(name, id),
         evicted: (name, id) => stateTables.evict(name, id),
+        release: (name, id) => stateTables.release(name, id),
         loaded: () => this.scheduleEviction(),
       });
       // The latest runs of the live tasks join the working set.
@@ -400,7 +406,8 @@ export class ControlStore implements AuditStorage {
       trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
       deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
       replayLengths: db.prepare('SELECT run_id, length FROM terminal_replays'),
-      replayOwners: db.prepare('SELECT runs.id AS id, runs.terminal_kind IS NOT NULL AS terminal, runs.status AS status, runs.started_at AS startedAt, runs.finished_at AS finishedAt FROM terminal_replays JOIN runs ON runs.id = terminal_replays.run_id'),
+      replayOwner: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM runs WHERE id = ?`),
+      replayOwners: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM terminal_replays JOIN runs ON runs.id = terminal_replays.run_id`),
     };
   }
   /** The settings file and its text; undefined when there is none. */
@@ -409,7 +416,6 @@ export class ControlStore implements AuditStorage {
     const raw = readFileSync(this.settingsPath, 'utf8');
     try { return { value: JSON.parse(raw) as ControlSettings, raw }; } catch { throw new Error(`Damaged control settings: ${this.settingsPath}`); }
   }
-  /** Reads the stored state; with track, it also becomes what the next save compares with. */
   /**
    * Reads the stored state; with track, it also becomes what the next save compares with, and of the tasks, runs and
    * questions only the live ones are read (the working set, work-records.ts). Without track every record is read.
@@ -560,8 +566,11 @@ export class ControlStore implements AuditStorage {
     this.commitPending();
     return this.recordPages;
   }
-  /** Writes every change since the previous save in one transaction, comparing every record. */
-  save(): void { this.write(false); }
+  /**
+   * Writes every change since the previous save in one transaction, comparing every record, also those that left memory
+   * while something still holds them (work-records.ts adopt).
+   */
+  save(): void { if (!this.closed && this.db) this.records.adopt(undefined); this.write(false); }
   /**
    * Writes every change since the previous save in one transaction. A scheduled save (`marked`) encodes only the records
    * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts).
@@ -764,18 +773,24 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db) return step;
     const started = performance.now(), spent = (): boolean => performance.now() - started >= budgetMs, statements = this.statements;
     if (this.replaysWritable) {
-      // A replay's run: the instance in memory, else the stored one (a project terminal is always in memory).
+      // A replay's run: the instance in memory, else what the checks read of the stored one (a project terminal is always
+      // in memory); a stored run is read whole only for the replay it compacts.
       const terminals = new Map(this.state.terminals.map((run) => [run.id, run]));
-      const owner = (runId: string): { run: Run; terminal: boolean } | undefined => {
+      const owner = (runId: string): { run: Run; terminal: boolean; stored?: boolean } | undefined => {
         const terminal = terminals.get(runId);
         if (terminal) return { run: terminal, terminal: true };
-        const run = (this.records.peek('runs', runId) as Run | undefined) ?? this.tables.runs.get(runId) as Run | undefined;
-        return run ? { run, terminal: false } : undefined;
+        const run = this.records.peek('runs', runId) as Run | undefined;
+        if (run) return { run, terminal: false };
+        const row = statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
+        return row ? { ...replayOwner(row), stored: true } : undefined;
       };
       this.pass.started ||= now;
       const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
         const found = owner(runId);
-        return !found ? 'removed' : this.settled(found.run, now) ? this.compact(found.run, this.replayLimit(found, now)) : 'skipped';
+        if (!found) return 'removed';
+        if (!this.settled(found.run, now)) return 'skipped';
+        const run = found.stored ? this.tables.runs.get(runId) as Run | undefined : found.run;
+        return run ? this.compact(run, this.replayLimit(found, now)) : 'removed';
       };
       while (!step.more) {
         const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
@@ -792,8 +807,7 @@ export class ControlStore implements AuditStorage {
       if (!step.more && !this.replayChecks.length && now >= this.replayCheckDue) {
         this.replayCheckDue = now + REPLAY_CHECK_MS;
         // What the limits read of each run, from the stored rows; a run in memory may be newer.
-        const stored = new Map((statements.replayOwners!.all() as Array<{ id: string; terminal: number; status: Run['status']; startedAt: string; finishedAt: string | null }>)
-          .map((row) => [row.id, { run: { id: row.id, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt } as Run, terminal: Boolean(row.terminal) }]));
+        const stored = new Map((statements.replayOwners!.all() as ReplayOwnerRow[]).map((row) => [row.id, replayOwner(row)]));
         const limits = (runId: string): { run: Run; terminal: boolean } | undefined => { const memory = terminals.get(runId) ?? this.records.peek('runs', runId) as Run | undefined; return memory ? { run: memory, terminal: terminals.has(runId) } : stored.get(runId); };
         this.replayChecks = (statements.replayLengths!.all() as Array<{ run_id: string; length: number }>)
           .filter(({ run_id: runId, length }) => { const found = limits(runId); return !found || length > this.replayLimit(found, now); }).map((row) => row.run_id);

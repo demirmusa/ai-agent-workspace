@@ -2164,7 +2164,7 @@ describe('control center renderer with the real local API', () => {
       await wait(()=>expect(element('.workers-empty').textContent).toContain('Çalışan worker yok'));
       // A project member's run summary shows the run's worker: its pod, state, phase, last event and the generic warning.
       const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
-      server.service.store.state.runs.push(record as never);await window.eval('refresh()');mode('kubernetes');
+      server.service.store.state.runs.push(record as never);server.service.store.scheduleSave({ runs:[record as never] });await window.eval('refresh()');mode('kubernetes');
       click('#overview-nav');click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
       await wait(()=>expect(element(`[data-run-worker="${run}"]`).textContent).toContain('FailedScheduling'));
       const line=element(`[data-run-worker="${run}"]`);
@@ -2176,7 +2176,7 @@ describe('control center renderer with the real local API', () => {
       expect(element('#dashboard-nav').classList.contains('active')).toBe(true);expect(window.document.querySelector('.workers-page')).toBeNull();
       expect(requests.filter(url=>url==='/api/system/workers').length).toBeGreaterThanOrEqual(3);
       mode('native');
-    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 });server.service.store.scheduleSave({ runs:[run] }); }
   });
 
   it('workers: backs off after a failed read of a run\'s worker and never asks again after a 409', async () => {
@@ -2197,7 +2197,7 @@ describe('control center renderer with the real local API', () => {
     const poll=()=>window.eval('pollWorkers();render();');
     try {
       const record={ id:run, taskId:item.id, provider:'codex', status:'running', startedAt:at, finishedAt:null, exitCode:null, executionMode:'kubernetes', pendingCommands:[], continuation:0, terminalMode:'stream' };
-      server.service.store.state.runs.push(record as never);await window.eval('refresh()');
+      server.service.store.state.runs.push(record as never);server.service.store.scheduleSave({ runs:[record as never] });await window.eval('refresh()');
       window.eval(`applyState({settings:{...state.settings,executionMode:'kubernetes'}});render();`);
       click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');
       // A failed read shows its error and is not repeated by renders or the timer until its back-off has passed.
@@ -2221,7 +2221,7 @@ describe('control center renderer with the real local API', () => {
       const asked=requests.length;elapse();poll();poll();
       await new Promise(resolve=>setTimeout(resolve,50));
       expect(requests).toHaveLength(asked);expect(entry().refused).toBe(true);
-    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 }); }
+    } finally { window.fetch=base;for(const entry of server.service.store.state.runs)if(entry.id===run)Object.assign(entry,{ status:'completed', finishedAt:at, exitCode:0 });server.service.store.scheduleSave({ runs:[run] }); }
   });
 
   it('asks before Escape discards typed input, keeps the dialog on a backdrop click, and undoes an archive from the toast', async () => {

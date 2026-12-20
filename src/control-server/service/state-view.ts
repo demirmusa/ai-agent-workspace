@@ -26,7 +26,7 @@ export interface StateViewSources {
   projectStats: () => NonNullable<ControlState['projectStats']>;
   /** The usage of every run of these tasks, also of runs not in memory (work-records.ts usageRuns). */
   usageRuns: (taskIds: readonly string[]) => Iterable<UsageRun>;
-  /** Every task, run and question, read from the database (`all`). */
+  /** Every task, run and question, read from the database without bringing them into memory (`all`). */
   allRecords: () => Pick<ControlState, 'tasks' | 'runs' | 'questions'>;
 }
 

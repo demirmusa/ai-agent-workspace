@@ -12,6 +12,14 @@ import { TASK_RUNS } from './codecs/runs.js';
 
 type Condition = [sql: string, params: SQLInputValue[]];
 const list = (values: readonly string[]): string => values.map(() => '?').join(', ');
+/** Lists longer than this are read in batches, so that a statement stays under SQLite's limit of parameters. */
+export const BATCH = 500;
+/** Reads a long list of values in batches of BATCH and joins what each batch read. */
+export const batches = <T>(values: readonly string[], read: (batch: readonly string[]) => T[]): T[] => {
+  const out: T[] = [];
+  for (let start = 0; start < values.length; start += BATCH) out.push(...read(values.slice(start, start + BATCH)));
+  return out;
+};
 /** `column IN (…)`; an empty list matches nothing, as `includes` on an empty array does. */
 const among = (column: string, values: readonly string[]): Condition => values.length ? [`${column} IN (${list(values)})`, [...values]] : ['0', []];
 
@@ -65,9 +73,9 @@ export class WorkQueries {
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
   questionIds(query: QuestionQuery): string[] { return this.ids('questions', questionConditions(query)); }
-  /** The distinct provider session ids of the task runs, lower case. */
-  runSessionIds(): string[] {
-    return (this.statement(`SELECT DISTINCT lower(session_id) AS id FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string }>).map((row) => row.id);
+  /** The provider session id of each task run that has one, lower case, with the run id. */
+  runSessionIds(): Array<{ id: string; sessionId: string }> {
+    return this.statement(`SELECT id, lower(session_id) AS sessionId FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string; sessionId: string }>;
   }
 
   /**
@@ -85,15 +93,16 @@ export class WorkQueries {
   }
   /** The start of every stored run of these tasks, in collection order: what their latest run is chosen by. */
   runStarts(taskIds: readonly string[]): RunStart[] {
-    if (!taskIds.length) return [];
-    return this.statement(`SELECT id, task_id AS taskId, provider, started_at AS startedAt FROM runs WHERE ${TASK_RUNS} AND task_id IN (${list(taskIds)}) ORDER BY position`).all(...taskIds) as unknown as RunStart[];
+    const rows = batches(taskIds, (batch) => this.statement(`SELECT id, task_id AS taskId, provider, started_at AS startedAt, position FROM runs WHERE ${TASK_RUNS} AND task_id IN (${list(batch)})`).all(...batch) as unknown as Array<RunStart & { position: number }>);
+    return rows.sort((a, b) => a.position - b.position).map(({ position: _position, ...start }) => start);
   }
   /** The usage of each stored run that reported one, of these tasks or (undefined) of every task, with the run id. */
   usageRuns(taskIds: readonly string[] | undefined): Array<UsageRun & { id: string }> {
-    if (taskIds && !taskIds.length) return [];
-    const rows = this.statement(`SELECT id, task_id AS taskId, u_input_tokens AS inputTokens, u_output_tokens AS outputTokens, u_cache_read_tokens AS cacheReadTokens, u_cache_write_tokens AS cacheWriteTokens, u_total_tokens AS totalTokens, u_cost_usd AS costUsd, u_recorded_at AS recordedAt
-      FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${taskIds ? ` AND task_id IN (${list(taskIds)})` : ''} ORDER BY position`).all(...(taskIds ?? [])) as unknown as Array<{ id: string; taskId: string } & NonNullable<UsageRun['usage']>>;
-    return rows.map(({ id, taskId, ...usage }) => ({ id, taskId, usage }));
+    type Row = { id: string; taskId: string; position: number } & NonNullable<UsageRun['usage']>;
+    const read = (batch: readonly string[] | undefined): Row[] => this.statement(`SELECT id, task_id AS taskId, position, u_input_tokens AS inputTokens, u_output_tokens AS outputTokens, u_cache_read_tokens AS cacheReadTokens, u_cache_write_tokens AS cacheWriteTokens, u_total_tokens AS totalTokens, u_cost_usd AS costUsd, u_recorded_at AS recordedAt
+      FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}`).all(...(batch ?? [])) as unknown as Row[];
+    const rows = taskIds ? batches(taskIds, read) : read(undefined);
+    return rows.sort((a, b) => a.position - b.position).map(({ id, taskId, position: _position, ...usage }) => ({ id, taskId, usage }));
   }
 
   private ids(table: string, conditions: Condition[]): string[] {

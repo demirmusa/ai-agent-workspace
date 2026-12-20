@@ -121,6 +121,34 @@ describe('marked saves', () => {
     expect(persisted(store)).toEqual(memory(store));
   });
 
+  it('store an edit to a record that left memory while something still held it', () => {
+    vi.useFakeTimers();
+    const missed: MissedChangeError[] = []; onMissedChange((error) => missed.push(error));
+    const store = open(); load(store);
+    const held = store.records.task('t3')!;
+    vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 't3')).toBeUndefined();
+    held.title = 'Held';
+    store.scheduleSave({}); vi.advanceTimersByTime(200);
+    expect(missed.map((error) => [error.where, error.collection, error.id])).toEqual([['save', 'tasks', 't3']]);
+    expect(store.records.peek('tasks', 't3')).toBe(held);
+    vi.advanceTimersByTime(200);
+    expect(find(store.readPersisted().tasks, 't3').title).toBe('Held');
+  });
+
+  it('leave the runs of removed tasks out of usage and session ids before the save deletes them', () => {
+    vi.useFakeTimers();
+    const store = open(), state = load(store);
+    const ended: Run = { ...run('r5', 't3'), status: 'completed', finishedAt: at, sessionId: 'SESSION-5', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: null, recordedAt: at } };
+    state.runs.push(ended); store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('runs', 'r5')).toBeUndefined();
+    expect(store.records.usageRuns(['t3'])).toHaveLength(1);
+    expect(store.records.runSessionIds().has('session-5')).toBe(true);
+    store.records.removeTasks(new Set(['t3']));
+    expect(store.records.usageRuns(['t3'])).toEqual([]);
+    expect(store.records.runSessionIds().has('session-5')).toBe(false);
+  });
+
   it('pick up an unmarked change by their sweep, and an explicit save compares everything', () => {
     marksOnly(); vi.useFakeTimers();
     const store = open(), state = load(store);

@@ -106,9 +106,10 @@ export class RecordPages {
     db.function('aiws_task_key', { deterministic: true }, (id) => localTaskKey(String(id ?? '')));
   }
 
-  /** Every task or run, in collection order. */
+  /** Every task, run or question, in collection order. */
   allTasks(): Task[] { return this.tables.tasks.all(); }
   allRuns(): RunRecord[] { return this.tables.runs.all(); }
+  allQuestions(): Question[] { return this.tables.questions.all(); }
 
   /**
    * The provider sessions a project's tasks hold (an imported session, a resumed one, a run's), each with its task: the

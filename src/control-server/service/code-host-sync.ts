@@ -173,11 +173,12 @@ export class CodeHostSync {
       const result = await host.workItems.sync(structuredClone(project), before, { defaultProvider: ctx.providerSettings(projectId).defaultProvider, intakeSince: watch.issuesSince, connectedAt: watch.connectedAt, ignored: state.ignoredWorkItems?.[projectId] ?? [], images: this.deps.attachments });
       if (this.stopped(host)) return structuredClone(project);
       // Preserve edits that arrived while network requests were in flight, but retain remote IDs.
-      const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []);
+      const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []), touched: Task[] = [];
       for (const remote of result.tasks) {
         if (remote.workItem && state.ignoredWorkItems?.[projectId]?.includes(remote.workItem.number)) continue;
         const current = ctx.records.task(remote.id) ?? (remote.workItem ? ctx.records.tasks({ projectId, workItemNumber: remote.workItem.number })[0] : undefined);
         if (current) {
+          touched.push(current);
           const original = previous.get(current.id);
           if (original && current.updatedAt !== original.updatedAt) { dirty = true; if (remote.workItem) current.workItem = remote.workItem; }
           else {
@@ -190,7 +191,7 @@ export class CodeHostSync {
           const added = { ...remote, projectId };
           // The pushed status reaches the host on the next sync, which the dirty mark brings forward.
           if (added.workItem && opened.has(added.workItem.number) && this.startIntake(project, host, added, result.openedBy?.[added.workItem.number])) dirty = true;
-          ctx.records.addTasks(added);
+          ctx.records.addTasks(added); touched.push(added);
         }
       }
       const leftOut = (result.untrusted ?? []).map((number) => `#${number}`).join(', ');
@@ -209,7 +210,7 @@ export class CodeHostSync {
       this.changes.synced(projectId, { remote: remoteMark, since: project.updatedAt, tasks: ctx.records.tasks({ projectId }).length, dirty, at: Date.now(), startedAt });
       if (started > watch.issuesSince) watch.issuesSince = started;
       // A broadcast may commit while the comments load: mark what changed so far (without scheduling one).
-      ctx.store.changes.mark({ projects: [project] });
+      ctx.store.changes.mark({ projects: [project], tasks: touched });
       if (host.comments) try {
         const comments = await host.comments.list(project, watch.commentsSince);
         if (this.stopped(host)) return structuredClone(project);
