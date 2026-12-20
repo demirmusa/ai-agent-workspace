@@ -1067,6 +1067,7 @@ window.AIWSTranslationsEn = {
   "Ana menü": "Main menu",
   "Kenar çubuğunu daralt": "Collapse sidebar",
   "Kenar çubuğunu genişlet": "Expand sidebar",
+  "Kenar çubuğunun genişliği": "Sidebar width",
   "Çalışma görünümleri": "Workspace views",
   "Agent kütüphanesi": "Agent library",
   "Sistemi aç veya mevcut görevler bitince durdur": "Enable system or stop after current tasks finish",

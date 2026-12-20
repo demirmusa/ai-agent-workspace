@@ -233,6 +233,7 @@
   <script src="/app/sidebar-archive.js" defer></script>
   <script src="/app/workspaces.js" defer></script>
   <script src="/app/sidebar.js" defer></script>
+  <script src="/app/sidebar-resize.js" defer></script>
   <script src="/app/board-toolbar.js" defer></script>
   <script src="/app/board-columns.js" defer></script>
   <script src="/app/list-view.js" defer></script>
@@ -406,6 +407,7 @@
           <div class="connection"><span class="ui-dot" id="connection-dot" data-tone="needs"></span><span id="connection-label">Bağlanıyor…</span></div>
         </div>
       </div>
+      <div id="sidebar-resizer" class="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Kenar çubuğunun genişliği" aria-controls="main-sidebar" title="Genişliği ayarlamak için sürükle veya sol/sağ ok tuşlarını kullan" tabindex="0"></div>
     </aside>
     <main id="main">
       <div id="dock-frame" class="dock-frame"><aside id="dock-left" class="dock-slot" data-dock-slot="left" hidden><div class="dock-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sol terminal alanının genişliği" title="Sol terminal alanının genişliği"></div><div class="dock-body"></div></aside><div class="workspace"><div id="error-banner" class="error-banner" role="alert" data-tone="failed" hidden></div>
