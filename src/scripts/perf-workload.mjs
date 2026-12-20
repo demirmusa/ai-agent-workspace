@@ -82,7 +82,9 @@ const mib = bytes => +(bytes / 1048576).toFixed(2);
 // Simulate concurrent worker callbacks in the controller process. No Git, network, provider or container.
 async function soak(service) {
   const { store } = service;
-  const probe = store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE id >= 'sim-' AND id < 'sim.'");
+  // Normal retention can remove earlier rounds. Check each committed range while it is current.
+  const probe = store.db.prepare("SELECT MAX(seq) AS last, COUNT(*) AS n FROM events WHERE seq > ? AND id GLOB 'sim-*'");
+  let cursor = store.db.prepare('SELECT COALESCE(MAX(seq),0) AS last FROM events').get().last;
   const start = performance.now(), cpu = process.cpuUsage();
   let rounds = 0, peakRss = 0, peakHeap = 0, worstRound = 0;
   do {
@@ -94,6 +96,9 @@ async function soak(service) {
         type: 'simulation', message: 'worker output', createdAt: new Date().toISOString() });
     }));
     await store.flush();
+    const committed = probe.get(cursor);
+    if (committed.n !== workers) throw new Error(`Worker output lost at round ${rounds}`);
+    cursor = committed.last;
     service.publicState(false);
     rounds++;
     const cost = performance.now() - then;
@@ -105,7 +110,6 @@ async function soak(service) {
     await delay(Math.max(0, 1000 - cost));
   } while (performance.now() - start < seconds * 1000);
   const used = process.cpuUsage(cpu);
-  if (probe.get().n !== rounds * workers) throw new Error('Worker output lost');
   global.gc();
   return { workers, rounds, events: rounds * workers, elapsedMs: Math.round(performance.now() - start),
     cpuMs: Math.round((used.user + used.system) / 1000), peakRss: mib(peakRss), peakHeap: mib(peakHeap),
