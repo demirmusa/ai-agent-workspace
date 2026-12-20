@@ -16,6 +16,7 @@ aiws-contract.workspace = true
 aiws-ui.workspace = true
 aiws-worker.workspace = true
 clap.workspace = true
+indexmap = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 

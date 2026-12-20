@@ -5,6 +5,7 @@
 //! (`src/shared/contract/native-contract.json`) and printed by the hidden `aiws __native-commands`. Every other
 //! command line goes to the TypeScript CLI (`forward.rs`), so `aiws` can be this binary on an agent's `PATH`.
 
+mod diff;
 mod dispatch;
 mod forward;
 mod history;
@@ -77,6 +78,12 @@ enum Control {
 
 #[derive(Subcommand)]
 enum Inspect {
+    /// Parse NUL-delimited raw and numeric Git changes, untracked paths and conflicts.
+    #[command(name = aiws_contract::inspection::DIFF_COMMAND)]
+    Diff,
+    /// Count lines in Git numstat output without collecting changed paths.
+    #[command(name = aiws_contract::inspection::TOTALS_COMMAND)]
+    Totals,
     /// Summarize verified session files from a JSON Lines manifest.
     #[command(name = aiws_contract::inspection::HISTORY_COMMAND)]
     History,
@@ -141,6 +148,9 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Transfer(Transfer::Pack) => aiws_worker::pack_zip(),
         Control::Transfer(Transfer::Unpack(command)) => command.run(),
         Control::Inspect(Inspect::History) => history::run().map_err(|error| Error(error.to_string())),
+        Control::Inspect(mode @ (Inspect::Diff | Inspect::Totals)) => {
+            diff::run(matches!(mode, Inspect::Totals)).map_err(|error| Error(error.to_string()))
+        }
         Control::Runs(runs) => runs.run(&mut context),
         Control::Ui(ui) => ui.run(forward::package_folder()),
     };
