@@ -63,7 +63,8 @@ export const runs = aggregate<RunRecord>({
     { name: 'runs_started', columns: ['started_at', 'id'], where: 'terminal_kind IS NULL' },
     { name: 'runs_project', columns: ['project_id'], where: 'project_id IS NOT NULL' },
     { name: 'runs_live', columns: ['status'], where: "status IN ('running', 'waiting', 'paused')" },
-    { name: 'runs_session', columns: ['provider', 'session_id'], where: 'session_id IS NOT NULL' },
+    { name: 'runs_session_folded', columns: ['provider', 'lower(session_id)'], where: 'session_id IS NOT NULL' },
+    { name: 'runs_resumed_session', columns: ['hr_provider', 'lower(hr_session_id)'], where: 'hr_session_id IS NOT NULL' },
     { name: 'run_snapshots_agent', table: 'run_snapshots', columns: ['agent_id'], where: 'agent_id IS NOT NULL' },
   ],
 });

@@ -38,7 +38,7 @@ function render() {
     const historyActive=activeScreen==='board'&&Boolean(current)&&['editor','sessions','terminal','settings','schedules'].includes(projectTab());
     $('#ai-create-task').hidden=!isTaskBoardPage()&&activeScreen!=='board'||!current||historyActive;updateAITab();syncAISheet();
     renderProjectTabBar();renderFilesPanel();
-    if(activeScreen==='board'&&current){if(projectTab()!=='terminal')ensureProjectSessions(current);prefetchProjectShells(projectId);}
+    if(activeScreen==='board'&&current&&isGeneralProject(current.id))prefetchProjectShells(projectId);
     renderPageChrome(current);
     syncBoardSelection();
     refreshRunTimers();

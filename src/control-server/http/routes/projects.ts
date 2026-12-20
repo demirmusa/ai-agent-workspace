@@ -82,8 +82,10 @@ const sessionRoutes: Route[] = [
   route('GET', 'projects/:project/sessions/:session/agents/:agent/transcript', async (c) => c.send(200, await c.service.agentGraph.transcript(c.service.project(project(c)), { sourceId: c.args.session! }, c.args.agent!, c.params()))),
   route('GET', 'projects/:project/sessions', async (c) => {
     const { service } = c, folder = service.project(project(c));
-    const page = await service.history.list(folder, c.params(), { subagents: (pointer) => service.agentGraph.subagentCount(pointer) }); await service.historyImporter.reconcile(folder, page.items);
-    return c.send(200, page);
+    const page = await service.history.list(folder, c.params(), { subagents: (pointer) => service.agentGraph.subagentCount(pointer) });
+    const links = await service.historyImporter.reconcile(folder, page.items);
+    if (c.query.get('links') !== '1' || !links.size) return c.send(200, page);
+    return c.send(200, { ...page, items: page.items.map((item) => links.has(item.id) ? { ...item, linkedTask: links.get(item.id) } : item) });
   }),
   route('GET', 'projects/:project/sessions/:session', async (c) => c.send(200, await c.service.history.detail(c.service.project(project(c)), c.args.session!, c.params()))),
   route('POST', 'projects/:project/sessions/:session/resume', async (c) => { c.service.project(project(c)); return c.send(201, await c.service.resumeSession(project(c), c.args.session!, await c.body())); }),

@@ -2355,6 +2355,29 @@ describe('control center renderer with the real local API', () => {
     expect([...window.document.querySelectorAll('#task-panel .cv-run-header')].map(header => header.textContent)).not.toContainEqual(expect.stringContaining('Geçmiş oturum'));
   });
 
+  it('loads session cards only on demand and opens an archived linked task without preloading the project history', async () => {
+    const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
+    const list=vi.spyOn(server.service.history,'list'),links=vi.spyOn(server.service,'projectSessionTasks');
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    expect(list).not.toHaveBeenCalled();
+    const task=server.service.createTask({projectId,title:'Archived linked task',status:'done'}),at=new Date().toISOString();
+    server.service.task(task.id).archivedAt=at;
+    server.service.store.records.addRun({id:'old-session',taskId:task.id,provider:'codex',sessionId:family.rootId,status:'completed',
+      startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+    broadcastEdits();await wait(()=>expect(window.eval(`taskById('${task.id}')?.archivedAt`)).toBe(at));
+    await remountRenderer({'aiws.project':projectId});
+    click('#project-tab-sessions');
+    await wait(()=>expect(element('[data-history-action="task"]').getAttribute('data-task-id')).toBe(task.id));
+    expect(links).not.toHaveBeenCalled();
+    expect(window.eval(`taskById('${task.id}')`)).toBeUndefined();
+    expect(window.eval("runById('old-session')")).toBeUndefined();
+    click('[data-history-action="task"]');
+    await wait(()=>expect(element('#task-detail-title').textContent).toContain('Archived linked task'));
+    click('#close-panel');click('#project-tab-board');
+    expect(window.eval('projectSessionCache.get(projectId).items.length')).toBe(0);
+  });
+
   it('shows history loading errors and retry/empty states while retaining the project-scoped tab preference', async () => {
     const read=vi.spyOn(server.service.history,'list').mockRejectedValueOnce(new Error('History folder temporarily unavailable'));
     await createProject();const first=server.service.snapshot().projects[0]!;click('#project-tab-sessions');await wait(()=>expect(element('.history-error').textContent).toContain('temporarily unavailable'));expect(server.service.snapshot().tasks).toHaveLength(0);read.mockRestore();click('#refresh-project-sessions');await wait(()=>expect(element('.history-empty').textContent).toContain('henüz oturum bulunamadı'));expect(window.localStorage.getItem('aiws.project-tab.'+first.id)).toBe('sessions');

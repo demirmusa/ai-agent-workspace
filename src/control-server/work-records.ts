@@ -14,7 +14,7 @@
  * Under the change check (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a
  * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
  */
-import type { ControlState, Question, Run, Task, TaskStatus } from './types.js';
+import type { ControlState, HistoricalSession, Question, Run, Task, TaskStatus } from './types.js';
 import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import { batches, type WorkQueries } from './db/work-queries.js';
@@ -132,6 +132,11 @@ type Item = Task | Run | Question;
 const splitKey = (key: string): [Collection, string] => { const at = key.indexOf(' '); return [key.slice(0, at) as Collection, key.slice(at + 1)]; };
 const NO_HANDLES: ReadonlyMap<string, unknown> = new Map();
 
+/** Sessions are scoped by provider. UUIDs from file names and recorded sessions can differ in case. */
+export function sameHistorySession(session: HistoricalSession, source?: { provider: string; sessionId?: string | undefined }): boolean {
+  return source?.provider === session.provider && source.sessionId?.toLowerCase() === session.sessionId.toLowerCase();
+}
+
 export class WorkRecords {
   /** Each collection's ids by place, rebuilt when the array was replaced or changed length. */
   private readonly indexes = new Map<Collection, { items: readonly Item[]; length: number; places: Map<string, number> }>();
@@ -191,6 +196,24 @@ export class WorkRecords {
     if (id && !this.inMemory('runs', id)) this.readBack('runs', [id]);
     const runs = this.state().runs.filter((run) => run.taskId === taskId);
     return this.take('runs', this.ordered('runs', runs).at(-1) as Run | undefined);
+  }
+  /**
+   * First linked task in project order, including imports, resumptions and managed runs. Query only matching
+   * link ids. In-memory edits supersede their own stored link, including when a session changed or was cleared.
+   */
+  sessionTask(projectId: string, session: HistoricalSession): Task | undefined {
+    const ids = new Set<string>(), source = this.source;
+    for (const { taskId, runId } of source?.flushed()?.queries.sessionLinks(projectId, session.provider, session.sessionId) ?? []) {
+      if (source!.removed('tasks', taskId)) continue;
+      if (runId ? this.inMemory('runs', runId) || source!.removed('runs', runId) : this.inMemory('tasks', taskId)) continue;
+      ids.add(taskId);
+    }
+    for (const task of this.state().tasks) {
+      if (task.projectId === projectId && (sameHistorySession(session, task.externalHistory) || sameHistorySession(session, task.historyResume))) ids.add(task.id);
+    }
+    for (const run of this.state().runs) if (sameHistorySession(session, run) || sameHistorySession(session, run.historyResume)) ids.add(run.taskId);
+    const matches = batches([...ids], (batch) => this.tasks({ projectId, ids: batch }));
+    return matches.length > 1 ? this.ordered('tasks', matches)[0] as Task : matches[0];
   }
   /** The provider session ids of every run, lower case. */
   runSessionIds(): Set<string> {
