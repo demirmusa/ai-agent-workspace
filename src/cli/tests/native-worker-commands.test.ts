@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,8 +173,19 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     }
   }, 30_000);
 
+  it('preserves base64 across image reads and escapes the name in JSON', async () => {
+    const name = 'şekil [1].png', file = join(folder(), name), bytes = Buffer.alloc(16_385, 0xff);
+    writeFileSync(file, bytes);
+    const { url, seen } = await standIn(({ path }) => path === '/api/attachments' ? [201, { id: 'ok.png', url: '/ok.png' }] : [201, { id: 'q' }]);
+    expect((await aiws(['control', 'ask', 'x', '--image', file, '--url', url, '--no-wait', '--run', 'run_a'])).code).toBe(0);
+    expect(seen[0]?.body).toEqual({ data: bytes.toString('base64'), name });
+    expect(seen[1]?.body).toEqual({ text: 'x\n\n![şekil 1.png](/ok.png)', kind: 'question' });
+  });
+
   it('checks the run, the timeout, the images and the session before sending anything', async () => {
     const root = folder(), text = join(root, 'notes.txt'); writeFileSync(text, 'not an image');
+    const large = join(root, 'oversized.png'), limit = NATIVE_CONTRACT.attachments.maxImageBytes;
+    writeFileSync(large, ''); truncateSync(large, limit + 1);
     const { url, seen } = await standIn((request) => request.path === '/api/attachments' ? [201, { id: 'a_1.txt', url: '/api/attachments/a_1.txt' }] : [500, 'unexpected']);
     const cases: Array<[string[], Record<string, string>, string]> = [
       [['control', 'ask', 'x'], {}, '✗ Use --run or AIWS_RUN_ID when asking a question.\n'],
@@ -183,6 +194,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
       [['control', 'ask', 'x', '--timeout', 'soon'], { AIWS_RUN_ID: 'run_a' }, '✗ --timeout must be positive.\n'],
       [['control', 'ask', 'x', ...Array.from({ length: 21 }, () => ['--image', text]).flat()], { AIWS_RUN_ID: 'run_a' }, '✗ At most 20 images can be attached to one question.\n'],
       [['control', 'ask', 'x', '--image', join(root, 'missing.png')], { AIWS_RUN_ID: 'run_a' }, `✗ Cannot read image ${join(root, 'missing.png')} (ENOENT).\n`],
+      [['control', 'ask', 'x', '--image', large], { AIWS_RUN_ID: 'run_a' }, `✗ Image ${large} exceeds ${limit / 1024 / 1024} MiB.\n`],
       [['control', 'ask', 'x', '--image', root], { AIWS_RUN_ID: 'run_a' }, `✗ Cannot read image ${root} (EISDIR).\n`],
       [['control', 'session'], { AIWS_RUN_ID: 'run_a' }, '✗ No provider session ID was detected. Pass it as an argument: aiws control session <sessionId>.\n'],
       [['control', 'session'], { AIWS_RUN_ID: 'run_a', CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: 'thread' }, '✗ No provider session ID was detected. Pass it as an argument: aiws control session <sessionId>.\n'],

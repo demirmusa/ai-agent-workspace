@@ -1,10 +1,11 @@
 //! `aiws control ask`: a question from inside a run, optionally with images, and the wait for its answer.
 
 use crate::{Context, Error, js_number, js_string, truthy};
-use aiws_client::{Method, error_code, segment};
+use aiws_client::{Body, Method, error_code, segment};
 use aiws_contract::{attachments, runs};
-use base64::Engine as _;
+use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde_json::{Value, json};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -97,13 +98,27 @@ fn upload_image(context: &Context, path: &Path) -> Result<String, Error> {
     if file.is_dir() {
         return Err(unreadable(std::io::ErrorKind::IsADirectory.into()));
     }
-    let data = std::fs::read(&file).map_err(unreadable)?;
-    if data.len() as u64 > attachments::MAX_IMAGE_BYTES {
-        return Err(format!("Image {shown} exceeds {} MiB.", attachments::MAX_IMAGE_BYTES / 1024 / 1024).into());
+    let input = std::fs::File::open(&file).map_err(unreadable)?;
+    let size = input.metadata().map_err(unreadable)?.len();
+    let too_large = || Error(format!("Image {shown} exceeds {} MiB.", attachments::MAX_IMAGE_BYTES / 1024 / 1024));
+    if size > attachments::MAX_IMAGE_BYTES {
+        return Err(too_large());
     }
-    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = json!({ "data": base64::engine::general_purpose::STANDARD.encode(&data), "name": name });
-    let image = context.client.request(Method::Post, "/api/attachments", Some(&body))?;
+    let name = file.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    // Encode directly into one retryable request buffer. Bound the read even if the file grows after metadata().
+    let header = format!(r#"{{"name":{},"data":""#, json!(name));
+    let mut body = Vec::with_capacity(header.len() + (size as usize).div_ceil(3) * 4 + 2);
+    body.extend_from_slice(header.as_bytes());
+    let mut encoded = EncoderWriter::new(&mut body, &STANDARD);
+    let read = std::io::copy(&mut input.take(attachments::MAX_IMAGE_BYTES + 1), &mut encoded).map_err(unreadable)?;
+    if read > attachments::MAX_IMAGE_BYTES {
+        return Err(too_large());
+    }
+    encoded.finish().map_err(unreadable)?;
+    drop(encoded);
+    body.extend_from_slice(br#""}"#);
+    let reply = context.client.open(Method::Post, "/api/attachments", Body::Json(&body))?;
+    let image = context.client.value(reply)?;
     // The server recognises the type by content and names the attachment after it.
     let id = js_string(image.get("id"));
     if !attachments::QUESTION_IMAGE_EXTENSIONS.iter().any(|extension| id.ends_with(&format!(".{extension}"))) {
