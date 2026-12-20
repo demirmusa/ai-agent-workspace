@@ -452,6 +452,49 @@ saved 0.82 MiB in the large case. The service reuses the most recent bounded SQL
 working set changes. In-memory counters are added on every read. A full export, the first aggregation and a search
 for arbitrary title substrings can still cost more as history grows.
 
+**Scaling up to one million tasks.** A second Windows and Node 26.13.0 run compared `e2c7cdf` with
+`6b09e16` on separate copies of the same generated databases. Each cell shows before → after in milliseconds
+unless marked otherwise. This is one fresh process per revision and size, with repeated warm calls as above.
+Forced grouping and committed edits used three repeats at one million records and
+five at 100,000. The million-task copies had already applied normal retention to the generated event log,
+leaving 200,000 events. Each process loaded one task and its latest run. Warm idle ticks made zero SQL reads.
+
+| Measurement | 100 | 10,000 | 100,000 | 1,000,000 |
+|---|---:|---:|---:|---:|
+| Constructor including new indexes | 53 → 57 | 78 → 73 | 420 → 333 | 2,619 → 4,776 |
+| First live response | 2.74 → 4.11 | 36.6 → 35.2 | 436 → 317 | 6,982 → 6,766 |
+| Warm live response | 0.125 → 0.116 | 0.154 → 0.136 | 0.149 → 0.133 | 0.256 → 0.212 |
+| Warm page of 50 done tasks | 1.42 → 1.46 | 1.64 → 1.30 | 3.08 → 1.13 | 75.34 → 2.34 |
+| Dependency search for `t1` | 0.88 → 0.79 | 4.75 → 0.92 | 171.54 → 0.91 | 1,661 → 1.79 |
+| Save one tag change and refresh counts | 0.72 → 0.45 | 26.01 → 0.47 | 559.58 → 0.43 | 7,198 → 1.34 |
+| Full SQL grouping | 0.24 → 0.41 | 26.43 → 23.29 | 380 → 272 | 6,412 → 4,713 |
+| RSS after GC, MiB | 90 → 92 | 99 → 100 | 104 → 100 | 160 → 100 |
+| SQLite file including free pages, MiB | 1.09 → 1.10 | 17.61 → 17.82 | 173.85 → 175.87 | 1,763.27 → 1,763.27 |
+
+At one million tasks, total process CPU for the measured operations fell from 52.1 to 22.1 seconds.
+Installing the indexes costs an initial scan. With competing workloads a separate run of `885705a` took 17.6 seconds in the
+constructor alone. A separate warm file-cache probe with the indexes installed measured startup at 623 ms
+before the delivery change and 79 ms after. The delivery check seeks pending targets by status and still
+examines saved worktrees to catch incomplete cleanup. The fixture had no worktrees. The first request
+still groups two million tags and sums run usage. Repeated reads reuse these results.
+
+A five-minute controller run with 100 simulated workers on 10,000 tasks committed 29,800 output events
+in 298 batches. Sampled peak RSS was 99 MiB, final heap after forced GC 18.57 MiB and process CPU 2.75 seconds. These are
+local event callbacks. They exclude agent execution, containers, cluster traffic and provider latency.
+
+**Full export.** With a warmed service, an unrestricted request and a writable sink discarding the output,
+the following compares `e2c7cdf` and `885705a`. The sample records RSS at each write. Network transfer,
+slow clients and client-side JSON parsing are outside this test.
+
+| Tasks | Output, MB | Time, ms | Largest write, bytes | Highest sampled RSS, MiB |
+|---|---:|---:|---:|---:|
+| 100 | 0.19 | 12 → 32 | 194,259 → 47,732 | 86 → 86 |
+| 10,000 | 14.87 | 705 → 884 | 14,867,100 → 89,698 | 166 → 104 |
+| 100,000 | 148.56 | 10,491 → 11,778 | 148,562,903 → 90,511 | 787 → 118 |
+
+Streaming the complete `/api/state?all=1` response takes longer here and reduces controller memory.
+The client still receives the whole export. Use live state and cursor pages for interactive views.
+
 **Incremental project statistics.** The first request groups the database and enables connection-local TEMP
 triggers in `db/project-stats.ts`. Each commit compares the original and final contributions of changed task IDs
 to status, archive, milestone and distinct case-folded label counts. The triggers record the original labels only
