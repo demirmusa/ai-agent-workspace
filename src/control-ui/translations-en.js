@@ -736,6 +736,7 @@ window.AIWSTranslationsEn = {
   "Bu klasörde henüz oturum bulunamadı.": "No sessions in this folder yet.",
   "Codex veya Claude Code ile bu proje klasöründe yapılan yerel konuşmalar burada görünür.": "Local Codex and Claude Code conversations in this project folder appear here.",
   "Yükleniyor…": "Loading…",
+  "İstatistikler okunamadı. Yeniden deneniyor…": "Could not load statistics. Retrying…",
   "Daha fazla oturum yükle": "Load more sessions",
   "Yeni bir konuşma açmak yerine bu sağlayıcının mevcut oturumu devam ettirilir.": "Resumes the provider's existing session.",
   "Devam talimatın": "Continuation instructions",

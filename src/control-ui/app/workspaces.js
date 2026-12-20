@@ -21,6 +21,11 @@ function workspaceOf(item){return workspaceList().find(entry=>entry.id===item?.w
 function currentWorkspace(){return workspaceList().find(item=>item.id===openWorkspaceId)||defaultWorkspace();}
 /** The projects of a workspace in the sidebar's order; every project while the service has no workspaces. */
 function workspaceProjects(workspace=currentWorkspace()){return workspace?state.projects.filter(item=>workspaceOf(item)?.id===workspace.id):state.projects;}
+/** Workspace-wide statistics and sessions also include the general workspace. */
+function workspaceProjectIds(projects=workspaceProjects()){
+  const ids=projects.map(item=>item.id);if(state.generalWorkspace)ids.push(state.generalWorkspace.id);
+  return ids;
+}
 /**
  * A test of project ids for the views that span projects (All projects): true for the open workspace's projects, the general
  * workspace (it is in every workspace) and an id that names no project (a provider session outside every project).

@@ -18,7 +18,7 @@ function resetRecordLoads(){
   for(const entry of taskRecordLoads.values()){
     entry.controller?.abort();entry.controller=null;entry.loaded=false;entry.failedAt=0;
   }
-  requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+  requestedTasks.clear();fullTaskLoads.clear();recentRunsKey='';
 }
 /** Tasks shown in the panel or in a console which remains open independently of it. */
 function pinnedTaskDetails(){
@@ -38,10 +38,11 @@ function recordsTrimmed(){
 }
 /**
  * Leave a small cache warm across navigation. When a larger view is left, release its pages together with
- * their cursors and pending reads. The active view may expand freely (load more, dashboard or organizer).
+ * their cursors and pending reads. The active view may expand freely (load more or organizer).
  * Server membership comes from snapshots and patch metadata, never a second list of live statuses.
  */
 function trimLoadedRecords(){
+  if(activeScreen!=='dashboard')releaseDashboard();
   if(timelineView&&(view!=='timeline'||!isTaskBoardPage()))releaseTimeline();
   const shown=pinnedTaskDetails();
   trimTaskJournals(shown);trimTaskDetails(shown);
@@ -77,7 +78,7 @@ function mergeLoadedRecords(records,{replace=false,detail=null}={}){
     for(const item of items){
       if(goneRecordIds.has(item.id)||replace&&patchedRecordIds.has(item.id))continue;
       const position=index.get(item.id),held=position===undefined?null:list[position];
-      // A board, recent list or dashboard read takes ownership of a row originally read for the panel.
+      // A board or recent list read takes ownership of a row originally read for the panel.
       if(!replace&&!detail&&item.taskId)taskRecordLoads.get(item.taskId)?.extra[kind]?.delete(item.id);
       if(held&&!(kind==='tasks'?item.updatedAt>held.updatedAt||replace&&item.updatedAt===held.updatedAt:replace))continue;
       if(list===state[kind])list=list.slice();
@@ -369,36 +370,12 @@ async function revealTask(id){
   const item=taskById(id);if(!item)return false;
   openTask(id);return true;
 }
-/**
- * The dashboard's records: the open workspace's runs that started within `since`, their tasks and the tasks done since a
- * week ago; read once per workspace and day range, then kept current by the stream.
- */
-let dashboardRecordsKey='',dashboardRecordsLoading=false,dashboardRetryAt=0;
-function loadDashboardRecords(projectIds,since){
-  const day=new Date(since);day.setHours(0,0,0,0);
-  const key=JSON.stringify([projectIds,day.getTime()]);if(key===dashboardRecordsKey||dashboardRecordsLoading||!projectIds.length)return dashboardRecordsKey===key;
-  if(Date.now()<dashboardRetryAt)return false;
-  dashboardRecordsLoading=true;const epoch=recordCacheEpoch;
-  void (async()=>{
-    const runs=await readAllPages('/runs',{projectId:projectIds.join(','),startedSince:day.toISOString()});
-    if(epoch!==recordCacheEpoch)return;
-    const done=await readAllPages('/tasks',{projectId:projectIds.join(','),status:'done',archived:'all',updatedSince:new Date(Date.now()-dashboardWeek).toISOString()});
-    if(epoch!==recordCacheEpoch)return;
-    mergeLoadedRecords({runs,tasks:done});
-    await loadTasksById(runs.map(run=>run.taskId),{cards:false});
-    if(epoch===recordCacheEpoch)dashboardRecordsKey=key;
-  })().catch(failure=>{
-    dashboardRetryAt=Date.now()+RECORD_RETRY_MS;
-    reportClientError(failure,'dashboard records');setTimeout(scheduleRender,RECORD_RETRY_MS);
-  }).finally(()=>{dashboardRecordsLoading=false;scheduleRender();});
-  return false;
-}
 /** Runs that finished within the last day in the open workspace, with their tasks, for Live sessions' "finished today". */
 const RECENT_SESSION_LIMIT=8,RECENT_SESSION_WINDOW=864e5;
 let recentRunsKey='',recentRunsLoading=false,recentRunsRetryAt=0;
 function loadRecentRuns(){
   if(recentRunsLoading||Date.now()<recentRunsRetryAt)return;
-  const shown=openWorkspaceFilter(),projectIds=[...state.projects,...(state.generalWorkspace?[state.generalWorkspace]:[])].filter(item=>shown(item.id)).map(item=>item.id);
+  const projectIds=workspaceProjectIds();
   const hour=Math.floor(Date.now()/36e5),key=JSON.stringify([projectIds,hour]);
   if(key===recentRunsKey||!projectIds.length)return;
   recentRunsLoading=true;const epoch=recordCacheEpoch;
