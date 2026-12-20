@@ -121,7 +121,8 @@ class Conditions {
 
 export class RecordPages {
   private readonly imported;
-  constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> }) {
+  constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> },
+    private readonly taskTotal: (query: TaskPageQuery) => number | undefined) {
     db.function('aiws_fold', { deterministic: true }, (text) => searchFold(String(text ?? '')));
     db.function('aiws_task_key', { deterministic: true }, (id) => localTaskKey(String(id ?? '')));
     this.imported = db.prepare(`SELECT eh_source_id AS id FROM tasks
@@ -160,7 +161,7 @@ export class RecordPages {
       where.add(`${TASK_TEXT} LIKE ? ESCAPE '\\'`, `%${searchFold(needle).replace(/[\\%_]/g, (character) => `\\${character}`)}%`);
     }
     if (query.order !== undefined && !TASK_PAGE_ORDERS.includes(query.order)) throw new ControlError(`order must be ${TASK_PAGE_ORDERS.join(' or ')}.`);
-    return this.page(this.tables.tasks, where, query.order === 'updated' ? 'updated_at' : 'created_at', query);
+    return this.page(this.tables.tasks, where, query.order === 'updated' ? 'updated_at' : 'created_at', query, this.taskTotal(query));
   }
 
   runs(query: RunPageQuery): Page<RunRecord> {
@@ -201,8 +202,8 @@ export class RecordPages {
   }
 
   /** One page, newest `order` first, after the cursor's record; `total` counts every match. */
-  private page<T extends { id: string }>(records: Records<T>, where: Conditions, order: string, query: Common): Page<T> {
-    const limit = pageLimit(query.limit), total = records.count(where.where, where.params);
+  private page<T extends { id: string }>(records: Records<T>, where: Conditions, order: string, query: Common, knownTotal?: number): Page<T> {
+    const limit = pageLimit(query.limit), total = knownTotal ?? records.count(where.where, where.params);
     const after = new Conditions(); after.clauses.push(...where.clauses); after.params.push(...where.params);
     if (query.cursor) { const [value, id] = decodeCursor(query.cursor, order); after.add(`(${order}, id) < (?, ?)`, value, id); }
     const keys = records.keysWhere(after.where, after.params, `${order} DESC, id DESC`, limit + 1);

@@ -352,7 +352,7 @@ export class ControlStore implements AuditStorage {
       this.prune();
       this.prepareStorage(fresh);
       this.capture = new ChangeCapture(db);
-      this.recordPages = new RecordPages(db, this.tables);
+      this.recordPages = new RecordPages(db, this.tables, (query) => this.stats && this.statsQuery?.pageTotal(this.stats, query));
       const queries = this.queries, stateTables = this.stateTables;
       this.records.connect({
         flushed: () => this.closed || !this.db ? undefined : { queries, marked: this.saveMarks.peek() },
