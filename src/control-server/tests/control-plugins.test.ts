@@ -210,11 +210,20 @@ describe('plugin manager through the control API', () => {
     expect(await seen(3)).toEqual(['run.started completed', 'run.finished completed', 'task.deleted']);
   });
 
-  it('reads tasks and runs from the database for server plugins a page at a time', async () => {
-    const { root, call } = await server();
+  it('reads tasks and runs from the database for server plugins: every one, or a page with query()', async () => {
+    const { running, root, call } = await server();
     const directory = plugin(root, { id: 'acme.reader', name: 'Reader', version: '1.0.0', server: 'server.js' }, {
       'server.js': `export function activate(context) {
-  context.routes.get('/all', () => ({ tasks: context.aiws.tasks.query({ archived: 'all', limit: 200 }).items.map((task) => task.title).sort(), runs: context.aiws.runs.query().total, live: context.aiws.state().tasks.map((task) => task.title), callable: typeof context.aiws.tasks === 'function' || typeof context.aiws.runs === 'function' }));
+  context.routes.get('/mutate', () => {
+    const read = () => context.aiws.tasks.query({ status: 'ready' }).items[0].journal;
+    const first = read();
+    first.messages = -1;
+    const second = context.aiws.tasks().find(task => task.status === 'ready').journal;
+    const messages = second.messages;
+    second.events.length = 0;
+    return { messages, events: read().events.length };
+  });
+  context.routes.get('/all', () => ({ tasks: context.aiws.tasks().map((task) => task.title).sort(), runs: context.aiws.runs().length, live: context.aiws.state().tasks.map((task) => task.title) }));
   context.routes.get('/page', (request) => context.aiws.tasks.query({ status: request.query.status, limit: 1, cursor: request.query.cursor }));
   context.routes.get('/runs', (request) => context.aiws.runs.query({ taskId: request.query.taskId }));
 }`,
@@ -223,12 +232,20 @@ describe('plugin manager through the control API', () => {
     const repository = join(root, 'repo'); mkdirSync(repository);
     const project = (await call('/api/projects', 'POST', { name: 'Reader', repositoryPath: repository })).body;
     for (const [title, status] of [['Idea', 'backlog'], ['Shipped', 'done'], ['Also shipped', 'done'], ['Up next', 'ready']]) await call('/api/tasks', 'POST', { projectId: project.id, title, description: '', status });
-    expect((await call('/api/plugins/acme.reader/routes/all')).body).toEqual({ tasks: ['Also shipped', 'Idea', 'Shipped', 'Up next'], runs: 0, live: ['Up next'], callable: false });
+    expect((await call('/api/plugins/acme.reader/routes/all')).body).toEqual({ tasks: ['Also shipped', 'Idea', 'Shipped', 'Up next'], runs: 0, live: ['Up next'] });
+    const ready = running.service.snapshot().tasks.find((task) => task.status === 'ready')!;
+    running.service.store.journal.appendEvent({ id: 'reader_event', runId: null, taskId: ready.id, type: 'info', message: 'Original', createdAt: ready.createdAt });
+    const summary = (await call('/api/plugins/acme.reader/routes/mutate')).body;
+    expect(summary.messages).toBeGreaterThanOrEqual(0);
+    expect(summary.events).toBeGreaterThan(0);
     const first = (await call('/api/plugins/acme.reader/routes/page?status=done')).body;
     expect(first).toMatchObject({ items: [{}], total: 2, nextCursor: expect.any(String) });
     const second = (await call(`/api/plugins/acme.reader/routes/page?status=done&cursor=${encodeURIComponent(first.nextCursor)}`)).body;
     expect([first.items[0].title, second.items[0].title].sort()).toEqual(['Also shipped', 'Shipped']); expect(second.nextCursor).toBeNull();
     expect((await call('/api/plugins/acme.reader/routes/runs?taskId=none')).body).toEqual({ items: [], nextCursor: null, total: 0 });
+    // Reading every record is deprecated: the plugin log says so once per activation.
+    await call('/api/plugins/acme.reader/routes/all');
+    expect((await running.plugins.pluginLogs('acme.reader')).filter((entry: { message: string }) => entry.message.includes('will be removed'))).toHaveLength(2);
   });
 
   it('installs ZIP archives and linked development folders and reports broken plugins without loading them', async () => {

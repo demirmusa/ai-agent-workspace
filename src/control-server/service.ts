@@ -376,6 +376,9 @@ export class ControlService extends EventEmitter {
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
+  /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */
+  allTasks(): Task[] { const usage = taskRunUsage(this.store.records.usageRuns()); return this.store.pages().allTasks().map((task) => taskView(task, this.store.journal, usage)); }
+  allRuns(): Run[] { const current = Date.now(); return this.store.pages().allRuns().map((run) => runView(run, current)); }
   /**
    * The views of changed records that are not part of the live state (a task that was just done, a run that ended), so
    * a broadcast can send them to clients that hold them; `ids` are the changed ids of each kind.
