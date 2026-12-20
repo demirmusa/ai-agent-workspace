@@ -90,6 +90,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   // plugin (code-host-webhooks.ts), is their credential. A delivery only makes connected projects synchronize sooner.
   'POST code-hosts/:host/webhook': 'public',
   'GET workspace': generalWorkspace,
+  'GET questions': 'signed-in',
   'GET questions/:question': 'view',
   'POST questions/:question/answer': 'answer',
   // The voice dictation WebSocket (voice.ts), checked when it upgrades.
@@ -152,6 +153,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST projects': 'system',
   'POST projects/reorder': 'system',
   'GET projects/:project': 'view',
+  'GET projects/:project/session-tasks': 'view',
   'GET projects/:project/events': 'view',
   'PATCH projects/:project': projectSettings,
   'DELETE projects/:project': 'system',
@@ -231,6 +233,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST tasks/reorder': bodyProject('run'),
   'GET tasks/search': queryProject('view'),
   'GET tasks': 'signed-in',
+  'GET runs': 'signed-in',
   'POST tasks': bodyProject('run'),
   'GET tasks/:task': 'view',
   'PATCH tasks/:task': taskChange,

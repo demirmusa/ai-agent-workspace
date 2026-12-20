@@ -35,7 +35,9 @@ export function activate(aiws) {
   const highlightStyle = () => `--hx-highlight:${aiws.settings.get('highlight') || '#7c5cff'}`;
 
   // ── 1. Sidebar item and full-page screen ─────────────────────────────────────────────────────────────────────────
-  const openTasks = () => aiws.state().tasks.filter(task => !task.archivedAt && !['done', 'cancelled'].includes(task.status)).length;
+  // The page holds only the live tasks and the ones its views read; the server counts every task (state.projectStats).
+  const projectStats = () => Object.values(aiws.state().projectStats || {});
+  const openTasks = () => projectStats().reduce((sum, stats) => sum + stats.open, 0);
   aiws.sidebar.addItem({ id: 'stats', label: t('Görev istatistikleri'), icon: 'check', page: 'stats', badge: () => openTasks(), order: 10 });
 
   aiws.pages.register({
@@ -44,16 +46,15 @@ export function activate(aiws) {
     summary: t('Tüm projelerdeki görevlerin durumu ve toplam tahmin'),
     render(container) {
       const draw = () => {
-        const tasks = aiws.state().tasks.filter(task => !task.archivedAt && !task.sessionContinuation);
-        const counts = Object.fromEntries(STATUS_ORDER.map(status => [status, tasks.filter(task => task.status === status).length]));
-        const estimated = tasks.filter(task => Number.isFinite(dataOf(task).estimate));
-        const total = estimated.reduce((sum, task) => sum + dataOf(task).estimate, 0);
+        // Counts by status come from the project statistics; the estimates from the plugin's server route, which reads every task.
+        const counts = Object.fromEntries(STATUS_ORDER.map(status => [status, projectStats().reduce((sum, stats) => sum + (stats.statuses[status] || 0), 0)]));
+        const total = projectStats().reduce((sum, stats) => sum + Object.values(stats.statuses).reduce((all, count) => all + count, 0), 0);
         const max = Math.max(1, ...Object.values(counts));
         container.innerHTML = ui.html`<div class="hx-page" style="${highlightStyle()}">
           <div class="hx-stats">
-            <div class="hx-stat"><small>${t('Toplam görev')}</small><strong>${tasks.length}</strong></div>
-            <div class="hx-stat"><small>${t('Toplam tahmin')}</small><strong>${total} ${unit()}</strong></div>
-            <div class="hx-stat"><small>${t('Tahminli görev')}</small><strong>${estimated.length}</strong></div>
+            <div class="hx-stat"><small>${t('Toplam görev')}</small><strong>${total}</strong></div>
+            <div class="hx-stat"><small>${t('Toplam tahmin')}</small><strong data-hx-estimate>…</strong></div>
+            <div class="hx-stat"><small>${t('Tahminli görev')}</small><strong data-hx-estimated>…</strong></div>
             <div class="hx-stat"><small>${t('Projeler')}</small><strong>${aiws.state().projects.length}</strong></div>
           </div>
           <div class="hx-bars">${ui.raw(STATUS_ORDER.map(status => ui.html`<div class="hx-bar-row"><span>${t(STATUS_LABELS[status])}</span><div class="hx-bar"><i style="width:${Math.round(counts[status] / max * 100)}%"></i></div><b>${counts[status]}</b></div>`).join(''))}</div>
@@ -63,6 +64,9 @@ export function activate(aiws) {
         aiws.http.route('stats').then(result => {
           const line = container.querySelector('[data-hx-server]');
           if (line) line.textContent = `${t('Sunucu yanıtı')}: ${result.tasks} · ${result.estimate} ${unit()} · ${result.generatedAt}`;
+          const estimate = container.querySelector('[data-hx-estimate]'), estimated = container.querySelector('[data-hx-estimated]');
+          if (estimate) estimate.textContent = `${result.estimate} ${unit()}`;
+          if (estimated) estimated.textContent = String(result.estimated);
         }).catch(() => { const line = container.querySelector('[data-hx-server]'); if (line) line.textContent = t('Sunucu kodu kapalı'); });
       };
       draw();

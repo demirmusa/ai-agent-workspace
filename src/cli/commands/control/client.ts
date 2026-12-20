@@ -74,6 +74,29 @@ export function journalCommand(command: Command, path: (id: string) => string): 
     });
 }
 
+/**
+ * A paged list (`GET /api/tasks`, `/api/runs`, `/api/questions`): with `--limit` or `--cursor` the page `{ items,
+ * nextCursor, total }`, else every item, read page by page.
+ */
+export async function pagedList(command: Command, path: string, filters: Record<string, string | undefined>, page: { limit?: string; cursor?: string } = {}): Promise<unknown> {
+  const search = new URLSearchParams(Object.entries(filters).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  if (page.limit || page.cursor) {
+    for (const [name, value] of Object.entries(page)) if (value) search.set(name, value);
+    return await request(command, `${path}?${search}`);
+  }
+  search.set('limit', '200');
+  const items: unknown[] = [];
+  for (let cursor: string | null = null; ;) {
+    if (cursor) search.set('cursor', cursor);
+    const result = await request(command, `${path}?${search}`) as { items: unknown[]; nextCursor: string | null };
+    items.push(...result.items);
+    if (!result.nextCursor) return items;
+    cursor = result.nextCursor;
+  }
+}
+/** The options of a paged list command. */
+export const pageOptions = (command: Command): Command => command.option('--limit <count>', 'one page of at most this many, newest first (up to 200)').option('--cursor <cursor>', 'the nextCursor of the previous page');
+
 /** Validates a textual boolean option; undefined stays undefined. */
 export function booleanOption(value: string | undefined, flag: string): boolean | undefined {
   if (value === undefined) return undefined;

@@ -1,7 +1,8 @@
 'use strict';
 // The sidebar: workspace views, the open workspace's project list (app/workspaces.js) with open task counts and its archive, the library
 // entries, collapsing, and the accent mark that glides to the active entry.
-function openTaskCounts(){const counts=new Map();for(const t of state.tasks)if(!t.archivedAt&&!t.sessionContinuation&&!['done','cancelled'].includes(t.status))counts.set(t.projectId,(counts.get(t.projectId)||0)+1);return counts;}
+// Open tasks per project: not done, cancelled, archived or a session continuation (state.projectStats, counted by the server).
+function openTaskCounts(){return new Map(Object.entries(state.projectStats||{}).map(([id,stats])=>[id,stats.open]));}
 function generalWorkspaceNavHtml(general,active,count){
   return `<button class="nav-item general-workspace-item ${active?'active':''}" id="workspace-nav" title="${esc(globalThis.AIWSI18n.text('Projelerden bağımsız, zamanlanmış ve tekrarlanan işler'))}" ${active?'aria-current="page"':''}><span class="project-icon" aria-hidden="true">${window.AIWSUI.icon('clock')}</span><span class="project-name">${esc(globalThis.AIWSI18n.text('Genel çalışma alanı'))}</span><span id="workspace-count" class="nav-count">${count}</span></button>`;
 }

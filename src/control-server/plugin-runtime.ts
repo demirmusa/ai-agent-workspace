@@ -6,6 +6,7 @@ import { PLUGIN_API_VERSION, PLUGIN_LIMITS, fail, type PluginManifest } from './
 import { matchPath, patternParts } from './http/route-pattern.js';
 import { runEnded } from './service/common.js';
 import type { BroadcastChanges } from './db/change-capture.js';
+import type { Page, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 
 /**
  * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
@@ -15,9 +16,14 @@ export interface PluginLogEntry { at: string; level: 'info' | 'warn' | 'error'; 
 export interface PluginServerStatus { declared: boolean; status: 'inactive' | 'active' | 'error'; error?: string; routes: string[] }
 /** What server plugins may call; the server wires it to ControlService. */
 export interface PluginServerHost {
+  /** The live state (service/state-view.ts liveRecords). */
   state(): unknown;
+  /** Every task and every run, read from the database on each call. */
   tasks(): Task[];
   runs(): Run[];
+  /** A page of tasks or runs read from the database (db/record-pages.ts). */
+  taskPage(query: TaskPageQuery): Page<Task>;
+  runPage(query: RunPageQuery): Page<Run>;
   task(taskId: string): Task;
   /** The task or run with this id, or undefined. */
   findTask(taskId: string): Task | undefined;
@@ -86,6 +92,8 @@ export class PluginServerRuntimes {
     if (!manifest.server || !this.host || this.runtimes.has(id)) return;
     const runtime: ServerRuntime = { routes: [], listeners: new Map(), disposers: [], prompts: [], settingsListeners: new Set() };
     const host = this.host, data = this.data, log = (level: PluginLogEntry['level']) => (...parts: unknown[]) => this.log(id, level, parts);
+    // Reading every record grows with the history; the plugin log says so once per activation.
+    const warned = new Set<string>(), deprecated = (name: string): void => { if (!warned.has(name)) { warned.add(name); this.log(id, 'warn', [`${name} reads every record and will be removed; use ${name.replace('()', '.query()')} for a page.`]); } };
     const route = (method: string) => (pattern: string, handler: PluginRouteHandler) => {
       if (typeof handler !== 'function') fail('A route handler must be a function.');
       runtime.routes.push({ method, pattern, parts: routeParts(pattern), handler });
@@ -101,7 +109,11 @@ export class PluginServerRuntimes {
       // The provider is removed again when the plugin is turned off or its server code stops.
       codeHosts: { register: (provider: CodeHostProvider) => { const remove = host.registerCodeHost(id, provider); runtime.disposers.push(remove); return remove; } },
       aiws: {
-        state: () => structuredClone(host.state()), tasks: () => structuredClone(host.tasks()), runs: () => structuredClone(host.runs()), task: (taskId: string) => structuredClone(host.task(taskId)),
+        // tasks() and runs() read every record; tasks.query() and runs.query() read a page.
+        state: () => structuredClone(host.state()),
+        tasks: Object.assign(() => { deprecated('aiws.tasks()'); return host.tasks(); }, { query: (filter?: unknown) => host.taskPage(pluginTaskQuery(filter)) }),
+        runs: Object.assign(() => { deprecated('aiws.runs()'); return host.runs(); }, { query: (filter?: unknown) => host.runPage(pluginRunQuery(filter)) }),
+        task: (taskId: string) => structuredClone(host.task(taskId)),
         createTask: (input: unknown) => host.saveTask(input), updateTask: (taskId: string, input: unknown) => host.saveTask(input, taskId),
         setTaskData: (taskId: string, value: Record<string, unknown> | null) => host.saveTask({ pluginData: { [id]: value } }, taskId),
         sendMessage: (taskId: string, text: string) => host.sendTaskMessage(taskId, { text }),
@@ -181,3 +193,26 @@ export class PluginServerRuntimes {
     emit('state', {});
   }
 }
+
+/** A plugin's `aiws.tasks.query()` filter as a page query; a list may be one value or an array. */
+function pluginTaskQuery(filter: unknown): TaskPageQuery {
+  const value = pluginFilter(filter), archived = value.archived;
+  return {
+    projectIds: strings(value.projectId), ids: strings(value.id), statuses: strings(value.status),
+    archived: archived === 'all' ? 'all' : archived === true, q: optionalString(value.q), milestoneId: optionalString(value.milestoneId),
+    sessionContinuation: typeof value.sessionContinuation === 'boolean' ? value.sessionContinuation : undefined, updatedSince: optionalString(value.updatedSince), order: optionalString(value.order) as TaskPageQuery['order'],
+    cursor: optionalString(value.cursor), limit: typeof value.limit === 'number' ? value.limit : undefined,
+  };
+}
+/** A plugin's `aiws.runs.query()` filter as a page query. */
+function pluginRunQuery(filter: unknown): RunPageQuery {
+  const value = pluginFilter(filter);
+  return { projectIds: strings(value.projectId), ids: strings(value.id), taskIds: strings(value.taskId), statuses: strings(value.status), finishedSince: optionalString(value.finishedSince), startedSince: optionalString(value.startedSince), cursor: optionalString(value.cursor), limit: typeof value.limit === 'number' ? value.limit : undefined };
+}
+function pluginFilter(filter: unknown): Record<string, unknown> {
+  if (filter === undefined || filter === null) return {};
+  if (typeof filter !== 'object' || Array.isArray(filter)) throw new ControlError('A query filter must be an object.');
+  return filter as Record<string, unknown>;
+}
+const strings = (value: unknown): string[] | undefined => value === undefined ? undefined : (Array.isArray(value) ? value : [value]).map(String);
+const optionalString = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined;

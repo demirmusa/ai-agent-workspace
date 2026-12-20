@@ -4,7 +4,7 @@ import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
 import type { StoreJournal } from '../store-journal.js';
-import type { ControlState, Project, ProjectTeam, Run, TaskOrganization } from '../types.js';
+import type { ControlState, Project, ProjectTeam, Question, Run, Task, TaskOrganization, TaskStatus, TokenCounts } from '../types.js';
 import { activeMs, runEnded } from './common.js';
 
 const aiProviderInfo = aiProviders.info();
@@ -42,18 +42,81 @@ function projectTeams(projects: readonly Project[], team: StateViewSources['proj
   return entries.length ? { projectTeams: Object.fromEntries(entries) } : {};
 }
 
+/** Task statuses of active work: such a task, unless archived, is part of the live state. */
+export const LIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set(['ready', 'running', 'waiting', 'paused', 'review', 'completing']);
+export const liveTask = (task: Pick<Task, 'status' | 'archivedAt'>): boolean => !task.archivedAt && LIVE_TASK_STATUSES.has(task.status);
+
+/** A backlog task waiting for its start time (the schedules tab lists them): part of the live state like active work. */
+const scheduledTask = (task: Pick<Task, 'status' | 'archivedAt' | 'scheduledAt'>): boolean => !task.archivedAt && task.status === 'backlog' && Boolean(task.scheduledAt);
+
+/**
+ * The records of the live state: active tasks (LIVE_TASK_STATUSES, not archived), backlog tasks waiting for their start
+ * time, the latest task of each schedule, runs that have not ended or still have a process, the latest run (and latest
+ * agent run) of each of those tasks, pending questions, and the tasks and runs those questions and runs belong to.
+ * Every other task, run and question is read a page at a time (GET /api/tasks, /api/runs, /api/questions).
+ */
+export function liveRecords(state: Pick<ControlState, 'tasks' | 'runs' | 'questions'> & Partial<Pick<ControlState, 'schedules'>>, handles: ReadonlyMap<string, unknown>): Pick<ControlState, 'tasks' | 'runs' | 'questions'> {
+  const questions = state.questions.filter((question) => question.status === 'pending');
+  const taskIds = new Set(state.tasks.filter((task) => liveTask(task) || scheduledTask(task)).map((task) => task.id)), runIds = new Set<string>();
+  for (const schedule of state.schedules ?? []) if (schedule.lastTaskId) taskIds.add(schedule.lastTaskId);
+  for (const question of questions) { taskIds.add(question.taskId); runIds.add(question.runId); }
+  const latest = new Map<string, Run>(), latestAgent = new Map<string, Run>();
+  for (const run of state.runs) {
+    if (!runEnded(run) || handles.has(run.id)) { runIds.add(run.id); if (run.taskId) taskIds.add(run.taskId); }
+    if (!run.taskId) continue;
+    const newer = (current: Run | undefined): boolean => !current || Date.parse(run.startedAt) > Date.parse(current.startedAt);
+    if (newer(latest.get(run.taskId))) latest.set(run.taskId, run);
+    if (run.provider !== 'command' && newer(latestAgent.get(run.taskId))) latestAgent.set(run.taskId, run);
+  }
+  for (const id of taskIds) for (const run of [latest.get(id), latestAgent.get(id)]) if (run) runIds.add(run.id);
+  return { tasks: state.tasks.filter((task) => taskIds.has(task.id)), runs: state.runs.filter((run) => runIds.has(run.id)), questions };
+}
+
+/** A run as clients receive it: its active time counted to now, without the terminal replay (which streams separately). */
+export function runView(run: Run, current = Date.now()): Run {
+  const { terminalOutput: _output, ...rest } = run;
+  return { ...rest, activeMs: activeMs(run, current) };
+}
+/**
+ * The token use of a task's runs summed (`runUsage` of the task view): the state holds only some of a task's runs, so
+ * clients read the total here. `runs` counts the runs that reported usage; the cost is null when none reported one.
+ */
+export interface TaskRunUsage extends TokenCounts { costUsd: number | null; costComplete: boolean; runs: number }
+/** The summed run usage of every task that has a run with usage, from one pass over the runs. */
+export function taskRunUsage(runs: readonly Run[], taskIds?: ReadonlySet<string>): ReadonlyMap<string, TaskRunUsage> {
+  const totals = new Map<string, TaskRunUsage>();
+  for (const run of runs) {
+    if (!run.usage || !run.taskId || (taskIds && !taskIds.has(run.taskId))) continue;
+    let total = totals.get(run.taskId);
+    if (!total) totals.set(run.taskId, total = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, costUsd: null, costComplete: true, runs: 0 });
+    for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'] as const) total[key] += run.usage[key];
+    if (run.usage.costUsd === null) total.costComplete = false; else total.costUsd = (total.costUsd ?? 0) + run.usage.costUsd;
+    total.runs++;
+  }
+  for (const total of totals.values()) if (total.costUsd === null) total.costComplete = false;
+  return totals;
+}
+/** A task as clients receive it: with its journal summary (`journal`: message count and newest events) and its summed run usage. */
+export function taskView(task: Task, journal: StateViewSources['journal'], usage?: ReadonlyMap<string, TaskRunUsage>): Task {
+  const summary = journal.summary(task.id), runUsage = usage?.get(task.id);
+  return summary || runUsage ? { ...task, ...(summary ? { journal: summary } : {}), ...(runUsage ? { runUsage } : {}) } as Task : task;
+}
+/** The views of tasks, runs and questions read outside the state view (pages, the changed records of a broadcast). */
+export interface RecordViews { tasks?: Task[]; runs?: Run[]; questions?: Question[] }
+
 /**
  * A JSON-ready view sharing objects with the live state: serialize it at once.
  * Terminal replays are never part of the state; they stream separately. Each task carries its journal summary
- * (`journal`); with `includeJournal`, the view carries the newest page of the journal (`events`, `messages`).
+ * (`journal`); with `includeJournal`, the view carries the newest page of the journal (`events`, `messages`). Tasks,
+ * runs and questions are the live ones (liveRecords), or with `all` every one of them.
  */
-export function stateView(state: ControlState, sources: StateViewSources, includeJournal = true): ControlState {
-  const current = Date.now();
-  const runs = state.runs.map(({ terminalOutput: _output, ...run }) => ({ ...run, activeMs: activeMs(run, current) }));
-  const tasks = state.tasks.map((task) => { const journal = sources.journal.summary(task.id); return journal ? { ...task, journal } : task; });
+export function stateView(state: ControlState, sources: StateViewSources, includeJournal = true, all = false): ControlState {
+  const current = Date.now(), records = all ? state : liveRecords(state, sources.handles);
+  const runs = records.runs.map((run) => runView(run, current));
+  const usage = taskRunUsage(state.runs, new Set(records.tasks.map((task) => task.id))), tasks = records.tasks.map((task) => taskView(task, sources.journal, usage));
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
   const { terminals: _terminals, ...rest } = state, claims = sources.claims();
-  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
+  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
     controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),

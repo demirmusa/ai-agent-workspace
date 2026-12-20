@@ -72,8 +72,9 @@ describe('journal API', () => {
     expect((await get<{ items: ControlEvent[] }>(`/projects/${project.id}/events?type=github.sync,github.error&limit=1`)).body).toEqual({ items: [expect.objectContaining({ id: 'sync_2' })], nextCursor: expect.any(String) });
     for (const query of ['limit=0', 'limit=1001', 'limit=x', 'cursor=abc']) expect((await get(`/tasks/${task.id}/events?${query}`)).status).toBe(400);
 
-    // The state carries the newest page of each journal and each task's summary.
-    const state = (await get<ControlState & { tasks: Array<Task & { journal?: { messages: number; events: ControlEvent[] } }> }>('/state')).body;
+    // The state carries the newest page of each journal and each task's summary (with ?all=1 every task's), and so does a page of tasks.
+    const state = (await get<ControlState & { tasks: Array<Task & { journal?: { messages: number; events: ControlEvent[] } }> }>('/state?all=1')).body;
+    expect((await get<{ items: Array<Task & { journal?: { messages: number } }> }>(`/tasks?id=${task.id}`)).body.items[0]!.journal!.messages).toBe(5);
     expect(state.events).toHaveLength(200); expect(state.events!.at(-1)!.id).toBe('sync_2'); expect(state.messages).toHaveLength(5);
     expect(state.tasks.find((item) => item.id === task.id)!.journal).toEqual({ messages: 5, events: expected.slice(-3).map((id) => expect.objectContaining({ id })) });
     expect(state.tasks.find((item) => item.id === other.id)!.journal!.messages).toBe(0);

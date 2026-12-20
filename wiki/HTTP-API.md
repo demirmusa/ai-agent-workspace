@@ -108,7 +108,7 @@ System administrators only (single-user mode: the local user and the control tok
 
 | `type` | Content |
 |---|---|
-| `state` | First message: full state. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. Keep records in arrival order and append new ones; only `projects`, `agents`, `skills`, `workflows` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }` |
+| `state` | First message: full [live state](#live-state). A collection patch's `outside` lists the ids in `upsert` that are not live; a client may ignore those it does not hold. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. `upsert` also carries changed tasks, runs and questions that are not live (a task that was just done, a new backlog task), so a client that loaded them keeps them current; a full state after the first appends them the same way and adds `records: { [collection]: { remove?, created? } }`, the ids a patch would have removed and created, since a client that keeps records it loaded must drop the removed ones. A collection patch's `created` lists the ids in `upsert` that were created since the previous message, which tells a new record from one the client simply had not loaded. Keep records in arrival order and append new ones; only `projects`, `agents`, `skills`, `workflows` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }`: `open` as the sidebar counts (not archived, done, cancelled or a session continuation), `statuses` the board's tasks by status (not archived, not a session continuation), `archived` the archived tasks, `milestones` each milestone's `{ open, closed }` tasks (done and cancelled are closed; archived ones count, session continuations do not), `labels` the tasks that are not archived of each label (lower case). Every task carries `runUsage` (`{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd, costComplete, runs }`) once a run of it reported usage: its runs' usage summed, since the state holds only some of its runs |
 | `update` | Batched run output with its journal entries: `{ events, messages, runs, tasks }`; `tasks` holds the new `journal` summary of each task an entry belongs to |
 | `terminal` | `{ runId, offset, data }` PTY output |
 | `shells` | `{ projectId }`: the project terminal list changed |
@@ -119,12 +119,27 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 
 The journal (events and task messages) is kept in the database, not in the state. A full state carries the newest 200 entries of each (`events`, `messages`, oldest first) and, on each task, `journal: { messages, events }`: the task's message count and its newest three events. Every message that carries journal entries has an SSE `id`, the journal cursor `<epoch>.<events>.<messages>` (`epoch` names the service process). A client that reconnects with the last `id` it received as `Last-Event-ID` gets a full state without `events` and `messages`, and as its `delta` the entries it missed; when more than 2000 of a kind followed, or the cursor is not one this service process gave (after a restart), it gets the newest entries as a new client does. An entry can arrive twice around a reconnect, so clients merge entries by `id`. Older entries are read page by page through the [journal endpoints](#journal).
 
+## Live state
+
+`GET /api/state` and the stream's full state hold the live work: tasks that are not archived and are `ready`, `running`, `waiting`, `paused`, `review` or `completing`, backlog tasks waiting for their scheduled start (`scheduledAt`), and the latest task of each schedule; runs that have not ended or still have a process, and the latest run (and latest agent run) of each live task; pending questions; and the tasks and runs those runs and questions belong to. Catalogs, settings, projects and `projectStats` are complete. Every other task, run and question is read a page at a time from the database:
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/tasks` | GET | Tasks newest first by `createdAt`, or by `updatedAt` with `order=updated` (see below). Filters: `projectId`, `status` and `id` (comma-separated lists, or the parameter repeated), `archived` (`false`, the default: not archived; `true`; `all`), `q` (the search the board uses: title, description, task key, work item number and labels, Turkish case folded), `milestoneId` (`none` for tasks without one), `sessionContinuation` (`false` leaves out tasks opened from a provider session, `true` keeps only those), `updatedSince` |
+| `/api/runs` | GET | Runs newest first by `startedAt`. Filters: `projectId`, `taskId`, `status`, `id` (lists), `startedSince`, `finishedSince` |
+| `/api/questions` | GET | Questions newest first by `createdAt`. Filters: `taskId`, `runId`, `status`, `id` (lists) |
+| `/api/projects/:id/session-tasks` | GET | `{ items: [{ provider, sessionId, taskId }] }`: the provider sessions the project's tasks and their runs hold, so a client can link history sessions to tasks it has not loaded |
+
+A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, default 50), `total` the number of records that match, and `nextCursor` (or `null` on the last page) to pass as `cursor` for the next page. Paging continues after the last record of the previous page in an order that never changes (a task's or question's creation, a run's start), so a loop that follows `nextCursor` reads every record that existed when it started exactly once, however records change meanwhile. `order=updated` pages tasks by their last update instead, as a board shows done tasks: a task updated while a loop pages moves ahead of its cursor and that loop does not read it, so use it only when the changes arrive another way (the event stream). A cursor works only in the order of the page that returned it. A caller who may not see every project gets only the records of the projects it sees. A page is read after the pending save, so it holds every change the service made. `GET /api/tasks` without any of `status`, `archived`, `q`, `milestoneId`, `sessionContinuation`, `updatedSince`, `order`, `id`, `cursor` and `limit` answers every task as a list, as before paging; this form will be removed.
+
+`GET /api/state?all=1` holds every task, run and question as well, for clients written before the live state; `aiws control state --all` prints it. Prefer the pages: the full history grows with every task.
+
 ## System
 
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
-| `/api/state` | GET | Full state with the newest 200 events and messages (see [Live updates](#live-updates-sse)); `?journal=0` leaves them out. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
+| `/api/state` | GET | The [live state](#live-state) with the newest 200 events and messages (see [Live updates](#live-updates-sse)); `?journal=0` leaves them out, `?all=1` adds every task, run and question. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/system/workers` | GET | The [workers](#workers) of the active execution mode, leftover Jobs included (system administrators; `aiws control workers`). 409 when the mode has no workers to show (`capabilities.workloads` of `executionBackends` in the state) |
@@ -147,6 +162,7 @@ The journal (events and task messages) is kept in the database, not in the state
 | `/api/workspace` | GET | The general workspace (`project_general`) |
 | `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
+| `/api/questions` | GET | A page of questions (see [Live state](#live-state)) |
 | `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | Question record; answer with `{ "answer": "..." }` |
 
 ## Library
@@ -195,7 +211,7 @@ The journal (events and task messages) is kept in the database, not in the state
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/tasks` | GET, POST | List (`?projectId=`) and create |
+| `/api/tasks` | GET, POST | A page of tasks (see [Live state](#live-state)) and create |
 | `/api/tasks/:id` | GET, PATCH, DELETE | Task |
 | `/api/tasks/search` | GET | Blocked-by search (`projectId`, `q`) |
 | `/api/tasks/archive` | POST | `{ "taskIds": [...], "archived": true }` |
@@ -222,6 +238,7 @@ Without `limit` and `cursor` the answer is the list itself, at most the newest 2
 
 | Path | Method | Purpose |
 |---|---|---|
+| `/api/runs` | GET | A page of runs (see [Live state](#live-state)) |
 | `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events (see [Journal](#journal)), the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
 | `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
 | `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |

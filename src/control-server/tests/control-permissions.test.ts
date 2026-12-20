@@ -121,7 +121,8 @@ describe('authorization on a multi-user service', () => {
 
   it('lets a viewer of team A see team A only, and change nothing', async () => {
     const { server, pa, pb, vic, ta, tb } = await teams();
-    const state = await ok(call(server, vic, '/state'));
+    // Every task, not only the live ones (the tasks here are in the backlog).
+    const state = await ok(call(server, vic, '/state?all=1'));
     expect(state.projects.map((project: any) => project.id)).toEqual([pa]);
     expect(state.tasks.map((task: any) => task.id)).toEqual([ta.id]);
     expect(JSON.stringify(state)).not.toContain(tb.id); expect(JSON.stringify(state)).not.toContain('Beta secret');
@@ -129,6 +130,9 @@ describe('authorization on a multi-user service', () => {
     expect((await ok(call(server, vic, '/projects'))).map((project: any) => project.id)).toEqual([pa]);
     expect((await ok(call(server, vic, '/tasks'))).map((task: any) => task.id)).toEqual([ta.id]);
     expect(await ok(call(server, vic, `/tasks?projectId=${pb}`))).toEqual([]);
+    // A page holds the visible projects' records only, whatever project it asks for.
+    expect(await ok(call(server, vic, '/tasks?limit=10'))).toMatchObject({ items: [{ id: ta.id }], nextCursor: null, total: 1 });
+    expect(await ok(call(server, vic, `/tasks?projectId=${pb}&limit=10`))).toEqual({ items: [], nextCursor: null, total: 0 });
     // Team B's records are not found, whatever the request.
     for (const [path, method, body] of [[`/tasks/${tb.id}`, 'GET'], [`/tasks/${tb.id}`, 'PATCH', { title: 'x' }], [`/tasks/${tb.id}`, 'DELETE'], [`/tasks/${tb.id}/messages`, 'GET'], [`/projects/${pb}`, 'GET'],
       [`/projects/${pb}/files`, 'GET'], [`/projects/${pb}/git`, 'GET'], ['/tasks', 'POST', { projectId: pb, title: 'x' }], [`/tasks/search?projectId=${pb}&q=Beta`, 'GET'], ['/tasks/archive', 'POST', { taskIds: [tb.id], archived: true }]] as const) {
@@ -194,6 +198,8 @@ describe('authorization on a multi-user service', () => {
 
   it('streams each person only their teams\' records and reconnects them when their access changes', async () => {
     const { server, pa, pb, b, vic, ta, tb } = await teams();
+    // Tasks under review are live, so the stream's state holds them.
+    for (const item of [ta, tb]) server.service.updateTask(item.id, { status: 'review' });
     const stream = await openStream(server, { cookie: vic.cookie });
     const first = JSON.parse((await stream.next())!);
     expect(first.type).toBe('state'); expect(first.state.tasks.map((task: any) => task.id)).toEqual([ta.id]);

@@ -121,7 +121,16 @@ describe('Control CLI', () => {
     };
     const server = createServer((request, response) => {
       paths.push(request.url!); response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify(request.url === '/api/state' ? state : { id: request.url!.split('/').at(-1) }));
+      // The list commands read pages (GET /api/tasks, /api/runs) and follow nextCursor; this server answers one page.
+      const url = new URL(request.url!, 'http://localhost'), query = url.searchParams, list = (name: string) => query.get(name)?.split(',');
+      const page = (items: unknown[]) => ({ items, nextCursor: null, total: items.length });
+      if (url.pathname === '/api/tasks') { response.end(JSON.stringify(page(state.tasks.filter((task) => (!list('projectId') || list('projectId')!.includes(task.projectId)) && (!list('status') || list('status')!.includes(task.status)))))); return; }
+      if (url.pathname === '/api/runs') {
+        const projectTasks = list('projectId') && new Set(state.tasks.filter((task) => list('projectId')!.includes(task.projectId)).map((task) => task.id));
+        response.end(JSON.stringify(page(state.runs.filter((run) => (!projectTasks || projectTasks.has(run.taskId)) && (!list('taskId') || list('taskId')!.includes(run.taskId)) && (!list('status') || list('status')!.includes(run.status))))));
+        return;
+      }
+      response.end(JSON.stringify({ id: request.url!.split('/').at(-1) }));
     }); servers.push(server); server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
     const output: any[] = []; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { output.push(JSON.parse(String(value))); return true; });
@@ -133,6 +142,7 @@ describe('Control CLI', () => {
     await run('runs', 'list');
     await run('runs', 'worker', 'run_a'); await run('workers');
     expect(paths.slice(0, 3)).toEqual(['/api/projects/project_a', '/api/tasks/task_a', '/api/runs/run_a']);
+    expect(paths.slice(3, 5)).toEqual(['/api/tasks?projectId=project_a&status=ready&archived=all&limit=200', '/api/runs?projectId=project_a&status=running&limit=200']);
     expect(paths.slice(-2)).toEqual(['/api/runs/run_a/worker', '/api/system/workers']);
     expect(output.slice(0, 3)).toEqual([{ id: 'project_a' }, { id: 'task_a' }, { id: 'run_a' }]);
     expect(output[3]).toEqual([state.tasks[0]]); expect(output[4]).toEqual([state.runs[0]]);

@@ -14,11 +14,19 @@ const dashboardCost=usage=>usage?.costUsd==null?'—':usageCost(usage);
  */
 function dashboardScope(){
   const shown=openWorkspaceFilter(),tasks=state.tasks.filter(item=>shown(item.projectId)),taskIds=new Set(tasks.map(item=>item.id)),runs=state.runs.filter(run=>taskIds.has(run.taskId)),runIds=new Set(runs.map(run=>run.id));
-  return {projects:workspaceProjects(),tasks,runs,questions:activeInputRequests().filter(item=>runIds.has(item.runId))};
+  const projectIds=[...state.projects,...(state.generalWorkspace?[state.generalWorkspace]:[])].filter(item=>shown(item.id)).map(item=>item.id);
+  return {projects:workspaceProjects(),projectIds,tasks,runs,questions:activeInputRequests().filter(item=>runIds.has(item.runId))};
+}
+/**
+ * Board task counts by status of the scope's projects (state.projectStats, counted by the server): the page holds the
+ * live tasks and the ones it loaded, not every task.
+ */
+function dashboardStatusCount(scope,statuses,projectId=null){
+  let total=0;for(const id of projectId?[projectId]:scope.projectIds){const counts=state.projectStats?.[id]?.statuses||{};for(const status of statuses)total+=counts[status]||0;}return total;
 }
 /** Run and task totals behind the dashboard. */
 function dashboardStats(scope){
-  const t=globalThis.AIWSI18n.text,open=scope.tasks.filter(item=>!item.archivedAt&&!item.sessionContinuation),count=states=>open.filter(item=>states.includes(item.status)).length;
+  const t=globalThis.AIWSI18n.text,count=states=>dashboardStatusCount(scope,states);
   const since=Date.now()-864e5,live=scope.runs.filter(activeRun),recent=runsUsage(scope.runs.filter(run=>new Date(run.startedAt).getTime()>=since));
   const questions=scope.questions.length,failed=count(['failed']),done=scope.tasks.filter(item=>item.status==='done'&&new Date(item.updatedAt).getTime()>=since).length;
   const usage=recent?usageText(recent):t('kullanım yok');
@@ -51,11 +59,11 @@ function dashboardMetrics(scope){
       const agent=agents.get(name),outcome=runOutcome(run);agent.runs.push(run);if(outcome==='done')agent.done++;if(outcome==='failed')agent.failed++;if(live)agent.live++;
       if(entry&&started>=weekStart)entry.runs.push(run);
     }
-    for(const task of scope.tasks){
-      if(task.archivedAt||task.sessionContinuation)continue;const entry=projectEntry(task.projectId);
-      if(task.status==='done'){if(Date.parse(task.updatedAt)>=weekStart)entry.done++;continue;}
-      if(task.status==='cancelled')continue;
-      entry.open++;if(['running','waiting','paused','completing'].includes(task.status))entry.running++;if(['review','failed'].includes(task.status))entry.review++;
+    // Open counts come from the project statistics; tasks done this week from the loaded tasks (loadDashboardRecords reads them).
+    for(const task of scope.tasks)if(!task.archivedAt&&!task.sessionContinuation&&task.status==='done'&&Date.parse(task.updatedAt)>=weekStart)projectEntry(task.projectId).done++;
+    for(const id of scope.projectIds){
+      if(!state.projectStats?.[id])continue;const entry=projectEntry(id);
+      entry.open=state.projectStats[id].open;entry.running=dashboardStatusCount(scope,['running','waiting','paused','completing'],id);entry.review=dashboardStatusCount(scope,['review','failed'],id);
     }
     const outcomes=chartRuns.reduce((total,run)=>{total[runOutcome(run)]++;return total;},{done:0,failed:0,running:0,other:0});
     return {days,outcomes,chartRuns,previousRuns,chartUsage:runsUsage(chartRuns),total:chartRuns.length,agents:[...agents.values()].sort((a,b)=>b.live-a.live||b.runs.length-a.runs.length||a.name.localeCompare(b.name)),projects};
@@ -142,16 +150,19 @@ function dashboardHeatmap(metrics){
 }
 // Open and finished tasks by board column, then runs and tokens by provider.
 function dashboardDistribution(metrics,scope){
-  const t=globalThis.AIWSI18n,items=scope.tasks.filter(task=>!task.archivedAt&&!task.sessionContinuation);
-  const counts=columns.map(column=>({column,count:items.filter(task=>column.statuses.includes(task.status)).length})),max=Math.max(1,...counts.map(item=>item.count));
-  const tasks=items.length?`<ul class="dashboard-bars">${counts.map(({column,count})=>`<li><span class="dashboard-bars-label"><span class="column-dot ${column.id}"></span>${esc(column.name)}</span><span class="dashboard-agent-meter"><span style="width:${count/max*100}%"></span></span><strong>${count}</strong></li>`).join('')}</ul>`:`<p class="dashboard-empty">${t.text('Henüz görev yok.')}</p>`;
+  const t=globalThis.AIWSI18n;
+  const counts=columns.map(column=>({column,count:dashboardStatusCount(scope,column.statuses)})),max=Math.max(1,...counts.map(item=>item.count));
+  const tasks=counts.some(item=>item.count)?`<ul class="dashboard-bars">${counts.map(({column,count})=>`<li><span class="dashboard-bars-label"><span class="column-dot ${column.id}"></span>${esc(column.name)}</span><span class="dashboard-agent-meter"><span style="width:${count/max*100}%"></span></span><strong>${count}</strong></li>`).join('')}</ul>`:`<p class="dashboard-empty">${t.text('Henüz görev yok.')}</p>`;
   const byProvider=new Map();for(const run of metrics.chartRuns){if(!byProvider.has(run.provider))byProvider.set(run.provider,[]);byProvider.get(run.provider).push(run);}
   const providerMax=Math.max(1,...[...byProvider.values()].map(list=>list.length));
   const rows=[...byProvider].sort((a,b)=>b[1].length-a[1].length).map(([provider,list])=>{const usage=runsUsage(list);return `<li><span class="dashboard-bars-label">${terminalIcon(provider)}${esc(providers[provider]||provider)}</span><span class="dashboard-agent-meter"><span style="width:${list.length/providerMax*100}%"></span></span><strong>${list.length}</strong><small>${esc(usage?tokenCount(usage.totalTokens):'0')}</small></li>`;}).join('');
   return dashboardPanel('dashboard-distribution',t.text('Görev dağılımı'),'',tasks+(rows?`<h3 class="dashboard-subhead">${t.text('Sağlayıcılar')}</h3><ul class="dashboard-bars">${rows}</ul>`:''));
 }
 function renderDashboard(){
-  const board=$('#board'),scope=dashboardScope(),metrics=dashboardMetrics(scope);board.className='board dashboard-board';
+  // Runs of the period and the one before it, with their tasks, are read once (app/task-pages.js); the dashboard renders again when they arrive.
+  const since=new Date();since.setHours(0,0,0,0);since.setDate(since.getDate()-2*dashboardDays+1);
+  const board=$('#board'),scope=dashboardScope();loadDashboardRecords(scope.projectIds,since.getTime());
+  const metrics=dashboardMetrics(scope);board.className='board dashboard-board';
   setHtml(board,`<div class="dashboard-page">${dashboardStats(scope)}<div class="dashboard-toolbar">${dashboardRangeControl()}</div><div class="dashboard-grid">${dashboardActivity(metrics)}${dashboardLive(scope)}${dashboardTokens(metrics)}${dashboardInsights(metrics,scope)}${dashboardHeatmap(metrics)}${dashboardDistribution(metrics,scope)}${dashboardProjects(metrics,scope)}${dashboardAgents(metrics)}</div></div>`);
 }
 document.addEventListener('click',event=>{

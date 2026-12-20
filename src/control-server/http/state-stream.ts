@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ControlService } from '../service.js';
 import type { ServiceMetrics } from '../metrics.js';
 import type { ControlState } from '../types.js';
+import type { RecordViews } from '../service/state-view.js';
 import { formatJournalCursor, JOURNAL_DELTA, parseJournalCursor, type JournalCursor, type JournalEntries } from '../store-journal.js';
 import type { BroadcastChanges } from '../db/change-capture.js';
 import type { Authentication, Principal } from '../auth/authentication.js';
@@ -47,15 +48,16 @@ export class StateStream {
   /**
    * A state broadcast: each audience gets a patch against its previous broadcast, and the journal entries it may see.
    * `changes` (the records changed since the previous broadcast) serves every audience: each gets the ones it may see,
-   * and the others as removed.
+   * and the others as removed. `records` are changed tasks, runs and questions outside the live state the view holds:
+   * they go in the patch too, so a client that loaded them keeps them current.
    */
-  change(state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor?: JournalCursor): void {
+  change(state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor?: JournalCursor, records: RecordViews = {}): void {
     this.regroup();
     for (const key of [...this.baselines.keys()]) if (!this.audiences.has(key)) this.baselines.delete(key);
     for (const [key, { scope, streams }] of this.audiences) {
       let baseline = this.baselines.get(key);
       if (!baseline) this.baselines.set(key, baseline = new StatePatches(this.deps.metrics));
-      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, changes), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
+      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, changes, scope.state(records as ControlState) as unknown as Record<string, unknown>), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
     }
   }
 

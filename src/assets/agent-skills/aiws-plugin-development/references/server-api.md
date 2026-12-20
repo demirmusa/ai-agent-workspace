@@ -42,8 +42,10 @@ export function deactivate() {} // optional
 | `events.on(name, fn)` | Server-side events (below); returns a disposer. |
 | `prompt.contribute(fn(task, run))` | Text added to the agent prompt when a task run starts (below); returns a disposer. |
 | `codeHosts.register(provider)` | Adds a code host: repositories, work items, comments, pull requests (below); returns a disposer. |
-| `aiws.state()` | Snapshot of the public state (projects, tasks, runs, settings, ...). |
-| `aiws.tasks()`, `aiws.runs()`, `aiws.task(id)` | Copies of tasks/runs; `task(id)` throws a 404 error for unknown ids. |
+| `aiws.state()` | Snapshot of the live state: projects, settings, catalogs, `projectStats`, and the live tasks, runs and questions (active work, not every record). |
+| `aiws.tasks.query(filter?)`, `aiws.runs.query(filter?)` | A page read from the database, newest first (tasks by creation, runs by start): `{ items, nextCursor, total }`. Tasks: `projectId`, `status`, `id` (a value or an array), `archived` (`false` default, `true`, `'all'`), `q`, `milestoneId`, `sessionContinuation`, `updatedSince`, `order` (`'updated'`: by last update instead of creation; a loop over pages in that order can miss a task updated meanwhile). Runs: `projectId`, `taskId`, `status`, `id`, `startedSince`, `finishedSince`. Both: `cursor` (the previous page's `nextCursor`), `limit` (1-200, default 50). |
+| `aiws.tasks()`, `aiws.runs()` | Deprecated: every task or run, read from the database at each call; the plugin log warns once per activation. Use `query()`. |
+| `aiws.task(id)` | A copy of the task; throws a 404 error for unknown ids. |
 | `aiws.createTask(input)`, `aiws.updateTask(id, input)` | Same validation as `POST/PATCH /api/tasks`. Returns the saved task. |
 | `aiws.setTaskData(id, values)` | Replaces this plugin's `pluginData` on the task (`null` deletes). |
 | `aiws.sendMessage(id, text)` | Sends a chat message to the task's agent. |

@@ -6,6 +6,8 @@ const boardPageClasses=['session-board','workflow-board','project-sessions-board
 function renderTaskViews(){
   const board=$('#board'),timeline=view==='timeline'&&window.AIWSTimeline,overview=activeScreen==='overview',list=view==='list'&&!timeline;
   board.classList.toggle('overview-board',overview&&!timeline&&!list);board.classList.remove(...boardPageClasses);
+  // Tasks the live state leaves out are read a page at a time (app/task-pages.js); each view renders again as they arrive.
+  boardTaskPages();
   if(timeline){renderTimeline();return;}
   const items=filteredBoardTasks();
   if(list)renderTaskList(items);

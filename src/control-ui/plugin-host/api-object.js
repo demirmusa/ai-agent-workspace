@@ -66,7 +66,18 @@
         route: (path, options = {}) => http(`/plugins/${encodeURIComponent(plugin.id)}/routes/${String(path).replace(/^\//, '')}${options.query ? `?${new URLSearchParams(options.query)}` : ''}`, options),
       },
       events: { on: (name, fn) => { let set = plugin.listeners.get(name); if (!set) plugin.listeners.set(name, set = new Set()); set.add(fn); return own(() => set.delete(fn)); } },
+      // list() and get() see the tasks the page holds: the live ones and those its views loaded (app/task-pages.js);
+      // query() reads a page of any tasks from the server (GET /api/tasks) and adds them to what the page holds.
       tasks: {
+        query: async (filter = {}) => {
+          const params = new URLSearchParams();
+          for (const [name, value] of Object.entries(filter || {})) if (value !== undefined && value !== null && value !== '') params.set(name === 'ids' ? 'id' : name, Array.isArray(value) ? value.join(',') : String(value));
+          // A limit always asks GET /api/tasks for a page.
+          if (!params.has('limit')) params.set('limit', '50');
+          const page = await http(`/tasks?${params}`);
+          host.bridge.recordsLoaded?.({ tasks: page.items });
+          return clone(page);
+        },
         list: (filter = {}) => host.bridge.state().tasks.filter(task => (!filter.projectId || task.projectId === filter.projectId) && (!filter.status || task.status === filter.status)),
         get: id => host.bridge.state().tasks.find(task => task.id === id) || null,
         create: input => http('/tasks', { method: 'POST', body: input }),

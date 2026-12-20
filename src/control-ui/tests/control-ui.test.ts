@@ -37,6 +37,8 @@ describe('control center renderer with the real local API', () => {
     return result as unknown as T;
   };
   const click = (selector: string): void => element(selector).click();
+  /** After a test edits the state directly: the next broadcast compares every record, saves and sends what changed. */
+  const broadcastEdits = (): void => { (server.service as unknown as { broadcaster: { changed(): void } }).broadcaster.changed(); };
   const selectTask = (id: string): void => { element(`[data-open-task="${id}"]`).dispatchEvent(new window.MouseEvent('click',{bubbles:true,ctrlKey:true}) as unknown as Event); };
   const input = (selector: string, value: string): void => { (element(selector) as HTMLInputElement).value = value; };
   const edit = (selector: string, value: string): void => { const target = element<HTMLInputElement>(selector); target.value = value; for (const type of ['input', 'change']) target.dispatchEvent(new window.Event(type, { bubbles: true }) as unknown as Event); };
@@ -615,7 +617,7 @@ describe('control center renderer with the real local API', () => {
     await writeFile(join(directory, 'base.txt'), 'base\n'); git('add', 'base.txt'); git('commit', '-m', 'Initial');
     git('switch', '-c', 'task-work'); await mkdir(join(directory, 'src')); await writeFile(join(directory, 'src', 'work.txt'), 'work\n'); git('add', 'src/work.txt'); git('commit', '-m', 'Work'); git('switch', 'main');
     await createProject(); await createTask('Branch work');
-    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-work' }); server.service.emit('change', server.service.snapshot());
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-work' }); broadcastEdits();
     if (element('#task-panel').hidden) click('.task-card');
     await wait(() => expect(element('#task-panel .detail-tabs [data-open-changes]').textContent).toBe('Değişiklikler 1'));
     click('[data-open-changes]');
@@ -649,7 +651,7 @@ describe('control center renderer with the real local API', () => {
     await writeFile(join(directory, 'base.txt'), 'base\n'); git('add', 'base.txt'); git('commit', '-m', 'Initial');
     git('switch', '-c', 'task-work'); await writeFile(join(directory, 'work.txt'), 'one\n'); git('add', 'work.txt'); git('commit', '-m', 'Work'); git('switch', 'main');
     await createProject(); await createTask('Scrolled changes');
-    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-work' }); server.service.emit('change', server.service.snapshot());
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-work' }); broadcastEdits();
     if (element('#task-panel').hidden) click('.task-card');
     await wait(() => expect(element('#task-panel .detail-tabs [data-open-changes]')).toBeTruthy());
     click('[data-open-changes]');
@@ -681,7 +683,7 @@ describe('control center renderer with the real local API', () => {
     for (let index = 0; index < 250; index++) await writeFile(join(directory, 'many', `f${String(index).padStart(3, '0')}.txt`), `line-${index}\n`);
     git('add', 'many'); git('commit', '-m', 'Many'); git('switch', 'main');
     await createProject(); await createTask('Many changes');
-    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-many' }); server.service.emit('change', server.service.snapshot());
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-many' }); broadcastEdits();
     const transport = window.fetch, reads: string[] = [], lists: string[] = [];
     vi.spyOn(window, 'fetch').mockImplementation((async (path: string | URL | Request, init?: RequestInit) => {
       const response = await transport(path as never, init as never), url = String(path);
@@ -723,7 +725,7 @@ describe('control center renderer with the real local API', () => {
     await writeFile(join(directory, 'base.txt'), 'base\n'); git('add', 'base.txt'); git('commit', '-m', 'Initial');
     git('switch', '-c', 'task-fail'); await writeFile(join(directory, 'a.txt'), 'a\n'); await writeFile(join(directory, 'b.txt'), 'b\n'); git('add', 'a.txt', 'b.txt'); git('commit', '-m', 'Two'); git('switch', 'main');
     await createProject(); await createTask('Failing diff');
-    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-fail' }); server.service.emit('change', server.service.snapshot());
+    Object.assign(server.service.store.state.tasks[0]!, { taskBranch: 'task-fail' }); broadcastEdits();
     const transport = window.fetch;
     vi.spyOn(window, 'fetch').mockImplementation((async (path: string | URL | Request, init?: RequestInit) => {
       if (String(path).includes('/changes?file=a.txt')) return new Response(JSON.stringify({ error: 'Diff failed' }), { status: 500, headers: { 'content-type': 'application/json' } });
@@ -750,7 +752,7 @@ describe('control center renderer with the real local API', () => {
     ].map(row => JSON.stringify(row)).join('\n') + '\n');
     const task = server.service.store.state.tasks[0]!;
     server.service.store.state.runs.push({ id: 'run_context', taskId: task.id, provider: 'claude', sessionId, status: 'completed', startedAt: at, finishedAt: at, exitCode: 0, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'stream', workspacePath: directory } as never);
-    task.currentRunId = 'run_context'; server.service.emit('change', server.service.snapshot());
+    task.currentRunId = 'run_context'; broadcastEdits();
     if (element('#task-panel').hidden) click('.task-card');
     await wait(() => expect(element('#task-panel .detail-tabs [data-open-context]').textContent).toBe('Bağlam'));
     click('[data-open-context]');
@@ -846,7 +848,7 @@ describe('control center renderer with the real local API', () => {
     click(`[data-open-task="${item.id}"]`);click('[data-detail-tab="info"]');panel('#info-model-trigger');
   });
   it('shows the reasoning level only for models that take one and picks Antigravity levels as model variants', async () => {
-    server.service.store.state.providerModels={codex:{models:[{id:'gpt-6.1-sol',efforts:['low','high']},{id:'gpt-plain',efforts:[]}],refreshedAt:new Date().toISOString(),source:'test'}};server.service.emit('change',server.service.snapshot());
+    server.service.store.state.providerModels={codex:{models:[{id:'gpt-6.1-sol',efforts:['low','high']},{id:'gpt-plain',efforts:[]}],refreshedAt:new Date().toISOString(),source:'test'}};broadcastEdits();
     await createProject();click('#create-task');
     const menu=()=>element('#field-model-menu'),level=()=>element('#field-model-menu .model-reasoning');
     click('#field-model-trigger');click('#field-model-menu [data-provider-value="codex"]');
@@ -1091,7 +1093,11 @@ describe('control center renderer with the real local API', () => {
   it('shows answered questions in the information view and keeps the chat thread out of it', async () => {
     await createProject();await createTask('Answered info');click('[data-detail-tab="info"]');
     const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,createdAt=new Date().toISOString();
-    state.questions.push({id:'question_info',runId:'run_info',taskId:task.id,kind:'question',status:'answered',text:'Which branch?',answer:'main',createdAt,answeredAt:createdAt});
+    // The question and its run are added behind the service's back, so the change names them: they are stored (a question
+    // needs its run), and the broadcast carries them to the open task (an answered question is not part of the live state).
+    const run={id:'run_info',taskId:task.id,provider:'claude',status:'completed',startedAt:createdAt,finishedAt:createdAt,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream'};
+    const question={id:'question_info',runId:'run_info',taskId:task.id,kind:'question',status:'answered',text:'Which branch?',answer:'main',createdAt,answeredAt:createdAt};
+    state.runs.push(run);state.questions.push(question);(server.service as unknown as {broadcaster:{changed(change:unknown):void}}).broadcaster.changed({runs:[run],questions:[question]});
     server.service.updateTask(task.id,{priority:1});
     await wait(()=>expect(element('.issue-main').textContent).toContain('Which branch?'));
     expect(window.document.querySelector('#info-conversation-host')).toBeNull();
@@ -1123,7 +1129,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-info-more]').hasAttribute('open')).toBe(false);expect(element('[data-info-more] #info-scheduledAt')).not.toBeNull();expect(element('[data-info-more] #info-tags')).not.toBeNull();
     server.service.store.state.runs.push({id:'run_info',taskId:task.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',reply:reply.trim(),executionInfo:{model:'gpt-6.1-sol',cwd:'C:/very/long/path'},usage:{inputTokens:1000000,outputTokens:100000,cacheReadTokens:500000,cacheWriteTokens:0,totalTokens:1100000,costUsd:null,recordedAt:at}} as never);
     for(const [id,type,message] of [['q1','question',dialog('───')],['q2','question',dialog('─────')],['r1','reply',reply.trim()]])for(const entry of [{id,taskId:task.id,runId:'run_info',type,message,createdAt:at} as never])server.service.store.journal.appendEvent(entry as never);
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await wait(()=>expect(window.document.querySelectorAll('.issue-panel .usage-breakdown-bar').length).toBeGreaterThan(0));
     const usagePanel=element('#issue-usage-title').closest('.issue-panel')!;
     expect(usagePanel.querySelector('.context-map')).toBeNull();
@@ -1582,16 +1588,16 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-board-column="needs"]')).toBeTruthy();
     const asking=server.service.createTask({projectId,title:'Asked a question'}),failed=server.service.createTask({projectId,title:'Broke down',status:'failed'});
     Object.assign(server.service.store.state.tasks.find(task=>task.id===asking.id)!,{status:'waiting'});
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await wait(()=>expect(window.document.querySelectorAll('[data-board-column="needs"] [data-open-task]')).toHaveLength(2));
     for(const id of [asking.id,failed.id])expect(window.document.querySelector(`[data-board-column="running"] [data-open-task="${id}"]`)).toBeNull();
     // Nothing can be moved into the waiting column by hand; only the agent puts tasks there.
     expect(element('[data-board-column="needs"]').hasAttribute('data-drop-status')).toBe(false);
     expect(element('[data-board-column="needs"] .column-header').textContent).toContain('Seni bekliyor');
     expect(window.document.querySelector('[data-board-column="review"]')).not.toBeNull();
-    server.service.updateProject(projectId,{autoMerge:true});server.service.emit('change',server.service.snapshot());
+    server.service.updateProject(projectId,{autoMerge:true});broadcastEdits();
     await wait(()=>expect(window.document.querySelector('[data-board-column="review"]')).toBeNull());
-    const reviewed=server.service.createTask({projectId,title:'Merge failed',status:'review'});server.service.emit('change',server.service.snapshot());
+    const reviewed=server.service.createTask({projectId,title:'Merge failed',status:'review'});broadcastEdits();
     await wait(()=>expect(window.document.querySelector(`[data-board-column="review"] [data-open-task="${reviewed.id}"]`)).not.toBeNull());
   });
 
@@ -1679,7 +1685,7 @@ describe('control center renderer with the real local API', () => {
     const message=(id:string,runId:string,text:string,offset:number)=>({id,taskId:task.id,runId,agentId:null,authorType:'agent',authorName:'Agent',text,createdAt:at(offset)});
     for(const entry of [message('m1','run_first_agent','FIRST_AGENT_WORK',-50_000) as never,message('m2','run_second_agent','SECOND_AGENT_WORK',-10_000) as never])server.service.store.journal.appendMessage(entry as never);
     Object.assign(server.service.store.state.tasks[0]!,{currentRunId:'run_second_agent',status:'running',provider:'codex'});
-    server.service.emit('change',server.service.snapshot());click('#detail-tab-console');
+    broadcastEdits();click('#detail-tab-console');
     await wait(()=>expect(window.document.querySelectorAll('#task-panel .task-agent-row')).toHaveLength(2));
     const rows=[...window.document.querySelectorAll('#task-panel .task-agent-row')];
     expect(rows[0]!.getAttribute('aria-pressed')).toBe('false');expect(rows[1]!.getAttribute('aria-pressed')).toBe('true');
@@ -1726,7 +1732,7 @@ describe('control center renderer with the real local API', () => {
       executionSnapshot:{agent:{...agent,model:'gpt-6.1-sol'},skills:[],provider:'codex',model:'gpt-6.1-sol',instructions:'',context:'',task:{title:task.title,description:''},createdAt:new Date().toISOString()},
       executionInfo:{model:'gpt-6.1-sol',modelSource:'reported',reasoningEffort:'medium',branch:'feature/<details>',worktreePath:directory,cwd:directory}};
     server.service.store.state.runs.push(run);Object.assign(server.service.store.state.tasks[0]!,{currentRunId:run.id,status:'running',agentId:agent.id});
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     click('#detail-tab-info');
     await wait(()=>expect(element('[data-execution-model]').textContent).toContain('gpt-6.1-sol'));
     expect(element('[data-execution-model]').textContent).toContain('gpt-6.1-sol · medium');
@@ -1736,7 +1742,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-execution-worktree]').textContent).toBe(directory);
     expect(element('[data-execution-cwd]').textContent).toBe(directory);
     run.executionInfo={cwd:directory};delete run.executionSnapshot;
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await wait(()=>expect(element('[data-execution-model]').textContent).toContain('Model bilgisi bekleniyor'));
     expect(element('[data-execution-branch]').textContent).toBe('Branch bilgisi yok');
   });
@@ -2314,7 +2320,8 @@ describe('control center renderer with the real local API', () => {
     stored.historyResume = { provider: 'codex', sessionId: family.rootId, sourceId: pointer!.session.id, initialMessage: 'Continue' };
     stored.createdAt = new Date(Date.now() + 10_000).toISOString();
     await window.eval('refresh()');
-    click(`[data-open-task="${task.id}"]`);
+    // A backlog task is not live: its card arrives with the broadcast of its creation.
+    await wait(()=>element(`[data-open-task="${task.id}"]`));click(`[data-open-task="${task.id}"]`);
     await wait(() => expect(element('#task-panel .cv-timeline').textContent).toContain('ROOT_PUBLIC_ONLY'));
     expect(element('#task-panel .history-context-note').textContent).not.toContain('Session not found');
   });
@@ -2331,7 +2338,8 @@ describe('control center renderer with the real local API', () => {
     stored.historyResume = { provider: 'codex', sessionId: family.rootId, sourceId: pointer!.session.id, initialMessage: 'Continue' };
     stored.createdAt = '2000-01-01T00:00:00.000Z';
     await window.eval('refresh()');
-    click(`[data-open-task="${task.id}"]`);
+    // A backlog task is not live: its card arrives with the broadcast of its creation.
+    await wait(()=>element(`[data-open-task="${task.id}"]`));click(`[data-open-task="${task.id}"]`);
     await wait(() => expect(element('#task-panel .history-context-note').textContent).toContain('Önceki oturum ve yeni çalışma birlikte gösteriliyor.'));
     expect(element('#task-panel .cv-timeline').textContent).not.toContain('ROOT_PUBLIC_ONLY');
     expect([...window.document.querySelectorAll('#task-panel .cv-run-header')].map(header => header.textContent)).not.toContainEqual(expect.stringContaining('Geçmiş oturum'));
@@ -2542,7 +2550,7 @@ describe('control center renderer with the real local API', () => {
     const outside=seedCodexAgentFamily(home,directory),lock=join(home,'thread-writer-locks',outside.rootId+'.lock');await mkdir(join(home,'thread-writer-locks'),{recursive:true});await writeFile(lock,'');nativeEvidence={processes:[{pid:50002,name:'codex.exe',command:'codex'}],owners:{[lock]:[50002]}};
     await createProject();const project=server.service.snapshot().projects[0]!,task=server.service.createTask({projectId:project.id,title:'Managed console',provider:'codex'});
     server.service.store.state.runs.push({id:'run_managed_title',taskId:task.id,provider:'codex',sessionId,status:'running',startedAt:at,finishedAt:null,exitCode:null,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',workspacePath:directory} as never);
-    Object.assign(server.service.task(task.id),{currentRunId:'run_managed_title',status:'running'});server.service.emit('change',server.service.snapshot());
+    Object.assign(server.service.task(task.id),{currentRunId:'run_managed_title',status:'running'});broadcastEdits();
     const transport=window.fetch,reads:string[]=[];
     vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);click('[data-detail-tab="console"]');
@@ -2744,7 +2752,7 @@ describe('control center renderer with the real local API', () => {
     server.service.store.state.providerModels={codex:{models:[{id:'gpt-6.1-sol'},{id:'gpt-plain'}],refreshedAt:new Date().toISOString(),source:'test'}};
     server.service.store.state.settings.disabledModels={codex:['gpt-plain']};
     delete server.service.store.state.settings.defaultModels?.codex;
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await createProject();click('#settings-button');click('#settings-tab-providers');click('[data-provider-models-manage="codex"]');
     const master=element<HTMLInputElement>('[data-toggle-all-models]');
     expect(master.checked).toBe(false);
@@ -3510,10 +3518,10 @@ describe('control center renderer with the real local API', () => {
     expect(element('.dashboard-now').textContent).toContain('Şu an çalışan agent yok');
     const reviewTask=server.service.snapshot().tasks.find(task=>task.title==='Needs review')!,at=new Date().toISOString(),usage={inputTokens:1000,outputTokens:500,cacheReadTokens:0,cacheWriteTokens:0,totalTokens:1500,costUsd:0.25,recordedAt:at};
     for(const [id,status] of [['run_dashboard_done','completed'],['run_dashboard_failed','failed']])server.service.store.state.runs.push({id,taskId:reviewTask.id,provider:'claude',status,startedAt:at,finishedAt:at,exitCode:status==='completed'?0:1,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',usage} as never);
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await wait(()=>expect(element('.dashboard-summary').textContent).toContain('3K'));expect(window.document.querySelectorAll('.dashboard-heat-cell')).toHaveLength(168);expect(element('.dashboard-insights').textContent).toContain('2 çalışma');expect(element('.dashboard-insights').textContent).toContain('1 başarısız');expect(element('.dashboard-summary').textContent).toContain('%50');expect(element('.dashboard-summary').textContent).toContain('$0.500');
     expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(14);expect(element('.dashboard-day.is-today').getAttribute('title')).toContain('2 çalışma · 1 tamamlandı · 1 başarısız');
-    expect(element('.dashboard-agent').textContent).toContain('2 çalışma');expect(element(`.dashboard-projects tbody tr:first-child [data-project="${projectId}"]`)).not.toBeNull();click('[data-dashboard-range="7"]');expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(7);click('[data-dashboard-range="14"]');click('#overview-nav');expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token · $0.500');server.service.store.state.runs[0]!.usage={...usage,cacheReadTokens:300,costUsd:null};server.service.store.state.runs[1]!.usage={...usage,costUsd:null};server.service.emit('change',server.service.snapshot());await wait(()=>expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token'));
+    expect(element('.dashboard-agent').textContent).toContain('2 çalışma');expect(element(`.dashboard-projects tbody tr:first-child [data-project="${projectId}"]`)).not.toBeNull();click('[data-dashboard-range="7"]');expect(window.document.querySelectorAll('.dashboard-activity .dashboard-day')).toHaveLength(7);click('[data-dashboard-range="14"]');click('#overview-nav');expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token · $0.500');server.service.store.state.runs[0]!.usage={...usage,cacheReadTokens:300,costUsd:null};server.service.store.state.runs[1]!.usage={...usage,costUsd:null};broadcastEdits();await wait(()=>expect(element(`[data-open-task="${reviewTask.id}"] .card-usage`).textContent).toBe('3K token'));
     click(`[data-open-task="${reviewTask.id}"]`);click('[data-detail-tab="info"]');
     await wait(()=>expect(element('#issue-usage-title').closest('.issue-panel')?.textContent).toContain('2 çalışma'));
     const breakdown=[...element('#issue-usage-title').closest('.issue-panel')!.querySelectorAll('.usage-breakdown-row')].map(row=>row.textContent);
@@ -3795,7 +3803,7 @@ describe('control center renderer with the real local API', () => {
     const item=server.service.createTask({projectId:project.id,title:'Two deliveries',status:'done'});
     const addRun=(id:string,number?:number)=>server.service.store.state.runs.push({id,taskId:item.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',...(number?{pullRequest:{number,url:`https://github.com/owner/repo/pull/${number}`}}:{})} as never);
     addRun('run_first',41);addRun('run_second',42);addRun('run_none');
-    server.service.emit('change',server.service.snapshot());
+    broadcastEdits();
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
     click(`[data-open-task="${item.id}"]`);
     await wait(()=>expect(window.document.querySelector('[data-run-summary="run_second"]')).not.toBeNull());

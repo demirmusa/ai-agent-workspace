@@ -82,17 +82,30 @@
     for (const plugin of plugins.values()) if (plugin.active) for (const listener of plugin.listeners.get(name) || []) guard(plugin, `${name} listener`, () => listener(payload));
   }
   let lastSnapshot = null;
+  /** Tasks task:created was emitted for, newest last; a few hundred are enough to never announce one twice. */
+  const announced = new Set();
+  function announce(id) { announced.add(id); if (announced.size > 500) announced.delete(announced.values().next().value); }
+  /**
+   * The page read records outside the live state (app/task-pages.js): they are not new, so they join the snapshot without
+   * events. A task the page stops holding (a reconnect drops what it loaded) is not deleted: only one a broadcast removed is.
+   */
+  function recordsLoaded() { if (host.bridge && lastSnapshot) lastSnapshot = taskSnapshot(); }
   function stateChanged() {
     if (!host.bridge) return;
-    const state = host.bridge.state(), next = taskSnapshot(), previous = lastSnapshot; lastSnapshot = next;
+    const state = host.bridge.state(), next = taskSnapshot(), previous = lastSnapshot, created = host.bridge.createdRecordIds?.() || { tasks: new Set(), runs: new Set() }; lastSnapshot = next;
     if (!previous || ![...plugins.values()].some(plugin => plugin.active && plugin.listeners.size)) return;
     for (const task of state.tasks) {
       const before = previous.tasks.get(task.id);
-      if (!before) emit('task:created', { task });
+      // Only a task the server reports as just created is new: one the page did not hold may be one a broadcast changed
+      // (a done task it never loaded), and a state read may have brought a new one before its broadcast did.
+      if (created.tasks.has(task.id) && !announced.has(task.id)) { announce(task.id); emit('task:created', { task }); }
+      else if (!before) emit('task:updated', { task });
       else if (before.updatedAt !== task.updatedAt) { emit('task:updated', { task }); if (before.status !== task.status) emit('task:statusChanged', { task, from: before.status, to: task.status }); }
     }
-    for (const id of previous.tasks.keys()) if (!next.tasks.has(id)) emit('task:deleted', { taskId: id });
-    for (const run of state.runs) { const before = previous.runs.get(run.id); if (!before) emit('run:started', { run }); else if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run }); }
+    const removed = host.bridge.removedRecordIds?.() || new Set();
+    for (const id of previous.tasks.keys()) if (!next.tasks.has(id) && removed.has(id)) emit('task:deleted', { taskId: id });
+    // Likewise a run the page did not hold has started only when the server reports it as created.
+    for (const run of state.runs) { const before = previous.runs.get(run.id); if (!before) { if (created.runs.has(run.id)) emit('run:started', { run }); } else if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run }); }
     emit('state', { state });
   }
   let lastScreen = null, lastSelectedTask = null;
@@ -109,5 +122,5 @@
     await reload();
     kit.applyActiveTheme();
   }
-  Object.assign(kit, { loadCatalog, applyInfo, activate, deactivate, sync, reload, taskSnapshot, emit, stateChanged, navigationChanged, start });
+  Object.assign(kit, { loadCatalog, applyInfo, activate, deactivate, sync, reload, taskSnapshot, emit, stateChanged, recordsLoaded, navigationChanged, start });
 })(window);

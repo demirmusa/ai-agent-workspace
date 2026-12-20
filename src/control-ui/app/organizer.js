@@ -25,13 +25,16 @@ const organizeScope=()=>activeScreen==='board'?milestoneFilter:'';
 const organizeInScope=(item,scope)=>!scope||(scope==='none'?!item.milestoneId:item.milestoneId===scope);
 function snapshotOrganization(id,requestId,scope=organizeScope()){
   if(organizeSnapshots.has(requestId))return;
+  // An organization this page did not start (another tab's, one running when the page loaded) reads the backlog it reviews.
+  void loadAllTasks({projectIds:[id],statuses:['backlog','ready'],archived:false}).catch(()=>{});
   organizeSnapshots.set(requestId,new Map(state.tasks.filter(item=>item.projectId===id&&!item.archivedAt&&['backlog','ready'].includes(item.status)&&organizeInScope(item,scope)).map(item=>[item.id,item.status])));
 }
 async function runTaskOrganizer(action){
   const id=projectId;if(!id)return;
   try{
     if(action==='cancel'){await api(`/projects/${encodeURIComponent(id)}/organize/cancel`,'POST',{});toast(globalThis.AIWSI18n.text('AI sıralaması durduruluyor; yapılan değişiklikler korunur.'));return;}
-    const scope=organizeScope();
+    // The organizer reviews the whole backlog and ready queue; the board may have read only a page of the backlog.
+    const scope=organizeScope();await loadAllTasks({projectIds:[id],statuses:['backlog','ready'],archived:false});
     if(!tasks().some(item=>item.status==='backlog'&&!item.archivedAt&&!item.externalDependency&&organizeInScope(item,scope))){toast(globalThis.AIWSI18n.text('Sıralanacak bekleyen iş yok.'));return;}
     const result=await api(`/projects/${encodeURIComponent(id)}/organize`,'POST',scope?{milestoneId:scope}:{});
     organizeSeen.add(result.requestId);snapshotOrganization(id,result.requestId,scope);state.organizations={...state.organizations,[id]:result};
@@ -52,7 +55,7 @@ function organizeDuration(item){
 }
 function organizeResult(id,item){
   const ok=item.status==='completed',before=organizeSnapshots.get(item.requestId)||new Map();organizeSnapshots.delete(item.requestId);
-  const current=state.tasks.filter(task=>task.projectId===id&&!task.archivedAt),moved=current.filter(task=>before.get(task.id)==='backlog'&&task.status==='ready'),waiting=current.filter(task=>task.status==='backlog').length;
+  const current=state.tasks.filter(task=>task.projectId===id&&!task.archivedAt),moved=current.filter(task=>before.get(task.id)==='backlog'&&task.status==='ready'),waiting=state.projectStats?.[id]?.statuses?.backlog??current.filter(task=>task.status==='backlog').length;
   const duration=organizeDuration(item),meta=[providers[item.provider]||item.provider,duration&&`${globalThis.AIWSI18n.text('Süre')} ${duration}`].filter(Boolean).map(esc).join(' · ');
   const hero=`<header class="organize-hero"><span class="organize-hero-icon" aria-hidden="true">${ok?organizeIcon.replace('width="15" height="15"','width="22" height="22"'):'!'}</span><div><strong>${ok?globalThis.AIWSI18n.text('Sıralama tamamlandı'):globalThis.AIWSI18n.text('Sıralama tamamlanamadı')}</strong>${meta?`<p>${meta}</p>`:''}</div></header>`;
   if(!ok)return `<div class="organize-result failed">${hero}<div class="organize-error">${esc(item.error||globalThis.AIWSI18n.text('AI sıralaması bilinmeyen bir hata ile durdu.'))}</div></div>`;

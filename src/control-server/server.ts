@@ -15,6 +15,7 @@ import { isServicePath, uiAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
 import type { BroadcastChanges } from './db/change-capture.js';
 import type { JournalCursor, JournalEntries } from './store-journal.js';
+import type { RecordViews } from './service/state-view.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
 import { Router } from './http/routes/index.js';
 import { ROUTE_PERMISSIONS } from './http/routes/permissions.js';
@@ -89,7 +90,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const tokenUsage = new TokenUsageMonitor(options.tokenUsage);
   // Quota triggers may ask the provider API: local data alone can hold a reset time that already passed. Providers check it only when stale.
   service.usageSource = async () => (await tokenUsage.scan(true)).providers;
-  const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.store.state.tasks, runs: () => service.store.state.runs, task: (taskId) => service.task(taskId),
+  const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.allTasks(), runs: () => service.allRuns(), taskPage: (query) => service.taskPage(query), runPage: (query) => service.runPage(query), task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
     registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
     findTask: (taskId) => service.store.state.tasks.find((task) => task.id === taskId), findRun: (runId) => service.store.state.runs.find((run) => run.id === runId),
@@ -162,7 +163,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   attachVoiceRelay(server, voiceRelay);
 
   // Broadcasts are patches against the previous one; a client applies them to the full state it received on connect.
-  service.on('change', (state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor: JournalCursor) => stream.change(state, delta, changes, cursor));
+  service.on('change', (state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor: JournalCursor, records: RecordViews | undefined) => stream.change(state, delta, changes, cursor, records));
   service.on('update', (value: object, cursor?: JournalCursor) => stream.send('update', value, cursor));
   for (const type of ['terminal', 'shells', 'files', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
   plugins.on('plugins', (value: { id: string }) => { stream.send('plugins', value); service.pluginsChanged(); });

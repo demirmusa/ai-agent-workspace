@@ -7,11 +7,13 @@ const currentMilestoneId=projectId=>{const project=state.projects.find(value=>va
 const newTaskMilestoneId=targetId=>{if(targetId===projectId&&activeScreen==='board'&&milestoneFilter){if(milestoneFilter==='none')return '';if(findMilestone(targetId,milestoneFilter)?.state==='open')return milestoneFilter;}return currentMilestoneId(targetId);};
 /** Open milestones first, each group by closest due date (undated last), then by title, the order code hosts list them in. */
 function sortedMilestones(list){return [...list].sort((a,b)=>(a.state==='open'?0:1)-(b.state==='open'?0:1)||(a.dueOn===b.dueOn?0:!a.dueOn?1:!b.dueOn?-1:a.dueOn.localeCompare(b.dueOn))||a.title.localeCompare(b.title));}
-/** Open and closed tasks of every milestone of a project, counted in one pass; done and cancelled tasks are closed, as their issues are. */
+/**
+ * Open and closed tasks of every milestone of a project; done and cancelled tasks are closed, as their issues are. The
+ * server counts them (state.projectStats): the page holds only some of the tasks.
+ */
 function milestoneCounts(projectId){
-  const counts=new Map();
-  for(const item of state.tasks){if(item.projectId!==projectId||!item.milestoneId||item.sessionContinuation)continue;const entry=counts.get(item.milestoneId)||{open:0,closed:0};if(['done','cancelled'].includes(item.status))entry.closed++;else entry.open++;counts.set(item.milestoneId,entry);}
-  return id=>{const entry=counts.get(id)||{open:0,closed:0},total=entry.open+entry.closed;return {...entry,total,percent:total?Math.round(entry.closed/total*100):0};};
+  const counts=state.projectStats?.[projectId]?.milestones||{};
+  return id=>{const entry=counts[id]||{open:0,closed:0},total=entry.open+entry.closed;return {open:entry.open,closed:entry.closed,total,percent:total?Math.round(entry.closed/total*100):0};};
 }
 const milestoneDay=date=>new Date(`${date}T00:00:00`);
 const milestoneOverdue=milestone=>milestone.state==='open'&&Boolean(milestone.dueOn)&&milestoneDay(milestone.dueOn)<new Date(new Date().toDateString());
