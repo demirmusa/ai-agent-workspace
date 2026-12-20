@@ -14,6 +14,7 @@
  * record that becomes visible to an audience without being written cannot be missed.
  */
 
+import type { VisibleScope } from '../auth/permissions.js';
 import type { ServiceMetrics } from '../metrics.js';
 import { isRecordCollection } from '../state-changes.js';
 import { ORDERED_KINDS, type BroadcastChanges, type CapturedKind } from '../db/change-capture.js';
@@ -39,10 +40,10 @@ export class StatePatches {
    * `records` identifies creations and removals and carries updates to records clients may have loaded separately.
    * Even the first broadcast can follow an initial state sent when a stream opened.
    */
-  next(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown> = {}): { state: Record<string, unknown>; records?: Record<string, Pick<CollectionPatch, 'remove' | 'created' | 'upsert'>> } | { patch: StatePatch } {
+  next(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown> = {}, scope?: VisibleScope): { state: Record<string, unknown>; records?: Record<string, Pick<CollectionPatch, 'remove' | 'created' | 'upsert'>> } | { patch: StatePatch } {
     const started = performance.now();
     try {
-      const first = !this.values, patch = this.diff(state, changes, outside);
+      const first = !this.values, patch = this.diff(state, changes, outside, scope);
       if (!first && !('events' in state) && !('messages' in state)) return { patch };
       const records: Record<string, CollectionPatch> = {};
       for (const [kind, change] of Object.entries(patch.collections ?? {})) {
@@ -55,13 +56,13 @@ export class StatePatches {
     } finally { this.metrics?.statePatches.record(performance.now() - started); }
   }
 
-  private diff(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown>): StatePatch {
+  private diff(state: Record<string, unknown>, changes: BroadcastChanges, outside: Record<string, unknown>, scope?: VisibleScope): StatePatch {
     const sent = this.values ??= new Map(), values: Record<string, unknown> = {}, collections: Record<string, CollectionPatch> = {};
     const seen = new Set<string>();
     for (const [key, value] of Object.entries(state)) {
       if (JOURNAL.has(key)) continue;
       if (isRecordCollection(key) && Array.isArray(value)) {
-        const patch = collection(key, value as unknown[], changes, Array.isArray(outside[key]) ? outside[key] as unknown[] : []);
+        const patch = collection(key, value as unknown[], changes, Array.isArray(outside[key]) ? outside[key] as unknown[] : [], scope);
         if (patch) collections[key] = patch;
         continue;
       }
@@ -78,8 +79,8 @@ export class StatePatches {
   }
 }
 
-/** The patch of one collection: its changed records the audience sees, and the rest of the changed ids as removed. */
-function collection(kind: CapturedKind, records: unknown[], changes: BroadcastChanges, outside: unknown[]): CollectionPatch | null {
+/** The patch of one collection: its changed records the audience sees, and removals only for records it could previously see. */
+function collection(kind: CapturedKind, records: unknown[], changes: BroadcastChanges, outside: unknown[], scope?: VisibleScope): CollectionPatch | null {
   const captured = changes.captured.of(kind), refreshed = changes.refreshed.get(kind);
   if (!captured.size && !refreshed?.size) return null;
   const byId = new Map(records.map((record) => [recordId(record), record]));
@@ -88,7 +89,7 @@ function collection(kind: CapturedKind, records: unknown[], changes: BroadcastCh
   const upsert: unknown[] = [], remove: string[] = [], created: string[] = [], outsideIds: string[] = [];
   for (const id of new Set([...captured.keys(), ...(refreshed ?? [])])) {
     const live = byId.get(id), record = live ?? changedOutside.get(id);
-    if (record !== undefined) { upsert.push(record); if (live === undefined) outsideIds.push(id); if (captured.get(id)?.created) created.push(id); } else if (captured.has(id)) remove.push(id);
+    if (record !== undefined) { upsert.push(record); if (live === undefined) outsideIds.push(id); if (captured.get(id)?.created) created.push(id); } else if (captured.has(id) && (!scope || scope.removal(kind, id, changes.captured))) remove.push(id);
   }
   const patch: CollectionPatch = {};
   if (upsert.length) patch.upsert = upsert;

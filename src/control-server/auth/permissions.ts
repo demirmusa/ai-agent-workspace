@@ -4,6 +4,7 @@ import { actingUser, type Principal } from './authentication.js';
 import { roleAtLeast, type Directory } from './directory.js';
 import { TOKEN_SCOPES, type AuthUser, type TeamRole, type TokenScope } from './store.js';
 import type { CodeHostAccount } from '../code-hosts.js';
+import type { CapturedChanges, CapturedKind } from '../db/change-capture.js';
 import type { WorkRecords } from '../work-records.js';
 
 /**
@@ -260,11 +261,13 @@ export class Permissions implements ProjectLookup {
 /** Filters the state and the event stream's messages for one access. */
 export interface VisibleScope {
   state(view: ControlState): ControlState;
+  /** Whether a removal may disclose this record's id to this audience. */
+  removal(kind: CapturedKind, id: string, changes: CapturedChanges): boolean;
   journal(delta: { events: ControlEvent[]; messages: TaskMessage[] }): { events: ControlEvent[]; messages: TaskMessage[] };
   /** An event stream message of the given type, or undefined when none of it may be seen. */
   message(type: string, value: object): object | undefined;
 }
-const EVERYTHING: VisibleScope = { state: (view) => view, journal: (delta) => delta, message: (_type, value) => value };
+const EVERYTHING: VisibleScope = { state: (view) => view, removal: () => true, journal: (delta) => delta, message: (_type, value) => value };
 
 /**
  * What one restricted access sees (per broadcast). Each task and run is looked up once, when the scope first meets it,
@@ -290,6 +293,17 @@ class ProjectScope implements VisibleScope {
   private taskMessage = (message: TaskMessage): boolean => this.task(message.taskId);
   private keyed = <T>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([projectId]) => this.access.sees(projectId)));
 
+  removal(kind: CapturedKind, id: string, changes: CapturedChanges): boolean {
+    const change = changes.of(kind).get(id);
+    if (!change || change.created) return false;
+    if (kind === 'projects') return this.access.sees(id);
+    if (kind === 'agents' || kind === 'skills') return true;
+    if (change.oldTaskId) {
+      const task = changes.of('tasks').get(change.oldTaskId);
+      return task?.oldProjectId ? this.access.sees(task.oldProjectId) : this.task(change.oldTaskId);
+    }
+    return (kind === 'workflows' && change.oldProjectId === '') || this.access.sees(change.oldProjectId);
+  }
   state(view: ControlState): ControlState {
     const { access } = this, filtered: Record<string, unknown> = { ...view };
     const set = <K extends keyof ControlState>(key: K, value: (current: NonNullable<ControlState[K]>) => unknown): void => { if (view[key] !== undefined) filtered[key] = value(view[key]!); };

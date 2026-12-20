@@ -57,7 +57,7 @@ export class StateStream {
     for (const [key, { scope, streams }] of this.audiences) {
       let baseline = this.baselines.get(key);
       if (!baseline) this.baselines.set(key, baseline = new StatePatches(this.deps.metrics));
-      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, changes, scope.state(records as ControlState) as unknown as Record<string, unknown>), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
+      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, changes, scope.state(records as ControlState) as unknown as Record<string, unknown>, scope), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
     }
   }
 

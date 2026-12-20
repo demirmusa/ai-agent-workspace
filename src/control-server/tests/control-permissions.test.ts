@@ -215,6 +215,19 @@ describe('authorization on a multi-user service', () => {
     while (!patched.some((text) => text.includes('Alpha renamed'))) { const text = await stream.next(); expect(text).toBeDefined(); patched.push(text!); }
     expect(JSON.parse(patched.find((text) => text.includes('Alpha renamed'))!).patch.collections.tasks.upsert.map((task: any) => task.id)).toEqual([ta.id]);
     expect(patched.join('\n')).not.toContain('Beta renamed');
+    expect(patched.join('\n')).not.toContain(tb.id);
+    // A removal also discloses an id: only the former audience may receive it, even in a full broadcast.
+    server.service.deleteTask(hidden.id);
+    server.service.deleteTask(shown.id);
+    const removed: string[] = [];
+    while (!removed.some((text) => text.includes(shown.id))) { const text = await stream.next(); expect(text).toBeDefined(); removed.push(text!); }
+    expect(removed.join('\n')).not.toContain(hidden.id);
+    expect(JSON.parse(removed.at(-1)!).records.tasks.remove).toEqual([shown.id]);
+    // A visible task moved out of the viewer's scope must be removed without exposing its new fields.
+    server.service.updateTask(ta.id, { projectId: pb, title: 'Now private' });
+    const moved = JSON.parse((await stream.next())!);
+    expect(moved.patch.collections.tasks.remove).toEqual([ta.id]);
+    expect(JSON.stringify(moved)).not.toContain('Now private');
     // Moving the project to team B ends Vic's stream; reconnecting gives a state without it.
     await ok(call(server, 'token', `/teams/${b.id}/projects/${pa}`, 'PUT', {}));
     await stream.ended;
