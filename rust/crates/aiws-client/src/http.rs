@@ -16,7 +16,7 @@ pub type Reply = ureq::http::Response<ureq::Body>;
 pub enum Body<'b> {
     Empty,
     /// JSON text.
-    Json(&'b str),
+    Json(&'b [u8]),
     /// A file, streamed from disk with its length as the content length.
     File {
         path: &'b Path,
@@ -82,7 +82,7 @@ impl<'a> Client<'a> {
     /// One JSON request: the reply's JSON (null when empty), or its text when it is not JSON. A reply other than 2xx
     /// becomes the API's message.
     pub fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, Error> {
-        let body = body.map(Value::to_string);
+        let body = body.map(|value| serde_json::to_vec(value).map_err(|error| Error(error.to_string()))).transpose()?;
         let reply = self.open(method, path, body.as_deref().map_or(Body::Empty, Body::Json))?;
         self.value(reply)
     }
@@ -136,7 +136,7 @@ impl<'a> Client<'a> {
         let result = match body {
             Body::Empty => self.agent.run(request.body(()).map_err(invalid)?),
             Body::Json(text) => {
-                let request = request.header("content-type", "application/json").body((*text).to_owned());
+                let request = request.header("content-type", "application/json").body(*text);
                 self.agent.run(request.map_err(invalid)?)
             }
             Body::File { path, content_type } => {
@@ -156,7 +156,7 @@ impl<'a> Client<'a> {
     fn text(&self, reply: &mut Reply) -> Result<String, Error> {
         let bytes =
             reply.body_mut().with_config().limit(u64::MAX).read_to_vec().map_err(|error| self.unreachable(&error))?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
     }
 
     /// A reply body that broke off while it was read (`Reply::into_body().into_reader()`): the connection closed
