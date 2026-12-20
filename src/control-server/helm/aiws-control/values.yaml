@@ -85,7 +85,9 @@ controlToken:
 # Further settings of the service that are not secret, as environment variables, such as AIWS_CONTROL_PUBLIC_URL (by
 # default the UI Ingress's address), AIWS_AUTH_ALLOWED, AIWS_AUTH_OIDC_ISSUER, AIWS_AUTH_OIDC_CLIENT_ID,
 # AIWS_AUTH_CODE_HOST, AIWS_GIT_USER_NAME and AIWS_GIT_USER_EMAIL. Names that look like secrets are refused here: put them in controlSecrets.
-env: {}
+env:
+  # Limit the young generation while keeping Node's default old-space budget for large migrations.
+  NODE_OPTIONS: "--max-semi-space-size=4"
 
 persistence:
   # The data directory (/data): database, settings, logs, cloned repositories and task worktrees.
@@ -222,7 +224,7 @@ serviceAccount:
 resources:
   requests:
     cpu: 250m
-    memory: 512Mi
+    memory: 256Mi
   limits:
     cpu: "2"
     memory: 4Gi

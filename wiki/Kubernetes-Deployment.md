@@ -348,7 +348,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `providerKeys.secretName`, `.values` | `aiws-provider-keys`, empty | Provider key Secret in the runs namespace |
 | `controlSecrets.existingSecrets`, `.values` | empty | The service's credentials, see [Secrets](#secrets) |
 | `controlToken.existingSecret` | empty (generated) | Secret with the key `token` for `AIWS_CONTROL_TOKEN` |
-| `env` | empty | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
+| `env` | `NODE_OPTIONS=--max-semi-space-size=4` | Other service settings that are not secret, such as `AIWS_CONTROL_PUBLIC_URL`, `AIWS_AUTH_ALLOWED`, `AIWS_AUTH_OIDC_ISSUER`, `AIWS_AUTH_OIDC_CLIENT_ID`, `AIWS_AUTH_CODE_HOST`, `AIWS_GIT_USER_NAME` ([Configuration](Configuration)) |
 | `persistence.size`, `.storageClass`, `.existingClaim`, `.keepOnUninstall` | `20Gi`, cluster default, empty, `true` | The data volume |
 | `ui.mode` | `combined` | Where the UI runs: in the service, in its own Deployment (`separate`) or nowhere (`none`), see [Separate UI](#separate-ui) |
 | `ui.replicas`, `ui.image.repository`, `ui.image.tag`, `ui.service.type`, `ui.service.port`, `ui.resources`, `ui.podAnnotations` | 1, `<image.repository>-ui` with the service's tag, `ClusterIP`, 4318, 50m / 16Mi requested, 1 CPU / 64Mi limits | The separate UI's pods and Service |
@@ -358,7 +358,7 @@ The full list with comments is `values.yaml`; `values.schema.json` rejects unkno
 | `webhook.secret.existingSecret`, `.key`, `.value` | empty, `secret`, empty | The webhook secret, mounted as a file, see [Webhook endpoint](#webhook-endpoint) |
 | `webhook.ingress.enabled`, `.host`, `.path`, `.className`, `.annotations`, `.tls.secretName` | off | An Ingress for the webhook path only |
 | `networkPolicy.enabled`, `.controlIngressFrom`, `.webhookIngressFrom`, `.dns`, `.workerEgress` | on, anyone, none, `kube-dns`, public IPv4 | See [Network](#network) |
-| `resources` | 250m / 512Mi requested, 2 CPU / 4Gi limits | The service's own resources |
+| `resources` | 250m / 256Mi requested, 2 CPU / 4Gi limits | The service's own resources |
 
 The chart sets the execution mode (`kubernetes`), the runs namespace, the provider Secret name, the agent URL, the data directory, the port, the token itself, `AIWS_CONTROLLER_ID`, `AIWS_CONTROLLER_CLAIMS`, `AIWS_CONTROL_TRUSTED_PROXIES`, `AIWS_CONTROL_UI`, `AIWS_CONTROL_PROXY_SECRET` and the webhook secret file; `env` cannot override them. `AIWS_CONTROL_PUBLIC_URL` comes from the UI Ingress unless `env` sets it.
 
@@ -387,6 +387,24 @@ NetworkPolicies take effect only with a network plugin that enforces them (Calic
 
 The UI keeps a server-sent events stream open. Behind an Ingress, turn off response buffering and allow long reads; the examples do this for ingress-nginx (`proxy-buffering: "off"`, `proxy-read-timeout: "3600"`).
 
+## Controller memory
+
+The controller keeps live tasks, runs and questions in memory and reads history from SQLite. The chart caps
+each V8 semi-space at 4 MiB and lets Node size old space. This leaves the previous 4 GiB container limit
+available during the initial v1 migration. The native UI and worker Jobs have separate budgets.
+
+After migration, small installations can try the following values on a copy of the data. Check peak memory under
+typical load and concurrent `/api/state?all=1` requests before applying them. The container needs room for SQLite,
+buffers and Git in addition to the JavaScript heap.
+
+```yaml
+resources:
+  limits:
+    memory: 1Gi
+env:
+  NODE_OPTIONS: "--max-old-space-size=512 --max-semi-space-size=4"
+```
+
 ## Upgrade
 
 ```bash
@@ -397,7 +415,12 @@ Pass the same values as before (`-f`), or `--reset-then-reuse-values` to keep th
 
 An upgrade from a chart without the `events` rule in the runs Role adds it; until then the workers list answers without events and with a warning.
 
-A new image version may update the database when it starts. Back up first (below); to go back to an older version, restore the backup rather than only `helm rollback`.
+Back up the volume first (below). The [one-way v1 upgrade](Configuration#upgrading-to-the-relational-storage)
+requires free space on the PVC for `control.db.pre-v2` and the new tables. Check the [controller memory](#controller-memory)
+budget before starting. For a large database, time a trial upgrade on a copy. The startup probe allows about five
+minutes (60 attempts at five-second intervals) before Kubernetes restarts the container. If the migration takes
+longer, increase the probe's `failureThreshold` in the Deployment template before upgrading.
+To go back to an older version, restore the backup as well as rolling back the chart.
 
 ## Backup and restore
 
