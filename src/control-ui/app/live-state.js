@@ -6,8 +6,19 @@ function dropRemovedTaskConsoles(){const taskIds=new Set(state.tasks.map(task=>`
 let resolveFirstState;const firstState=new Promise(resolve=>{resolveFirstState=resolve;});
 // A performance mark when it arrives: the startup measurement (wiki/Development.md, Performance) reads it, and DevTools shows it.
 void firstState.then(()=>performance.mark('aiws:first-state'));
-function applyState(data,delta,{deferRender=false}={}) {
+// A full state holds the live tasks, runs and questions; the records views loaded beside them stay. The page may have
+// missed their changes when the state is the first of an event stream connection (`fresh`) or a read while no stream is
+// live: then they are read again (app/task-pages.js).
+// A full broadcast after the first also names the records that went away and were created (`records`), as a patch does.
+function applyState(data,delta,{deferRender=false,fresh=false,records=null}={}) {
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data){journalVersion++;forgetTaskJournals();}
+  for(const [key,change] of Object.entries(records||{})){
+    const removed=new Set(change.remove||[]);
+    for(const id of removed)recordGone(id);
+    if(removed.size&&Array.isArray(state[key])){state[key]=state[key].filter(item=>!removed.has(item.id));for(const id of removed)removedRecordIds.add(id);}
+    for(const id of change.created||[])createdRecordIds[key]?.add(id);
+  }
+  if('schemaVersion' in data)keepLoadedRecords(data,fresh||!streamLive);
   if(data.aiProviders)applyAIProviders(data.aiProviders);
   // A full state (every one carries schemaVersion) without an access summary belongs to someone who may do everything.
   if('schemaVersion' in data&&!('access' in data))delete state.access;
@@ -22,21 +33,31 @@ function applyState(data,delta,{deferRender=false}={}) {
   if('runs' in data){runClockReceivedAt.clear();for(const run of state.runs)runClockReceivedAt.set(run.id,stateReceivedAt);}
   // A project that went away gives its place to the first project of the open workspace (app/workspaces.js); an empty workspace keeps none open.
   if (!state.projects.some(item => item.id === projectId) && !isGeneralProject(projectId)) projectId = workspaceProjects()[0]?.id || null;
-  window.AIWSPlugins?.stateChanged();
+  window.AIWSPlugins?.stateChanged();removedRecordIds=new Set();createdRecordIds={tasks:new Set(),runs:new Set()};
   if(deferRender)scheduleRender();else render();
   resolveFirstState();
 }
 // Broadcasts after the first carry only what changed (control-server/http/state-patches.ts): whole top-level values and,
 // per collection, the records that changed and the ids that went away. A changed record keeps its place and a new one
 // is appended, as on the server; only the small catalogs users reorder (projects, agents, ...) carry their new order.
+// A changed task, run or question outside the live state travels too (a task that was just done, a new backlog task): the
+// page keeps it with the records it loaded (app/task-pages.js).
+/**
+ * Ids the latest patch removed, and ids of records it carries that were just created (the server's `created`): plugin
+ * events and the AI workspace tell a deleted or new task from one the page merely stopped or started holding.
+ */
+let removedRecordIds=new Set(),createdRecordIds={tasks:new Set(),runs:new Set()};
 function applyStatePatch(patch,delta){
   // A broadcast that changed nothing the page keeps (a timer, a save) costs no render.
   if(!patch.values&&!patch.collections&&!delta?.events?.length&&!delta?.messages?.length)return;
   const data={...patch.values};
   for(const [key,change] of Object.entries(patch.collections||{})){
     const records=new Map((state[key]||[]).map(item=>[item.id,item]));
-    for(const id of change.remove||[])records.delete(id);
-    for(const item of change.upsert||[])records.set(item.id,item);
+    for(const id of change.remove||[]){recordGone(id);if(records.delete(id))removedRecordIds.add(id);}
+    for(const id of change.created||[])createdRecordIds[key]?.add(id);
+    // A changed record the page does not hold joins it only when a view could show it (heldRecordWanted), so the
+    // records of other projects do not pile up in the page.
+    for(const item of change.upsert||[]){if(recheckRunning)patchedRecordIds.add(item.id);goneRecordIds.delete(item.id);if(records.has(item.id)||!change.outside?.includes(item.id)||heldRecordWanted(key,item,change.created))records.set(item.id,item);}
     data[key]=change.order?change.order.map(id=>records.get(id)).filter(Boolean):[...records.values()];
   }
   applyState(data,delta,{deferRender:true});
@@ -74,7 +95,7 @@ async function stream() {
   }
 }
 function handleStreamEvent(event){
-  if(event.type==='state'){noteStateRevision(event.revision);if(event.patch)applyStatePatch(event.patch,event.delta);else{streamLive=true;applyState(event.state,event.delta,{deferRender:true});}}
+  if(event.type==='state'){noteStateRevision(event.revision);if(event.patch)applyStatePatch(event.patch,event.delta);else{const fresh=!streamLive;streamLive=true;applyState(event.state,event.delta,{deferRender:true,fresh,records:event.records});}}
   else if(event.type==='update')applyActivityUpdate(event);
   else if(event.type==='draft')aiWorkspaceActivity(event);
   else if(event.type==='organize')organizeProgress(event);

@@ -2,12 +2,13 @@
 // Board task cards and their blocked-by chips.
 // Blocked-by chips on a board card; clicking one focuses the blocker's card and makes it blink.
 function cardBlockers(item) {
-  const blockers=(item.dependsOn||[]).map(id=>state.tasks.find(value=>value.id===id)).filter(Boolean);if(!blockers.length)return '';
+  // A blocker outside the live state (in the backlog, done) is read once; the card shows it when it arrives.
+  const ids=item.dependsOn||[],blockers=ids.map(id=>taskById(id)).filter(Boolean);if(blockers.length<ids.length)requestTasks(ids);if(!blockers.length)return '';
   return `<div class="card-blocked"><span class="card-blocked-label">${esc(globalThis.AIWSI18n.text('Önce bitmeli'))}</span>${blockers.map(blocker=>`<button type="button" class="card-blocker${blocker.status==='done'?' is-done':''}" data-focus-task="${esc(blocker.id)}" title="${esc(`${blocker.title} · ${statuses[blocker.status]||blocker.status} · ${globalThis.AIWSI18n.text('Bu göreve git ve vurgula')}`)}">${esc(taskKey(blocker))}</button>`).join('')}</div>`;
 }
 function focusBoardTask(id) {
   const element=document.querySelector(`#board [data-open-task="${CSS.escape(id)}"]`);
-  if(!element){if(state.tasks.some(item=>item.id===id))openTask(id);else toast(globalThis.AIWSI18n.text('Görev bu panoda görünmüyor'));return;}
+  if(!element){void revealTask(id).then(found=>{if(!found)toast(globalThis.AIWSI18n.text('Görev bu panoda görünmüyor'));});return;}
   element.scrollIntoView?.({behavior:'smooth',block:'center',inline:'center'});element.focus({preventScroll:true});
   element.classList.remove('focus-blink');void element.offsetWidth;element.classList.add('focus-blink');
   element.addEventListener('animationend',()=>element.classList.remove('focus-blink'),{once:true});

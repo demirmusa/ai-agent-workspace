@@ -65,6 +65,11 @@ const tasks = () => {const shown=activeScreen==='overview'?openWorkspaceFilter()
 const searchFold = text => String(text).toLocaleLowerCase('tr').replace(/ı/g,'i');
 // The search matches the title, description, task key (AIWS-AB12CD or #42) and label names; task tags hold the label names.
 const taskMatchesQuery = (item,needle=searchFold(query)) => !needle||searchFold(`${item.title} ${item.description} ${taskKey(item)} ${item.workItem?.number||''} ${(item.tags||[]).join(' ')}`).includes(needle);
+/**
+ * Tasks in the order they were created, oldest first: the order views without a sort of their own show. The page holds
+ * them in arrival order (live ones first, then pages it read), not the server's.
+ */
+const createdOrder=items=>[...items].sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||a.id.localeCompare(b.id));
 // Tasks waiting for their scheduled start live on the schedules tab, not the board.
 const boardTasks = () => tasks().filter(item => item.archivedAt||!scheduledWaiting(item));
 /** The project board's milestone filter: '' shows every task, 'none' the tasks without a milestone. It applies to one project's board only. */

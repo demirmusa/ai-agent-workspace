@@ -21,7 +21,8 @@ function sessionEntries(){
 }
 const sessionMatches=(entry,value)=>!value||[entry.title,entry.place,entry.agent].some(text=>String(text||'').toLocaleLowerCase().includes(value));
 // The latest ended run of each task that finished in the last day.
-function recentSessionRuns(){const since=Date.now()-864e5,seen=new Set(),shown=openWorkspaceFilter();return state.runs.filter(run=>!activeRun(run)&&shown(state.tasks.find(task=>task.id===run.taskId)?.projectId)&&run.finishedAt&&Date.parse(run.finishedAt)>=since).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)).filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,8);}
+// Runs that ended are not live: the last day's are read from the server once an hour (app/task-pages.js).
+function recentSessionRuns(){loadRecentRuns();const since=Date.now()-864e5,seen=new Set(),shown=openWorkspaceFilter();return state.runs.filter(run=>!activeRun(run)&&shown(state.tasks.find(task=>task.id===run.taskId)?.projectId)&&run.finishedAt&&Date.parse(run.finishedAt)>=since).sort((a,b)=>b.finishedAt.localeCompare(a.finishedAt)).filter(run=>!seen.has(run.taskId)&&seen.add(run.taskId)).slice(0,8);}
 function sessionCard(entry,open){
   const t=globalThis.AIWSI18n,run=entry.run,external=entry.external,arrow=window.AIWSUI.icon('arrow-right');
   const body=entry.question?`<p class="session-card-question">${window.AIWSUI.icon('clock')}<span>${esc(entry.question.text)}</span></p>`:external?`<p class="session-card-activity is-path" title="${esc(external.cwd)}">${esc(external.cwd)}</p>`:`<p class="session-card-activity">${esc(entry.item?activity(entry.item):statuses[run.status])}</p>`;

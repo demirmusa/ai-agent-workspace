@@ -11,7 +11,7 @@
    * and collectConnection are not wrapped: their validation errors must reach the form. */
   const safe = (name, fn, fallback) => (...args) => { try { return fn(...args); } catch (error) { console.error(`[plugins] ${name}`, error); return fallback; } };
   global.AIWSPlugins = Object.freeze({
-    apiVersion: kit.API_VERSION, start: kit.start, reload: kit.reload, stateChanged: safe('stateChanged', kit.stateChanged), renderShell: safe('renderShell', kit.renderShell), renderPage: safe('renderPage', kit.renderPage), renderProjectTab: safe('renderProjectTab', kit.renderProjectTab), pageInfo: safe('pageInfo', kit.pageInfo, { title: '', summary: '' }),
+    apiVersion: kit.API_VERSION, start: kit.start, reload: kit.reload, stateChanged: safe('stateChanged', kit.stateChanged), recordsLoaded: safe('recordsLoaded', kit.recordsLoaded), renderShell: safe('renderShell', kit.renderShell), renderPage: safe('renderPage', kit.renderPage), renderProjectTab: safe('renderProjectTab', kit.renderProjectTab), pageInfo: safe('pageInfo', kit.pageInfo, { title: '', summary: '' }),
     isPage: screen => /^plugin:[^/]+\/.+$/.test(screen || ''), hasProjectTab: tab => Boolean(kit.projectTabEntry(tab)),
     taskFormTabs: safe('taskFormTabs', kit.taskFormTabs, []), mountTaskForm: safe('mountTaskForm', kit.mountTaskForm), collectTaskForm: kit.collectTaskForm, taskSaved: safe('taskSaved', kit.taskSaved), detailTabs: safe('detailTabs', kit.detailTabs, []), mountDetailTab: safe('mountDetailTab', kit.mountDetailTab),
     mountTaskDetail: safe('mountTaskDetail', kit.mountTaskDetail), taskActionsHtml: safe('taskActionsHtml', kit.taskActionsHtml, ''), cardBadgesHtml: safe('cardBadgesHtml', kit.cardBadgesHtml, ''), renderSettings: safe('renderSettings', kit.renderSettings),

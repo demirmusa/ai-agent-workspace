@@ -15,14 +15,17 @@ const aiVisibleFor=id=>aiSheetOpen&&projectId===id;
 const aiVisible=workspace=>aiSheetOpen&&projectId===workspace.projectId&&Boolean(workspace.element?.isConnected);
 const aiOpenDrafts=workspace=>workspace.drafts.filter(draft=>!draft.createdTaskId);
 // Tasks this page opened itself; every other new task (a terminal agent running `aiws control tasks create`, the organizer) joins the canvas.
-const aiOwnTasks=new Set(),aiKnownTasks=new Map();let aiNoticeTimer=0;
+const aiOwnTasks=new Set();let aiNoticeTimer=0;
 // A mirror node is a task the sheet did not draft: a created node whose dependencies follow the board's own, never saved with the workspace.
 function aiMirrorTasks(workspace,tasks){
   for(const item of tasks)if(!workspace.drafts.some(draft=>draft.createdTaskId===item.id))workspace.drafts.push({key:`task:${item.id}`,values:{title:item.title},edited:[],createdTaskId:item.id,mirror:true,turn:0});
   const nodes=new Map(workspace.drafts.filter(draft=>draft.createdTaskId).map(draft=>[draft.createdTaskId,draft.key]));
-  for(const draft of workspace.drafts)if(draft.mirror){const task=state.tasks.find(item=>item.id===draft.createdTaskId);if(!task||task.archivedAt){draft.gone=true;continue;}draft.values.title=task.title;draft.values.dependsOnDrafts=(task.dependsOn||[]).map(id=>nodes.get(id)).filter(Boolean);}
+  // A mirrored task the page does not hold (a reconnect read it again, or it was never read) stays and is read; only a
+  // deleted or archived one leaves the canvas.
+  for(const draft of workspace.drafts)if(draft.mirror){const task=taskById(draft.createdTaskId);if(!task){if(removedRecordIds.has(draft.createdTaskId))draft.gone=true;else requestTasks([draft.createdTaskId]);continue;}if(task.archivedAt){draft.gone=true;continue;}draft.values.title=task.title;draft.values.dependsOnDrafts=(task.dependsOn||[]).map(id=>nodes.get(id)).filter(Boolean);}
   workspace.drafts=workspace.drafts.filter(draft=>!draft.gone);
 }
+// The organizer reviews the project's whole backlog and ready queue: runTaskOrganizer reads them all first (loadAllTasks).
 const aiOrganizeTasks=projectId=>state.tasks.filter(item=>item.projectId===projectId&&!item.archivedAt&&['backlog','ready'].includes(item.status));
 // Starting the organizer opens the sheet: every task it reviews is laid out at once, then the nodes regroup as the organizer records dependencies.
 function aiStartOrganize(id,organization){
@@ -39,10 +42,9 @@ function aiSyncOrganize(){
 }
 // New tasks are told apart after a beat so a task this page created is not mistaken for one an agent opened.
 function aiNoticeTasks(){
+  // A new task is one the server reports as created (app/live-state.js createdRecordIds), not one the page just read.
   const fresh=new Map();
-  for(const project of state.projects)if(!aiKnownTasks.has(project.id))aiKnownTasks.set(project.id,new Set(state.tasks.filter(task=>task.projectId===project.id).map(task=>task.id)));
-  for(const item of state.tasks){const known=aiKnownTasks.get(item.projectId);
-    if(known&&!known.has(item.id)){known.add(item.id);if(!fresh.has(item.projectId))fresh.set(item.projectId,[]);fresh.get(item.projectId).push(item.id);}}
+  for(const id of createdRecordIds.tasks){const item=taskById(id);if(!item)continue;if(!fresh.has(item.projectId))fresh.set(item.projectId,[]);fresh.get(item.projectId).push(id);}
   aiSyncOrganize();if(!fresh.size)return;
   setTimeout(()=>{for(const [id,ids] of fresh){
     const tasks=ids.filter(taskId=>!aiOwnTasks.has(taskId)).map(taskId=>state.tasks.find(item=>item.id===taskId)).filter(item=>item&&!item.archivedAt&&item.status==='backlog');if(!tasks.length)continue;
