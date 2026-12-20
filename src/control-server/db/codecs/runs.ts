@@ -17,7 +17,7 @@ export const RUN_RECENCY = ['julianday(started_at) DESC', 'position'];
 export const AGENT_RUN = "provider <> 'command'";
 /** Rows of task runs and of project terminals in the shared table. */
 export const TASK_RUNS = 'terminal_kind IS NULL', PROJECT_TERMINALS = 'terminal_kind IS NOT NULL';
-const ACTIVE_RUN = "status IN ('running', 'waiting', 'paused')";
+export const ACTIVE_RUN = "status IN ('running', 'waiting', 'paused')";
 export const FINISHED_RUN = `${TASK_RUNS} AND finished_at IS NOT NULL AND NOT (${ACTIVE_RUN})`;
 
 const executionSnapshot = struct<ExecutionSnapshot>({

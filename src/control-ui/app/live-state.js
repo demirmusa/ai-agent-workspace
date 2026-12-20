@@ -11,6 +11,7 @@ void firstState.then(()=>performance.mark('aiws:first-state'));
 // live: then they are read again (app/task-pages.js).
 // A full broadcast after the first also names the records that went away and were created (`records`), as a patch does.
 function applyState(data,delta,{deferRender=false,fresh=false,records=null}={}) {
+  if('schemaVersion' in data)refreshDashboard();
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data){journalVersion++;forgetTaskJournals();}
   // A full broadcast carries changed records outside its live snapshot separately. Update held records
   // before keepLoadedRecords combines them with that snapshot.
@@ -53,12 +54,14 @@ function applyStatePatch(patch,delta){
 }
 function applyCollectionChange(key,change,allOutside){
     const records=new Map((state[key]||[]).map(item=>[item.id,item]));
+    if(change.remove?.length)dashboardRecordChanged(key,null,null);
     for(const id of change.remove||[]){liveRecordIds[key]?.delete(id);recordGone(id);if(records.delete(id))removedRecordIds.add(id);}
     for(const id of change.created||[])createdRecordIds[key]?.add(id);
     // A changed record the page does not hold joins it only when a view could show it (heldRecordWanted), so the
     // records of other projects do not pile up in the page.
     const outside=new Set(change.outside);
     for(const item of change.upsert||[]){
+      dashboardRecordChanged(key,records.get(item.id),item);
       if(recheckRunning)patchedRecordIds.add(item.id);
       goneRecordIds.delete(item.id);
       const live=!allOutside&&!outside.has(item.id);
@@ -75,7 +78,10 @@ function mergeJournal(update) {
 }
 function applyActivityUpdate(update) {
   mergeJournal(update);stateVersion++;
-  for(const patch of update.runs||[]){const run=runById(patch.id);if(run){Object.assign(run,patch);if(typeof patch.activeMs==='number')runClockReceivedAt.set(run.id,Date.now());}}
+  for(const patch of update.runs||[]){const run=runById(patch.id);if(run){
+    if(patch.usage&&(patch.usage.totalTokens!==run.usage?.totalTokens||patch.usage.costUsd!==run.usage?.costUsd))refreshDashboard();
+    Object.assign(run,patch);if(typeof patch.activeMs==='number')runClockReceivedAt.set(run.id,Date.now());
+  }}
   // The summaries of the tasks the entries belong to (their message count and newest events).
   for(const patch of update.tasks||[]){const item=taskById(patch.id);if(item)item.journal=patch.journal;}
   scheduleRender();

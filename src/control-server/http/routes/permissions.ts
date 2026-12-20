@@ -91,6 +91,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST code-hosts/:host/webhook': 'public',
   'GET workspace': generalWorkspace,
   'GET questions': 'signed-in',
+  'GET dashboard': 'signed-in',
   'GET questions/:question': 'view',
   'POST questions/:question/answer': 'answer',
   // The voice dictation WebSocket (voice.ts), checked when it upgrades.

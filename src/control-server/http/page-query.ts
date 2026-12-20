@@ -5,6 +5,7 @@
  */
 import { ControlError } from '../types.js';
 import type { QuestionPageQuery, RunPageQuery, TaskPageQuery } from '../db/record-pages.js';
+import type { DashboardQuery } from '../db/dashboard.js';
 import type { RouteContext } from './routes/context.js';
 
 const list = (query: URLSearchParams, name: string): string[] | undefined => query.has(name) ? query.getAll(name).flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean) : undefined;
@@ -43,6 +44,9 @@ export function taskPageQuery(c: RouteContext): TaskPageQuery {
     q: text(query, 'q'), milestoneId: text(query, 'milestoneId'), sessionContinuation: flag(query, 'sessionContinuation'), updatedSince: time(query, 'updatedSince'), order: text(query, 'order') as TaskPageQuery['order'],
     cursor: text(query, 'cursor'), limit: limit(query),
   };
+}
+export function dashboardQuery(c: RouteContext): DashboardQuery {
+  return { projectIds: projects(c), days: Number(c.query.get('days') ?? 14), timeZone: c.query.get('timeZone') ?? 'UTC' };
 }
 export function runPageQuery(c: RouteContext): RunPageQuery {
   const query = c.query;
