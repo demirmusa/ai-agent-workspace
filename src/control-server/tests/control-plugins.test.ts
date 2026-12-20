@@ -178,12 +178,13 @@ describe('plugin manager through the control API', () => {
     expect(running.service.task(created.body.id).pluginData).not.toHaveProperty('acme.big');
   });
 
-  it('sends task events from the records each broadcast changed', async () => {
-    const { root, call } = await server();
+  it('sends task and run events even when a task is deleted immediately after its run finishes', async () => {
+    const { root, call, running } = await server();
     const directory = plugin(root, { id: 'acme.events', name: 'Events', version: '1.0.0', server: 'server.js' }, {
       'server.js': `export function activate(context) {
   const seen = [];
   for (const name of ['task.created', 'task.updated', 'task.statusChanged', 'task.deleted']) context.events.on(name, (payload) => seen.push(name === 'task.statusChanged' ? name + ' ' + payload.from + '>' + payload.to : name === 'task.deleted' ? name : name + ' ' + payload.task.title));
+  for (const name of ['run.started', 'run.finished']) context.events.on(name, ({ run }) => seen.push(name + ' ' + run.status));
   context.routes.get('/seen', () => seen.splice(0));
 }`,
     });
@@ -201,8 +202,12 @@ describe('plugin manager through the control API', () => {
     expect(await seen(1)).toEqual(['task.updated Renamed']);
     await call(`/api/tasks/${task.id}`, 'PATCH', { status: 'done' });
     expect((await seen(2)).filter((event) => event.startsWith('task.statusChanged'))).toEqual([`task.statusChanged ${task.status}>done`]);
-    await call(`/api/tasks/${task.id}`, 'DELETE');
-    expect(await seen(1)).toEqual(['task.deleted']);
+    const { service } = running;
+    const run: Run = { id: 'run_short', taskId: task.id, provider: 'codex', status: 'completed', exitCode: 0, startedAt: task.createdAt, finishedAt: task.updatedAt, executionMode: 'native', terminalMode: 'stream', pendingCommands: [], continuation: 0 };
+    service.store.records.addRun(run);
+    service.store.save();
+    service.deleteTask(task.id);
+    expect(await seen(3)).toEqual(['run.started completed', 'run.finished completed', 'task.deleted']);
   });
 
   it('reads tasks and runs from the database for server plugins a page at a time', async () => {

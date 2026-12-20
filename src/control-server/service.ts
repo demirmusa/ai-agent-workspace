@@ -243,7 +243,8 @@ export class ControlService extends EventEmitter {
     this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);
     this.runTransfer = new RunTransfer(ctx, { ...DEFAULT_TRANSFER_LIMITS, ...options.transfer });
     const fields = new TaskFieldValidator(ctx, this.catalog, this.workflows);
-    this.tasks = new TaskManager(ctx, { fields, codeHosts: this.codeHosts, activeHost: (project) => this.codeHostSync.activeHost(project), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.codeHostSync.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
+    const publish = (): void => this.broadcaster.flush();
+    this.tasks = new TaskManager(ctx, { publish, fields, codeHosts: this.codeHosts, activeHost: (project) => this.codeHostSync.activeHost(project), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.codeHostSync.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckRemote: (task) => this.delivery.recheckRemote(task),
       requestMerge: (task) => this.ctx.background(this.delivery.autoMerge(task, true)), mergeLocalTask: (task) => this.delivery.mergeLocalTask(task),
       createTask: (input, extra) => this.createTask(input, extra), updateTask: (taskId, input) => this.updateTask(taskId, input), forget: (taskIds) => { this.delivery.forget(taskIds); this.launcher.forget(taskIds); } });
@@ -268,7 +269,7 @@ export class ControlService extends EventEmitter {
     this.usageTriggers = new UsageTriggers(ctx);
     this.connectionWatch = new ConnectionWatch(ctx, { screen: (runId) => this.output.screen(runId), isSettling: (runId) => this.completion.isSettling(runId), pendingQuestion: (runId) => this.questions.pending(runId),
       usageLimitWaiting: (runId) => this.reports.waitingForReset(runId), finish: (run, status, code, message) => this.completion.finish(run, status, code, message), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message) });
-    this.readyQueue = new ReadyQueueDispatcher(ctx, { startTask: (taskId) => this.startTask(taskId), startQueuedTask: (taskId) => this.startQueuedTask(taskId), publish: () => this.broadcaster.flush(), continuing: (taskId) => this.conversations.continuing(taskId),
+    this.readyQueue = new ReadyQueueDispatcher(ctx, { startTask: (taskId) => this.startTask(taskId), startQueuedTask: (taskId) => this.startQueuedTask(taskId), publish, continuing: (taskId) => this.conversations.continuing(taskId),
       usageWaiting: (task, current) => this.usageTriggers.waiting(task, current), retryAt: (taskId) => this.launcher.retryAt(taskId), runtimeError: (error) => this.emit('runtimeError', error) });
 
     const state = this.store.state;

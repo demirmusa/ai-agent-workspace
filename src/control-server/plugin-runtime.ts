@@ -183,7 +183,8 @@ export class PluginServerRuntimes {
       const run = change.op === 'delete' ? undefined : host.findRun(id);
       if (!run) continue;
       if (change.op === 'insert') emit('run.started', { run });
-      else if (change.oldStatus !== undefined && change.oldStatus !== run.status && runEnded(run)) emit('run.finished', { run });
+      // A short run may have finished before its first broadcast.
+      if (runEnded(run) && (change.op === 'insert' || (change.oldStatus !== undefined && change.oldStatus !== run.status))) emit('run.finished', { run });
     }
     emit('state', {});
   }

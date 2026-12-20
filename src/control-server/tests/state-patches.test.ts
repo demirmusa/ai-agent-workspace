@@ -35,12 +35,13 @@ describe('state patches', () => {
     expect(patches.next({ tasks: [task('a')], events: [] }, changes())).toHaveProperty('state');
     expect(patches.next({ tasks: [task('a')] }, changes())).toEqual({ patch: {} });
   });
-  it('names the removed and created records with a full state after the first, and appends changed records outside the live state', () => {
+  it('keeps full states live and sends changed historical records separately from the first broadcast', () => {
     const patches = new StatePatches();
-    patches.next({ tasks: [task('a')] }, changes());
+    expect(patches.next({ tasks: [task('a')] }, changes([['tasks', 'old', 'update']]), { tasks: [task('old')] }))
+      .toEqual({ state: { tasks: [task('a')] }, records: { tasks: { upsert: [task('old')] } } });
     // 'done' left the live state (outside), 'b' was deleted, 'c' created: a client that keeps loaded records drops 'b'.
     expect(patches.next({ tasks: [task('a'), task('c')], events: [] }, changes([['tasks', 'b', 'delete'], ['tasks', 'c', 'insert'], ['tasks', 'done', 'update']]), { tasks: [task('done')] }))
-      .toEqual({ state: { tasks: [task('a'), task('c'), task('done')], events: [] }, records: { tasks: { remove: ['b'], created: ['c'] } } });
+      .toEqual({ state: { tasks: [task('a'), task('c')], events: [] }, records: { tasks: { upsert: [task('done')], remove: ['b'], created: ['c'] } } });
     expect(patches.next({ tasks: [task('a')] }, changes([['tasks', 'done', 'update']]), { tasks: [task('done', 'again')] }))
       .toEqual({ patch: { collections: { tasks: { upsert: [task('done', 'again')], outside: ['done'] } } } });
   });
