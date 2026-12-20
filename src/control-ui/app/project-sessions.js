@@ -104,10 +104,12 @@ function bindProjectSessions(root){
   });
 }
 async function openLinkedSessionTask(id,taskId){
-  if(!taskById(taskId)){
-    try{await loadTasksById([taskId]);}catch(failure){error(failure.message);return;}
-    if(projectId!==id||activeScreen!=='board'||projectTab()!=='sessions')return;
-  }
+  const held=taskById(taskId);
+  try{
+    if(!held)await loadTasksById([taskId]);
+    else if(held.sessionContinuation&&held.currentRunId&&!runById(held.currentRunId))mergeLoadedRecords({runs:await readMissingCurrentRuns([held])});
+  }catch(failure){error(failure.message);return;}
+  if(projectId!==id||activeScreen!=='board'||projectTab()!=='sessions')return;
   const item=taskById(taskId);
   if(item?.projectId!==id){ensureProjectSessions(project(),{reset:true});return;}
   openTask(taskId);

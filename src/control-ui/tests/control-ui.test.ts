@@ -894,6 +894,32 @@ describe('control center renderer with the real local API', () => {
     expect(checkbox().checked).toBe(false);
     expect(element<HTMLElement>('#system-control .ui-spinner').hidden).toBe(true);
   });
+  it('reads only card runs on the board, then loads timeline and task history on demand', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    const task=server.service.createTask({projectId,title:'Timeline history',status:'done'});
+    const at=(offset:number)=>new Date(Date.now()-offset*1000).toISOString();
+    const stored=server.service.task(task.id);
+    for(const [id,seconds] of [['past',300],['current',200],['recent',100]] as const){
+      server.service.store.records.addRun({id,taskId:task.id,provider:'codex',status:'completed',startedAt:at(seconds),
+        finishedAt:at(seconds-2),exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
+    }
+    stored.currentRunId='current';broadcastEdits();
+    await wait(()=>expect(window.eval("Boolean(runById('recent'))")).toBe(true));
+    await remountRenderer({'aiws.project':projectId});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Timeline history'));
+    expect(window.eval('state.runs.map(run=>run.id).sort()')).toEqual(['current','recent']);
+    const reads=vi.spyOn(server.service,'runPage');
+    click('#timeline-view');
+    await wait(()=>expect(element('.timeline-bar[data-run="past"]').textContent).toContain('Timeline history'));
+    expect(reads.mock.calls.some(([query])=>query.finishedSince)).toBe(true);
+    click('#board-view');
+    expect(window.eval("timelineHistory")).toBeNull();
+    expect(window.eval("runById('past')")).toBeUndefined();
+    click('.task-card');
+    await wait(()=>expect(window.eval('state.runs.map(run=>run.id).sort()')).toEqual(['current','past','recent']));
+  });
+
   it('shows titles on the timeline, zooms it and opens the shared task detail from a bar', async () => {
     const project = server.service.createProject({ name: 'Timeline QA', repositoryPath: directory });
     const task = server.service.createTask({ projectId: project.id, title: 'Timeline work', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
@@ -2355,15 +2381,15 @@ describe('control center renderer with the real local API', () => {
     expect([...window.document.querySelectorAll('#task-panel .cv-run-header')].map(header => header.textContent)).not.toContainEqual(expect.stringContaining('Geçmiş oturum'));
   });
 
-  it('loads session cards only on demand and opens an archived linked task without preloading the project history', async () => {
+  it.each([false,true])('loads session cards only on demand and opens an archived linked task (held task %s)', async (held) => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
     const list=vi.spyOn(server.service.history,'list'),links=vi.spyOn(server.service,'projectSessionTasks');
     await createProject();
     const projectId=server.service.snapshot().projects[0]!.id;
     expect(list).not.toHaveBeenCalled();
     const task=server.service.createTask({projectId,title:'Archived linked task',status:'done'}),at=new Date().toISOString();
-    server.service.task(task.id).archivedAt=at;
-    server.service.store.records.addRun({id:'old-session',taskId:task.id,provider:'codex',sessionId:family.rootId,status:'completed',
+    Object.assign(server.service.task(task.id),{archivedAt:at,currentRunId:'old-session',sessionContinuation:true});
+    server.service.store.records.addRun({id:'old-session',taskId:task.id,provider:'codex',sessionId:family.rootId,status:'completed',terminalMode:'pty',
       startedAt:at,finishedAt:at,exitCode:0,executionMode:'native',pendingCommands:[],continuation:0} as never);
     broadcastEdits();await wait(()=>expect(window.eval(`taskById('${task.id}')?.archivedAt`)).toBe(at));
     await remountRenderer({'aiws.project':projectId});
@@ -2371,9 +2397,12 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('[data-history-action="task"]').getAttribute('data-task-id')).toBe(task.id));
     expect(links).not.toHaveBeenCalled();
     expect(window.eval(`taskById('${task.id}')`)).toBeUndefined();
+    // Visiting an overview can leave the task loaded but not its historical PTY.
+    if(held)await window.eval(`loadTasksById(['${task.id}'],{cards:false})`);
     expect(window.eval("runById('old-session')")).toBeUndefined();
     click('[data-history-action="task"]');
     await wait(()=>expect(element('#task-detail-title').textContent).toContain('Archived linked task'));
+    expect(window.eval('detailTab')).toBe('terminal');
     click('#close-panel');click('#project-tab-board');
     expect(window.eval('projectSessionCache.get(projectId).items.length')).toBe(0);
   });

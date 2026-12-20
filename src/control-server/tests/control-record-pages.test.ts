@@ -51,6 +51,29 @@ describe('record pages', () => {
     expect([during.runningAgents, stats().runningAgents]).toEqual([1, 0]);
   });
 
+  it('limits board runs by task, keeps the latest agent and applies project and time filters', async () => {
+    const { task, run, get, project } = await setup();
+    const first = task('One', { status: 'done' }), second = task('Two', { status: 'done' });
+    run('earlier', first.id, { startedAt: at(1), finishedAt: at(2) });
+    run('agent', first.id, { startedAt: at(2), finishedAt: at(5) });
+    run('tied-agent', first.id, { startedAt: at(2), finishedAt: at(5) });
+    run('command', first.id, { provider: 'command', startedAt: at(6), finishedAt: at(7) });
+    run('second', second.id, { startedAt: at(3), finishedAt: at(4) });
+    const path = `/runs?latest=1&taskId=${first.id},${second.id}`;
+    const page = (await get<Page<Run>>(`${path}&limit=2`)).body;
+    expect(page.total).toBe(3);
+    expect(page.items.map((item) => item.id)).toEqual(['command', 'second']);
+    expect((await get<Page<Run>>(`${path}&cursor=${page.nextCursor}`)).body.items.map((item) => item.id)).toEqual(['agent']);
+    expect((await get<Page<Run>>(`${path}&projectId=other`)).body.total).toBe(0);
+    expect((await get<Page<Run>>(`${path}&projectId=${project.id}`)).body.total).toBe(3);
+    expect((await get<Page<Run>>(`${path}&projectId=`)).body.total).toBe(0);
+    expect((await get<Page<Run>>(`/runs?taskId=${first.id}`)).body.total).toBe(4);
+    expect((await get<Page<Run>>(`/runs?taskId=${first.id}&startedThrough=${at(2)}&finishedSince=${at(3)}`)).body.total).toBe(2);
+    for (const query of ['latest=1', 'latest=maybe', 'startedThrough=bad', `latest=1&taskId=${'t,'.repeat(201)}`]) {
+      expect((await get(`/runs?${query}`)).status, query).toBe(400);
+    }
+  });
+
   it('serves the live state, every record with ?all=1, and the rest a page at a time', async () => {
     const { server, project, get, task, run } = await setup();
     const backlog = task('Waiting idea'), ready = task('Ready work', { status: 'ready' }), done = task('Finished', { status: 'done' });
