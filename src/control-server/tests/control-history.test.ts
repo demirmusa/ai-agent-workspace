@@ -299,7 +299,10 @@ describe('read-only scoped provider session history', () => {
     // A CLI that cannot be given a session ID: the only new session of that provider in the project.
     // The session index rescans at most every two seconds.
     const rollout = codex(); open('shell_codex', 'codex', { startedAt: '2026-10-15T11:59:00Z' }); await new Promise((resolve) => setTimeout(resolve, 2100));
+    const known = vi.spyOn(server.service.store.records, 'runSessionIds');
     const fromCodex = await request(`projects/${project.id}/terminals/shell_codex/task`, 'POST', {}).then((r) => r.json());
+    expect(known).toHaveBeenCalledWith([rollout.sessionId]);
+    known.mockRestore();
     expect(fromCodex.run).toMatchObject({ provider: 'codex', historyResume: { sessionId: rollout.sessionId } });
     codex(); codex(); open('shell_codex_many', 'codex', { startedAt: '2026-10-15T11:59:00Z' }); await new Promise((resolve) => setTimeout(resolve, 2100));
     expect((await request(`projects/${project.id}/terminals/shell_codex_many/task`, 'POST', {})).status).toBe(409);

@@ -18,6 +18,16 @@ describe('relational schema', () => {
     db.close();
   });
 
+  it('replaces the provider-first run index and seeks by candidate session ID', () => {
+    const db = fresh();
+    db.exec('DROP INDEX runs_session_by_id; CREATE INDEX runs_session_folded ON runs(provider, lower(session_id)) WHERE session_id IS NOT NULL');
+    ensureIndexes(db);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs_session_folded'").get()).toBeUndefined();
+    const plan = db.prepare('EXPLAIN QUERY PLAN SELECT id FROM runs WHERE terminal_kind IS NULL AND session_id IS NOT NULL AND lower(session_id) IN (?, ?)').all('a', 'b');
+    expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringMatching(/SEARCH runs .*runs_session_by_id/) }));
+    db.close();
+  });
+
   it('creates STRICT tables, the version and the guard in an empty database', () => {
     const db = fresh();
     expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION);

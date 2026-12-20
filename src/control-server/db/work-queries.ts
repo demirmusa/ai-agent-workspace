@@ -63,6 +63,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.milestoneId !== undefined) conditions.push(['milestone_id = ?', [query.milestoneId]]);
   if (query.workflowId !== undefined) conditions.push(["(workflow_id = ? OR EXISTS (SELECT 1 FROM task_workflow_progress WHERE task_workflow_progress.task_id = tasks.id AND def_id = ? AND status = 'running'))", [query.workflowId, query.workflowId]]);
   if (query.withField !== undefined) conditions.push([PRESENT[query.withField], []]);
+  if (query.resumedSession) conditions.push(['hr_session_id IS NOT NULL AND hr_provider = ? AND lower(hr_session_id) = ?', [query.resumedSession.provider, query.resumedSession.sessionId.toLowerCase()]]);
   if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : [NOTHING, []]);
   if (query.withDependencies) conditions.push(['EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id)', []]);
   if (query.inheritsProviderOtherThan !== undefined) conditions.push([`${INHERITS_PROVIDER} AND provider <> ?`, [query.inheritsProviderOtherThan]]);
@@ -105,9 +106,13 @@ export class WorkQueries extends StatementCache {
   sessionLinks(projectId: string, provider: string, sessionId: string): Array<{ taskId: string; runId: string | null }> {
     return this.statement(SESSION_LINKS).all(projectId, provider, sessionId.toLowerCase()) as Array<{ taskId: string; runId: string | null }>;
   }
-  /** The provider session id of each task run that has one, lower case, with the run id. */
-  runSessionIds(): Array<{ id: string; sessionId: string }> {
-    return this.statement(`SELECT id, lower(session_id) AS sessionId FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string; sessionId: string }>;
+  /** Probe only candidate session IDs. A session may have many historical runs, so stream matching IDs. */
+  *runSessions(sessionIds: readonly string[]): Iterable<{ id: string; sessionId: string }> {
+    for (let start = 0; start < sessionIds.length; start += BATCH) {
+      const batch = sessionIds.slice(start, start + BATCH);
+      const query = this.statement(`SELECT id, lower(session_id) AS sessionId FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND lower(session_id) IN (${list(batch)})`);
+      yield* query.iterate(...batch) as Iterable<{ id: string; sessionId: string }>;
+    }
   }
 
   /**

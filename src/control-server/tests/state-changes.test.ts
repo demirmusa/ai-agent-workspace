@@ -169,10 +169,36 @@ describe('marked saves', () => {
     state.runs.push(ended); store.save(); vi.advanceTimersByTime(60_000);
     expect(store.records.peek('runs', 'r5')).toBeUndefined();
     expect(store.records.runUsage(['t3']).get('t3')).toMatchObject({ runs: 1, totalTokens: 2 });
-    expect(store.records.runSessionIds().has('session-5')).toBe(true);
+    expect(store.records.runSessionIds(['session-5']).has('session-5')).toBe(true);
     store.records.removeTasks(new Set(['t3']));
     expect(store.records.runUsage(['t3']).size).toBe(0);
-    expect(store.records.runSessionIds().has('session-5')).toBe(false);
+    expect(store.records.runSessionIds(['session-5']).has('session-5')).toBe(false);
+  });
+
+  it('looks up only candidate session IDs and matching continuations, including pending edits', () => {
+    const store = open();
+    store.state.projects.push(project('p1'));
+    const resume = { provider: 'codex' as const, sessionId: 'SESSION-A', sourceId: 'source', initialMessage: '' };
+    store.state.tasks.push({ ...task('a'), historyResume: resume }, { ...task('b'), historyResume: { ...resume, provider: 'claude' } });
+    store.state.runs.push(...['a', 'b'].map((id) => ({ ...run('r' + id, id), status: 'completed' as const, finishedAt: at, sessionId: 'SESSION-' + id })));
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    const records = reopened.records;
+    expect(records.runSessionIds([])).toEqual(new Set());
+    expect(records.runSessionIds(['sEsSiOn-a', 'session-A', 'missing'])).toEqual(new Set(['session-a']));
+    expect(reopened.state.runs).toHaveLength(0);
+    const resumedSession = { provider: resume.provider, sessionId: 'session-a' };
+    expect(records.tasks({ resumedSession }).map((item) => item.id)).toEqual(['a']);
+    expect(reopened.state.tasks).toHaveLength(1);
+    const a = records.task('a')!, current = records.run('ra')!;
+    current.sessionId = 'New-Id';
+    a.historyResume!.sessionId = current.sessionId;
+    reopened.markChanged({ tasks: [a] });
+    expect(records.tasks({ resumedSession })).toHaveLength(0);
+    expect(records.tasks({ resumedSession: { ...resumedSession, sessionId: 'new-id' } })).toEqual([a]);
+    expect(records.runSessionIds(['session-a', 'NEW-ID', 'session-b'])).toEqual(new Set(['new-id', 'session-b']));
+    delete current.sessionId;
+    expect(records.runSessionIds(['session-a', 'new-id'])).toEqual(new Set());
   });
 
   it('forgets empty polling results after commits and still finds changes before a save', () => {

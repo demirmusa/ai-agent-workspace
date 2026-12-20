@@ -23,6 +23,8 @@ import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-vi
 /** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
 export const OPEN_TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
 
+type SessionKey = Pick<HistoricalSession, 'provider' | 'sessionId'>;
+
 export interface TaskQuery {
   projectId?: string | undefined;
   ids?: readonly string[] | undefined;
@@ -39,6 +41,8 @@ export interface TaskQuery {
   workflowId?: string | undefined;
   /** Tasks that have this optional field set. */
   withField?: 'handoffRequest' | 'historyResume' | 'externalHistory' | 'usageTrigger' | 'worktree' | 'queuedContinuation' | 'queueOrder' | 'workItem' | undefined;
+  /** Tasks that resume the specified provider session. */
+  resumedSession?: SessionKey | undefined;
   /** Tasks blocked by any of these tasks. */
   dependsOnAny?: readonly string[] | undefined;
   /** Tasks blocked by at least one task. */
@@ -82,6 +86,7 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.milestoneId === undefined || task.milestoneId === query.milestoneId)
   && (query.workflowId === undefined || task.workflowId === query.workflowId || (task.workflowProgress?.definition.id === query.workflowId && task.workflowProgress.status === 'running'))
   && (query.withField === undefined || task[query.withField] !== undefined)
+  && (!query.resumedSession || sameHistorySession(query.resumedSession, task.historyResume))
   && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
   && (query.withDependencies === undefined || task.dependsOn.length > 0)
   && (query.inheritsProviderOtherThan === undefined || (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
@@ -134,7 +139,7 @@ const splitKey = (key: string): [Collection, string] => { const at = key.indexOf
 const NO_HANDLES: ReadonlyMap<string, unknown> = new Map();
 
 /** Sessions are scoped by provider. UUIDs from file names and recorded sessions can differ in case. */
-export function sameHistorySession(session: HistoricalSession, source?: { provider: string; sessionId?: string | undefined }): boolean {
+export function sameHistorySession(session: SessionKey, source?: { provider: string; sessionId?: string | undefined }): boolean {
   return source?.provider === session.provider && source.sessionId?.toLowerCase() === session.sessionId.toLowerCase();
 }
 
@@ -230,12 +235,21 @@ export class WorkRecords {
     const matches = batches([...ids], (batch) => this.tasks({ projectId, ids: batch }));
     return matches.length > 1 ? this.ordered('tasks', matches)[0] as Task : matches[0];
   }
-  /** The provider session ids of every run, lower case. */
-  runSessionIds(): Set<string> {
-    const source = this.source, ids = new Set<string>(), inMemory = new Set(this.state().runs.map((run) => run.id));
-    for (const run of source?.flushed()?.queries.runSessionIds() ?? []) if (!inMemory.has(run.id) && !source!.removed('runs', run.id)) ids.add(run.sessionId);
-    for (const run of this.state().runs) if (run.sessionId) ids.add(run.sessionId.toLowerCase());
-    return ids;
+  /** Candidate session IDs already assigned to a task run, including unsaved edits and removals. */
+  runSessionIds(candidates: readonly string[]): Set<string> {
+    const pending = new Set(candidates.map((id) => id.toLowerCase()).filter(Boolean)), known = new Set<string>();
+    if (!pending.size) return known;
+    for (const run of this.state().runs) {
+      const id = run.sessionId?.toLowerCase();
+      if (id && pending.delete(id)) known.add(id);
+      if (!pending.size) return known;
+    }
+    const source = this.source, queries = source?.flushed()?.queries;
+    if (source && queries) for (const { id, sessionId } of queries.runSessions([...pending])) {
+      if (!this.inMemory('runs', id) && !source.removed('runs', id) && pending.delete(sessionId)) known.add(sessionId);
+      if (!pending.size) break;
+    }
+    return known;
   }
   /** Merge the database totals with current runs. Runs leave the database with their deleted task. */
   runUsage(taskIds?: readonly string[]): ReadonlyMap<string, TaskRunUsage> {
