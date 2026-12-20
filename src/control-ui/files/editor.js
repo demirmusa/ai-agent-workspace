@@ -387,7 +387,13 @@
 
     /** Called when the editor comes back on screen: the files it shows are checked against the disk. */
     function show() { for (const group of groupOrder()) { const file = files.get(group.active); if (file) void revalidate(file); } }
-    return { element, open, show, save, close, hasFiles: () => files.size > 0, hasUnsaved };
+    function destroy() {
+      for (const group of groups.values()) group.editor?.dispose();
+      for (const file of files.values()) file.model?.dispose();
+      // Pending reads check the file identity before installing a model.
+      groups.clear(); files.clear(); element.remove();
+    }
+    return { element, projectId, open, show, save, close, destroy, hasFiles: () => files.size > 0, hasUnsaved };
   }
   Object.assign(window.AIWSFiles, { createEditor, hasSavedEditor });
 })();

@@ -5,16 +5,19 @@
 // request carries the session's CSRF token.
 let token = sessionStorage.getItem('aiws.token') || '';
 let authSessionLoad = null;
+// Reads started under broader permissions must not populate a view after access changed.
+let accessEpoch=0;
 /** The service's sign-in mode and, when someone is signed in, the user and the session's CSRF token; read once per page. */
 function authSession() { return authSessionLoad ??= request('/auth/session', 'GET', undefined, {}).catch(() => ({ mode: 'local', methods: [], user: null })); }
 /** Reads the session again, after a change to the signed-in person's roles. */
 function reloadAuthSession() { authSessionLoad = null; return authSession(); }
 // Terminal keystrokes and resizes pass `quiet`: they stream continuously and are not user actions to wait for.
 async function api(path, method = 'GET', body, options = {}) {
-  const tracked=method!=='GET'&&!options.quiet;
+  const tracked=method!=='GET'&&!options.quiet,epoch=accessEpoch;
   if(tracked)trackChange(1);
   try{
     const data=await request(path,method,body,options);
+    if(method==='GET'&&epoch!==accessEpoch)throw new DOMException('Access changed','AbortError');
     // Tasks this page creates are its own; AI notices only announce tasks created elsewhere.
     if(method==='POST'&&path==='/tasks'&&data?.id)aiOwnTasks.add(data.id);
     return data;
@@ -22,9 +25,10 @@ async function api(path, method = 'GET', body, options = {}) {
 }
 /** Sends an API request with the access token or the session's CSRF token; the app names itself, so the audit log records it as the source. */
 async function apiFetch(path, method, body, options) {
+  const generation=streamGeneration;
   const csrf = method !== 'GET' && !token ? (await authSession()).csrfToken : undefined;
   const response = await fetch(`/api${path}`, {method, ...(options.signal?{signal:options.signal}:{}), headers:{'X-AIWS-Client':'ui',...(body !== undefined ? {'Content-Type':'application/json'} : {}),...(token ? {Authorization:`Bearer ${token}`} : {}),...(csrf ? {'X-AIWS-CSRF':csrf} : {})}, ...(body !== undefined ? {body:JSON.stringify(body)} : {})});
-  if (!response.ok) { const data = await response.json().catch(() => ({})); if(response.status === 401) void showSignInDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
+  if (!response.ok) { const data = await response.json().catch(() => ({})); if(response.status === 401&&generation===streamGeneration) void showSignInDialog(); throw Object.assign(new Error(data.error || globalThis.AIWSI18n.template`İstek tamamlanamadı (${response.status})`), { status: response.status }); }
   return response;
 }
 async function request(path, method, body, options) { return await (await apiFetch(path, method, body, options)).json().catch(() => ({})); }
@@ -38,7 +42,7 @@ async function apiDownload(path, fallbackName) {
 // then only needs the compact state instead of megabytes of history.
 // A read travels on its own connection, so it can arrive after a newer stream message. Applying it would drop what that message
 // brought (a new task's card) until the record next changes, so an outdated read is repeated instead.
-let appliedStateRevision=0;
+let appliedStateRevision=0,streamGeneration=0,needJournal=false;
 const noteStateRevision=revision=>{if(typeof revision==='number'&&revision>appliedStateRevision)appliedStateRevision=revision;};
 // Calls in the same turn share one snapshot. A request made while the snapshot is
 // in flight may follow another write, so it shares a single subsequent read.
@@ -52,9 +56,9 @@ function refresh(){
 async function readState(){
   try{
     for(let attempt=0;attempt<3;attempt++){
-      const compact=streamLive;
-      const {revision,...data}=await api(compact?'/state?journal=0':'/state');
-      if(revision<appliedStateRevision||compact!==streamLive)continue;
+      const live=streamLive,generation=streamGeneration;
+      const {revision,...data}=await api(live&&!needJournal?'/state?journal=0':'/state');
+      if(generation!==streamGeneration||revision<appliedStateRevision||live!==streamLive)continue;
       noteStateRevision(revision);
       applyState(data,null,{deferRender:document.hidden});
       if(isTaskBoardPage()){
@@ -64,10 +68,11 @@ async function readState(){
       break;
     }
     connection(true);
-  }catch(e){connection(false);reportClientError(e,'refresh');error(e.message);}
+  }catch(e){if(e.name==='AbortError')return;connection(false);reportClientError(e,'refresh');error(e.message);}
 }
 /** Sends an error with its stack trace to the server's error log (`<data dir>/logs/errors.log`); a failing report is dropped. */
 function reportClientError(failure, context = '') {
+  if(failure?.name==='AbortError')return;
   const known = failure instanceof Error;
   void api('/client-errors', 'POST', { message: known ? failure.message : String(failure?.message ?? failure), stack: known ? failure.stack || '' : '', context }, { quiet: true }).catch(() => {});
 }

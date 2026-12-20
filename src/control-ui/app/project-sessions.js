@@ -3,7 +3,7 @@
 // Keep search preferences, but release the loaded pages and any in-flight reads when leaving Sessions.
 function releaseProjectSessions(){
   const active=activeScreen==='board'&&projectTab()==='sessions'?projectId:null;
-  const visible=new Set([...state.projects.map(item=>item.id),state.generalWorkspace?.id]);
+  const visible=visibleProjectIds(state);
   for(const [id,entry] of projectSessionCache){
     if(id===active)continue;
     if(entry.loading||entry.loaded){
