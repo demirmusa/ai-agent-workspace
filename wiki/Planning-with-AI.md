@@ -59,7 +59,7 @@ The tree button in the **Backlog** column header starts **Order with AI**, a wor
 - The prompt forbids reading code, writing code, running commands and doing the tasks' work. The agent only adjusts Backlog tasks:
 
 ```bash
-aiws control tasks update <id> --depends-on <ids> --priority <n> --status ready
+aiws control organize <id> --depends-on <ids> --priority <n> --status ready
 ```
 
 - Dependencies are written in the same command that moves a task to Ready, so a task whose prerequisite is unfinished does not start early.

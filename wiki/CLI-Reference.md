@@ -118,7 +118,7 @@ aiws control projects list --workspace personal
 |---|---|
 | `tasks list` / `show <id>` | `list` filters with `--project`, `--status`, `--milestone` |
 | `tasks create <projectId> <title>` | Create a task (options below) |
-| `tasks update <id>` | Change any field, including `--status` |
+| `tasks update <id>` | Change any field, including `--status`. Workers use the narrow `request` and `organize` commands below instead, which send only what their token allows |
 | `tasks delete <id>` | Delete the local task |
 | `tasks run <id>` | Start an agent run now |
 | `tasks search <query> --project <id>` | Server-side search for Blocked-by references |
@@ -165,7 +165,7 @@ aiws control tasks update task_ID --status done
 
 ## Commands agents call
 
-Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens) (in Kubernetes mode the file `AIWS_CONTROL_TOKEN_FILE` holds it): `ask`, `reply`, `complete`, `session` and `transfer` work; other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
+Each run receives `AIWS_RUN_ID`, `AIWS_TASK_ID`, `AIWS_CONTROL_URL` and, if needed, `AIWS_CONTROL_TOKEN`, so these work without arguments inside a run. In Docker mode `AIWS_CONTROL_TOKEN` is a [run token](Security#run-tokens) (in Kubernetes mode the file `AIWS_CONTROL_TOKEN_FILE` holds it): `ask`, `reply`, `complete`, `session`, `request` and `transfer` work (and `organize` with the token of the task queue organizer); other `aiws control` commands, including `questions list` and `questions answer`, are refused with 403.
 
 ```bash
 aiws control ask "Should the API response stay backward compatible?"
@@ -179,6 +179,8 @@ aiws control complete --failed --summary "Could not finish"
 aiws control transfer download --workspace /workspace --input /run/aiws/input --skills /run/aiws/skills
 aiws control transfer upload --workspace /workspace
 aiws control session                       # record the provider session on the task
+aiws control request deploy                # ask for the task's deploy stage (replaces its requested actions)
+aiws control organize task_ID --depends-on task_A,task_B --priority 3 --status ready   # the task queue organizer
 aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
 ```

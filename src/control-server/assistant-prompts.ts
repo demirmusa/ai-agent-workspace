@@ -74,8 +74,8 @@ How to decide:
 - Move a backlog task to READY when it is concrete enough for an agent to execute. A task waiting for prerequisites may also be READY: the scheduler starts it only after its prerequisites finish. Keep a task in BACKLOG when it is unclear, needs a human decision, is a duplicate or depends on a task that stays in BACKLOG.
 
 Commands (a READY task without prerequisites can start immediately, so set the dependencies in the same command that moves a task to READY, prerequisites first):
-aiws control tasks update <taskId> --depends-on <id1,id2> --priority <n> --status ready
-aiws control tasks update <taskId> --depends-on <id1> --priority <n>   (stays in backlog)
+aiws control organize <taskId> --depends-on <id1,id2> --priority <n> --status ready
+aiws control organize <taskId> --depends-on <id1> --priority <n>   (stays in backlog)
 Omit flags that do not change. If a command fails, read the error, correct it once and continue.
 
 There is no board task or run for you: never run aiws control complete, reply or ask. When finished, answer with a short report in the language of the task titles:

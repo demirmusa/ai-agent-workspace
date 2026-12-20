@@ -137,7 +137,8 @@ fn io_message(error: &std::io::Error, file: &str) -> String {
 
 /// After a token read from `AIWS_CONTROL_TOKEN_FILE` was refused: waits up to `tokenRefreshWaitMs` for the file to
 /// hold another token (the service issued a new one after a restart; the kubelet refreshes a mounted Secret only
-/// within about a minute) and returns it. None at once when `previous` did not come from that file.
+/// within about a minute) and returns it, at once when the file already holds another one. None at once when the token
+/// does not come from that file (`AIWS_CONTROL_TOKEN` is set, or no file is named).
 pub fn replaced_token(previous: &str, vars: Vars) -> Option<String> {
     replaced_token_within(
         previous,
@@ -148,21 +149,23 @@ pub fn replaced_token(previous: &str, vars: Vars) -> Option<String> {
 }
 
 pub(crate) fn replaced_token_within(previous: &str, vars: Vars, wait: Duration, poll: Duration) -> Option<String> {
-    let read = || control_token(vars).ok().flatten();
+    let read = || control_token(vars).ok().flatten().filter(|current| current != previous);
     if non_empty(vars, control_endpoint::TOKEN_ENV).is_some()
         || non_empty(vars, control_endpoint::TOKEN_FILE_ENV).is_none()
-        || read().as_deref() != Some(previous)
     {
         return None;
     }
+    // The file may already hold the next token: it changed while the refused request was on its way.
     let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
-        std::thread::sleep(poll);
-        if let Some(current) = read().filter(|current| current != previous) {
+    loop {
+        if let Some(current) = read() {
             return Some(current);
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(poll);
     }
-    None
 }
 
 #[cfg(test)]
@@ -263,7 +266,8 @@ mod tests {
         assert_eq!(replaced_token_within("aiws_run_old", &env, wait, poll), Some("aiws_run_new".into()));
         writer.join().unwrap();
         assert_eq!(replaced_token_within("aiws_run_new", &env, Duration::from_millis(50), poll), None);
-        assert_eq!(replaced_token_within("aiws_run_other", &env, wait, poll), None);
+        // The file changed while the refused request was on its way: its token is the next one.
+        assert_eq!(replaced_token_within("aiws_run_other", &env, wait, poll), Some("aiws_run_new".into()));
         let both = vars(&[("AIWS_CONTROL_TOKEN", "aiws_run_new"), ("AIWS_CONTROL_TOKEN_FILE", file.to_str().unwrap())]);
         assert_eq!(replaced_token_within("aiws_run_new", &both, wait, poll), None);
         let _ = std::fs::remove_dir_all(folder);

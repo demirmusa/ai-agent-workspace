@@ -27,7 +27,7 @@ Create tasks in `backlog` unless immediate execution is requested. For work at a
 
 For long task instructions use a correctly quoted argument; for skills, agent prompts and workflow steps prefer the supported file options. Do not concatenate untrusted titles or descriptions into shell code. Pass arguments using the terminal's quoting rules, especially on PowerShell.
 
-For requested deployment, record intent with `tasks update <id> --requested-actions deploy` and use the configured workflow. If credentials or a deployment workflow are absent, ask the operator. Do not invent a deployment target.
+For requested deployment, record intent with `tasks update <id> --requested-actions deploy` (inside a task run: `aiws control request deploy --run <own-run-id>`) and use the configured workflow. If credentials or a deployment workflow are absent, ask the operator. Do not invent a deployment target.
 
 Deletion, stopping runs, changing global settings or resuming a provider session must be within the user's authorized scope. If running as an AIWS task, follow the injected coordinator protocol: only the root coordinator may complete, stop or pause its run; children report to their parent. Do not complete another task just because implementation files changed.
 

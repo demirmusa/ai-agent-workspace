@@ -506,7 +506,8 @@ describe('control token file', () => {
     setTimeout(() => writeFileSync(file, 'aiws_run_new'), 50);
     await expect(replacedControlToken('aiws_run_old', 5_000, env, 10)).resolves.toBe('aiws_run_new');
     await expect(replacedControlToken('aiws_run_new', 50, env, 10)).resolves.toBeUndefined();
-    await expect(replacedControlToken('aiws_run_other', 5_000, env, 10)).resolves.toBeUndefined();
+    // The file changed while the refused request was on its way: its token is the next one.
+    await expect(replacedControlToken('aiws_run_other', 5_000, env, 10)).resolves.toBe('aiws_run_new');
     await expect(replacedControlToken('aiws_run_new', 5_000, { ...env, AIWS_CONTROL_TOKEN: 'aiws_run_new' }, 10)).resolves.toBeUndefined();
   });
 

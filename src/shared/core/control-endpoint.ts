@@ -68,15 +68,16 @@ export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): strin
 /**
  * After a token read from AIWS_CONTROL_TOKEN_FILE was refused: waits up to `waitMs` for the file to hold another token
  * (the service issued a new one after a restart, and the kubelet refreshes a mounted Secret only within about a minute)
- * and returns it. Undefined at once when `previous` did not come from that file, or when the file did not change in time.
+ * and returns it, at once when the file already holds another one. Undefined at once when the token does not come from
+ * that file (AIWS_CONTROL_TOKEN is set, or no file is named), or when the file did not change in time.
  */
 export async function replacedControlToken(previous: string, waitMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = NATIVE_CONTRACT.client.tokenRefreshPollMs): Promise<string | undefined> {
-  const read = (): string | undefined => { try { return resolveControlToken(env); } catch { return undefined; } };
-  if (env[endpoint.tokenEnv] || !env[CONTROL_TOKEN_FILE_ENV] || read() !== previous) return undefined;
-  for (const deadline = Date.now() + waitMs; Date.now() < deadline;) {
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  const read = (): string | undefined => { try { const current = resolveControlToken(env); return current !== previous ? current : undefined; } catch { return undefined; } };
+  if (env[endpoint.tokenEnv] || !env[CONTROL_TOKEN_FILE_ENV]) return undefined;
+  // The file may already hold the next token: it changed while the refused request was on its way.
+  for (const deadline = Date.now() + waitMs; ; await new Promise((resolve) => setTimeout(resolve, pollMs))) {
     const current = read();
-    if (current && current !== previous) return current;
+    if (current) return current;
+    if (Date.now() >= deadline) return undefined;
   }
-  return undefined;
 }

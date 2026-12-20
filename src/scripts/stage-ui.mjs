@@ -6,9 +6,6 @@
  *
  * The vendor files come from the contract (`staticAssets.vendor` and `staticAssets.monaco`), the table both UI servers
  * serve them by, so the list has one owner. Run after `npm run build`; plain JavaScript, so it needs no build itself.
- *
- * `node scripts/stage-ui.mjs --prune <node_modules>` removes those vendor packages from a `node_modules` folder instead:
- * the worker image's TypeScript CLI never loads them, since only a UI page does.
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -20,12 +17,6 @@ const contract = JSON.parse(readFileSync(join(packageRoot, 'shared/contract/nati
 /** The relative paths, under `node_modules`, of every vendor file and folder the UI server serves. */
 export function vendorPaths() {
   return [...Object.values(contract.vendor), contract.monaco.root];
-}
-
-/** The packages the vendor files belong to (`@xterm/xterm` of `@xterm/xterm/lib/xterm.js`), each once. */
-export function vendorPackages() {
-  const name = (relative) => relative.split('/').slice(0, relative.startsWith('@') ? 2 : 1).join('/');
-  return [...new Set(vendorPaths().map(name))];
 }
 
 /** Copies the UI's files from `source` (a built package) to `target`; throws when one is missing. */
@@ -44,14 +35,10 @@ export function stageUi(target, source = packageRoot) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [first, second] = process.argv.slice(2);
-  if (!first || (first === '--prune' && !second)) {
-    console.error('Usage: node scripts/stage-ui.mjs <folder> | --prune <node_modules>');
+  const [target] = process.argv.slice(2);
+  if (!target) {
+    console.error('Usage: node scripts/stage-ui.mjs <folder>');
     process.exit(1);
   }
-  if (first === '--prune') {
-    for (const name of vendorPackages()) rmSync(join(resolve(second), ...name.split('/')), { recursive: true, force: true });
-  } else {
-    stageUi(resolve(first));
-  }
+  stageUi(resolve(target));
 }

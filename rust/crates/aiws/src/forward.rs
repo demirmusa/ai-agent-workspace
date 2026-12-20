@@ -6,7 +6,7 @@
 //! The binary sits in `native/bin` of the package (`nativeBinary.directory` of the contract); the TypeScript CLI is
 //! the package's `bin.aiws`, run with `node` from `PATH`.
 
-use aiws_contract::{CLI_ENTRY, native_binary};
+use aiws_contract::{CLI_ENTRY, NATIVE_COMMANDS, native_binary};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,9 +27,11 @@ pub fn typescript_cli() -> Result<PathBuf, String> {
     if entry.is_file() {
         Ok(entry)
     } else {
+        // The worker image holds the binary alone: only its own commands run there.
         Err(format!(
-            "The TypeScript CLI that runs this command was not found at {} (the aiws binary forwards the commands it does not own to it).",
-            entry.display()
+            "The TypeScript CLI that runs this command was not found at {} (the aiws binary forwards the commands it does not own to it). This aiws runs only: {}.",
+            entry.display(),
+            NATIVE_COMMANDS.iter().map(|command| format!("aiws {command}")).collect::<Vec<_>>().join(", ")
         ))
     }
 }

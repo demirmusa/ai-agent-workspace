@@ -36,7 +36,7 @@ describe('AI task queue organizer', () => {
     expect(section('Other unfinished tasks (context only, DO NOT CHANGE)')).toEqual([{ id: 'task_running', title: 'Title task_running', status: 'running' }]);
     expect(prompt).not.toContain('task_done'); expect(prompt).not.toContain('task_archived'); expect(prompt).not.toContain('task_elsewhere');
     expect(prompt).toContain('Do NOT read, search, list, open, write or edit any project file or code');
-    expect(prompt).toContain('NEVER change a READY task'); expect(prompt).toContain('aiws control tasks update <taskId> --depends-on');
+    expect(prompt).toContain('NEVER change a READY task'); expect(prompt).toContain('aiws control organize <taskId> --depends-on');
     expect(prompt).toContain('never run aiws control complete');
   });
 
@@ -48,7 +48,7 @@ describe('AI task queue organizer', () => {
     const backlog = service.createTask({ projectId: project.id, title: 'UI on top of the API' });
     const proof = join(root, 'organizer-proof.json');
     fakeCodex(root, `require('node:fs').writeFileSync(${JSON.stringify(proof)},JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),url:process.env.AIWS_CONTROL_URL,hasToken:process.env.AIWS_CONTROL_TOKEN==='organize-test-token',input}));
-      console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:'aiws control tasks update ${backlog.id} --depends-on ${ready.id} --status ready'}}));
+      console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:'aiws control organize ${backlog.id} --depends-on ${ready.id} --status ready'}}));
       const response=await fetch(process.env.AIWS_CONTROL_URL+'/api/tasks/${backlog.id}',{method:'PATCH',headers:{authorization:'Bearer '+process.env.AIWS_CONTROL_TOKEN,'content-type':'application/json'},body:JSON.stringify({dependsOn:['${ready.id}'],priority:3,status:'ready'})});
       if(!response.ok)process.exit(3);
       console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'1. ${ready.id} – Queued API\\n   2. ${backlog.id} – UI on top of the API'}}));`);
@@ -58,7 +58,7 @@ describe('AI task queue organizer', () => {
     expect((await request(`projects/${project.id}/organize`, 'POST', {})).status).toBe(409);
     await vi.waitFor(() => expect(service.snapshot().organizations?.[project.id]?.status).toBe('completed'), { timeout: 15_000, interval: 25 });
     expect(service.snapshot().organizations?.[project.id]?.report).toContain(`${backlog.id} – UI on top of the API`);
-    expect(activity).toContainEqual({ projectId: project.id, requestId: organization.requestId, activity: `$ aiws control tasks update ${backlog.id} --depends-on ${ready.id} --status ready` });
+    expect(activity).toContainEqual({ projectId: project.id, requestId: organization.requestId, activity: `$ aiws control organize ${backlog.id} --depends-on ${ready.id} --status ready` });
     expect(service.task(backlog.id)).toMatchObject({ status: 'ready', dependsOn: [ready.id], priority: 3 });
     expect(service.task(ready.id)).toMatchObject({ status: 'ready', dependsOn: [] });
     const snapshot = service.snapshot(); expect(snapshot.tasks).toHaveLength(2); expect(snapshot.runs).toHaveLength(0);
