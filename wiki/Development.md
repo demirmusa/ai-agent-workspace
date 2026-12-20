@@ -381,7 +381,7 @@ was `1d894bc` and the revised controller was `ac25dc9`. Time is in milliseconds 
 | Task objects retained at startup | 51 | 1 | 10,001 | 1 |
 | First live state with JSON encoding | 3.33 | 2.24 | 381.4 | 67.8 |
 | Warm live state with JSON encoding | 0.365 | 0.107 | 66.213 | 0.118 |
-| First 50 done tasks in update order | 1.41 | 1.17 | 21.01 | 1.49 |
+| Warm page of 50 done tasks in update order | 1.41 | 1.17 | 21.01 | 1.49 |
 | Warm idle tick | 0.133 | 0.028 | 55.004 | 0.033 |
 | SQLite read calls per warm idle tick | 7 | 0 | 7 | 0 |
 | RSS after forced GC, MiB | 92.07 | 92.61 | 244.50 | 100.31 |
