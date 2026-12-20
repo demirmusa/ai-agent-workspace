@@ -1,3 +1,4 @@
+import { CODEX_CLI_VERSION } from '../../runtime/constants.js';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ControlError, type Task } from '../types.js';
@@ -150,6 +151,7 @@ const voice: VoiceSource = {
 
 export class CodexProvider extends AIProvider {
   readonly id = 'codex' as const;
+  readonly workerPackage = { name: '@openai/codex', version: CODEX_CLI_VERSION, versionArg: 'CODEX_CLI_VERSION' };
   readonly name = 'Codex';
   override readonly icon = '/icons/codex.svg';
   override readonly history = true;

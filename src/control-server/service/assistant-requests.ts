@@ -1,7 +1,7 @@
 import { aiProviders } from '../ai-providers/index.js';
 import { draftTask, draftTasks, organizeTasks, planningActivity, planTasks } from '../assistant.js';
 import type { ControlCatalog } from '../catalog.js';
-import { resolveWorker } from '../execution-backends/worker.js';
+import { assistantWorker } from '../execution-backends/worker.js';
 import type { RunTokens } from '../run-tokens.js';
 import type { RunCredentials } from '../execution-backends/index.js';
 import { ControlError, type AgentDefinition, type Project, type Provider, type ProviderArgs, type Task, type TaskOrganization } from '../types.js';
@@ -63,7 +63,7 @@ export class AssistantRequests {
       const result = await planTasks(project, agent, agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [], state.plannerMessages.filter((item) => item.projectId === projectId).slice(-40), {
         agents: state.agents, workflows: state.workflows, dataDir: ctx.store.directory, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         signal: abort.signal,
-        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), controlUrl: url,
+        executionMode: state.settings.executionMode, worker: assistantWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), controlUrl: url,
         ...(token ? { token } : {}), onOutput: (_stream, output) => { if (!ctx.closing) { ctx.event(null, null, 'planner.output', output, { projectId }); ctx.changed({}); } },
       });
       if (ctx.closing) throw new ControlError('Service is stopping.', 503);
@@ -97,7 +97,7 @@ export class AssistantRequests {
       const options = {
         agents: state.agents, workflows: state.workflows, existingTasks: ctx.records.tasks({ projectId }), skillsCatalog: state.skills, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         ...(value.draft === undefined ? {} : { currentDraft: jsonObject(value.draft) }), ...(workspace ? { currentDrafts: currentDrafts.map((draft) => jsonObject(draft)) } : {}), dataDir: ctx.store.directory, signal: abort.signal, onOutput,
-        executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), ...(choice ? { choice } : {}),
+        executionMode: state.settings.executionMode, worker: assistantWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), ...(choice ? { choice } : {}),
       };
       const skills = agent ? agent.skillIds.map((skillId) => deps.catalog.skill(skillId)) : [];
       const result = workspace ? await draftTasks(project, agent, skills, messages, options) : await draftTask(project, agent, skills, messages, options);
@@ -136,7 +136,7 @@ export class AssistantRequests {
     const token = deps.runTokens.forOrganizer(ctx.state.settings.executionMode, requestId, tasks.filter((task) => task.status === 'backlog' && !task.externalDependency).map((task) => task.id), controlToken, () => this.organizing.get(projectId)?.requestId === requestId);
     ctx.background(organizeTasks(project, {
       tasks: structuredClone(tasks), defaultProvider: provider, defaultModels: settings.defaultModels, dataDir: ctx.store.directory, signal: abort.signal, onOutput,
-      executionMode: ctx.state.settings.executionMode, worker: resolveWorker(ctx.state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...credentials,
+      executionMode: ctx.state.settings.executionMode, worker: assistantWorker(ctx.state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...credentials,
       controlUrl: url, ...(token ? { token } : {}),
     }).then((report) => {
       organization.status = 'completed'; organization.report = report;

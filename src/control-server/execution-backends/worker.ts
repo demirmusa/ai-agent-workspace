@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
-import { ControlError, type ControlSettings, type Project, type ProjectWorkerSettings, type WorkerResources } from '../types.js';
+import { aiProviders } from '../ai-providers/service.js';
+import { ControlError, type ControlSettings, type Project, type ProjectWorkerSettings, type Provider, type WorkerResources } from '../types.js';
 import { assertKnown, jsonObject } from '../validation.js';
 import type { AgentPaths } from './types.js';
 
@@ -135,9 +136,33 @@ export function workerChangeNeedsSystem(input: unknown, project: Pick<Project, '
   return image.trim() !== project?.worker?.image && !workerImageAllowed(image.trim(), settings);
 }
 
-/** The worker a run of `project` uses: the project's own values, the global ones for the rest. A request above its limit is lowered to the limit. */
-export function resolveWorker(settings: Pick<ControlSettings, 'dockerImage' | 'worker'>, project?: Pick<Project, 'worker'>): WorkerSpec {
-  const own = project?.worker ?? {}, base = settings.worker ?? DEFAULT_WORKER_RESOURCES;
+type WorkerSettings = Pick<ControlSettings, 'dockerImage' | 'worker'> & Partial<Pick<ControlSettings, 'executionMode'>>;
+type Purpose = 'task' | 'assistant';
+
+/** Operator-selected defaults. Validate with the same rules as project overrides. */
+function workerProfile(provider: Provider, purpose: Purpose): ProjectWorkerSettings | undefined {
+  const value = process.env.AIWS_CONTROL_WORKER_PROFILES?.trim();
+  if (!value || !aiProviders.has(provider)) return;
+  const field = 'AIWS_CONTROL_WORKER_PROFILES';
+  let input: unknown;
+  try { input = JSON.parse(value); } catch { throw new ControlError(`${field} must be valid JSON.`); }
+  const profiles = jsonObject(input, field);
+  assertKnown(profiles, aiProviders.ids(), field);
+  if (!Object.hasOwn(profiles, provider)) return;
+  const profile = jsonObject(profiles[provider], field);
+  assertKnown(profile, ['task', 'assistant'], field);
+  return validateProjectWorker(profile[purpose], undefined);
+}
+
+/** An assistant picks its provider after the agent and turn overrides are resolved. */
+export function assistantWorker(settings: WorkerSettings, project: Project): (provider: Provider) => WorkerSpec {
+  return provider => resolveWorker(settings, project, provider, 'assistant');
+}
+
+/** Project overrides win over provider profiles and global defaults. Requests cannot exceed limits. */
+export function resolveWorker(settings: WorkerSettings, project?: Pick<Project, 'worker'>, provider?: Provider, purpose: Purpose = 'task'): WorkerSpec {
+  const profile = provider && settings.executionMode !== 'native' ? workerProfile(provider, purpose) : undefined;
+  const own = profile ? { ...profile, ...project?.worker } : project?.worker ?? {}, base = settings.worker ?? DEFAULT_WORKER_RESOURCES;
   const pick = <K extends keyof WorkerSpec>(field: K, fallback: WorkerSpec[K]): WorkerSpec[K] => (own[field] ?? fallback) as WorkerSpec[K];
   const cpuLimit = pick('cpuLimit', base.cpuLimit), memoryLimit = pick('memoryLimit', base.memoryLimit);
   const cpuRequest = pick('cpuRequest', base.cpuRequest), memoryRequest = pick('memoryRequest', base.memoryRequest);

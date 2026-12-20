@@ -105,6 +105,8 @@ export interface AIProviderInfo {
  */
 export interface IAIProvider {
   readonly id: DefaultProvider;
+  /** Pinned global npm package for the stock worker image, if available. */
+  readonly workerPackage?: { name: string; version: string; versionArg: string; standalone?: string };
   readonly name: string;
   /** Icon served by the control UI, or null for a text badge. */
   readonly icon: string | null;

@@ -12,6 +12,7 @@ import type { Run } from '../types.js';
 const roots: string[] = [], services: ControlService[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await Promise.all(services.splice(0).map((service) => service.close()));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -70,6 +71,21 @@ describe('worker quantities', () => {
     expect(resolveWorker(settings)).toEqual({ image: 'ghcr.io/acme/worker:1', ...DEFAULT_WORKER_RESOURCES });
     expect(resolveWorker(settings, { worker: { image: 'ghcr.io/acme/py:1', cpuLimit: '100m', memoryLimit: '256Mi', timeoutMinutes: 30 } }))
       .toEqual({ image: 'ghcr.io/acme/py:1', cpuRequest: '100m', cpuLimit: '100m', memoryRequest: '256Mi', memoryLimit: '256Mi', pidsLimit: 512, timeoutMinutes: 30 });
+  });
+
+  it('selects provider and purpose defaults below project overrides and validates the image', () => {
+    const settings = { dockerImage: 'base:1', worker: { ...DEFAULT_WORKER_RESOURCES } };
+    const profile = { task: { image: 'small:1', cpuRequest: '400m' }, assistant: { image: 'planner:1', memoryLimit: '256Mi' } };
+    vi.stubEnv('AIWS_CONTROL_WORKER_PROFILES', JSON.stringify({ codex: profile }));
+    expect(resolveWorker(settings, undefined, 'codex')).toMatchObject(profile.task);
+    expect(resolveWorker(settings, { worker: { image: 'project:1', cpuLimit: '100m' } }, 'codex')).toMatchObject({ image: 'project:1', cpuRequest: '100m' });
+    expect(resolveWorker(settings, undefined, 'codex', 'assistant')).toMatchObject({ ...profile.assistant, memoryRequest: '256Mi' });
+    for (const provider of ['command', 'claude'] as const) expect(resolveWorker(settings, undefined, provider).image).toBe(settings.dockerImage);
+    vi.stubEnv('AIWS_CONTROL_WORKER_PROFILES', '{"codex":{"task":{"image":"../bad"}}}');
+    expect(() => resolveWorker(settings, undefined, 'codex')).toThrow(/image reference/);
+    vi.stubEnv('AIWS_CONTROL_WORKER_PROFILES', '{broken');
+    expect(() => resolveWorker(settings, undefined, 'codex')).toThrow(/valid JSON/);
+    expect(resolveWorker({ ...settings, executionMode: 'native' }, undefined, 'codex').image).toBe(settings.dockerImage);
   });
 
   it('needs a system administrator only for a new image outside the allow-list', () => {

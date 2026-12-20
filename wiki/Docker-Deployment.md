@@ -12,6 +12,20 @@ You can run the control center as a container on a server and let each task run 
 
 In every image `aiws` is the native binary ([Native binary (Rust)](Development#native-binary-rust)). The server also carries the TypeScript CLI, which runs the commands the binary does not own; the worker carries the binary alone (it owns every command a run token allows), and the UI image runs only `aiws control ui`. The worker no longer builds on the server image, so it has no docker CLI and no server dependencies; an agent that needs more tools needs a worker image of your own.
 
+## Smaller workers for specific runs
+
+Keep the default worker for mixed workloads or build a worker for a single installed provider. Run this from the repository root.
+
+```sh
+docker build -f src/control-server/docker/Dockerfile.control --target worker \
+  --build-arg WORKER_PROVIDER=codex -t local/aiws-codex:dev .
+export AIWS_CONTROL_WORKER_PROFILES='{"codex":{"task":{"image":"local/aiws-codex:dev"},"assistant":{"image":"local/aiws-codex:dev","memoryRequest":"256Mi"}}}'
+```
+
+Use the provider ID as the build argument. The default `all` includes every CLI with a stock package in the provider registry. Unknown or unpackaged providers fail the build. The worker build compiles AIWS from source and shares its Git and Node.js base with the server. A local Linux amd64 build measured 239 MB for Codex and 524 MB for all CLIs using Docker image inspect. Registry transfer sizes and cache hits vary.
+
+Compose forwards `AIWS_CONTROL_WORKER_PROFILES` to the controller. On Helm set the same string under `env` and use an image available to the cluster. The controller applies each configured field between global defaults and explicit project settings. The `task` profile covers task runs, and `assistant` covers planning, drafting and organizing. Both accept the same fields as a project worker. Omitted profiles use global defaults. Native runs and custom commands ignore provider profiles. Keep these settings under operator control, since each selected image receives the run credentials.
+
 ## Published images
 
 The [Container images workflow](https://github.com/demirmusa/ai-agent-workspace/blob/main/.github/workflows/container-images.yml) publishes the three images to the GitHub Container Registry for `linux/amd64` and `linux/arm64`.
