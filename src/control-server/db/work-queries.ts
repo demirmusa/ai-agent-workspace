@@ -10,6 +10,7 @@ import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { RunStart, UsageRun } from '../service/state-view.js';
 import { LIVE_TASK_STATUSES } from '../service/state-view.js';
 import { TASK_RUNS } from './codecs/runs.js';
+import { sessionLinksSql } from './session-links.js';
 
 type Condition = [sql: string, params: SQLInputValue[]];
 const list = (values: readonly string[]): string => values.map(() => '?').join(', ');
@@ -63,6 +64,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   return conditions;
 }
 const ENDED = NATIVE_CONTRACT.runs.endedStatuses;
+const SESSION_LINKS = sessionLinksSql(true);
 function runConditions(query: RunQuery): Condition[] {
   const conditions: Condition[] = [[TASK_RUNS, []]];
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
@@ -92,6 +94,10 @@ export class WorkQueries extends StatementCache {
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
   questionIds(query: QuestionQuery): string[] { return this.ids('questions', questionConditions(query)); }
+  /** Matching task and run ids only. Session keys are provider UUIDs compared without case. */
+  sessionLinks(projectId: string, provider: string, sessionId: string): Array<{ taskId: string; runId: string | null }> {
+    return this.statement(SESSION_LINKS).all(projectId, provider, sessionId.toLowerCase()) as Array<{ taskId: string; runId: string | null }>;
+  }
   /** The provider session id of each task run that has one, lower case, with the run id. */
   runSessionIds(): Array<{ id: string; sessionId: string }> {
     return this.statement(`SELECT id, lower(session_id) AS sessionId FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string; sessionId: string }>;

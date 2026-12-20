@@ -15,7 +15,7 @@ let recordCacheEpoch=0,recordScope='';
 function resetRecordLoads(){
   recordCacheEpoch++;
   patchedRecordIds.clear();recheckRunning=false;
-  taskRecordLoads.clear();sessionTaskLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+  taskRecordLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
 }
 /**
  * Leave a small cache warm across navigation. When a larger view is left, release its pages together with
@@ -27,6 +27,7 @@ function trimLoadedRecords(){
     archiveView,query,milestoneFilter]);
   if(scope===recordScope)return;
   recordScope=scope;
+  releaseProjectSessions();
   if(RECORD_KINDS.reduce((count,kind)=>count+state[kind].length-liveRecordIds[kind].size,0)<=RECORD_PAGE_MAX)return;
   const pinned=new Set([selectedTaskId,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks].filter(Boolean));
   const tiles=new Set();
@@ -303,12 +304,4 @@ function loadRecentRuns(){
   recentRunsLoading=true;const epoch=recordCacheEpoch;
   void readAllPages('/runs',{projectId:projectIds.join(','),finishedSince:new Date((hour-24)*36e5).toISOString()}).then(async runs=>{if(epoch!==recordCacheEpoch)return;mergeLoadedRecords({runs});await loadTasksById(runs.map(run=>run.taskId));if(epoch===recordCacheEpoch)recentRunsKey=key;})
     .catch(failure=>reportClientError(failure,'recent runs')).finally(()=>{recentRunsLoading=false;});
-}
-/** The tasks a project's history sessions belong to (GET /api/projects/:id/session-tasks), so session cards link to them. */
-const sessionTaskLoads=new Map();
-function loadSessionTasks(id){
-  if(!id||sessionTaskLoads.has(id))return;
-  const epoch=recordCacheEpoch;sessionTaskLoads.set(id,'loading');
-  void api(`/projects/${encodeURIComponent(id)}/session-tasks`).then(async result=>{if(epoch!==recordCacheEpoch)return;await loadTasksById(result.items.map(item=>item.taskId));if(epoch===recordCacheEpoch)sessionTaskLoads.set(id,'loaded');})
-    .catch(failure=>{sessionTaskLoads.delete(id);reportClientError(failure,'session tasks');});
 }

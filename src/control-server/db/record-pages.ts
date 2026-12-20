@@ -15,6 +15,7 @@ import { ControlError } from '../types.js';
 import type { RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
 import type { Records } from './records.js';
+import { sessionLinksSql, type SessionLink } from './session-links.js';
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 export const PAGE_LIMIT = { default: 50, max: 200 } as const;
@@ -101,9 +102,12 @@ class Conditions {
 }
 
 export class RecordPages {
+  private readonly imported;
   constructor(private readonly db: DatabaseSync, private readonly tables: { tasks: Records<Task>; runs: Records<RunRecord>; questions: Records<Question> }) {
     db.function('aiws_fold', { deterministic: true }, (text) => searchFold(String(text ?? '')));
     db.function('aiws_task_key', { deterministic: true }, (id) => localTaskKey(String(id ?? '')));
+    this.imported = db.prepare(`SELECT eh_source_id AS id FROM tasks
+      WHERE project_id = ? AND eh_source_id IS NOT NULL AND current_run_id IS NULL ORDER BY position LIMIT ?`);
   }
 
   /** Every task, run or question, in collection order. */
@@ -115,13 +119,13 @@ export class RecordPages {
    * The provider sessions a project's tasks hold (an imported session, a resumed one, a run's), each with its task: the
    * tasks' own first, in collection order, then their runs'. The interface links history sessions to tasks with them.
    */
-  sessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> {
-    return this.db.prepare(`SELECT provider, session_id AS sessionId, task_id AS taskId FROM (
-        SELECT eh_provider AS provider, eh_session_id AS session_id, id AS task_id, 0 AS source, position, 0 AS kind FROM tasks WHERE project_id = ?1 AND eh_session_id IS NOT NULL
-        UNION ALL SELECT hr_provider, hr_session_id, id, 0, position, 1 FROM tasks WHERE project_id = ?1 AND hr_session_id IS NOT NULL
-        UNION ALL SELECT runs.provider, runs.session_id, runs.task_id, 1, runs.position, 0 FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE tasks.project_id = ?1 AND runs.session_id IS NOT NULL
-        UNION ALL SELECT runs.hr_provider, runs.hr_session_id, runs.task_id, 1, runs.position, 1 FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE tasks.project_id = ?1 AND runs.hr_session_id IS NOT NULL
-      ) ORDER BY source, position, kind`).all(projectId) as Array<{ provider: string; sessionId: string; taskId: string }>;
+  sessionTasks(projectId: string): SessionLink[] {
+    return this.db.prepare(sessionLinksSql(false)).all(projectId) as unknown as SessionLink[];
+  }
+
+  /** Only the source ids the live session poll will actually resolve, in collection order. */
+  importedSources(projectId: string, limit: number): string[] {
+    return this.imported.all(projectId, limit).map((row) => String(row.id));
   }
 
   tasks(query: TaskPageQuery): Page<Task> {
