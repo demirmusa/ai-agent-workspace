@@ -23,6 +23,7 @@ function render() {
     renderSystemControl();
     // The open workspace (app/workspaces.js) may change the open project, so it settles before anything reads the project.
     syncWorkspaceWithProject();
+    trimLoadedRecords();
     syncGitProject();
     const current=project();
     for(const item of state.projects)prefetchProjectShells(item.id);
