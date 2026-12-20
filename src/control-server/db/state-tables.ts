@@ -8,6 +8,12 @@
  * parts that changed. Records outside the marks are not encoded at all, except a rotating slice of them
  * (state-changes.ts); under the change check every record is compared.
  *
+ * The work collections (tasks, runs, questions; `WORK_COLLECTIONS`) need not be held whole in memory: a record missing
+ * from the state is not deleted, and only `remove` deletes one (work-records.ts `removeTasks`). Each keeps the place it
+ * was stored at, and a new one is stored after the last; their places never come from the order of the state arrays.
+ * The other collections are held whole, so a record missing from the state is deleted and the array order is their
+ * place (projects are reordered that way).
+ *
  * Nothing is skipped: each record is written on its own savepoint, so one the tables refuse (a value the mapping cannot
  * hold) is undone alone and listed in `refused`; the others are written, and the refused one is written again with
  * every write until it is stored. Its last stored version stays in the database meanwhile, and the in-memory record
@@ -21,8 +27,13 @@ import type { Repositories } from './repositories.js';
 import type { IgnoredWorkItems } from './codecs/code-host.js';
 
 type Keyed = { id: string } & Record<string, unknown>;
-/** A stored record: its place in the collection, and the digest of its last write with the place it was written at. */
-interface Stored { position: number; digest: RecordDigest; digestPosition: number }
+/**
+ * A stored record: its place in the collection, and the digest of its last write with the place it was written at. The
+ * digest is gone after a failed transaction (`forget`): the record is written whole again, at the same place.
+ */
+interface Stored { position: number; digest: RecordDigest | undefined; digestPosition: number }
+/** The collections whose records are deleted only explicitly and keep their stored places (see above). */
+export const WORK_COLLECTIONS: ReadonlySet<RecordCollection> = new Set<RecordCollection>(['tasks', 'runs', 'questions']);
 
 /**
  * Top-level state values that are stored: each is a set of keyed records. A value with no rows is left out of the
@@ -55,6 +66,14 @@ export class StateTables {
   /** A fingerprint of each value as last written; a value is small and compared whole at every write. */
   private readonly fingerprints = new Map<StoredValueName, string>();
   private pass = 0;
+  /** The place the next new record of a work collection is stored at: after the last stored one. */
+  private readonly next = new Map<RecordCollection, number>();
+  /** Work records removed (`remove`) and not yet deleted by a committed write. */
+  private readonly removals = new Map<RecordCollection, Set<string>>();
+  /** The removals the current write deleted; dropped once it commits (`committed`), kept for the next write if it fails. */
+  private removing: Array<[RecordCollection, string]> = [];
+  /** Records of the whole-held collections the current write deleted; known again if it fails, so the next write deletes them. */
+  private dropped: Array<[string, string, Stored]> = [];
   /** Records not written because a row they reference is gone (`<collection> <id>`). */
   readonly orphans = new Set<string>();
   /** Records the tables refused (`<collection> <id>`), with the error; each write tries them again. */
@@ -78,6 +97,7 @@ export class StateTables {
       const items = this.collections[name].query({}, { digests: track });
       state[name] = items.map((item) => item.value);
       if (track) this.known.set(name, known(items));
+      if (track && WORK_COLLECTIONS.has(name)) this.next.set(name, this.collections[name].maxPosition() + 1);
     }
     return state as Partial<ControlState>;
   }
@@ -98,40 +118,78 @@ export class StateTables {
       if (![...this.refused.keys()].some((key) => key.startsWith(`${name} `))) this.fingerprints.set(name, current);
     }
     for (const name of RECORD_COLLECTIONS) {
-      const items = (source[name] ?? []) as Keyed[];
-      const gone = this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check);
+      const items = (source[name] ?? []) as Keyed[], work = WORK_COLLECTIONS.has(name);
+      const gone = work ? this.deleteRemoved(name) : [];
+      gone.push(...this.writeAll(name, this.collections[name], items.map((item) => [item.id, item]), marks && ((item, position) => marks.has(name, item.id, item.taskId) || this.refused.has(`${name} ${item.id}`) || (sweep !== null && swept(position, sweep))), check, work));
       if (name === 'runs' || name === 'terminals') removed.runs.push(...gone);
     }
     return removed;
+  }
+  /**
+   * Deletes work records with the next write (a task's foreign key takes its runs' and questions' rows along; name them
+   * too, so that their replays go). A removal survives a failed write and is done again with the next one.
+   */
+  remove(name: RecordCollection, ids: Iterable<string>): void {
+    if (!WORK_COLLECTIONS.has(name)) throw new Error(`${name} records are deleted by leaving the state.`);
+    let removals = this.removals.get(name);
+    if (!removals) this.removals.set(name, removals = new Set());
+    for (const id of ids) { removals.add(id); this.refused.delete(`${name} ${id}`); this.orphans.delete(`${name} ${id}`); }
+  }
+  /** After the write's transaction committed: its deletions are done. */
+  committed(): void {
+    for (const [name, key] of this.removing) this.removals.get(name)?.delete(key);
+    this.removing = []; this.dropped = [];
+  }
+  private deleteRemoved(name: RecordCollection): string[] {
+    const removals = this.removals.get(name), known = this.known.get(name), gone: string[] = [];
+    for (const key of removals ?? []) { this.collections[name].delete(key); known?.delete(key); this.removing.push([name, key]); gone.push(key); }
+    return gone;
   }
   /**
    * Writes one collection or value: records that are new or `due` (all when `due` is null) are put with the digest of
    * their last write; a record that only moved gets its new place. With `check`, every other record is compared too and
    * one that changed without a mark is reported and written. Returns the keys of the records removed.
    */
-  private writeAll<T>(name: string, records: Records<T>, entries: Array<[string, T]>, due: ((item: T, position: number) => boolean) | null, check: boolean | null): string[] {
+  private writeAll<T>(name: string, records: Records<T>, entries: Array<[string, T]>, due: ((item: T, position: number) => boolean) | null, check: boolean | null, work = false): string[] {
     let known = this.known.get(name);
     if (!known) this.known.set(name, known = new Map());
     const seen = new Set<string>();
-    entries.forEach(([key, item], position) => {
+    entries.forEach(([key, item], index) => {
       seen.add(key);
-      const stored = known.get(key);
-      if (!stored || !due || due(item, position)) this.put(name, records, key, item, position, stored);
+      const stored = known.get(key), position = work ? this.placeOf(name as RecordCollection, stored) : index;
+      if (!stored?.digest || !due || due(item, index)) this.put(name, records, key, item, position, stored);
       else if (check && this.digestOf(records, key, item, stored.digestPosition) !== stored.digest) {
         reportMissedChange(new MissedChangeError('save', name, key));
         this.put(name, records, key, item, position, stored);
       } else if (stored.position !== position) { records.move(key, position); stored.position = position; }
     });
     const gone: string[] = [];
+    for (const key of [...this.refused.keys()]) if (key.startsWith(`${name} `) && !seen.has(key.slice(name.length + 1)) && !work) this.refused.delete(key);
+    if (work) {
+      // Under the change check, a stored work record that left the state without `remove` is a deletion nobody asked for:
+      // reported once, and its rows stay.
+      if (checkingStateChanges()) for (const key of [...known.keys()]) if (!seen.has(key)) { known.delete(key); reportMissedChange(new MissedChangeError('save', name, key)); }
+      return gone;
+    }
     // Every key of `entries` is in `known` unless its parent row is gone, so a key not seen is a removed record.
-    for (const key of [...known.keys()]) if (!seen.has(key)) { records.delete(key); known.delete(key); gone.push(key); }
-    for (const key of [...this.refused.keys()]) if (key.startsWith(`${name} `) && !seen.has(key.slice(name.length + 1))) this.refused.delete(key);
+    for (const [key, stored] of [...known]) if (!seen.has(key)) { records.delete(key); known.delete(key); this.dropped.push([name, key, stored]); gone.push(key); }
     return gone;
+  }
+  /** A work record's place: where it is stored, or after the last stored one for a new record. */
+  private placeOf(name: RecordCollection, stored: Stored | undefined): number {
+    if (stored) return stored.position;
+    const position = this.next.get(name) ?? this.collections[name].maxPosition() + 1;
+    this.next.set(name, position + 1);
+    return position;
   }
   /** Writes the named records of a collection now, at their places: runs whose terminal stream grew, between saves. */
   writeRecords(state: ControlState, name: RecordCollection, ids: ReadonlySet<string>): void {
-    const known = this.known.get(name);
-    ((state as unknown as Record<string, Keyed[] | undefined>)[name] ?? []).forEach((item, position) => { if (ids.has(item.id)) this.put(name, this.collections[name], item.id, item, position, known?.get(item.id)); });
+    const known = this.known.get(name), work = WORK_COLLECTIONS.has(name);
+    ((state as unknown as Record<string, Keyed[] | undefined>)[name] ?? []).forEach((item, index) => {
+      if (!ids.has(item.id)) return;
+      const stored = known?.get(item.id);
+      this.put(name, this.collections[name], item.id, item, work ? this.placeOf(name, stored) : index, stored);
+    });
   }
   private put<T>(name: string, records: Records<T>, key: string, item: T, position: number, stored: Stored | undefined): void {
     let known = this.known.get(name);
@@ -149,8 +207,15 @@ export class StateTables {
   private digestOf<T>(records: Records<T>, key: string, item: T, position: number): RecordDigest | undefined {
     try { return records.digestOf(item, { key, position }); } catch { return undefined; }
   }
-  /** Forgets what was written: after a failed transaction, the next write puts every record again. */
-  forget(): void { this.known.clear(); this.fingerprints.clear(); }
+  /**
+   * Forgets what was written: after a failed transaction, the next write puts every record again. Places are kept, so a
+   * work record is written again where it was; removals not committed are done again.
+   */
+  forget(): void {
+    for (const known of this.known.values()) for (const stored of known.values()) stored.digest = undefined;
+    for (const [name, key, stored] of this.dropped) { stored.digest = undefined; this.known.get(name)?.set(key, stored); }
+    this.fingerprints.clear(); this.removing = []; this.dropped = [];
+  }
 }
 /** A short hash of a value's JSON text: a change detector that is not kept as text. */
 const fingerprint = (item: unknown): string => item === undefined ? '' : createHash('sha1').update(JSON.stringify(item)).digest('base64');

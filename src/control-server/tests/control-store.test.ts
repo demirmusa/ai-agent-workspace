@@ -7,6 +7,7 @@ import { ControlStore, databaseStatistics, emptyControlState } from '../store.js
 import type { ControlState, Project, ProjectTerminal, Run, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
 import { storedEvents, storedMessages } from './helpers/journal.js';
+import { onMissedChange } from '../state-changes.js';
 
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
@@ -61,7 +62,7 @@ describe('SQLite control store', () => {
     expect(JSON.stringify(store.readPersisted())).not.toContain('OLD_ENV_SETTING');
   });
 
-  it('writes only changes, keeps order, appends terminal chunks and removes a deleted task with its journal and replay', () => {
+  it('writes only changes, keeps stored places, appends terminal chunks and removes a deleted task with its journal and replay', () => {
     const root = directory(); let store = open(root);
     store.state.projects.push(project(root)); store.state.tasks.push(task('task_a'), task('task_b')); store.state.runs.push(run('run_b', 'task_b'));
     store.journal.appendEvent({ id: 'event_b', runId: 'run_b', taskId: 'task_b', type: 'stdout', message: 'b', createdAt: at });
@@ -70,14 +71,16 @@ describe('SQLite control store', () => {
     expect(store.state.runs[0]!.terminalOutput).toBeUndefined();
     expect(store.terminalOutput(store.state.runs[0]!)).toBe('hello world');
     expect(store.state.runs[0]!.terminalOutput).toBeUndefined();
+    // A task keeps the place it was stored at, whatever the order of the array; a new one is stored after the last.
     store.state.tasks[0]!.title = 'renamed'; store.state.tasks.reverse(); store.save();
+    store.records.addTasks(task('task_c')); store.save();
     store = reopen(store);
-    expect(store.state.tasks.map((item) => item.title)).toEqual(['task_b', 'renamed']);
+    expect(store.state.tasks.map((item) => item.title)).toEqual(['renamed', 'task_b', 'task_c']);
     expect(store.terminalOutput(store.state.runs[0]!)).toBe('hello world'); expect(store.state.runs[0]!.terminalLength).toBe(11);
-    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_b'); store.state.runs = []; store.journal.deleteTasks(new Set(['task_b'])); store.save();
+    store.records.removeTasks(new Set(['task_b'])); store.journal.deleteTasks(new Set(['task_b'])); store.save();
     store = reopen(store);
     const raw = store.persistedSnapshot();
-    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a']); expect(raw).not.toContain('event_b'); expect(raw).not.toContain('hello');
+    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a', 'task_c']); expect(raw).not.toContain('event_b'); expect(raw).not.toContain('hello');
   });
 
   it('keeps settings in a readable settings.json and the journal on disk only, read a page at a time', () => {
@@ -108,6 +111,38 @@ describe('SQLite control store', () => {
     expect(store.journal.since({ epoch: '0'.repeat(32), events: 20_048, messages: 1 }, 10)).toBeNull();
   });
 
+  it('deletes a task only when removed, not when it leaves the array, and again after a save that rolled back', () => {
+    const root = directory(); let store = open(root);
+    store.state.projects.push(project(root)); store.records.addTasks(task('task_a'), task('task_b')); store.records.addRun(run('run_b', 'task_b')); store.save();
+    // Leaving the array is no deletion: under the change check it is reported, and the rows stay.
+    const missed: string[] = []; onMissedChange((error) => missed.push(`${error.collection} ${error.id}`));
+    try { store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_a'); store.save(); } finally { onMissedChange(); }
+    expect(missed).toEqual(['tasks task_a']);
+    expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a', 'task_b']);
+    // A removal whose save fails is done by the next save.
+    store.records.removeTasks(new Set(['task_b']));
+    const failing = (store as unknown as { writeTerminal: () => string[] }).writeTerminal;
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    expect(() => store.save()).toThrow('disk full');
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    expect(store.readPersisted().runs.map((item) => item.id)).toEqual(['run_b']);
+    store.save();
+    expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a']); expect(store.readPersisted().runs).toEqual([]);
+    // A whole-held record deleted by a save that rolled back is deleted by the next save.
+    store.state.projects.push({ ...project(root), id: 'project_gone' }); store.save();
+    store.state.projects = store.state.projects.filter((item) => item.id !== 'project_gone');
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = () => { throw new Error('disk full'); };
+    expect(() => store.save()).toThrow('disk full');
+    (store as unknown as { writeTerminal: () => string[] }).writeTerminal = failing;
+    store.save();
+    expect(store.readPersisted().projects.map((item) => item.id)).toEqual(['project_1']);
+    // After a restart a new task is stored after the last stored place, not at its index in the array.
+    store = reopen(store); store.state.tasks.splice(0); store.records.addTasks(task('task_c'));
+    onMissedChange(() => undefined);
+    try { store.save(); } finally { onMissedChange(); }
+    expect(store.readPersisted().tasks.map((item) => item.id)).toEqual(['task_a', 'task_c']);
+  });
+
   it('keeps journal entries of a save that rolls back, and deletes a task\'s journal only with the save that deletes the task', () => {
     const root = directory(); const store = open(root);
     store.state.projects.push(project(root)); store.state.tasks.push(task('task_a'), task('task_b')); store.save();
@@ -123,7 +158,7 @@ describe('SQLite control store', () => {
     store.save();
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a', 'event_b']);
     // Deleting a task: its stored journal goes with the save that deletes the task row, not before.
-    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_b'); store.journal.deleteTasks(new Set(['task_b']));
+    store.records.removeTasks(new Set(['task_b'])); store.journal.deleteTasks(new Set(['task_b']));
     const rows = () => (store as unknown as { db: { prepare: (sql: string) => { all: () => Array<{ id: string }> } } }).db.prepare('SELECT id FROM events ORDER BY seq').all().map((row) => row.id);
     // Reads leave them out at once; the rows stay until the save.
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_a']); expect(rows()).toEqual(['event_a', 'event_b']);
@@ -197,7 +232,7 @@ describe('control store on the relational tables', () => {
     expect(store.state.tasks[0]).toStrictEqual(fixtures.fullTask);
 
     const task = store.state.tasks[0]!;
-    task.title = 'Yeni başlık'; task.tags = ['ai']; task.sessions!.pop(); delete task.pullRequest; store.state.tasks.reverse();
+    task.title = 'Yeni başlık'; task.tags = ['ai']; task.sessions!.pop(); delete task.pullRequest; store.state.projects.reverse();
     store.scheduleSave({ tasks: [task] }); store.save();
     const updated = collections(store.state);
     store = reopen(store);
@@ -208,8 +243,7 @@ describe('control store on the relational tables', () => {
     expect(referencing(store.path, 'task_id', 'task_full').length).toBeGreaterThan(3);
     const state = store.state;
     state.projects = state.projects.filter((item) => item.id !== 'project_full');
-    state.tasks = state.tasks.filter((item) => item.projectId !== 'project_full');
-    state.runs = state.runs.filter((item) => item.taskId !== 'task_full'); state.questions = state.questions.filter((item) => item.taskId !== 'task_full');
+    store.records.removeTasks(new Set(state.tasks.filter((item) => item.projectId === 'project_full').map((item) => item.id)));
     state.terminals = []; state.workflows = state.workflows.filter((item) => item.projectId !== 'project_full');
     state.plannerMessages = []; state.schedules = [];
     store.save();
@@ -236,8 +270,9 @@ describe('control store on the relational tables', () => {
     expect(written(() => { task.title = 'Değişti'; })).toBe(1);
     // A list: its rows are replaced (two deleted, three inserted); the task's row and its other child tables stay.
     expect(written(() => { task.tags = ['hata', 'ai', 'yeni']; })).toBe(5);
-    // A record that only moved: its position.
-    expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(3);
+    // A task that only moved in the array keeps its stored place: nothing is written. A project that moved: its position.
+    expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(0);
+    expect(written(() => { store.state.projects.push(store.state.projects.shift()!); })).toBeGreaterThan(0);
   });
 
   it('leaves out only a record the tables refuse, reports it once, keeps it in memory and stores it once it can', () => {

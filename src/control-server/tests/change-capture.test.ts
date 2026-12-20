@@ -45,7 +45,7 @@ describe('change capture', () => {
     expect(commits.pop()).toMatchObject({ tasks: { t2: { op: 'update', oldStatus: 'backlog' } }, projects: { p1: { op: 'update', moved: true }, p2: { op: 'update', moved: true } } });
 
     // Deleting a project takes its task with it; a deleted question is reported once.
-    state.projects.splice(state.projects.findIndex((item) => item.id === 'p2'), 1); state.tasks.splice(state.tasks.findIndex((item) => item.id === 't3'), 1); state.questions.splice(0, 1);
+    state.projects.splice(state.projects.findIndex((item) => item.id === 'p2'), 1); store.records.removeTasks(new Set(['t3'])); store.records.removeTasks(new Set([state.questions[0]!.taskId]));
     store.save();
     const deleted = commits.pop()!;
     expect(deleted.projects!.p2).toMatchObject({ op: 'delete' });

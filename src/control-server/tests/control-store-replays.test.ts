@@ -399,7 +399,7 @@ describe('terminal replay storage', () => {
     store.save(); store.maintain(25, later());
     Object.assign(store.state.runs[1]!, { status: 'running', finishedAt: null }); store.appendTerminal(store.state.runs[1]!, ' and more'); store.save();
     expect(rows(store, 'terminal_replays', 'run_mixed')).toHaveLength(1); expect(rows(store, 'terminal_chunks', 'run_mixed')).toHaveLength(1);
-    store.state.tasks = store.state.tasks.filter((item) => item.id !== 'task_a'); store.state.runs = store.state.runs.filter((item) => item.taskId !== 'task_a'); store.state.terminals = [];
+    store.records.removeTasks(new Set(['task_a'])); store.state.terminals = [];
     store.save(); store = reopen(store);
     for (const id of ['run_compact', 'run_mixed', 'shell_a']) { expect(rows(store, 'terminal_replays', id)).toHaveLength(0); expect(rows(store, 'terminal_chunks', id)).toHaveLength(0); }
     expect(store.persistedSnapshot()).not.toContain('output of run_compact');
@@ -473,7 +473,7 @@ describe('database vacuum', () => {
     const root = directory(); let store = open(root);
     store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'));
     for (let chunk = 0; chunk < 20; chunk++) { store.appendTerminal(store.state.runs[0]!, output(20_000, `${chunk}`)); store.save(); }
-    store.state.runs = []; store.save();
+    store.records.removeTasks(new Set(['task_a'])); store.save();
     expect(databaseStatistics(store.path).freelistCount).toBeGreaterThan(0);
     const incremental = await store.vacuum();
     expect(incremental).toMatchObject({ mode: 'incremental', after: { freeBytes: 0, walBytes: 0 } });

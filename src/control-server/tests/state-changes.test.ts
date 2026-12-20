@@ -34,22 +34,25 @@ const fixture = (): Collections => ({
 });
 const find = <T extends { id: string }>(items: T[], id: string): T => items.find((item) => item.id === id)!;
 
-/** Creates, updates, reorders and deletes across tasks, runs, questions and projects, each with the change its code would name. */
-const script: Array<[string, (state: Collections) => StateChange | undefined]> = [
+/**
+ * Creates, updates, reorders and deletes across tasks, runs, questions and projects, each with the change its code would
+ * name. Tasks, runs and questions keep their stored places and are deleted only through `removeTasks`.
+ */
+const script: Array<[string, (state: Collections, store: ControlStore) => StateChange | undefined]> = [
   ['create a task and a run', (state) => { state.tasks.push(task('t4')); state.runs.push(run('r4', 't4')); return {}; }],
   ['rename a task', (state) => { find(state.tasks, 't2').title = 'Renamed'; return { tasks: ['t2'] }; }],
   ['change a run and a question through their task', (state) => { find(state.runs, 'r3').status = 'waiting'; find(state.questions, 'q1').status = 'answered'; find(state.tasks, 't1').status = 'waiting'; return { tasks: [find(state.tasks, 't1')] }; }],
   ['change a run by its id', (state) => { find(state.runs, 'r2').status = 'completed'; return { runs: ['r2'] }; }],
   ['reorder tasks', (state) => { state.tasks.unshift(state.tasks.splice(2, 1)[0]!); return {}; }],
   ['move and change a task at once', (state) => { const moved = state.tasks.pop()!; moved.title = 'Moved'; state.tasks.splice(1, 0, moved); return { tasks: [moved] }; }],
-  ['delete a run and a question', (state) => { state.runs = state.runs.filter((item) => item.id !== 'r1'); state.questions.splice(0, 1); return {}; }],
+  ['delete a task with its run and question', (_state, store) => { store.records.removeTasks(new Set(['t1'])); return {}; }],
   ['rename a project', (state) => { find(state.projects, 'p2').name = 'Second'; return { projects: ['p2'] }; }],
-  ['delete a project and its task', (state) => { state.projects = state.projects.filter((item) => item.id !== 'p2'); state.tasks = state.tasks.filter((item) => item.projectId !== 'p2'); return {}; }],
+  ['delete a project and its task', (state, store) => { store.records.removeTasks(new Set(state.tasks.filter((item) => item.projectId === 'p2').map((item) => item.id))); state.projects = state.projects.filter((item) => item.id !== 'p2'); return {}; }],
   ['ask and answer a question', (state) => { state.questions.push(question('q3', 'r4', 't4')); find(state.questions, 'q2').status = 'cancelled'; return { questions: ['q2'] }; }],
   ['change only a top-level value', (state) => { state.settings = { theme: 'dark' }; return {}; }],
   ['change several records without naming them', (state) => { find(state.tasks, 't4').title = 'Unnamed'; find(state.runs, 'r4').status = 'completed'; find(state.projects, 'p1').name = 'First'; return undefined; }],
   ['nothing', () => ({})],
-  ['clear a collection', (state) => { state.questions = []; return {}; }],
+  ['delete every task', (state, store) => { store.records.removeTasks(new Set(state.tasks.map((item) => item.id))); return {}; }],
 ];
 
 describe('dirty records', () => {
@@ -74,15 +77,20 @@ describe('dirty records', () => {
 
 describe('marked saves', () => {
   const persisted = (store: ControlStore): unknown => { const stored = store.readPersisted(); return [stored.projects, stored.tasks, stored.runs, stored.questions]; };
-  const memory = (store: ControlStore): unknown => JSON.parse(JSON.stringify([store.state.projects, store.state.tasks, store.state.runs, store.state.questions]));
+  /** The records in memory, the work collections in their stored places (the array order is not their place). */
+  const memory = (store: ControlStore): unknown => {
+    const placed = <T extends { id: string }>(items: T[], stored: T[]): T[] => { const at = new Map(stored.map((item, index) => [item.id, index])); return [...items].sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity)); };
+    const stored = store.readPersisted();
+    return JSON.parse(JSON.stringify([store.state.projects, placed(store.state.tasks, stored.tasks), placed(store.state.runs, stored.runs), placed(store.state.questions, stored.questions)]));
+  };
   const load = (store: ControlStore): Collections => { const value = fixture(); Object.assign(store.state, value); store.save(); return store.state as unknown as Collections; };
 
   it('write the same rows as a full save over a scripted sequence of mutations', () => {
     marksOnly(); vi.useFakeTimers();
     const marked = open(), full = open(), markedState = load(marked), fullState = load(full);
     for (const [name, mutate] of script) {
-      marked.scheduleSave(mutate(markedState)); vi.advanceTimersByTime(200);
-      mutate(fullState); full.save();
+      marked.scheduleSave(mutate(markedState, marked)); vi.advanceTimersByTime(200);
+      mutate(fullState, full); full.save();
       expect(persisted(marked), name).toEqual(memory(marked));
       expect(persisted(marked), name).toEqual(persisted(full));
     }

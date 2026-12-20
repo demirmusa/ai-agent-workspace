@@ -331,6 +331,7 @@ export class ControlStore implements AuditStorage {
           return this.closed || (this.dirty && Date.now() < this.retryAt) ? undefined : { queries, marked };
         },
         mark: (change) => this.changes.mark(change),
+        remove: (name, ids) => { stateTables.remove(name, ids); this.dirty = true; this.schedule(150); },
         unstored: () => stateTables.orphans.size || stateTables.refused.size ? new Set([...stateTables.orphans, ...stateTables.refused.keys()]) : NOTHING_UNSTORED,
       });
     } catch (error) { this.closed = true; this.close(true); throw error; }
@@ -564,6 +565,7 @@ export class ControlStore implements AuditStorage {
       for (const runId of removed.runs) { this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
       this.writeTerminal();
       this.db.exec('COMMIT');
+      this.stateTables.committed();
       this.journal.committed();
     } catch (error) {
       this.rollback();
