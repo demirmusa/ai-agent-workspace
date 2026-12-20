@@ -185,7 +185,7 @@ export class CodeHostChangeFeed {
     if (!mark) {
       // First seen since the service started: a project that never synchronized, or has local edits not on the host yet, synchronizes now; the others start from here.
       if (!this.ctx.state.codeHostWatch?.[id] || this.unsynced(project)) { void this.run(id); return; }
-      const tasks = this.ctx.state.tasks.filter((task) => task.projectId === id).length;
+      const tasks = this.ctx.records.tasks({ projectId: id }).length;
       this.marks.set(id, { remote: null, since: now(), tasks, dirty: false, at: current, startedAt: current }); this.lastCheck.set(id, current);
       return;
     }
@@ -256,12 +256,12 @@ export class CodeHostChangeFeed {
     finally { this.probing.delete(id); this.lastCheck.set(id, Date.now()); }
   }
   private localChanged(project: Project, mark: SyncMark): boolean {
-    const tasks = this.ctx.state.tasks.filter((task) => task.projectId === project.id);
+    const tasks = this.ctx.records.tasks({ projectId: project.id });
     return mark.dirty || tasks.length !== mark.tasks || project.updatedAt > mark.since || tasks.some((task) => task.updatedAt > mark.since);
   }
   /** Whether a task of the project has no work item yet or changed after its last sync, as the stored tasks tell after a restart. */
   private unsynced(project: Project): boolean {
-    return this.ctx.state.tasks.some((task) => task.projectId === project.id && (!task.workItem || (!!task.workItem.lastSyncedAt && task.updatedAt > task.workItem.lastSyncedAt)));
+    return this.ctx.records.anyTask({ projectId: project.id }, (task) => !task.workItem || (!!task.workItem.lastSyncedAt && task.updatedAt > task.workItem.lastSyncedAt));
   }
   private save(): void {
     const cutoff = Date.now() - CURSOR_RETENTION_MS;

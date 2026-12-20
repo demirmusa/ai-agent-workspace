@@ -19,7 +19,7 @@ export class RepositoryOperations {
   constructor(private readonly ctx: ControlContext, private readonly codeHosts: CodeHosts, private readonly delivery: TaskDelivery) {}
 
   branches(projectId: string): ReturnType<typeof projectBranches> { return projectBranches(this.ctx.project(projectId)); }
-  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.state.tasks, this.ctx.worktrees); }
+  overview(projectId: string): Promise<GitOverview> { return gitOverview(this.ctx.project(projectId), this.ctx.records.tasks({ projectId }), this.ctx.worktrees); }
   changes(projectId: string, worktree?: string): Promise<GitChanges> { return workingChanges(this.ctx.project(projectId), worktree); }
   /** A task's changes against main; `changes` is null once its branch is gone. */
   async taskChanges(taskId: string): Promise<{ changes: GitChanges | null }> { const changes = await this.readTaskChanges(this.ctx.task(taskId)); return { changes: changes && changeList(changes) }; }
@@ -47,7 +47,7 @@ export class RepositoryOperations {
   /** Opens one managed task folder in the file manager; only folders the Git panel lists can be opened. */
   async openFolder(projectId: string, input: unknown): Promise<{ ok: true }> {
     const project = this.ctx.project(projectId), value = jsonObject(input);
-    const folder = (await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees)).find((item) => item.path === value.path);
+    const folder = (await managedFolders(project, this.ctx.records.tasks({ projectId: project.id }), this.ctx.worktrees)).find((item) => item.path === value.path);
     if (!folder) throw new ControlError('Folder not found.', 404);
     return openDirectory(folder.path);
   }
@@ -55,8 +55,8 @@ export class RepositoryOperations {
   async deleteFolders(projectId: string, input: unknown): Promise<{ removed: string[]; errors: Array<{ path: string; error: string }> }> {
     const project = this.ctx.project(projectId), value = jsonObject(input), all = value.all === true;
     return this.exclusive(projectId, async () => {
-      const folders = await managedFolders(project, this.ctx.state.tasks, this.ctx.worktrees);
-      const working = (path: string) => this.ctx.state.runs.some((run) => this.ctx.busy(run) && run.workspacePath && resolve(run.workspacePath) === path);
+      const folders = await managedFolders(project, this.ctx.records.tasks({ projectId: project.id }), this.ctx.worktrees);
+      const working = (path: string) => this.ctx.busyRuns().some((run) => run.workspacePath && resolve(run.workspacePath) === path);
       const targets = all ? folders : folders.filter((folder) => folder.path === value.path);
       if (!all && !targets.length) throw new ControlError('Folder not found.', 404);
       const removed: string[] = [], errors: Array<{ path: string; error: string }> = [];
@@ -64,7 +64,7 @@ export class RepositoryOperations {
         if (folder.active || working(folder.path)) { if (!all) errors.push({ path: folder.path, error: 'A task is working in this folder.' }); continue; }
         try {
           removeManagedFolder(project.repositoryPath, folder.path); removed.push(folder.path);
-          const owner = this.ctx.state.tasks.find((task) => task.worktree && resolve(task.worktree.path) === folder.path);
+          const owner = this.ctx.records.tasks({ withField: 'worktree' }).find((task) => resolve(task.worktree!.path) === folder.path);
           if (owner?.worktree?.mergedSha && !owner.worktree.cleanedAt) { owner.worktree.cleanedAt = now(); delete owner.worktree.cleanupWarning; }
         } catch (error) { errors.push({ path: folder.path, error: (error as Error).message }); }
       }
@@ -81,9 +81,9 @@ export class RepositoryOperations {
     return this.exclusive(projectId, async () => {
       const entries = await worktreeEntries(project.repositoryPath);
       const path = worktree ?? entries.find((entry) => entry.branch === branch)?.path;
-      if (path && ctx.state.runs.some((run) => ctx.busy(run) && resolve(ctx.runWorkspace(run)) === resolve(path))) throw new ControlError('An agent is working in this worktree. Wait for it to exit before deleting.', 409);
+      if (path && ctx.busyRuns().some((run) => resolve(ctx.runWorkspace(run)) === resolve(path))) throw new ControlError('An agent is working in this worktree. Wait for it to exit before deleting.', 409);
       const warnings = await deleteWorktreeOrBranch(project.repositoryPath, validateMainBranch(project.mainBranch ?? 'main'), { branch, worktree });
-      const owner = path ? ctx.state.tasks.find((task) => task.worktree && !task.worktree.cleanedAt && resolve(task.worktree.path) === resolve(path)) : undefined;
+      const owner = path ? ctx.records.tasks({ withField: 'worktree' }).find((task) => !task.worktree!.cleanedAt && resolve(task.worktree!.path) === resolve(path)) : undefined;
       if (owner?.worktree) { owner.worktree.cleanedAt = now(); owner.updatedAt = now(); }
       const message = `Deleted ${[path ? `worktree ${path}` : '', branch ? `branch ${branch}` : ''].filter(Boolean).join(' and ')}.`;
       ctx.event(null, null, 'git.deleted', message, { projectId }); ctx.changed();
@@ -98,7 +98,7 @@ export class RepositoryOperations {
     const mainBranch = validateMainBranch(project.mainBranch ?? 'main');
     if (branch === mainBranch) throw new ControlError('The main branch cannot be merged into itself.', 409);
     if (this.gitBusy.has(projectId)) throw new ControlError('Another Git operation is running for this project.', 409);
-    const task = taskForBranch(ctx.state.tasks.filter((item) => item.projectId === projectId), branch);
+    const task = taskForBranch(ctx.records.tasks({ projectId }), branch);
     const tree = task?.worktree && !task.worktree.cleanedAt && task.worktree.branch === branch ? task.worktree : undefined;
     if (task) delivery.recheckRemote(task);
     if (task && (tree || (delivery.usesPullRequests(task) && task.taskBranch === branch)) && (!keep || delivery.usesPullRequests(task))) {
@@ -120,7 +120,7 @@ export class RepositoryOperations {
     // The source branch of a resolver task is merged through that task, which also retries a failed resolution.
     if (!keep && task?.worktree?.sourceBranch === branch && !task.worktree.cleanedAt) return this.mergeBranch(projectId, { branch: task.worktree.branch });
     return this.exclusive(projectId, async () => {
-      const active = (path: string) => ctx.state.runs.some((run) => ctx.busy(run) && resolve(ctx.runWorkspace(run)) === resolve(path));
+      const active = (path: string) => ctx.busyRuns().some((run) => resolve(ctx.runWorkspace(run)) === resolve(path));
       const checkedOut = (await worktreeEntries(project.repositoryPath)).filter((entry) => entry.branch === branch || entry.branch === mainBranch);
       if (active(project.repositoryPath) || checkedOut.some((entry) => active(entry.path))) throw new ControlError('An agent is using this branch or the main workspace. Wait for it to exit before merging.', 409);
       const result = await mergePlainBranch(project.repositoryPath, ctx.store.directory, mainBranch, branch, keep, this.codeHosts.gitAuth);

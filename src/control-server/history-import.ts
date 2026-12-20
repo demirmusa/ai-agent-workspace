@@ -42,9 +42,9 @@ export class HistoryTaskImporter {
     if (!current || pathKey(current.repositoryPath) !== pathKey(project.repositoryPath)) throw new ControlError('Project changed while sessions were loading. Refresh Sessions and retry.', 409);
   }
   private existing(project: Project, session: HistoricalSession): Task | undefined {
-    const tasks = this.store.state.tasks.filter((task) => task.projectId === project.id);
+    const records = this.store.records, tasks = records.tasks({ projectId: project.id });
     const identity = (source: { provider: string; sessionId: string } | undefined): boolean => source?.provider === session.provider && source.sessionId.toLowerCase() === session.sessionId.toLowerCase();
-    return tasks.find((task) => identity(task.externalHistory) || identity(task.historyResume) || this.store.state.runs.some((run) => run.taskId === task.id && run.provider === session.provider && (run.sessionId?.toLowerCase() === session.sessionId.toLowerCase() || identity(run.historyResume))));
+    return tasks.find((task) => identity(task.externalHistory) || identity(task.historyResume) || records.runs({ taskId: task.id }).some((run) => run.provider === session.provider && (run.sessionId?.toLowerCase() === session.sessionId.toLowerCase() || identity(run.historyResume))));
   }
   private async sourceStatus(project: Project, session: HistoricalSession): Promise<AgentExecutionStatus> {
     const activity = await this.activity?.(project, session.provider, session.sessionId);
@@ -113,7 +113,7 @@ export class HistoryTaskImporter {
             externalHistory: { sourceId: session.id, provider: session.provider, sessionId: session.sessionId, importedAt: timestamp, status: sourceStatus, syncedStatus: status },
             createdAt: session.createdAt, updatedAt: timestamp,
           };
-          this.store.state.tasks.push(task); mutated = true; result.imported++; result.taskIds.push(task.id);
+          this.store.records.addTasks(task); mutated = true; result.imported++; result.taskIds.push(task.id);
         } catch (error) { result.errors.push({ sourceId: candidate.id, message: error instanceof Error ? error.message : 'Session could not be imported.' }); }
       }
     } finally { if (mutated) this.changed(); }
@@ -129,7 +129,7 @@ export class HistoryTaskImporter {
       const observed = await this.sourceStatus(project, session); this.assertProject(project);
       if (observed === 'unknown' || observed === 'pending') continue; // Absence is not completion or a regression.
       const next = historyTaskStatus(observed);
-      const stillPresent = this.store.state.tasks.includes(task); if (!stillPresent) continue;
+      const stillPresent = this.store.records.has(task); if (!stillPresent) continue;
       if (task.status !== source.syncedStatus) continue; // The user deliberately moved this imported card.
       if (source.status === observed && task.status === next) continue;
       task.status = next; source.status = observed; source.syncedStatus = next; task.updatedAt = new Date().toISOString(); mutated = true;
