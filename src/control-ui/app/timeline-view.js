@@ -26,7 +26,7 @@ function loadTimelineWindow(shown,from,to,live){
         for await(const page of readPages('/runs',params,controller.signal)){
           if(timelineHistory!==entry||epoch!==recordCacheEpoch)return;
           for(const {id,taskId,startedAt,finishedAt,status,provider,executionInfo,executionSnapshot} of page){
-            if(runById(id))continue;
+            if(runById(id)&&!taskRecordLoads.get(taskId)?.extra.runs.has(id))continue;
             // A bar never needs the prompt, reply, command queue or the full agent definition.
             const agent=executionSnapshot?.agent,model=executionInfo?.model||executionSnapshot?.model;
             entry.runs.set(id,{id,taskId,startedAt,finishedAt,status,provider,executionSnapshot:{model,agent:agent&&{id:agent.id,name:agent.name}}});

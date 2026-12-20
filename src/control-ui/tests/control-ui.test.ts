@@ -1099,6 +1099,42 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.document.querySelector('.EasyMDEContainer')).toBeNull());
     click('#create-task');expect((element('.CodeMirror') as any).CodeMirror.getValue()).toBe('');click('#close-modal');
   });
+  it('pages earlier task runs and questions, aborts stale reads and releases only panel rows', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id,task=server.service.createTask({projectId,title:'Attempts',status:'done'});
+    const records=server.service.store.records;
+    for(let i=0;i<53;i++){
+      const at=new Date(Date.UTC(2026,0,1,0,0,i)).toISOString(),runId='attempt_'+i;
+      records.addRun({id:runId,taskId:task.id,provider:'codex',status:'completed',startedAt:at,finishedAt:at,
+        exitCode:0,executionMode:'native',pendingCommands:[],continuation:0,...(i===0?{reply:'Reply before first page'}:{})});
+      records.addQuestion({id:'answer_'+i,taskId:task.id,runId,kind:'question',status:'answered',text:'Question '+i,
+        answer:'Answer '+i,createdAt:at,answeredAt:at});
+    }
+    server.service.store.journal.appendEvent({id:'historic-completion',taskId:task.id,runId:'attempt_0',type:'completed',message:'Finished',createdAt:new Date().toISOString()});
+    broadcastEdits();
+    await wait(()=>expect(window.eval("Boolean(runById('attempt_52'))")).toBe(true));
+    await remountRenderer({'aiws.project':projectId});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Attempts'));
+    const held=()=>window.eval('[state.runs.length,state.questions.length]');
+    expect(held()).toEqual([1,0]);
+    click('.task-card');
+    await wait(()=>expect(held()).toEqual([50,50]));
+    await wait(()=>expect(element('.task-final-status').textContent).toContain('Reply before first page'));
+    click('[data-records-more]');
+    await wait(()=>expect(held()).toEqual([53,53]));
+    expect(element('.run-history').textContent).toContain('Answer 0');
+    expect(window.document.querySelector('[data-records-more]')).toBeNull();
+    click('#close-panel');
+    expect(held()).toEqual([1,0]);
+    expect(window.eval('state.runs[0].id')).toBe('attempt_52');
+    // A pending page has no right to repopulate a closed panel.
+    click('.task-card');
+    window.eval('window.__detailSignal=taskRecordLoads.get(selectedTaskId).controller.signal');
+    click('#close-panel');
+    expect(window.eval('window.__detailSignal.aborted')).toBe(true);
+    expect(held()).toEqual([1,0]);
+  });
+
   it('pages task journals on demand, retains live updates across cursors and releases expanded pages', async () => {
     await createProject();
     const projectId=server.service.snapshot().projects[0]!.id,task=server.service.createTask({projectId,title:'Long journal',status:'done'});

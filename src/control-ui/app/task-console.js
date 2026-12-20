@@ -46,10 +46,15 @@ function mountTaskConsoleView(item,host,scopeRun){
   if(!consoleViews.has(key)&&(!journal.loaded||history?.loading&&!history.loaded||pastRunTranscriptsLoading(data)||rootPending&&detailTab!=='terminal')){if(!skeleton)host.innerHTML=consoleSkeletonHtml();return;}
   skeleton?.remove();
   const view=mountAgentConsole(host,key,withPastRunTranscripts(data,item));if(skeleton)window.AIWSUI.motion.reveal(view.element);
-  const journalButton=taskJournalButton(item.id),older=host.querySelector(':scope > [data-journal-more]');
-  if(!journalButton)older?.remove();
-  else if(!older)host.insertAdjacentHTML('afterbegin',journalButton);
-  else if(older.disabled!==journal.reading||older.dataset.journalMore!==item.id||journal.failedAt)older.outerHTML=journalButton;
+  const buttons=taskHistoryButtons(item.id);
+  let older=host.querySelector(':scope > [data-task-history-buttons]');
+  if(!buttons)older?.remove();
+  else{
+    if(!older){older=document.createElement('div');older.dataset.taskHistoryButtons='';host.prepend(older);}
+    if(older.dataset.taskHistoryButtons!==buttons||older.querySelector(':disabled')){
+      older.innerHTML=buttons;older.dataset.taskHistoryButtons=buttons;
+    }
+  }
   if(!scopeRun){mountTaskAgentSessions(item,host,groups);mountHandoffNotice(item,host,state.runs.find(run=>run.id===item.currentRunId));mountQueuedHistoryNotice(item,host);}
   if(item.historyTransfer){const note=historyContextNote(host),details=document.createElement('details'),summary=document.createElement('summary'),transcript=document.createElement('pre');summary.textContent=globalThis.AIWSI18n.text('Aktarılan konuşma geçmişi');transcript.textContent=item.historyTransfer.transcript;details.append(summary,transcript);note.append(details);for(const warning of item.historyTransfer.warnings){const line=document.createElement('p');line.textContent=warning;note.append(line);}host.prepend(note);}
   if(history){const note=historyContextNote(host);note.innerHTML=`<span>${history.loading?globalThis.AIWSI18n.text('Önceki oturum okunuyor…'):history.error?esc(history.error):globalThis.AIWSI18n.text('Önceki oturum ve yeni çalışma birlikte gösteriliyor.')}</span>${history.error?globalThis.AIWSI18n.text('<button type="button" class="button small" data-history-retry>Yeniden dene</button>'):history.nextCursor?globalThis.AIWSI18n.template`<button type="button" class="button small" data-history-more ${history.loading?'disabled':''}>Önceki mesajları yükle</button>`:''}`;host.prepend(note);note.querySelector('[data-history-retry]')?.addEventListener('click',()=>{taskHistory(item,false,true);renderDetail();});note.querySelector('[data-history-more]')?.addEventListener('click',()=>{taskHistory(item,true);renderDetail();});}
