@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_PLUGINS } from '../../plugins/index.js';
 import { ControlStore, storageMaintenance } from '../store.js';
 import { RunScriptMemory, runScriptSealer } from '../run-script-memory.js';
 import { TaskDraftMemory } from '../task-draft.js';
 import { CHANGE_FEED } from '../db/codecs/code-host.js';
+import { Records } from '../db/records.js';
+import { BATCH } from '../db/work-queries.js';
 import { SCHEMA_VERSION } from '../db/schema.js';
 import type { ControlState, Project, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
@@ -161,6 +163,24 @@ describe('upgrade of a version 1 database', () => {
     expect(errors(root)).toBe(log);
     expect(statSync(join(root, 'control.db.pre-v2')).mtimeMs).toBe(backup);
     expect({ ...store.state, ...everyRecord(store), settings: undefined }).toEqual({ ...snapshot, settings: undefined });
+  });
+
+  it('verifies work records in stored order through the last partial batch, rolling back a late mismatch', () => {
+    const root = directory(), data = legacyData(root);
+    const tasks = Array.from({ length: BATCH + 1 }, (_, i) => ({ ...fixtures.minimalTask, id: `task_${BATCH - i}`, title: `Task ${i}` }));
+    data.records.tasks!.push(...tasks);
+    const path = writeV1Database(root, data), before = dump(path);
+    // Simulate a codec dropping a field in the last batch, after every row was written successfully.
+    const getMany = Records.prototype.getMany;
+    const read = vi.spyOn(Records.prototype, 'getMany').mockImplementation(function (this: Records<unknown>, keys) {
+      const items = getMany.call(this, keys);
+      if (keys.includes('task_0')) delete (items[keys.indexOf('task_0')] as Partial<Task>).title;
+      return items;
+    });
+    try { expect(() => open(root)).toThrow(/tasks task_0 reads back differently at \.title/); }
+    finally { read.mockRestore(); }
+    expect(dump(path)).toBe(before);
+    expect(open(root).read((tables) => tables.tasks.keys()).slice(-tasks.length)).toEqual(tasks.map(({ id }) => id));
   });
 
   it('leaves the version 1 database untouched when a record cannot be converted', () => {
