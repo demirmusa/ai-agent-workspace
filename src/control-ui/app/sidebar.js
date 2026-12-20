@@ -40,7 +40,7 @@ function moveSidebarNavMark(from){
 }
 $('#dashboard-nav').onclick=()=>switchScreen('dashboard');$('#workers-nav').onclick=()=>switchScreen('workers');$('#overview-nav').onclick=()=>switchScreen('overview');$('#workflows-nav').onclick=()=>switchScreen('workflows');$('#settings-button').onclick=()=>switchScreen('settings');
 $('#create-project').onclick=()=>projectModal();
-$('#sidebar-toggle').onclick=()=>{const shell=$('.app-shell');shell.classList.toggle('sidebar-collapsed');const collapsed=shell.classList.contains('sidebar-collapsed');try{localStorage.setItem('aiws.sidebar-collapsed',String(collapsed));}catch{/* Storage may be disabled. */}$('#sidebar-toggle').setAttribute('aria-expanded',String(!collapsed));applyDetailWidth();};
+$('#sidebar-toggle').onclick=()=>{const shell=$('.app-shell');shell.classList.toggle('sidebar-collapsed');const collapsed=shell.classList.contains('sidebar-collapsed');try{localStorage.setItem('aiws.sidebar-collapsed',String(collapsed));}catch{/* Storage may be disabled. */}$('#sidebar-toggle').setAttribute('aria-expanded',String(!collapsed));finishSidebarResize();applySidebarWidth();applyDetailWidth();};
 if(localStorage.getItem('aiws.sidebar-collapsed')==='true'){$('.app-shell').classList.add('sidebar-collapsed');$('#sidebar-toggle').setAttribute('aria-expanded','false');}
 document.addEventListener('click',event=>{if(event.target.closest('#workspace-nav'))openGeneralWorkspace();});
 // The desktop app offers a native context menu for projects.

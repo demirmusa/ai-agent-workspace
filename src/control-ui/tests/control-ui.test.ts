@@ -5863,4 +5863,94 @@ describe('control center renderer with the real local API', () => {
     expect(project.id).toBe(task.projectId);
   });
 
+  it('resizes the left sidebar by dragging and keyboard, enforces width limits, and persists across reloads', async () => {
+    const css = await uiStyleSource();
+    expect(css).toContain('--sidebar-width:232px');
+    expect(css).toContain('.app-shell{display:grid;grid-template-columns:var(--sidebar-width) minmax(0,1fr)');
+    expect(css).toContain('.app-shell.files-open{grid-template-columns:var(--sidebar-width) minmax(0,1fr) var(--files-panel-width)}');
+
+    const setViewport = (width: number): void => {
+      Object.defineProperty(window, 'innerWidth', { value: width, writable: true, configurable: true });
+      window.dispatchEvent(new window.Event('resize'));
+    };
+    const rootStyle = (): string => window.document.documentElement.style.getPropertyValue('--sidebar-width');
+    const pointer = (target: EventTarget, type: string, clientX: number): void => {
+      const event = new window.Event(type, { bubbles: true, cancelable: true }) as unknown as PointerEvent;
+      Object.defineProperties(event, { button: { value: 0 }, pointerId: { value: 1 }, clientX: { value: clientX } });
+      target.dispatchEvent(event);
+    };
+    const pressKey = (key: string, shiftKey = false): void => {
+      element('#sidebar-resizer').dispatchEvent(new window.KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }) as unknown as Event);
+    };
+
+    setViewport(1600);
+    const handle = element('#sidebar-resizer');
+    expect(handle.getAttribute('role')).toBe('separator');
+    expect(handle.getAttribute('aria-orientation')).toBe('vertical');
+    expect(handle.getAttribute('aria-controls')).toBe('main-sidebar');
+    expect(handle.getAttribute('tabindex')).toBe('0');
+    expect(handle.hidden).toBe(false);
+    expect(handle.getAttribute('aria-valuemin')).toBe('180');
+    expect(handle.getAttribute('aria-valuemax')).toBe('480');
+    expect(handle.getAttribute('aria-valuenow')).toBe('232');
+
+    // Dragging widens and narrows the sidebar within the min/max bounds and saves on release.
+    pointer(handle, 'pointerdown', 232);
+    expect(window.document.documentElement.classList.contains('resizing-sidebar')).toBe(true);
+    pointer(window.document, 'pointermove', 340);
+    expect(rootStyle()).toBe('340px');
+    expect(handle.getAttribute('aria-valuenow')).toBe('340');
+    pointer(window.document, 'pointermove', 900);
+    expect(rootStyle()).toBe('480px');
+    pointer(window.document, 'pointermove', 40);
+    expect(rootStyle()).toBe('180px');
+    pointer(window.document, 'pointermove', 320);
+    pointer(window.document, 'pointerup', 320);
+    expect(window.document.documentElement.classList.contains('resizing-sidebar')).toBe(false);
+    expect(window.localStorage.getItem('aiws.sidebar-width')).toBe('320');
+
+    // A reload restores the saved width and clamps it dynamically on narrower viewports without losing the saved preference.
+    await remountRenderer({ 'aiws.sidebar-width': '440' });
+    setViewport(1600);
+    expect(rootStyle()).toBe('440px');
+    expect(element('#sidebar-resizer').getAttribute('aria-valuenow')).toBe('440');
+    setViewport(900);
+    expect(rootStyle()).toBe('360px');
+    expect(window.localStorage.getItem('aiws.sidebar-width')).toBe('440');
+    setViewport(1600);
+    expect(rootStyle()).toBe('440px');
+
+    // Mobile layout and collapsed state both hide the resize handle, and expanding keeps the saved width.
+    setViewport(700);
+    expect(element('#sidebar-resizer').hidden).toBe(true);
+    setViewport(1600);
+    expect(element('#sidebar-resizer').hidden).toBe(false);
+    click('#sidebar-toggle');
+    expect(element('.app-shell').classList.contains('sidebar-collapsed')).toBe(true);
+    expect(element('#sidebar-resizer').hidden).toBe(true);
+    click('#sidebar-toggle');
+    expect(element('.app-shell').classList.contains('sidebar-collapsed')).toBe(false);
+    expect(element('#sidebar-resizer').hidden).toBe(false);
+    expect(rootStyle()).toBe('440px');
+
+    // Keyboard shortcuts adjust the width and persist it; double-click resets to the default width.
+    pressKey('Home');
+    expect(rootStyle()).toBe('180px');
+    expect(window.localStorage.getItem('aiws.sidebar-width')).toBe('180');
+    pressKey('ArrowRight');
+    expect(rootStyle()).toBe('196px');
+    pressKey('ArrowRight', true);
+    expect(rootStyle()).toBe('244px');
+    pressKey('ArrowLeft');
+    expect(rootStyle()).toBe('228px');
+    pressKey('End');
+    expect(rootStyle()).toBe('480px');
+    expect(window.localStorage.getItem('aiws.sidebar-width')).toBe('480');
+
+    element('#sidebar-resizer').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }) as unknown as Event);
+    expect(rootStyle()).toBe('');
+    expect(window.localStorage.getItem('aiws.sidebar-width')).toBeNull();
+    expect(element('#sidebar-resizer').getAttribute('aria-valuenow')).toBe('232');
+  });
+
 });
