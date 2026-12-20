@@ -9,13 +9,13 @@ import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { TaskRunUsage } from '../service/state-view.js';
 import { LIVE_TASK_STATUSES } from '../service/state-view.js';
-import { RUN_RECENCY, TASK_RUNS } from './codecs/runs.js';
+import { AGENT_RUN, RUN_RECENCY, TASK_RUNS } from './codecs/runs.js';
 
 /** Latest run and latest agent run per selected task. Both probes stop at the first matching index entry. */
 export function latestRunSelection(taskIds: readonly string[]): string {
   const latest = (filter: string) => `SELECT (SELECT id FROM runs WHERE ${TASK_RUNS} AND task_id = selected.id${filter}
     ORDER BY ${RUN_RECENCY.join(', ')} LIMIT 1) AS id FROM selected`;
-  return `WITH selected(id) AS (SELECT id FROM tasks WHERE id IN (${list(taskIds)})) ${latest('')} UNION ${latest(" AND provider <> 'command'")}`;
+  return `WITH selected(id) AS (SELECT id FROM tasks WHERE id IN (${list(taskIds)})) ${latest('')} UNION ${latest(` AND ${AGENT_RUN}`)}`;
 }
 
 type Condition = [sql: string, params: SQLInputValue[]];
@@ -133,15 +133,15 @@ export class WorkQueries extends StatementCache {
   runUsage(taskIds: readonly string[] | undefined, skip: string[]): Map<string, TaskRunUsage> {
     const totals = new Map<string, TaskRunUsage>();
     if (taskIds && !taskIds.length) return totals;
-    // A large working set must not exceed SQLite's bind limit. The temporary table never outlives the query.
+    // A large working set must not exceed SQLite's bind limit. The temporary rows never outlive the query.
     const large = skip.length > BATCH;
     const exclude = large ? ' AND id NOT IN (SELECT id FROM temp.usage_skip)' : skip.length ? ` AND id NOT IN (${list(skip)})` : '';
     const read = (batch?: readonly string[]): void => {
-      const sql = `SELECT task_id AS taskId, SUM(u_input_tokens) AS inputTokens, SUM(u_output_tokens) AS outputTokens,
-        SUM(u_cache_read_tokens) AS cacheReadTokens, SUM(u_cache_write_tokens) AS cacheWriteTokens, SUM(u_total_tokens) AS totalTokens,
+      const sql = `SELECT task_id AS taskId, TOTAL(u_input_tokens) AS inputTokens, TOTAL(u_output_tokens) AS outputTokens,
+        TOTAL(u_cache_read_tokens) AS cacheReadTokens, TOTAL(u_cache_write_tokens) AS cacheWriteTokens, TOTAL(u_total_tokens) AS totalTokens,
         SUM(u_cost_usd) AS costUsd, COUNT(u_cost_usd) = COUNT(*) AS costComplete, COUNT(*) AS runs
         FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}${exclude} GROUP BY task_id`;
-      for (const row of this.statement(sql).iterate(...batch ?? [], ...large ? [] : skip)) {
+      for (const row of this.statement(sql).iterate(...(batch ?? []), ...(large ? [] : skip))) {
         const { taskId, ...total } = row;
         totals.set(String(taskId), { ...total, costComplete: Boolean(total.costComplete) } as unknown as TaskRunUsage);
       }

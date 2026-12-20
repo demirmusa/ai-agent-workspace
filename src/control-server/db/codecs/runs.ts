@@ -14,6 +14,7 @@ type DirectoryEntry = NonNullable<ExecutionSnapshot['directory']>[number];
 
 /** Compare offsets as instants. Ties keep the first run in collection order (state-view.ts latestRunIds). */
 export const RUN_RECENCY = ['julianday(started_at) DESC', 'position'];
+export const AGENT_RUN = "provider <> 'command'";
 
 const executionSnapshot = struct<ExecutionSnapshot>({
   agent: struct<AgentDefinition>(agentFields).nullable().prefix('agent_'),
@@ -58,6 +59,7 @@ export const runs = aggregate<RunRecord>({
   indexes: [
     { name: 'runs_task', columns: ['task_id'], where: 'task_id IS NOT NULL' },
     { name: 'runs_recent', columns: ['task_id', ...RUN_RECENCY], where: 'terminal_kind IS NULL' },
+    { name: 'runs_recent_agent', columns: ['task_id', ...RUN_RECENCY], where: `terminal_kind IS NULL AND ${AGENT_RUN}` },
     { name: 'runs_started', columns: ['started_at', 'id'], where: 'terminal_kind IS NULL' },
     { name: 'runs_project', columns: ['project_id'], where: 'project_id IS NOT NULL' },
     { name: 'runs_live', columns: ['status'], where: "status IN ('running', 'waiting', 'paused')" },

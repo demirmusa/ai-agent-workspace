@@ -146,6 +146,7 @@ describe('marked saves', () => {
     store.state.runs = [ended('first'), ended('tie', { startedAt: '2026-01-01T02:00:00.000+02:00' }),
       ended('command', { provider: 'command', startedAt: '2026-01-02T00:00:00.000Z' }),
       ...Array.from({ length: 510 }, (_, i) => ended('old' + i, { startedAt: '2025-01-01T00:00:00.000Z' }))];
+    store.state.runs[1]!.usage!.inputTokens = Number.MAX_SAFE_INTEGER;
     store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
     const reopened = new ControlStore(store.directory); stores.push(reopened);
     expect(reopened.state.runs.map((item) => item.id)).toEqual(['first', 'command']);
@@ -155,6 +156,7 @@ describe('marked saves', () => {
     usage.costUsd = null; usage.totalTokens = 4;
     const total = { runs: 513, costUsd: 512, costComplete: false, totalTokens: 516 };
     expect(reopened.records.runUsage(['active', 'active']).get('active')).toMatchObject(total);
+    expect(reopened.records.runUsage().get('active')!.inputTokens).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
     expect(reopened.records.runs({ taskId: 'active' })).toHaveLength(513);
     expect(reopened.records.runUsage().get('active')).toMatchObject(total);
     reopened.markChanged({ runs: ['first'] });
