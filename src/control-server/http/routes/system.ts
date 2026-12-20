@@ -1,4 +1,5 @@
 import { ControlError } from '../../types.js';
+import { QUESTION_POLL_QUERY } from '../../service/questions.js';
 import { questionPageQuery } from '../page-query.js';
 import { aiProviders } from '../../ai-providers/index.js';
 import { listAgentTemplates } from '../../agent-templates.js';
@@ -92,6 +93,18 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
   /** A page of questions, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */
   route('GET', 'questions', (c) => c.send(200, c.service.questionPage(questionPageQuery(c)))),
-  route('GET', 'questions/:question', (c) => c.send(200, c.service.questionPage({ ids: [c.args.question!], limit: 1 }).items[0] ?? (() => { throw new ControlError('Question not found.', 404); })())),
+  route('GET', 'questions/:question', (c) => {
+    const { store } = c.service, question = store.records.question(c.args.question!);
+    if (!question) throw new ControlError('Question not found.', 404);
+    // A pending worker poll needs only the current statuses, with no page count, save or full run payload.
+    const polling = c.query.get(QUESTION_POLL_QUERY) === '1';
+    if (!polling || question.status !== 'pending') store.commitPending();
+    if (!polling) return c.send(200, question);
+    const { status, answer } = question;
+    if (status !== 'pending') return c.send(200, { status, answer });
+    const run = store.records.run(question.runId);
+    if (!run || run.taskId !== question.taskId) throw new ControlError('Run not found.', 404);
+    return c.send(200, { status, answer, runStatus: run.status });
+  }),
   route('POST', 'questions/:question/answer', async (c) => c.send(200, c.service.answer(c.args.question!, await c.body()))),
 ];

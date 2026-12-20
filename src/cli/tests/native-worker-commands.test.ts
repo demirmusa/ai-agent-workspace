@@ -28,6 +28,7 @@ afterEach(async () => {
 const folder = (): string => { const root = mkdtempSync(join(tmpdir(), 'aiws-native-worker-')); roots.push(root); return root; };
 
 const aiws = runNative;
+const pollPath = (id: string): string => `/api/questions/${id}?${NATIVE_CONTRACT.runs.questionPollQuery}=1`;
 
 interface Seen { method: string; path: string; headers: IncomingHttpHeaders; body: any }
 /** A stand-in control service: records every request and answers with `reply(request, count)`, a status and a body. */
@@ -75,6 +76,19 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     expect(question).toMatchObject({ runId: own.id, kind: 'question', status: 'pending' });
     expect(question.text).toMatch(/^Hangi sürüm\? 🚀\n\n!\[ekran görüntüsü 1\.png\]\(\/api\/attachments\/[^)]+\.png\)$/);
     expect(asked.stdout).toBe(`${JSON.stringify(question, null, 2)}\n`);
+
+    const headers = { Authorization: `Bearer ${token}` };
+    const full = await fetch(`${server.url}/api/questions/${question.id}`, { headers });
+    expect(await full.json()).toEqual(question);
+    const page = vi.spyOn(service, 'questionPage');
+    const poll = await fetch(server.url + pollPath(question.id), { headers });
+    expect(await poll.json()).toEqual({ status: 'pending', answer: null, runStatus: 'waiting' });
+    expect(page).not.toHaveBeenCalled();
+    page.mockRestore();
+    const foreign = service.ask(other.id, { text: 'Other' });
+    const refused = await fetch(server.url + pollPath(foreign.id), { headers });
+    expect(refused.status).toBe(403);
+    await refused.body?.cancel();
 
     const waiting = aiws(['control', 'ask', 'Onay?', '--approval'], env);
     await vi.waitFor(() => expect(service.store.records.questions().some((entry) => entry.text === 'Onay?' && entry.kind === 'approval')).toBe(true), { timeout: 10_000, interval: 50 });
@@ -158,7 +172,7 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     const replies: Record<string, (path: string) => [number, unknown]> = {
       dismissed: (path) => path.endsWith('/questions') ? [201, { question: { id: 'q_1' } }] : [200, { status: 'dismissed', answer: null }],
       ended: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : path.startsWith('/api/questions/') ? [200, { status: 'pending', answer: null }] : [200, { status: 'cancelled' }],
-      waiting: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : [200, { status: 'pending', answer: null }],
+      waiting: (path) => path.endsWith('/questions') ? [201, { id: 'q_1' }] : [200, { status: 'pending', answer: null, runStatus: 'waiting' }],
     };
     const expected = {
       dismissed: '✗ Question q_1 was dismissed: the operator replied in the terminal or with a new instruction.\n',
@@ -169,9 +183,17 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
       const { url, seen } = await standIn((request) => reply(request.path));
       expect(await aiws(['control', 'ask', 'x', '--run', 'run_a', '--url', url, '--timeout', '1.5'])).toEqual({ code: 1, stdout: '', stderr: expected[name as keyof typeof expected] });
       expect(seen[0]).toMatchObject({ method: 'POST', path: '/api/runs/run_a/questions', body: { text: 'x', kind: 'question' } });
-      expect(seen[1]).toMatchObject({ method: 'GET', path: '/api/questions/q_1' });
+      expect(seen[1]).toMatchObject({ method: 'GET', path: pollPath('q_1') });
+      expect(seen.some((entry) => entry.path === '/api/runs/run_a')).toBe(name === 'ended');
     }
   }, 30_000);
+
+  it('detects the end of a run in one compact poll', async () => {
+    const { url, seen } = await standIn(({ path }) => path.endsWith('/questions') ? [201, { id: 'q_2' }] : [200, { status: 'pending', answer: null, runStatus: 'cancelled' }]);
+    expect((await aiws(['control', 'ask', 'x', '--run', 'run_a', '--url', url, '--timeout', '1'])).stderr)
+      .toBe('✗ Run run_a ended before the question was answered.\n');
+    expect(seen.map(({ path }) => path)).toEqual(['/api/runs/run_a/questions', pollPath('q_2')]);
+  });
 
   it('preserves base64 across image reads and escapes the name in JSON', async () => {
     const name = 'şekil [1].png', file = join(folder(), name), bytes = Buffer.alloc(16_385, 0xff);

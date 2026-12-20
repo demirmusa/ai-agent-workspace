@@ -22,7 +22,8 @@
   },
   "runs": {
     "endedStatuses": ["completed", "failed", "cancelled", "interrupted"],
-    "runIdEnv": "AIWS_RUN_ID"
+    "runIdEnv": "AIWS_RUN_ID",
+    "questionPollQuery": "poll"
   },
   "controlEndpoint": {
     "defaultControlPort": 4317,

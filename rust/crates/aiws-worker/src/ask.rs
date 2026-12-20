@@ -63,8 +63,9 @@ impl Ask {
         }
         let id = js_string(question.get("id"));
         let end = Instant::now() + Duration::from_secs_f64(timeout.min(1e12));
+        let poll = format!("/api/questions/{}?{}=1", segment(&id), runs::QUESTION_POLL_QUERY);
         while Instant::now() < end {
-            let current = context.client.request(Method::Get, &format!("/api/questions/{}", segment(&id)), None)?;
+            let current = context.client.request(Method::Get, &poll, None)?;
             if let Some(answer) = current.get("answer").filter(|answer| !answer.is_null()) {
                 return context.write(&format!("{}\n", js_string(Some(answer))));
             }
@@ -74,12 +75,19 @@ impl Ask {
                 )
                 .into());
             }
-            let state = context.client.request(Method::Get, &format!("/api/runs/{}", segment(&run)), None)?;
-            if state.get("status").and_then(Value::as_str).is_some_and(|status| runs::ENDED_STATUSES.contains(&status))
-            {
+            // Older controllers ignore the poll query. Only they need a second request for the run.
+            let state;
+            let run_status = match current.get("runStatus") {
+                Some(status) => status.as_str(),
+                None => {
+                    state = context.client.request(Method::Get, &format!("/api/runs/{}", segment(&run)), None)?;
+                    state.get("status").and_then(Value::as_str)
+                }
+            };
+            if run_status.is_some_and(|status| runs::ENDED_STATUSES.contains(&status)) {
                 return Err(format!("Run {run} ended before the question was answered.").into());
             }
-            std::thread::sleep(POLL);
+            std::thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
         }
         Err(format!("Answer timed out; question {id} remains available in the UI.").into())
     }
