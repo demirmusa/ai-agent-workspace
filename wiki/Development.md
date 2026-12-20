@@ -365,6 +365,30 @@ The command runs the built script (`src/dist/scripts/perf-snapshot.js`), so buil
 
 Recording only adds numbers to preallocated per-second buckets, and the only timer is the one that closes each minute of the event-loop histogram. `AIWS_CONTROL_METRICS=off` turns the metrics off, and the endpoint then reports `"enabled": false`; this is how their own cost is measured. On Windows a terminal chunk costs about 80 ns to count, a timed operation about 140 ns, and the event-loop monitor about 0.05 ms per second.
 
+### Control service memory and state size, December 2026
+
+The table compares the service before the Rust and relational storage series (7eabaf2) with
+240689a, including the controller's new `--max-semi-space-size=4` setting. Each cell shows the
+median of three fresh Windows processes running Node 26.13.0, before → after.
+
+| Backlog tasks | RSS (MiB) | Used JS heap (MiB) | Default state (bytes) | Build and encode state (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 5,000 | 128.6 → 123.8 | 31.1 → 17.7 | 6,424,912 → 7,307 | 12.24 → 0.22 |
+| 20,000 | 213.6 → 170.2 | 70.1 → 17.7 | 25,704,912 → 7,309 | 59.04 → 0.84 |
+
+To repeat the comparison, seed a v1 ControlStore with one project and unarchived backlog tasks
+with a 1,024-character ASCII description each, no runs or journal entries. Start ControlService
+in a separate temporary home on a fresh copy for each trial. Allow v2 to migrate the copy.
+Wait six seconds after construction, run GC twice with `--expose-gc`, read `process.memoryUsage()`,
+then time `Buffer.byteLength(JSON.stringify(service.publicState(false)))` with `performance.now()`.
+Check that `publicState(false, true)` returns the original task count before closing.
+
+Backlog tasks are paged on demand, so the default response contains the project summary and no
+task bodies for this workload. These numbers measure retained memory after startup and local
+serialization. They exclude network time and do not predict peak migration memory, active runs,
+full exports or the desktop workload below. The opt-in 512 MiB old-space setting also passed
+the count check at both sizes. Measure larger histories before lowering container limits.
+
 ### Reference scenario
 
 Every performance change measures this scenario before and after, on the same machine:
