@@ -61,14 +61,14 @@ export class HistoryTaskImporter {
   }
   private async firstUser(project: Project, session: HistoricalSession): Promise<{ text: string; truncated: boolean }> {
     const message = (session as HistoricalSession & { firstUserMessage?: string }).firstUserMessage;
-    if (typeof message === 'string' && message.trim()) return { text: message.slice(0, 100000), truncated: message.length > 100000 };
+    if (typeof message === 'string' && message.trim()) return { text: message.slice(0, HISTORY_LIMITS.userText), truncated: message.length > HISTORY_LIMITS.userText };
     // Compatibility with older provider records: use the same public adapter as
     // the console, never scrape raw tool results or provider metadata here.
     let cursor: string | null = null;
     for (let page = 0; page < 4; page++) {
       const detail = await this.history.detail(project, session.id, { limit: 200, ...(cursor ? { cursor } : {}) });
       const user = detail.messages.find((entry) => entry.authorType === 'user' && entry.text.trim());
-      if (user) return { text: user.text.slice(0, 100000), truncated: user.text.length > 100000 };
+      if (user) return { text: user.text.slice(0, HISTORY_LIMITS.userText), truncated: user.text.length > HISTORY_LIMITS.userText };
       cursor = detail.nextCursor; if (!cursor) return { text: '', truncated: false };
     }
     return { text: '', truncated: true };

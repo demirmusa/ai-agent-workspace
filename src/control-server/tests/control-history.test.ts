@@ -8,6 +8,7 @@ import { prepareRuntime } from '../runner.js';
 import type { Project, Run, Task } from '../types.js';
 import { CONTINUE_MESSAGE } from '../service/run-prompt.js';
 import { defaultWorker } from '../execution-backends/worker.js';
+import { SessionHistory } from '../history.js';
 import { everyProvider } from './helpers/every-provider.js';
 
 const roots: string[] = [], servers: RunningControlServer[] = [];
@@ -34,6 +35,44 @@ async function setup() {
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(servers.splice(0).map((server) => server.close())); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
 describe('read-only scoped provider session history', () => {
+  it('evicts older project indexes on access without an idle cleanup timer', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-index-')); roots.push(root);
+    const history = new SessionHistory({ codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') });
+    const projects = Array.from({ length: 14 }, (_, i) => {
+      const repositoryPath = join(root, String(i)); mkdirSync(repositoryPath);
+      return { repositoryPath } as Project;
+    });
+    for (const project of projects) await history.list(project);
+    const indexes = (history as unknown as { indexes: Map<string, { expires: number }> }).indexes;
+    expect(indexes.size).toBeLessThan(projects.length);
+    for (const cached of indexes.values()) cached.expires = 0;
+    await history.list(projects[0]!);
+    expect(indexes.size).toBe(1);
+  });
+  it('keeps searchable previews while returning the full message to a page and a selected session', async () => {
+    const { project, codexHome, workspace, server } = await setup();
+    const sessionId = randomUUID(), text = 'Find me ' + 'abc😀'.repeat(14000);
+    const path = join(codexHome, 'sessions', '2026', '10', '16', sessionId + '.jsonl');
+    writeFileSync(path, jsonl([{ type: 'session_meta', payload: { id: sessionId, cwd: workspace } },
+      { type: 'event_msg', payload: { type: 'user_message', message: text } }]));
+    const history = server.service.history;
+    const { items } = await history.list(project, { q: 'find me' });
+    expect(items[0]!.firstUserMessage).toBe(text);
+    const id = items[0]!.id;
+    items[0]!.title = 'changed by caller';
+    const selected = await history.resolve(project, id);
+    expect(selected.session.firstUserMessage).toBe(text);
+    expect(selected.session.title).not.toBe(items[0]!.title);
+    expect(() => history.assertResume(project, id, sessionId)).not.toThrow();
+  });
+
+  it('reports missing native tools as a controller error, preserving the source-change status for identity failures', async () => {
+    const { project, root, server, codex } = await setup();
+    codex();
+    vi.stubEnv('AIWS_NATIVE_BIN', join(root, 'absent'));
+    await expect(server.service.history.list(project)).rejects.toMatchObject({ statusCode: 500, message: expect.stringContaining('npm run build') });
+  });
+
   it('refreshes changed transcript summaries and keeps lifecycle, title and date fallbacks', async () => {
     const { server, project, codex, claude } = await setup();
     const first = claude(), second = codex();

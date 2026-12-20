@@ -26,6 +26,7 @@ export class AIProvidersService {
   has(id: unknown): id is DefaultProvider { return typeof id === 'string' && this.providers.has(id as DefaultProvider); }
   /** Providers whose local session history AIWS reads, imports and resumes. */
   isHistoryProvider(id: unknown): id is HistoryProvider { return this.has(id) && this.providers.get(id)!.history; }
+  historyIds(): HistoryProvider[] { return this.ids().filter((id): id is HistoryProvider => this.isHistoryProvider(id)); }
   get(id: string): IAIProvider | undefined { return this.providers.get(id as DefaultProvider); }
   require(id: string): IAIProvider {
     const provider = this.get(id);
