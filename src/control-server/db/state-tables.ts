@@ -95,7 +95,7 @@ export class StateTables {
    */
   read(track = true, work?: Partial<Record<RecordCollection, readonly string[]>>): Partial<ControlState> {
     const state: Record<string, unknown> = {};
-    if (track) this.away.clear();
+    if (track) { this.away.clear(); this.next.clear(); }
     for (const name of STORED_VALUE_NAMES) {
       const definition = STORED_VALUES[name], items = definition.records(this.tables).query({}, { digests: track });
       if (items.length) state[name] = definition.read(items);
@@ -105,7 +105,6 @@ export class StateTables {
       const ids = WORK_COLLECTIONS.has(name) ? work?.[name] : undefined, items = ids ? this.stored(name, ids, track) : this.collections[name].query({}, { digests: track });
       state[name] = items.map((item) => item.value);
       if (track) this.known.set(name, new Map(items.map((item) => [item.key, stored(item)])));
-      if (track && WORK_COLLECTIONS.has(name)) this.next.set(name, this.collections[name].maxPosition() + 1);
     }
     return state as Partial<ControlState>;
   }

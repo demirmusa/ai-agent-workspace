@@ -7,13 +7,11 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { taskKeySuffix } from '../../shared/core/task-title.js';
 import type { Task } from '../types.js';
 import { parameters as list, StatementCache } from './records.js';
-import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
 import type { TaskRunUsage } from '../service/state-view.js';
-import { LIVE_TASK_STATUSES } from '../service/state-view.js';
 import { sessionLinksSql } from './session-links.js';
-import { AGENT_RUN, RUN_RECENCY, TASK_RUNS } from './codecs/runs.js';
-import { DEPENDENCY_CANDIDATE, UNARCHIVED_TASK } from './codecs/tasks.js';
+import { AGENT_RUN, RUN_RECENCY, TASK_RUNS, UNFINISHED_RUN } from './codecs/runs.js';
+import { DEPENDENCY_CANDIDATE, LIVE_TASK, UNARCHIVED_TASK } from './codecs/tasks.js';
 
 /** Latest run and latest agent run per selected task. Both probes stop at the first matching index entry. */
 export function latestRunSelection(taskIds: readonly string[]): string {
@@ -73,14 +71,13 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.awaitingSlot) conditions.push(['qc_awaiting_slot = 1', []]);
   return conditions;
 }
-const ENDED = NATIVE_CONTRACT.runs.endedStatuses;
 const SESSION_LINKS = sessionLinksSql(true);
 function runConditions(query: RunQuery): Condition[] {
   const conditions: Condition[] = [[TASK_RUNS, []]];
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
   if (query.taskId !== undefined) conditions.push(['task_id = ?', [query.taskId]]);
   if (query.taskIds !== undefined) conditions.push(among('task_id', query.taskIds));
-  if (query.unfinished !== undefined) conditions.push([`status ${query.unfinished ? 'NOT IN' : 'IN'} (${list(ENDED)})`, [...ENDED]]);
+  if (query.unfinished !== undefined) conditions.push([query.unfinished ? UNFINISHED_RUN : `NOT (${UNFINISHED_RUN})`, []]);
   if (query.startedSince !== undefined) conditions.push(['started_at >= ?', [query.startedSince]]);
   return conditions;
 }
@@ -153,9 +150,8 @@ export class WorkQueries extends StatementCache {
    */
   liveIds(scheduleTaskIds: readonly string[]): { tasks: string[]; runs: string[]; questions: string[] } {
     const questions = this.statement("SELECT id, task_id AS taskId, run_id AS runId FROM questions WHERE status = 'pending' ORDER BY position").all() as Array<{ id: string; taskId: string; runId: string }>;
-    const unfinished = this.statement(`SELECT id, task_id AS taskId FROM runs WHERE ${TASK_RUNS} AND status NOT IN (${list(ENDED)}) ORDER BY position`).all(...ENDED) as Array<{ id: string; taskId: string | null }>;
-    const live = [...LIVE_TASK_STATUSES];
-    const tasks = new Set(this.ids('tasks', [[`${UNARCHIVED_TASK} AND (status IN (${list(live)}) OR (status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''))`, live]]));
+    const unfinished = this.statement(`SELECT id, task_id AS taskId FROM runs WHERE ${TASK_RUNS} AND ${UNFINISHED_RUN} ORDER BY position`).all() as Array<{ id: string; taskId: string | null }>;
+    const tasks = new Set(this.ids('tasks', [[LIVE_TASK, []]]));
     for (const id of [...scheduleTaskIds, ...questions.map((question) => question.taskId), ...unfinished.flatMap((run) => run.taskId ? [run.taskId] : [])]) tasks.add(id);
     return { tasks: [...tasks], runs: [...new Set([...unfinished.map((run) => run.id), ...questions.map((question) => question.runId)])], questions: questions.map((question) => question.id) };
   }

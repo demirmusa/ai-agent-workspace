@@ -1,11 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AGGREGATES, createSchema } from '../db/schema.js';
 import { openRepositories, type Repositories } from '../db/repositories.js';
 import { blankRow, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
 import { dashboard } from '../db/dashboard.js';
 import { WorkQueries } from '../db/work-queries.js';
+import { StateTables } from '../db/state-tables.js';
+import { emptyControlState } from '../store.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
 import { CHANGE_FEED } from '../db/codecs/code-host.js';
@@ -36,6 +38,22 @@ const digestParts = (digest: string): string[] => digest.match(/[\s\S]{8}/g) ?? 
 const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
 
 describe('relational records', () => {
+  it('finds the last stored position only on the first insert, including rows outside the working set', () => {
+    const { db, repos } = open();
+    try {
+      repos.projects.insertNew(fixtures.minimalProject, 0);
+      repos.tasks.insertNew(fixtures.minimalTask, 500);
+      const max = vi.spyOn(repos.tasks, 'maxPosition'), tables = new StateTables(repos);
+      const state = { ...emptyControlState(), ...tables.read(true, { tasks: [], runs: [], questions: [] }) };
+      expect(max).not.toHaveBeenCalled();
+      state.tasks.push({ ...fixtures.minimalTask, id: 'first' }, { ...fixtures.minimalTask, id: 'second' });
+      transaction(db, () => tables.write(state, null));
+      expect(max).toHaveBeenCalledTimes(1);
+      expect(tables.position('tasks', 'first')).toBe(501);
+      expect(tables.position('tasks', 'second')).toBe(502);
+    } finally { db.close(); }
+  });
+
   it('aggregates the workspace dashboard by local date, including repeated DST hours and partial prices', () => {
     const { db, repos } = open();
     try {
