@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { deflateSync, inflateSync } from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
-import type { ControlSettings, ControlState, ProjectLabel, Run } from './types.js';
+import type { ControlSettings, ControlState, ProjectLabel, ProjectStats, Run } from './types.js';
 import type { ServiceMetrics } from './metrics.js';
 import { DEFAULT_AUDIT_RETENTION_DAYS, type AuditFilter, type AuditRecord, type AuditStorage } from './audit-log.js';
 import { mergeLabels, validateLabel } from './labels.js';
@@ -18,6 +18,8 @@ import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../share
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { transaction } from './db/records.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
+import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
+import { ProjectStatsQuery } from './db/project-stats.js';
 import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
 import { StateTables } from './db/state-tables.js';
@@ -239,7 +241,7 @@ export class ControlStore implements AuditStorage {
   /** Pre-SQLite state.json; imported once and kept as state.json.pre-sqlite. */
   readonly legacyPath: string;
   state: ControlState;
-  /** Which records changed since the previous save and broadcast; see `state-changes.ts`. */
+  /** Which records changed since the previous save; see `state-changes.ts`. */
   readonly changes = new StateChanges();
   private readonly saveMarks = this.changes.consumer();
   private db: DatabaseSync | undefined;
@@ -265,6 +267,11 @@ export class ControlStore implements AuditStorage {
   private importedTerminalLogs: string[] = [];
   private insertsSincePrune = 0;
   private statements: Record<string, StatementSync> = {};
+  private capture: ChangeCapture | undefined;
+  private statsQuery: ProjectStatsQuery | undefined;
+  /** The project statistics as of the last commit that changed tasks or runs; read again after the next one. */
+  private stats: Record<string, ProjectStats> | undefined;
+  private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
   private maintenanceTimer: NodeJS.Timeout | undefined;
   /** Replays may be rewritten once a backup exists or none was needed (see backUp). */
   private replaysWritable = false;
@@ -306,6 +313,7 @@ export class ControlStore implements AuditStorage {
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
       this.prepareStorage(fresh);
+      this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
     } catch (error) { this.closed = true; this.close(true); throw error; }
   }
   /**
@@ -479,6 +487,35 @@ export class ControlStore implements AuditStorage {
     this.schedule(1000);
     return offset;
   }
+  /**
+   * Calls `listener` after every commit that changed records, with the records it changed (db/change-capture.ts): the
+   * broadcast sends exactly those, whatever code path wrote them. Returns the function that stops it.
+   */
+  onCommit(listener: (changes: CapturedChanges, terminal: boolean) => void): () => void {
+    this.commitListeners.add(listener);
+    return () => { this.commitListeners.delete(listener); };
+  }
+  /** Records the tables refused (db/state-tables.ts): changed in memory, not in the database, by collection. */
+  refusedIds(): Map<string, Set<string>> {
+    const refused = new Map<string, Set<string>>();
+    for (const key of this.stateTables.refused.keys()) { const [name, id] = [key.slice(0, key.indexOf(' ')), key.slice(key.indexOf(' ') + 1)]; let ids = refused.get(name); if (!ids) refused.set(name, ids = new Set()); ids.add(id); }
+    return refused;
+  }
+  /** `terminal`: a save of terminal output, whose run changes go out with the next broadcast instead of causing one. */
+  private captured(terminal = false): void {
+    const changes = this.capture?.take();
+    if (changes?.records.has('tasks') || changes?.records.has('runs')) this.stats = undefined;
+    if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);
+  }
+  /**
+   * Task counts per project (db/project-stats.ts) as of the last commit. A state broadcast commits first; a read between
+   * broadcasts may lag the newest change, which the next broadcast sends. It never commits itself: it may run in the
+   * middle of an operation whose changes are not marked yet.
+   */
+  projectStats(): Record<string, ProjectStats> {
+    if (this.closed || !this.db || !this.statsQuery) return this.stats ?? {};
+    return this.stats ??= this.statsQuery.read();
+  }
   /** Writes every change since the previous save in one transaction, comparing every record. */
   save(): void { this.write(false); }
   /**
@@ -504,6 +541,7 @@ export class ControlStore implements AuditStorage {
       this.rollback();
       throw error;
     }
+    this.captured();
     const settings = JSON.stringify(this.state.settings, null, 2);
     if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
     this.refusedRecords();
@@ -546,7 +584,7 @@ export class ControlStore implements AuditStorage {
   }
   /**
    * Records what changed (see `StateChange`; without it, anything may have) and coalesces bursts of mutations into one
-   * write. The service's `changed()` comes here, so its marks also reach the next broadcast.
+   * write. The service's `changed()` comes here; the next broadcast commits the write first (`commitPending`).
    */
   scheduleSave(change?: StateChange, delay = 150): void {
     this.changes.mark(change); this.dirty = true; this.schedule(delay);
@@ -558,11 +596,21 @@ export class ControlStore implements AuditStorage {
     if (this.saveTimer && this.saveDue <= due) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveDue = due;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = undefined;
-      try { if (!this.dirty && !this.journal.deletesPending) this.saveLight(); else this.write(true); }
-      catch (error) { this.report([`AIWS control state could not be saved, so it is kept in memory and saved again later: ${(error as Error).message}`]); this.retry(); }
-    }, due - Date.now());
+    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; this.scheduledSave(); }, due - Date.now());
+  }
+  /** A save of what was marked; a failure is reported and tried again later. */
+  private scheduledSave(): void {
+    try { if (!this.dirty && !this.journal.deletesPending) this.saveLight(); else this.write(true); }
+    catch (error) { this.report([`AIWS control state could not be saved, so it is kept in memory and saved again later: ${(error as Error).message}`]); this.retry(); }
+  }
+  /**
+   * Writes a scheduled save now, so that its changes are committed and captured: a state broadcast sends what the
+   * database holds. While a failed save waits for its retry, nothing is written sooner.
+   */
+  commitPending(): void {
+    if (this.closed || !this.db || !this.saveTimer || Date.now() < this.retryAt) return;
+    clearTimeout(this.saveTimer); this.saveTimer = undefined;
+    this.scheduledSave();
   }
   /**
    * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about
@@ -599,6 +647,7 @@ export class ControlStore implements AuditStorage {
       this.rollback();
       throw error;
     }
+    this.captured(true);
     this.refusedRecords();
     if (this.insertsSincePrune > 5000) this.prune();
     if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);

@@ -88,8 +88,9 @@ routes.get('/report.csv', () => context.response(200, 'a,b\n1,2\n', { 'Content-T
 | `run.finished` | `{ run }` with `run.status` `completed`, `failed`, `cancelled` or `interrupted` |
 | `state` | `{}` after every state change (avoid heavy work here) |
 
-Listeners run synchronously after the change; do slow work asynchronously and catch your own errors (uncaught ones are
-logged). Updating a task inside `task.updated` triggers another `task.updated` — guard against loops.
+Listeners run synchronously after each state broadcast (at most every 40 ms), once per record its database commits
+changed: a task created and edited before the broadcast gives one `task.created`, and `task.updated` fires when the
+task's `updatedAt` moved. Do slow work asynchronously and catch your own errors (uncaught ones are logged). Updating a task inside `task.updated` triggers another `task.updated` — guard against loops.
 
 ### Agent prompt context
 

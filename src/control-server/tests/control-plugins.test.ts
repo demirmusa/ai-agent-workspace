@@ -178,6 +178,33 @@ describe('plugin manager through the control API', () => {
     expect(running.service.task(created.body.id).pluginData).not.toHaveProperty('acme.big');
   });
 
+  it('sends task events from the records each broadcast changed', async () => {
+    const { root, call } = await server();
+    const directory = plugin(root, { id: 'acme.events', name: 'Events', version: '1.0.0', server: 'server.js' }, {
+      'server.js': `export function activate(context) {
+  const seen = [];
+  for (const name of ['task.created', 'task.updated', 'task.statusChanged', 'task.deleted']) context.events.on(name, (payload) => seen.push(name === 'task.statusChanged' ? name + ' ' + payload.from + '>' + payload.to : name === 'task.deleted' ? name : name + ' ' + payload.task.title));
+  context.routes.get('/seen', () => seen.splice(0));
+}`,
+    });
+    expect((await call('/api/plugins', 'POST', { path: directory })).status).toBe(201);
+    const repository = join(root, 'repo'); mkdirSync(repository);
+    const project = (await call('/api/projects', 'POST', { name: 'Events', repositoryPath: repository })).body;
+    const seen = async (count: number): Promise<string[]> => {
+      const collected: string[] = [], deadline = Date.now() + 5_000;
+      while (collected.length < count && Date.now() < deadline) { collected.push(...(await call('/api/plugins/acme.events/routes/seen')).body); if (collected.length < count) await new Promise((resolve) => setTimeout(resolve, 50)); }
+      return collected;
+    };
+    const task = (await call('/api/tasks', 'POST', { projectId: project.id, title: 'Watched', description: '' })).body;
+    expect(await seen(1)).toEqual(['task.created Watched']);
+    await call(`/api/tasks/${task.id}`, 'PATCH', { title: 'Renamed' });
+    expect(await seen(1)).toEqual(['task.updated Renamed']);
+    await call(`/api/tasks/${task.id}`, 'PATCH', { status: 'done' });
+    expect((await seen(2)).filter((event) => event.startsWith('task.statusChanged'))).toEqual([`task.statusChanged ${task.status}>done`]);
+    await call(`/api/tasks/${task.id}`, 'DELETE');
+    expect(await seen(1)).toEqual(['task.deleted']);
+  });
+
   it('installs ZIP archives and linked development folders and reports broken plugins without loading them', async () => {
     const { running, root, call } = await server();
     const zipped = await call('/api/plugins', 'POST', { archive: packPluginFolder(themeExample).archive.toString('base64'), fileName: 'sunset.zip' });

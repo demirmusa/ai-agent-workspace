@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { StatePatches, type StatePatch } from '../http/state-patches.js';
 import { ControlService } from '../service.js';
 import { ControlStore } from '../store.js';
-import { DirtyRecords, onMissedChange, type DirtyRecords as Dirty, StateChanges, SWEEP_SLICES, type MissedChangeError, type StateChange } from '../state-changes.js';
+import { DirtyRecords, onMissedChange, StateChanges, SWEEP_SLICES, type MissedChangeError, type StateChange } from '../state-changes.js';
+import type { BroadcastChanges } from '../db/change-capture.js';
 import type { ControlState, Project, Question, Run, Task } from '../types.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], services: ControlService[] = [];
@@ -71,40 +72,6 @@ describe('dirty records', () => {
   });
 });
 
-describe('marked state patches', () => {
-  it('equal the full comparison over a scripted sequence of mutations', () => {
-    marksOnly();
-    const state = fixture(), changes = new StateChanges(), consumer = changes.consumer(), marked = new StatePatches(), full = new StatePatches();
-    const view = (): Record<string, unknown> => ({ ...state });
-    expect(marked.next(view(), consumer.take())).toEqual(full.next(view()));
-    for (const [name, mutate] of script) {
-      changes.mark(mutate(state));
-      expect(marked.next(view(), consumer.take()), name).toEqual(full.next(view()));
-    }
-  });
-
-  it('reports a record changed without a mark and still sends it', () => {
-    const missed: MissedChangeError[] = []; onMissedChange((error) => missed.push(error));
-    const state = fixture(), patches = new StatePatches(), dirty = (change: StateChange) => { const value = new DirtyRecords(); value.add(change); return value; };
-    patches.next({ ...state });
-    find(state.tasks, 't2').title = 'Unmarked'; find(state.runs, 'r1').status = 'completed';
-    expect(patches.next({ ...state }, dirty({ runs: ['r1'] }))).toEqual({ patch: { collections: { tasks: { upsert: [find(state.tasks, 't2')] }, runs: { upsert: [find(state.runs, 'r1')] } } } });
-    expect(missed.map((error) => [error.where, error.collection, error.id])).toEqual([['broadcast', 'tasks', 't2']]);
-    expect(patches.next({ ...state }, dirty({}))).toEqual({ patch: {} });
-  });
-
-  it('finds an unmarked change by its sweep within one round of slices', () => {
-    marksOnly();
-    const state = fixture(), patches = new StatePatches();
-    patches.next({ ...state });
-    find(state.tasks, 't3').title = 'Unmarked';
-    let passes = 0, patch: unknown;
-    do { passes++; patch = patches.next({ ...state }, new DirtyRecords()); } while (JSON.stringify(patch) === '{"patch":{}}' && passes < SWEEP_SLICES * 2);
-    expect(passes).toBeLessThanOrEqual(SWEEP_SLICES);
-    expect(patch).toEqual({ patch: { collections: { tasks: { upsert: [find(state.tasks, 't3')] } } } });
-  });
-});
-
 describe('marked saves', () => {
   const persisted = (store: ControlStore): unknown => { const stored = store.readPersisted(); return [stored.projects, stored.tasks, stored.runs, stored.questions]; };
   const memory = (store: ControlStore): unknown => JSON.parse(JSON.stringify([store.state.projects, store.state.tasks, store.state.runs, store.state.questions]));
@@ -151,7 +118,7 @@ describe('marked saves', () => {
   });
 });
 
-describe('marks of the service', () => {
+describe('broadcasts and saves of the service', () => {
   type Client = Record<string, unknown>;
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   /** Applies a broadcast to a client's copy the way the interface does. */
@@ -178,7 +145,7 @@ describe('marks of the service', () => {
     const repository = join(root, 'repo'); mkdirSync(repository);
     const service = await ControlService.open({ dataDir: join(root, 'data') }); services.push(service);
     const patches = new StatePatches(); let client: Client | undefined, broadcasts = 0;
-    service.on('change', (state: Client, _delta: unknown, dirty?: Dirty) => { client = apply(client, patches.next(state, dirty)); broadcasts++; });
+    service.on('change', (state: Client, _delta: unknown, changes: BroadcastChanges) => { client = apply(client, patches.next(state, changes)); broadcasts++; });
     const command = { executable: process.execPath, args: ['-e', 'let n=0;const t=setInterval(()=>{console.log("line "+n++);if(n>40){clearInterval(t);process.exit(0)}},25);process.stdin.resume()'] };
     // Each step is broadcast and saved on its own: a broadcast follows within 40 ms and a save after 150 ms.
     const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 200));

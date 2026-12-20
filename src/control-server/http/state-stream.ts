@@ -3,7 +3,7 @@ import type { ControlService } from '../service.js';
 import type { ServiceMetrics } from '../metrics.js';
 import type { ControlState } from '../types.js';
 import { formatJournalCursor, JOURNAL_DELTA, parseJournalCursor, type JournalCursor, type JournalEntries } from '../store-journal.js';
-import type { DirtyRecords } from '../state-changes.js';
+import type { BroadcastChanges } from '../db/change-capture.js';
 import type { Authentication, Principal } from '../auth/authentication.js';
 import type { Permissions, VisibleScope } from '../auth/permissions.js';
 import { EventStreams } from './event-stream.js';
@@ -15,8 +15,7 @@ export interface StateStreamDependencies { service: ControlService; permissions:
 
 /**
  * The `/api/events` feed. Each listener receives only what its access lets it see (auth/permissions.ts). Listeners with
- * the same access form one audience with one patch baseline (state-patches.ts), so a single-user service, or any number
- * of listeners who may see everything, cost what one baseline did before. At every state broadcast each listener's
+ * the same access form one audience, which shares one patch per broadcast (state-patches.ts). At every state broadcast each listener's
  * access is computed again: a listener whose session ended is disconnected, and so is one whose access changed (a new
  * role, a project moved to another team); its EventSource reconnects and receives a full state of what it now sees.
  */
@@ -36,8 +35,6 @@ export class StateStream {
    */
   open(request: IncomingMessage, response: ServerResponse, principal: Principal): void {
     const { service, permissions } = this.deps, access = permissions.access(principal), scope = permissions.scope(access);
-    // The new listener's full state may be newer than its audience's baseline: the next broadcast to that audience goes out in full.
-    this.baselines.get(access.key)?.reset();
     const journal = service.store.journal, resume = parseJournalCursor(request.headers['last-event-id']);
     const missed = resume && journal.since(resume, JOURNAL_DELTA.entries);
     const initial = missed ? { type: 'state', state: scope.state(service.publicState(false)), revision: service.stateRevision(), delta: scope.journal(missed.entries) }
@@ -49,16 +46,16 @@ export class StateStream {
 
   /**
    * A state broadcast: each audience gets a patch against its previous broadcast, and the journal entries it may see.
-   * `dirty` (the records marked since the previous broadcast) serves every audience: a filtered state holds the same
-   * record objects, and a record that becomes visible is new to the audience's baseline, so it is sent in full.
+   * `changes` (the records changed since the previous broadcast) serves every audience: each gets the ones it may see,
+   * and the others as removed.
    */
-  change(state: ControlState, delta?: JournalEntries, dirty?: DirtyRecords, cursor?: JournalCursor): void {
+  change(state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor?: JournalCursor): void {
     this.regroup();
     for (const key of [...this.baselines.keys()]) if (!this.audiences.has(key)) this.baselines.delete(key);
     for (const [key, { scope, streams }] of this.audiences) {
       let baseline = this.baselines.get(key);
       if (!baseline) this.baselines.set(key, baseline = new StatePatches(this.deps.metrics));
-      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, dirty), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
+      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, changes), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
     }
   }
 

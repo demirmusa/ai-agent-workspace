@@ -27,7 +27,8 @@ function applyState(data,delta,{deferRender=false}={}) {
   resolveFirstState();
 }
 // Broadcasts after the first carry only what changed (control-server/http/state-patches.ts): whole top-level values and,
-// per collection, the records that changed, the ids that went away and the new order when it changed.
+// per collection, the records that changed and the ids that went away. A changed record keeps its place and a new one
+// is appended, as on the server; only the small catalogs users reorder (projects, agents, ...) carry their new order.
 function applyStatePatch(patch,delta){
   // A broadcast that changed nothing the page keeps (a timer, a save) costs no render.
   if(!patch.values&&!patch.collections&&!delta?.events?.length&&!delta?.messages?.length)return;
