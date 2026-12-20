@@ -135,16 +135,43 @@ describe('marked saves', () => {
     expect(find(store.readPersisted().tasks, 't3').title).toBe('Held');
   });
 
+  it('reads only the latest runs, preserving ties, insertion order and unsaved usage over SQL totals', () => {
+    const store = open();
+    const ended = (id: string, fields: Partial<Run> = {}): Run => ({
+      ...run(id, 'active'), status: 'completed', finishedAt: at,
+      usage: { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1, costUsd: 1, recordedAt: at }, ...fields,
+    });
+    store.state.projects.push(project('p1'));
+    store.state.tasks.push({ ...task('active'), status: 'review' });
+    store.state.runs = [ended('first'), ended('tie', { startedAt: '2026-01-01T02:00:00.000+02:00' }),
+      ended('command', { provider: 'command', startedAt: '2026-01-02T00:00:00.000Z' }),
+      ...Array.from({ length: 510 }, (_, i) => ended('old' + i, { startedAt: '2025-01-01T00:00:00.000Z' }))];
+    store.state.runs[1]!.usage!.inputTokens = Number.MAX_SAFE_INTEGER;
+    store.save(); store.close(); stores.splice(stores.indexOf(store), 1);
+    const reopened = new ControlStore(store.directory); stores.push(reopened);
+    expect(reopened.state.runs.map((item) => item.id)).toEqual(['first', 'command']);
+    expect(reopened.records.latestRun('active')?.id).toBe('old509');
+    expect(reopened.state.runs).toHaveLength(3);
+    const usage = reopened.records.run('first')!.usage!;
+    usage.costUsd = null; usage.totalTokens = 4;
+    const total = { runs: 513, costUsd: 512, costComplete: false, totalTokens: 516 };
+    expect(reopened.records.runUsage(['active', 'active']).get('active')).toMatchObject(total);
+    expect(reopened.records.runUsage().get('active')!.inputTokens).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
+    expect(reopened.records.runs({ taskId: 'active' })).toHaveLength(513);
+    expect(reopened.records.runUsage().get('active')).toMatchObject(total);
+    reopened.markChanged({ runs: ['first'] });
+  });
+
   it('leave the runs of removed tasks out of usage and session ids before the save deletes them', () => {
     vi.useFakeTimers();
     const store = open(), state = load(store);
     const ended: Run = { ...run('r5', 't3'), status: 'completed', finishedAt: at, sessionId: 'SESSION-5', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: null, recordedAt: at } };
     state.runs.push(ended); store.save(); vi.advanceTimersByTime(60_000);
     expect(store.records.peek('runs', 'r5')).toBeUndefined();
-    expect(store.records.usageRuns(['t3'])).toHaveLength(1);
+    expect(store.records.runUsage(['t3']).get('t3')).toMatchObject({ runs: 1, totalTokens: 2 });
     expect(store.records.runSessionIds().has('session-5')).toBe(true);
     store.records.removeTasks(new Set(['t3']));
-    expect(store.records.usageRuns(['t3'])).toEqual([]);
+    expect(store.records.runUsage(['t3']).size).toBe(0);
     expect(store.records.runSessionIds().has('session-5')).toBe(false);
   });
 
