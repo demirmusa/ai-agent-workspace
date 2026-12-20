@@ -3298,6 +3298,8 @@ describe('control center renderer with the real local API', () => {
 
   const dragEvent=(type:string,target:Element):Event=>{const event=new window.Event(type,{bubbles:true,cancelable:true});Object.defineProperty(event,'dataTransfer',{value:{setData:vi.fn(),effectAllowed:'',dropEffect:''}});target.dispatchEvent(event as unknown as Event);return event as unknown as Event;};
   it('drags a ready card back to the backlog column', async () => {
+    // With the system on, the ready queue could start the task before it is dragged.
+    server.service.updateSettings({ systemEnabled: false });
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
     const item=server.service.createTask({projectId,title:'Back to backlog',status:'ready'});
     await wait(()=>expect(window.document.querySelector(`[data-drop-status="ready"] [data-open-task="${item.id}"]`)).not.toBeNull());
@@ -3603,7 +3605,8 @@ describe('control center renderer with the real local API', () => {
       for(const item of items)selectTask(item.id);
       input('#bulk-task-status',to);click('#move-selected-tasks');
       await wait(()=>expect(release).toBeDefined());
-      const version=window.eval('stateVersion') as number;
+      // The first move's own patch may already be in before this line, so another change makes sure one arrives mid move.
+      const version=window.eval('stateVersion') as number;server.service.updateTask(blocker.id,{title:'Prerequisite (edited)'});
       await wait(()=>expect(window.eval('stateVersion')).toBeGreaterThan(version));
       release!();
       await wait(()=>expect(items.map(item=>server.service.task(item.id).status)).toEqual([to,to,to]));
@@ -3643,6 +3646,8 @@ describe('control center renderer with the real local API', () => {
   });
 
   it('moves tasks with drag/drop and keyboard-accessible status control', async () => {
+    // With the system on, the ready queue would start the dropped task before its Ready status could be read.
+    server.service.updateSettings({ systemEnabled: false });
     await createProject(); await createTask();
     const drag = new window.Event('dragstart', { bubbles: true });
     Object.defineProperty(drag, 'dataTransfer', { value: { setData: vi.fn(), effectAllowed: '' } });
@@ -3713,7 +3718,7 @@ describe('control center renderer with the real local API', () => {
 
   it('shows Awaiting reply only while a request is pending, not for a waiting status left after the answer', async () => {
     await createProject();
-    const header = (questions: unknown[]) => window.eval(`state.runs=[...state.runs,{id:'run_x',taskId:'task_x',status:'waiting'}];state.questions=${JSON.stringify(questions)};stateVersion++;headerRunAction({id:'task_x',status:'waiting'},{id:'run_x',taskId:'task_x',status:'waiting'},true)`) as string;
+    const header = (questions: unknown[]) => window.eval(`state.runs=[...state.runs,{id:'run_x',taskId:'task_x',status:'waiting',startedAt:new Date().toISOString()}];state.questions=${JSON.stringify(questions)};stateVersion++;headerRunAction({id:'task_x',status:'waiting'},{id:'run_x',taskId:'task_x',status:'waiting'},true)`) as string;
     expect(header([{ id: 'question_x', runId: 'run_x', taskId: 'task_x', status: 'pending', kind: 'question' }])).toContain('data-open-question="question_x"');
     // The answer settled the request while the stale waiting status lingered: the badge must go.
     const stale = header([{ id: 'question_x', runId: 'run_x', taskId: 'task_x', status: 'answered', kind: 'question' }]);
@@ -3784,7 +3789,8 @@ describe('control center renderer with the real local API', () => {
   it('shows retained PR changes and links after a task branch is removed', async () => {
     await createProject();
     vi.spyOn(ControlGitHub.prototype,'pullRequestChanges').mockResolvedValue({root:null,branch:null,base:null,files:[{path:'saved.txt',status:'added',additions:1,deletions:0}],patches:{'saved.txt':'@@ -0,0 +1 @@\n+retained change'},additions:1,deletions:0,truncated:false});
-    const project=server.service.snapshot().projects[0]!;
+    // The code host the project is connected to keeps the pull request's files after its branch is gone.
+    const project=server.service.updateProject(server.service.snapshot().projects[0]!.id,{connection:{host:'github',repository:'owner/repo',owner:'owner',number:1}});
     const item=server.service.createTask({projectId:project.id,title:'PR history',status:'done',pullRequest:{number:41,url:'https://github.com/owner/repo/pull/41',merged:true}});
     await wait(()=>expect(window.document.querySelector(`[data-open-task="${item.id}"]`)).not.toBeNull());
     click(`[data-open-task="${item.id}"]`);
@@ -4225,6 +4231,8 @@ describe('control center renderer with the real local API', () => {
     expect(options.map(option=>option.textContent)).toEqual(['✓ main · Varsayılan giriş','work']);expect(options[0]!.disabled).toBe(true);
     options[1]!.click();
     await wait(()=>expect(switchAccount).toHaveBeenCalledWith(project.id,claude.id,{account:'2'}));
+    // The pane takes the chosen account from the answer, which arrives after the server call.
+    await wait(()=>expect(window.document.body.textContent).toContain('Oturum bu hesapla devam ediyor: work'));
     // A failed switch is reported and leaves the terminal as it was.
     switchAccount.mockRejectedValueOnce(new Error('claude-swap is not installed.'));
     click(`[data-terminal-pane="${claude.id}"] [data-terminal-account]`);

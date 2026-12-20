@@ -7,6 +7,8 @@ function detailFrame({title,titleControl='',status,statusKey='',time='',actions=
   const opening=panel.hidden;
   if(panel.hidden||panel.dataset.selection!==key){if(!footerChangesOpen())closeChildAgent(false);finishDetailResize();detailPanelWidth=null;localStorage.removeItem(detailWidthKey);}
   panel.hidden=false;panel.dataset.selection=key;ensureDetailResizer(panel);
+  // Callbacks waiting for the console run after preserveFocus, so the focus they move is not put back.
+  let mounted=null;
   preserveFocus(()=>{
     const fsLabel=globalThis.AIWSI18n.text(sessionFullscreen?'Tam ekrandan çık':'Tam ekran');
     const header=globalThis.AIWSI18n.template`<header class="panel-header"><div class="detail-heading"><span class="task-status-chip ${esc(statusKey)}">${esc(status)}</span>${time}<span class="detail-title-line">${taskKey}${titleControl||`<h2 id="task-detail-title" title="${esc(title)}" ${title?'':'hidden'}>${esc(title)}</h2>`}</span></div><div class="panel-actions">${actions}${menu?`<details class="detail-more"><summary class="icon-button" aria-label="Diğer işlemler" title="Diğer işlemler">⋯</summary><div class="detail-more-menu popup-menu">${menu}</div></details>`:''}<button class="icon-button" data-action="fullscreen-session" aria-pressed="${sessionFullscreen}" aria-label="${esc(fsLabel)}" title="${esc(fsLabel)}">${window.AIWSUI.icon('expand')}</button><button id="close-panel" class="icon-button" aria-label="Görev panelini kapat">${window.AIWSUI.icon('x')}</button></div></header>`;
@@ -39,19 +41,25 @@ function detailFrame({title,titleControl='',status,statusKey='',time='',actions=
     else if(detailTab!=='info'){
       const host=$('#agent-console-host');pendingConsoleMount=mount;
       // A console built for the first time paints a skeleton first and mounts on the next frame; a cached one (same key) moves in at once.
-      if(panel.dataset.mounted!==frameKey&&consoleViews.has(key)){panel.dataset.mounted=frameKey;mount(host);}
+      // Callbacks queued for an earlier frame, or before the panel was closed, belong to that view.
+      if(opening||panel.dataset.mounted!==frameKey)consoleMountCallbacks.length=0;
+      if(panel.dataset.mounted!==frameKey&&consoleViews.has(key)){panel.dataset.mounted=frameKey;mount(host);mounted=host;}
       else if(panel.dataset.mounted!==frameKey){
         panel.dataset.mounted=frameKey;host.innerHTML=consoleSkeletonHtml();host.dataset.loading='true';
-        requestAnimationFrame(()=>requestAnimationFrame(()=>{if(panel.dataset.mounted!==frameKey||!host.isConnected)return;delete host.dataset.loading;host.replaceChildren();pendingConsoleMount(host);for(const callback of consoleMountCallbacks.splice(0))callback();}));
-      }else if(!host.dataset.loading)mount(host);
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{if(panel.dataset.mounted!==frameKey||!host.isConnected)return;delete host.dataset.loading;host.replaceChildren();pendingConsoleMount(host);flushConsoleMount(host);}));
+      }else if(!host.dataset.loading){mount(host);mounted=host;}
       // Every time the chat opens (task, tab or run changed) it starts at the latest message.
       if(panel.dataset.scrolled!==frameKey){panel.dataset.scrolled=frameKey;requestAnimationFrame(()=>{const scroll=panel.querySelector('.cv-scroll');if(scroll)scroll.scrollTop=scroll.scrollHeight;});}
     }
   });
+  if(mounted)flushConsoleMount(mounted);
 }
 const detailSignatures=new Map();
 let pendingConsoleMount=null;
 const consoleMountCallbacks=[];
-/** Runs `callback` once the detail console is in the DOM: now, or after a first-time console replaces its skeleton. */
-function afterConsoleMount(callback){if($('#agent-console-host')?.dataset.loading)consoleMountCallbacks.push(callback);else callback();}
+// The console is mounted once its conversation is in the host; until then (first frame, or a transcript still loading behind the skeleton) callbacks wait.
+const consoleReady=host=>Boolean(host&&!host.dataset.loading&&!host.querySelector(':scope > .console-skeleton'));
+function flushConsoleMount(host){if(consoleReady(host))for(const callback of consoleMountCallbacks.splice(0))callback();}
+/** Runs `callback` once the detail console is in the DOM: now, or after a first-time console replaces its skeleton and its transcript loads. */
+function afterConsoleMount(callback){const host=$('#agent-console-host');if(!host||consoleReady(host))callback();else consoleMountCallbacks.push(callback);}
 const consoleSkeletonHtml=()=>`<div class="console-skeleton" role="status" aria-label="${esc(globalThis.AIWSI18n.text('Yükleniyor…'))}">${[62,88,45,74,56].map((width,index)=>`<div class="console-skeleton-row${index%2?' is-own':''}" style="--row:${index}"><i class="skeleton"></i><span class="skeleton" style="width:${width}%"></span></div>`).join('')}</div>`;
