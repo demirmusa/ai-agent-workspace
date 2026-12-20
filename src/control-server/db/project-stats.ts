@@ -16,14 +16,15 @@ export class ProjectStatsQuery {
     this.running = db.prepare("SELECT tasks.project_id AS project, COUNT(*) AS count FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE runs.status = 'running' GROUP BY tasks.project_id");
     this.milestones = db.prepare(`SELECT project_id AS project, milestone_id AS milestone, SUM(status IN ('done', 'cancelled')) AS closed, COUNT(*) AS count
       FROM tasks WHERE milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0 GROUP BY project_id, milestone_id`);
-    // Labels are folded in JavaScript, as the interface folds them: SQLite's lower() knows ASCII only.
-    this.labels = db.prepare(`SELECT DISTINCT tasks.project_id AS project, tasks.id AS task, task_tags.name AS name
-      FROM task_tags JOIN tasks ON tasks.id = task_tags.task_id WHERE tasks.archived_at IS NULL`);
+    // Keep the interface's Unicode casing while grouping the rows and counting each task once in SQLite.
+    db.function('aiws_label_key', { deterministic: true }, (tag) => String(tag).toLowerCase());
+    this.labels = db.prepare(`SELECT tasks.project_id AS project, aiws_label_key(task_tags.name) AS label, COUNT(DISTINCT task_tags.task_id) AS count
+      FROM task_tags JOIN tasks ON tasks.id = task_tags.task_id WHERE tasks.archived_at IS NULL GROUP BY project, label`);
   }
   /** Every project that has tasks; a project without any is absent. */
   read(): Record<string, ProjectStats> {
-    const stats: Record<string, ProjectStats> = {};
-    const of = (project: string): ProjectStats => stats[project] ??= { open: 0, statuses: {}, archived: 0, latestUpdatedAt: null, runningAgents: 0, milestones: {}, labels: {} };
+    const stats: Record<string, ProjectStats> = Object.create(null);
+    const of = (project: string): ProjectStats => stats[project] ??= { open: 0, statuses: {}, archived: 0, latestUpdatedAt: null, runningAgents: 0, milestones: Object.create(null), labels: Object.create(null) };
     for (const row of this.tasks.all() as Array<{ project: string; status: string; archived: number; continuation: number; count: number; latest: string | null }>) {
       const item = of(row.project);
       // The board's tasks: a session continuation belongs to the sessions tab, not to a column.
@@ -31,14 +32,21 @@ export class ProjectStatsQuery {
       if (!row.archived && !row.continuation && !CLOSED_STATUSES.has(row.status)) item.open += row.count;
       if (row.latest && (!item.latestUpdatedAt || row.latest > item.latestUpdatedAt)) item.latestUpdatedAt = row.latest;
     }
-    for (const row of this.running.all() as Array<{ project: string; count: number }>) of(row.project).runningAgents = row.count;
     for (const row of this.milestones.all() as Array<{ project: string; milestone: string; closed: number; count: number }>) of(row.project).milestones[row.milestone] = { open: row.count - row.closed, closed: row.closed };
-    const labelled = new Set<string>();
-    for (const row of this.labels.all() as Array<{ project: string; task: string; name: string }>) {
-      const label = row.name.toLowerCase(), key = JSON.stringify([row.task, label]);
-      if (labelled.has(key)) continue;
-      labelled.add(key); const { labels } = of(row.project); labels[label] = (labels[label] ?? 0) + 1;
+    for (const row of this.labels.iterate()) of(String(row.project)).labels[String(row.label)] = Number(row.count);
+    return this.withRunning(stats);
+  }
+  /** A run-only commit leaves task, milestone and label counts intact. Do not mutate a published snapshot. */
+  withRunning(stats: Record<string, ProjectStats>): Record<string, ProjectStats> {
+    const counts = new Map<string, number>();
+    for (const row of this.running.iterate()) counts.set(String(row.project), Number(row.count));
+    let next = stats;
+    for (const [id, item] of Object.entries(stats)) {
+      const runningAgents = counts.get(id) ?? 0;
+      if (runningAgents === item.runningAgents) continue;
+      if (next === stats) next = { ...stats };
+      next[id] = { ...item, runningAgents };
     }
-    return stats;
+    return next;
   }
 }

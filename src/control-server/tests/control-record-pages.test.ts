@@ -36,6 +36,21 @@ async function setup() {
 interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 
 describe('record pages', () => {
+  it('counts Unicode labels once per task and updates run-only counts without mutating old statistics', async () => {
+    const { server, project, task, run } = await setup();
+    const item = task('Labels', { tags: ['Üye', 'üYE', '__proto__', 'constructor'] });
+    const stats = () => server.service.store.projectStats()[project.id]!;
+    const before = stats();
+    expect(before.labels).toEqual({ 'üye': 1, ['__proto__']: 1, constructor: 1 });
+    const running = run('r1', item.id, { status: 'running', finishedAt: null });
+    const during = stats();
+    expect([before.runningAgents, during.runningAgents]).toEqual([0, 1]);
+    expect(before.labels).toBe(during.labels);
+    running.status = 'completed'; running.finishedAt = at(5);
+    server.service.store.markChanged({ runs: [running] }); server.service.store.save();
+    expect([during.runningAgents, stats().runningAgents]).toEqual([1, 0]);
+  });
+
   it('serves the live state, every record with ?all=1, and the rest a page at a time', async () => {
     const { server, project, get, task, run } = await setup();
     const backlog = task('Waiting idea'), ready = task('Ready work', { status: 'ready' }), done = task('Finished', { status: 'done' });
