@@ -53,6 +53,16 @@ function open(hosts: PtyHosts, script: string, args: string[], cwd: string, orde
 }
 
 describe('shared PTY host', () => {
+  it('flushes the last short burst before reporting the terminal exit', async () => {
+    const root = temp(), script = join(root, 'short.cjs');
+    writeFileSync(script, String.raw`process.stdout.write('opening\r\n');
+setTimeout(() => { process.stdout.write('first\r\n'); setTimeout(() => process.stdout.write('last\r\n'), 2); }, 100);`);
+    const opened = open(new PtyHosts(), script, [], root);
+    await waitFor(() => opened.exited, Boolean);
+    expect(opened.exited?.code).toBe(0);
+    expect(plain(opened.output)).toMatch(/opening[\s\S]*first[\s\S]*last/);
+  }, 30_000);
+
   it('runs every PTY in one host and keeps their output, input, resizes and exits apart', async () => {
     const root = temp(), script = join(root, 'program.cjs'); writeFileSync(script, PROGRAM);
     const hosts = new PtyHosts(), order: string[] = [];
