@@ -4,7 +4,6 @@ import { ControlError, type Project, type Task, type TaskSchedule, type TaskSear
 import { jsonObject } from '../validation.js';
 import { taskTitle } from '../../shared/core/task-title.js';
 import { discardTaskWorktree } from '../worktrees.js';
-import { OPEN_TASK_STATUSES } from '../work-records.js';
 import { ACTIVE_TASK_STATUSES, continuationQueuedAt, createdNow, has, newId, now, readyQueue, text } from './common.js';
 import type { ControlContext } from './context.js';
 import type { TaskFieldValidator } from './task-fields.js';
@@ -97,10 +96,11 @@ export class TaskManager {
     const resolved = await this.resolveDependencyRefs(projectId, value.dependencyRefs, taskId);
     // Network lookups above are read-only; imports and the saved task are committed together.
     const state = this.ctx.state; const oldIgnored = structuredClone(state.ignoredWorkItems);
+    const known = new Set(this.ctx.records.tasks().map((task) => task.id));
     this.ctx.records.addTasks(...resolved.imports);
     if (state.ignoredWorkItems?.[projectId]) state.ignoredWorkItems[projectId] = state.ignoredWorkItems[projectId]!.filter((number) => !resolved.imports.some((task) => task.workItem?.number === number));
     try { return taskId ? this.deps.updateTask(taskId, { ...value, dependsOn: resolved.ids }) : this.deps.createTask({ ...value, dependsOn: resolved.ids }); }
-    catch (error) { this.ctx.records.removeTasks(new Set(resolved.imports.map((task) => task.id))); if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
+    catch (error) { this.ctx.records.removeTasks(new Set(this.ctx.records.tasks().filter((task) => !known.has(task.id)).map((task) => task.id))); if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
   }
   async search(input: { projectId: string; q: string; excludeTaskId?: string; limit?: number; cursor?: string }): Promise<TaskSearchResult> {
     const project = this.ctx.project(input.projectId); const q = input.q.trim();
@@ -150,7 +150,7 @@ export class TaskManager {
     if (typeof projectId !== 'string') throw new ControlError('projectId is required.');
     this.ctx.project(projectId);
     if (!Array.isArray(value.taskIds) || !value.taskIds.length || value.taskIds.length > 1000 || value.taskIds.some((id) => typeof id !== 'string')) throw new ControlError('taskIds must contain 1..1000 task IDs.');
-    const ids = [...new Set(value.taskIds as string[])], queue = readyQueue(this.ctx.records.tasks({ projectId, statuses: ['ready'], archived: false }), this.ctx.records.tasks({ archived: false, statuses: OPEN_TASK_STATUSES }));
+    const ids = [...new Set(value.taskIds as string[])], queue = readyQueue(this.ctx.records.tasks({ projectId, statuses: ['ready'], archived: false }), this.ctx.records.priorityTasks());
     const index = new Map(queue.map((task, position) => [task.id, position])), positions = ids.map((id) => index.get(id) ?? -1);
     if (positions.some((position) => position < 0)) throw new ControlError('Only ready tasks of this project can be reordered.', 409);
     const slots = [...positions].sort((a, b) => a - b), ordered = [...queue];

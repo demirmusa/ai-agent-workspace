@@ -273,7 +273,7 @@ export class Conversations {
       const answers = ctx.records.questions({ taskId, status: 'answered' }).map((question) => `[Agent question] ${question.text}\n[User answer] ${question.answer}`).join('\n\n');
       const transcript = [source.historyTransfer?.transcript, `[Original task]\n${source.title}\n${source.description}`, ...providerTranscripts, transferTranscript(messages, events), answers].filter(Boolean).join('\n\n');
       if (transcript.length > 2_000_000) throw new ControlError('Conversation history exceeds the transfer limit (2000000 characters). No new session was created.', 409);
-      if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || runs.length !== ctx.records.runs({ taskId }).length || ctx.records.runs({ taskId }).some((run) => ctx.busy(run))) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
+      if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || (() => { const now = ctx.records.runs({ taskId }); return runs.length !== now.length || now.some((run) => ctx.busy(run)); })()) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
       const task = deps.createTask({ projectId: source.projectId, title: source.title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog' });
       const stored = ctx.task(task.id); stored.historyTransfer = { sourceTaskId: taskId, transcript, warnings: [...warnings] }; stored.status = 'ready';
       ctx.changed({ tasks: [stored, taskId] });

@@ -1,4 +1,3 @@
-import { OPEN_TASK_STATUSES } from '../work-records.js';
 import { ControlError, type Run, type Task } from '../types.js';
 import { continuationOrder, ExecutionCapacityError, readyQueue } from './common.js';
 import type { ControlContext } from './context.js';
@@ -31,7 +30,7 @@ export class ReadyQueueDispatcher {
     // A continuation that cannot start now for another reason stops holding a slot.
     for (const task of records.tasks({ withField: 'queuedContinuation' })) if (task.queuedContinuation?.awaitingSlot && !ready.includes(task)) { delete task.queuedContinuation.awaitingSlot; changed.push(task); }
     // Continuations go first: they reserve the slots they wait for, so a ready task cannot take one while their start is in progress.
-    for (const task of [...ready.filter((item) => item.queuedContinuation).sort(continuationOrder), ...readyQueue(ready.filter((item) => !item.queuedContinuation), records.tasks({ archived: false, statuses: OPEN_TASK_STATUSES }))]) {
+    for (const task of [...ready.filter((item) => item.queuedContinuation).sort(continuationOrder), ...readyQueue(ready.filter((item) => !item.queuedContinuation), records.priorityTasks())]) {
       const queued = task.queuedContinuation;
       if (queued) {
         if (!queued.confirmationRequired && !deps.continuing(task.id) && ctx.state.settings.systemEnabled) {

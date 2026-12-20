@@ -272,7 +272,10 @@ const EVERYTHING: VisibleScope = { state: (view) => view, journal: (delta) => de
  */
 class ProjectScope implements VisibleScope {
   private readonly tasks = new Set<string>(); private readonly runs = new Set<string>();
-  constructor(private readonly access: Access, private readonly records: Pick<WorkRecords, 'task' | 'run'>, private readonly live: Pick<ControlState, 'terminals'>) {}
+  constructor(private readonly access: Access, private readonly records: Pick<WorkRecords, 'task' | 'run'>, private readonly live: Pick<ControlState, 'terminals' | 'tasks' | 'runs'>) {
+    for (const task of live.tasks) if (access.sees(task.projectId)) this.tasks.add(task.id);
+    for (const run of live.runs) if (this.tasks.has(run.taskId)) this.runs.add(run.id);
+  }
   private task(taskId: string): boolean {
     if (this.tasks.has(taskId)) return true;
     const task = this.records.task(taskId);

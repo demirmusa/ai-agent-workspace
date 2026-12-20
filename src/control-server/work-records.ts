@@ -84,6 +84,8 @@ export class WorkRecords {
   anyTask(query: TaskQuery, where: (task: Task) => boolean = () => true): boolean { return this.state().tasks.some((task) => matchesTask(task, query) && where(task)); }
   runs(query: RunQuery = {}): Run[] { return this.state().runs.filter((run) => matchesRun(run, query)); }
   questions(query: QuestionQuery = {}): Question[] { return this.state().questions.filter((question) => matchesQuestion(question, query)); }
+  /** The tasks whose dependencies raise priorities in the ready queue (service/common.ts readyQueue). */
+  priorityTasks(): Task[] { return this.tasks({ archived: false, statuses: OPEN_TASK_STATUSES }); }
   /** A task's newest run in collection order. */
   latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
   /** The provider session ids of every run, lower case. */
