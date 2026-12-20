@@ -114,6 +114,8 @@ if (process.argv[3] === '--measure') {
   try {
     const data = join(root, 'data'), repo = join(root, 'repo');
     mkdirSync(repo);
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[key];
+    process.env.GIT_CEILING_DIRECTORIES = root;
     Object.assign(process.env, { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
       AIWS_HOME: join(root, '.aiws'), AIWS_CONTROL_DATA_DIR: data, CODEX_HOME: join(root, '.codex'), CLAUDE_CONFIG_DIR: join(root, '.claude') });
     await seed(process.argv[3] || '.', data, repo);
