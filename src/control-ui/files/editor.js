@@ -8,7 +8,7 @@
   const { esc, icon, tabStep, copyText, splitLayout } = window.AIWSUI;
   const { showMenu, revealLabel } = window.AIWSFiles;
   const monacoBase = '/vendor/monaco/vs';
-  // Monaco colour → the AIWS token it takes its value from (styles.css). Syntax colours come from Monaco's own light or dark base.
+  // Monaco colour → the AIWS token it takes its value from (styles.css).
   const themeTokens = {
     'editor.background': '--ground', 'editor.foreground': '--ink', 'editorGutter.background': '--ground', 'editorCursor.foreground': '--ink-strong',
     'editorLineNumber.foreground': '--faint', 'editorLineNumber.activeForeground': '--ink', 'editor.lineHighlightBackground': '--surface', 'editor.lineHighlightBorder': '--surface',
@@ -20,25 +20,188 @@
     'menu.background': '--popover', 'menu.foreground': '--ink', 'menu.selectionBackground': '--raised', 'menu.selectionForeground': '--ink-strong', 'menu.border': '--line-strong',
     'scrollbarSlider.background': '--line-strong', 'scrollbarSlider.hoverBackground': '--faint', 'scrollbarSlider.activeBackground': '--muted', 'editorOverviewRuler.border': '--line',
     'editorLink.activeForeground': '--link', 'editorError.foreground': '--tone-failed', 'editorWarning.foreground': '--tone-needs',
+    'editorBracketHighlight.foreground1': '--syntax-property', 'editorBracketHighlight.foreground2': '--syntax-keyword', 'editorBracketHighlight.foreground3': '--syntax-type',
   };
-  /** A token's colour as the hex Monaco expects; the browser resolves whatever notation the theme wrote it in. */
-  function tokenColor(probe, token) {
-    probe.style.color = `var(${token})`;
-    const match = /^rgba?\(([^)]+)\)$/.exec(getComputedStyle(probe).color || '');
+  // Monaco token scopes → [AIWS token in styles.css, optional fontStyle].
+  const syntaxRules = [
+    ['comment', '--syntax-comment', 'italic'],
+    ['keyword', '--syntax-keyword'], ['keyword.flow', '--syntax-keyword'], ['keyword.control', '--syntax-keyword'],
+    ['storage', '--syntax-keyword'], ['storage.type', '--syntax-keyword'], ['modifier', '--syntax-keyword'],
+    ['string', '--syntax-string'], ['string.value.json', '--syntax-string'], ['string.yaml', '--syntax-string'],
+    ['attribute.value', '--syntax-string'], ['attribute.value.html', '--syntax-string'], ['attribute.value.xml', '--syntax-string'], ['inserted', '--syntax-string'],
+    ['string.escape', '--syntax-regexp'], ['regexp', '--syntax-regexp'], ['string.regexp', '--syntax-regexp'],
+    ['annotation', '--syntax-regexp'], ['decorator', '--syntax-regexp'], ['meta', '--syntax-regexp'], ['meta.preprocessor', '--syntax-regexp'],
+    ['number', '--syntax-number'], ['number.hex', '--syntax-number'], ['number.float', '--syntax-number'],
+    ['constant', '--syntax-number'], ['constant.numeric', '--syntax-number'], ['constant.language', '--syntax-number'], ['boolean', '--syntax-number'],
+    ['attribute.value.number', '--syntax-number'], ['attribute.value.unit', '--syntax-number'],
+    ['type', '--syntax-type'], ['type.identifier', '--syntax-type'], ['entity.name.type', '--syntax-type'], ['support.type', '--syntax-type'], ['namespace', '--syntax-type'],
+    ['entity.name.function', '--syntax-function'], ['support.function', '--syntax-function'], ['predefined', '--syntax-function'],
+    ['keyword.md', '--syntax-function', 'bold'], ['strong', '--syntax-function', 'bold'],
+    ['variable', '--syntax-variable'], ['variable.predefined', '--syntax-variable'], ['variable.parameter', '--syntax-variable'], ['identifier', '--syntax-variable'],
+    ['variable.source', '--syntax-regexp'], ['emphasis', '--syntax-variable', 'italic'],
+    ['string.key.json', '--syntax-property'], ['string.link', '--syntax-property'], ['key', '--syntax-property'], ['property', '--syntax-property'],
+    ['attribute.name', '--syntax-property'], ['attribute.name.css', '--syntax-property'], ['attribute.name.html', '--syntax-property'], ['attribute.name.xml', '--syntax-property'],
+    ['operator', '--syntax-operator'], ['delimiter', '--syntax-operator'], ['delimiter.bracket', '--syntax-operator'],
+    ['delimiter.html', '--syntax-operator'], ['delimiter.xml', '--syntax-operator'], ['punctuation', '--syntax-operator'],
+    ['tag', '--syntax-tag'], ['metatag', '--syntax-tag'], ['metatag.content.html', '--syntax-tag'], ['metatag.html', '--syntax-tag'], ['metatag.xml', '--syntax-tag'], ['deleted', '--syntax-tag'],
+    ['invalid', '--syntax-invalid'],
+  ];
+  /** Normalizes a computed CSS colour (rgb/rgba or hex) into the #rrggbb(aa) form Monaco expects. */
+  function hexColor(value) {
+    const raw = String(value || '').trim();
+    if (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(raw)) return raw.toLowerCase();
+    if (/^#[0-9a-f]{3,4}$/i.test(raw)) return `#${raw.slice(1).split('').map(char => char + char).join('').toLowerCase()}`;
+    const match = /^rgba?\(([^)]+)\)$/.exec(raw);
     if (!match) return null;
     const [red, green, blue, alpha = 1] = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
     if ([red, green, blue, alpha].some(Number.isNaN)) return null;
-    const hex = value => Math.round(value).toString(16).padStart(2, '0');
+    const hex = number => Math.round(number).toString(16).padStart(2, '0');
     return `#${hex(red)}${hex(green)}${hex(blue)}${alpha < 1 ? hex(alpha * 255) : ''}`;
   }
+  /** A token's colour as the hex Monaco expects; the browser resolves whatever notation the theme wrote it in. */
+  function tokenColor(probe, rootStyle, token) {
+    probe.style.color = '';
+    probe.style.color = `var(${token})`;
+    return hexColor(getComputedStyle(probe).color) || hexColor(rootStyle.getPropertyValue(token));
+  }
   function applyTheme(monaco) {
-    const probe = document.createElement('span'), colors = {};
+    const probe = document.createElement('span'), rootStyle = getComputedStyle(document.documentElement), colors = {}, rules = [], resolved = new Map();
     probe.hidden = true; document.body.append(probe);
-    for (const [name, token] of Object.entries(themeTokens)) { const color = tokenColor(probe, token); if (color) colors[name] = color; }
+    const resolve = token => {
+      if (!resolved.has(token)) resolved.set(token, tokenColor(probe, rootStyle, token));
+      return resolved.get(token);
+    };
+    for (const [name, token] of Object.entries(themeTokens)) { const color = resolve(token); if (color) colors[name] = color; }
+    for (const [scope, token, fontStyle] of syntaxRules) {
+      const color = resolve(token);
+      if (color) rules.push({ token: scope, foreground: color.slice(1, 7), ...(fontStyle ? { fontStyle } : {}) });
+    }
     probe.remove();
-    const light = String(getComputedStyle(document.documentElement).colorScheme || '').includes('light');
-    monaco.editor.defineTheme('aiws', { base: light ? 'vs' : 'vs-dark', inherit: true, rules: [], colors });
+    const scheme = String(rootStyle.colorScheme || '');
+    const light = scheme ? scheme.includes('light') : document.documentElement.dataset.theme === 'light';
+    monaco.editor.defineTheme('aiws', { base: light ? 'vs' : 'vs-dark', inherit: true, rules, colors });
     monaco.editor.setTheme('aiws');
+  }
+  // Lightweight Monarch tokenizers for common developer formats Monaco does not ship out of the box.
+  const extraLanguages = [
+    {
+      id: 'toml', extensions: ['.toml'], filenames: ['Cargo.lock', 'uv.lock', 'poetry.lock'],
+      tokenizer: {
+        root: [
+          [/#.*$/, 'comment'],
+          [/^\s*\[\[[^\]]+\]\]/, 'type'],
+          [/^\s*\[[^\]]+\]/, 'type'],
+          [/"""/, 'string', '@multiDouble'],
+          [/'''/, 'string', '@multiSingle'],
+          [/"([^"\\]|\\.)*"/, 'string'],
+          [/'[^']*'/, 'string'],
+          [/\b(true|false)\b/, 'boolean'],
+          [/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?\b/, 'number'],
+          [/\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[+-]?\d[\d_]*(\.[\d_]+)?([eE][+-]?[\d_]+)?)\b/, 'number'],
+          [/([A-Za-z0-9_.-]+)(\s*)(=)/, ['key', '', 'operator']],
+          [/[[\]{}=,.]/, 'delimiter'],
+        ],
+        multiDouble: [[/"""/, 'string', '@pop'], [/\\./, 'string.escape'], [/[^"\\]+|"/, 'string']],
+        multiSingle: [[/'''/, 'string', '@pop'], [/[^']+/, 'string'], [/'/, 'string']],
+      },
+    },
+    {
+      id: 'dotenv', extensions: ['.env'], filenamePatterns: ['^\\.env(\\..+)?$'],
+      tokenizer: {
+        root: [
+          [/^\s*#.*$/, 'comment'],
+          [/^(\s*)(export)(\s+)([A-Za-z_][A-Za-z0-9_.-]*)(\s*)(=)/, ['', 'keyword', '', 'key', '', 'operator']],
+          [/^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)(\s*)(=)/, ['', 'key', '', 'operator']],
+          [/"([^"\\]|\\.)*"/, 'string'],
+          [/'[^']*'/, 'string'],
+          [/\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/, 'variable'],
+          [/\b(true|false)\b/i, 'boolean'],
+          [/\b\d+(\.\d+)?\b/, 'number'],
+          [/#.*$/, 'comment'],
+        ],
+      },
+    },
+    {
+      id: 'makefile', extensions: ['.mk', '.mak'], filenames: ['Makefile', 'GNUmakefile', 'makefile'],
+      tokenizer: {
+        root: [
+          [/#.*$/, 'comment'],
+          [/^\s*(ifeq|ifneq|ifdef|ifndef|else|endif|include|-include|sinclude|define|endef|export|unexport|override|vpath)\b/, 'keyword'],
+          [/^([A-Za-z0-9_./%-]+)(\s*)(:(?!=))/, ['entity.name.function', '', 'operator']],
+          [/^([A-Za-z0-9_.-]+)(\s*)([:?+]?=)/, ['key', '', 'operator']],
+          [/\$\([^)]+\)|\$\{[^}]+\}|\$[@<^*+?]/, 'variable'],
+          [/"([^"\\]|\\.)*"/, 'string'],
+          [/'[^']*'/, 'string'],
+        ],
+      },
+    },
+    {
+      id: 'diff', extensions: ['.diff', '.patch'],
+      tokenizer: {
+        root: [
+          [/^(diff --git|index |new file mode|deleted file mode|rename from|rename to|--- |\+\+\+ ).*$/, 'meta'],
+          [/^@@.*@@.*$/, 'keyword'],
+          [/^\+.*$/, 'inserted'],
+          [/^-.*$/, 'deleted'],
+        ],
+      },
+    },
+  ];
+  // Filenames and extensions that map cleanly onto a registered Monaco language when Monaco's default lookup yields plaintext.
+  const languageAliases = [
+    [/^(dockerfile|containerfile)(\..+)?$/i, 'dockerfile'],
+    [/\.jsonc$/i, 'json'],
+    [/^\.(eslintrc|prettierrc|babelrc|swcrc|hintrc|jshintrc)$/i, 'json'],
+    [/\.(vue|svelte|astro)$/i, 'html'],
+    [/\.(zsh|ksh)$/i, 'shell'],
+    [/^\.(bashrc|zshrc|bash_profile|zprofile|profile)$/i, 'shell'],
+    [/\.(conf|cfg|cnf)$/i, 'ini'],
+    [/^\.(editorconfig|npmrc|yarnrc|gitignore|dockerignore|npmignore|eslintignore|prettierignore|gitattributes)$/i, 'ini'],
+    [/\.gradle$/i, 'java'],
+    [/^\.env(\..+)?$/i, 'dotenv'],
+    [/^(gnu)?makefile$/i, 'makefile'],
+    [/\.(mk|mak)$/i, 'makefile'],
+    [/\.toml$/i, 'toml'],
+    [/^(cargo|uv|poetry)\.lock$/i, 'toml'],
+    [/\.(diff|patch)$/i, 'diff'],
+  ];
+  const shebangLanguages = [
+    [/^#!.*\b(ba|z|k|a)?sh\b/, 'shell'],
+    [/^#!.*\b(node|deno|bun)\b/, 'javascript'],
+    [/^#!.*\bpython[0-9.]*\b/, 'python'],
+    [/^#!.*\bruby\b/, 'ruby'],
+    [/^#!.*\bpwsh\b/, 'powershell'],
+  ];
+  function registerLanguages(monaco) {
+    if (!monaco.languages?.register || !monaco.languages?.setMonarchTokensProvider) return;
+    const known = new Set((monaco.languages.getLanguages?.() || []).map(item => item.id));
+    for (const language of extraLanguages) {
+      if (known.has(language.id)) continue;
+      monaco.languages.register({ id: language.id, extensions: language.extensions, filenames: language.filenames, filenamePatterns: language.filenamePatterns });
+      monaco.languages.setMonarchTokensProvider(language.id, { tokenizer: language.tokenizer });
+    }
+  }
+  /** Language id for files Monaco's built-in URI lookup would leave as plaintext; returns undefined when Monaco already knows the file. */
+  function languageFor(monaco, filePath, content = '') {
+    const name = String(filePath || '').split(/[\\/]/).pop() || '', lower = name.toLowerCase();
+    const languages = monaco.languages?.getLanguages?.();
+    if (Array.isArray(languages)) {
+      const known = new Set(languages.map(item => item.id));
+      const matched = languages.some(item => item.id !== 'plaintext' && (
+        item.filenames?.some(candidate => candidate.toLowerCase() === lower) ||
+        item.extensions?.some(ext => lower.endsWith(ext.toLowerCase())) ||
+        item.filenamePatterns?.some(pattern => new RegExp(pattern, 'i').test(name))
+      ));
+      if (matched) return undefined;
+      for (const [pattern, id] of languageAliases) if (pattern.test(name) && known.has(id)) return id;
+      const firstLine = String(content || '').split(/\r?\n/, 1)[0];
+      if (firstLine.startsWith('#!')) for (const [pattern, id] of shebangLanguages) if (pattern.test(firstLine) && known.has(id)) return id;
+      return undefined;
+    }
+    for (const [pattern, id] of languageAliases) if (pattern.test(name)) return id;
+    const firstLine = String(content || '').split(/\r?\n/, 1)[0];
+    if (firstLine.startsWith('#!')) for (const [pattern, id] of shebangLanguages) if (pattern.test(firstLine)) return id;
+    return undefined;
   }
   let monacoLoading = null;
   /** Monaco, loaded with its own AMD loader the first time a file is opened; later calls share the same promise. */
@@ -54,6 +217,8 @@
     })().then(monaco => {
       // A file is open on its own, without its project: only its syntax is checked, so imports do not show as errors.
       for (const name of ['typescriptDefaults', 'javascriptDefaults']) monaco.languages.typescript?.[name]?.setDiagnosticsOptions({ noSemanticValidation: true });
+      monaco.languages.json?.jsonDefaults?.setDiagnosticsOptions?.({ allowComments: true, trailingCommas: 'ignore' });
+      registerLanguages(monaco);
       applyTheme(monaco);
       // The theme switch and plugin themes change attributes of the root element.
       if (typeof MutationObserver === 'function') new MutationObserver(() => applyTheme(monaco)).observe(document.documentElement, { attributes: true });
@@ -182,9 +347,9 @@
       file.absolutePath = result.absolutePath;
       if (file.model) file.model.setValue(result.content);
       else {
-        const uri = monaco.Uri.file(result.absolutePath);
+        const uri = monaco.Uri.file(result.absolutePath || file.path);
         monaco.editor.getModel(uri)?.dispose();
-        file.model = monaco.editor.createModel(result.content, undefined, uri);
+        file.model = monaco.editor.createModel(result.content, languageFor(monaco, file.path, result.content), uri);
         file.model.onDidChangeContent(() => { if (dirty(file) !== file.shownDirty) refresh(file.path); });
       }
       Object.assign(file, { status: 'ready', version: result.version, savedId: file.model.getAlternativeVersionId() });
