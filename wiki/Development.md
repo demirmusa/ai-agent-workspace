@@ -275,7 +275,7 @@ A save that cannot store something does not stop the others. A record or journal
 |---|---|
 | `mapping.ts` | The mapping language and the codec. A record type is mapped once, in `aggregate<T>({ fields })`; the same definition gives the tables (`tableSql`), the rows (`encodeRecord`) and the record read back (`decodeRecord`). `Fields<T>` makes the compiler check that every field of the interface is mapped with the right type, and as optional or nullable exactly when the interface says so |
 | `codecs/*.ts` | One mapping per record type: projects and workspaces, tasks, runs (project terminals share the `runs` table: no task, a `terminal_kind`), questions, planner messages, schedules, the catalog (agents, skills, workflows), the journals (events, task messages, audit), code host data and service data |
-| `records.ts` | `Records<T>`: reads (all, by key, by an SQL condition) and writes one record at a time. A read steps through the root rows and each child table in key order side by side, one row at a time, and decodes each record from its own rows; it can also return the digest of the rows each record was read from. Rows are read from SQLite as arrays and filled into a `blankRow` (mapping.ts), which is parsed from JSON: a wide row object built any other way is a V8 dictionary several times the size, and reading or comparing the whole state allocated mostly those. `put` updates the record's row and replaces its child rows; given the digest of the last write (or read), it skips the parts that did not change |
+| `records.ts` | `Records<T>` reads and writes records. A read steps through the root and its child tables in key order and decodes each record from its own rows. `byKey` seeks child owners directly and checks a shared table's filter only for matching rows. SQLite returns arrays that fill a fresh `blankRow` (mapping.ts), copied from a flat template of nulls and numeric zeros. A read can also return a digest of each record's rows. Given the digest of a previous write or read, `put` skips unchanged parts. |
 | `journal.ts` | Events and task messages, appended at the `seq` the store gave them and read a page at a time by that cursor through the `(task_id, seq)`, `(run_id, seq)` and `(project_id, type, seq)` indexes; each task's message count and newest events for the state view; the audit log, append-only with retention |
 | `service-tables.ts` | The tables that are not records: `meta`, code host claims, remembered run script parameters (each value sealed on its own) |
 | `schema.ts` | The table list, `createSchema`, connection settings and `ensureIndexes`, which installs missing indexes on earlier version 2 databases from the same mappings |
@@ -446,6 +446,22 @@ between the start and end of the operation. It excludes SQLite's own memory.
 
 At 50,000 runs the longest maintenance call fell from 142.65 to 10.34 ms. This scenario measures
 checking stored replays. Rendering or compressing an individual replay can add time.
+
+### Reading records by key
+
+Using the synthetic runs and Node options from the replay scenario, read all runs from a read-only
+connection in batches of 500 keys via `openRepositories(db).runs.getMany(keys)`. Collect garbage before
+starting and verify the number of returned records. The figures compare `10e02fb` with the direct
+child lookups and row templates. Each cell is the median of three fresh processes. Memory measures the
+increase in `process.resourceUsage().maxRSS` during the reads.
+
+| Runs | Read time (ms) | Peak RSS increase (MiB) |
+| ---: | ---: | ---: |
+| 100 | 6.13 → 4.45 | 1.31 → 0.96 |
+| 50,000 | 1,273.87 → 839.56 | 34.73 → 26.83 |
+
+The same processes then computed a digest per run and task with two commands and two task tags.
+This took about 8 ms for 100 pairs and 1.54 seconds for 50,000 pairs with both versions.
 
 ### Reference scenario
 

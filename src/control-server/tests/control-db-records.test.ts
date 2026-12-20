@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { AGGREGATES, createSchema } from '../db/schema.js';
 import { openRepositories, type Repositories } from '../db/repositories.js';
-import { encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
+import { blankRow, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
@@ -34,6 +34,32 @@ const digestParts = (digest: string): string[] => digest.match(/[\s\S]{8}/g) ?? 
 const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
 
 describe('relational records', () => {
+  it('reads only the matching owners and children of shared tables in caller order', () => {
+    const { db, repos } = open();
+    try {
+      transaction(db, () => seed(repos));
+      const { liveRun, terminal, fullRun, fullProject, generalWorkspace } = fixtures;
+      const mixed = [liveRun.id, terminal.id, 'unknown', fullRun.id, liveRun.id];
+      expect(repos.runs.getMany(mixed)).toStrictEqual([liveRun, fullRun, liveRun]);
+      expect(repos.terminals.getMany(mixed)).toStrictEqual([terminal]);
+      expect(repos.runs.get(terminal.id)).toBeUndefined();
+      expect(repos.projects.getMany([generalWorkspace.id, fullProject.id])).toStrictEqual([fullProject]);
+      expect(repos.runs.byKey([], true)).toEqual([]);
+      const digests = (items: Array<{ key: string; digest?: string }>) => new Map(items.map((item) => [item.key, item.digest]));
+      expect(digests(repos.runs.byKey(mixed, true))).toEqual(digests(repos.runs.query({}, { digests: true })));
+    } finally { db.close(); }
+  });
+
+  it('keeps scalar row defaults independent across encodes and reads', () => {
+    for (const aggregate of AGGREGATES) for (const table of aggregate.tables) {
+      const first = blankRow(table), reference = blankRow(table);
+      expect(first).not.toBe(reference);
+      expect(Object.values(first).every((value) => value === null || value === 0)).toBe(true);
+      for (const column of table.columns) first[column.name] = 'edited';
+      expect(blankRow(table)).toEqual(reference);
+    }
+  });
+
   it('read back every record type exactly as written, absent and null kept apart', () => {
     const { db, repos } = open();
     transaction(db, () => seed(repos));

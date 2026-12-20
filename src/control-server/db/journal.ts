@@ -4,7 +4,7 @@ import type { AuditFilter, AuditRecord } from '../audit-log.js';
 import type { ControlEvent, TaskJournalSummary, TaskMessage } from '../types.js';
 import { AUDIT_ACTOR, audit, events, messages } from './codecs/journal.js';
 import type { Aggregate, SqlValue } from './mapping.js';
-import { likeText, Records } from './records.js';
+import { likeText, parameters, Records } from './records.js';
 import { AUDIT_CUTOFF_META } from './schema.js';
 import { MetaValues } from './service-tables.js';
 
@@ -47,7 +47,7 @@ export class Journal<T extends ControlEvent | TaskMessage> {
     if (query.taskId !== undefined) { where.push('task_id = ?'); params.push(query.taskId); }
     if (query.runId !== undefined) { where.push('run_id = ?'); params.push(query.runId); }
     if (query.projectId !== undefined) { where.push('project_id = ?'); params.push(query.projectId); }
-    if (query.types?.length) { where.push(`type IN (${query.types.map(() => '?').join(', ')})`); params.push(...query.types); }
+    if (query.types?.length) { where.push(`type IN (${parameters(query.types)})`); params.push(...query.types); }
     if (query.authorType) { where.push('author_type = ?'); params.push(query.authorType); }
     if (query.completionId) {
       where.push(`author_type = 'system' AND EXISTS (SELECT 1 FROM events e WHERE e.id = ? AND e.type = 'completed'
@@ -113,8 +113,8 @@ export class AuditTable {
   query(filter: AuditFilter, limit: number): AuditRecord[] {
     const where: string[] = [], params: SqlValue[] = [];
     const add = (sql: string, ...values: SqlValue[]): void => { where.push(sql); params.push(...values); };
-    if (filter.categories?.length) add(`category IN (${filter.categories.map(() => '?').join(', ')})`, ...filter.categories);
-    if (filter.sources?.length) add(`source IN (${filter.sources.map(() => '?').join(', ')})`, ...filter.sources);
+    if (filter.categories?.length) add(`category IN (${parameters(filter.categories)})`, ...filter.categories);
+    if (filter.sources?.length) add(`source IN (${parameters(filter.sources)})`, ...filter.sources);
     if (filter.type) add("(type = ? OR type LIKE ? ESCAPE '\\')", filter.type, `${likeText(filter.type)}.%`);
     if (filter.actor) add(`${AUDIT_ACTOR} = ?`, filter.actor);
     if (filter.projectId) add('project_id = ?', filter.projectId);

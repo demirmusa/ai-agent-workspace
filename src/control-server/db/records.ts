@@ -21,6 +21,8 @@ export interface StoredRecord<T> {
   digest?: RecordDigest;
 }
 export interface RecordQuery { where?: string; params?: SqlValue[]; descending?: boolean; limit?: number }
+/** One SQL placeholder per bound value. */
+export const parameters = (values: readonly unknown[]): string => values.length ? '?, '.repeat(values.length - 1) + '?' : '';
 
 /** Hashes a table's rows: each as the JSON array of its column values, which tells a number from a string and null. */
 function rowsDigest(hash: ReturnType<typeof createHash>, table: TablePlan, rows: readonly Row[]): void {
@@ -99,12 +101,15 @@ export class Records<T> extends StatementCache {
 
   /** Every record in collection order. */
   all(): T[] { return this.query().map((item) => item.value); }
-  get(key: string): T | undefined { return this.query({ where: `${this.aggregate.keyColumn} = ?`, params: [key] })[0]?.value; }
+  get(key: string): T | undefined { return this.byKey([key])[0]?.value; }
   /** The records with these keys, in the order given; a key without a record is left out. */
   getMany(keys: readonly string[]): T[] {
-    if (!keys.length) return [];
-    const found = new Map(this.query({ where: `${this.aggregate.keyColumn} IN (${keys.map(() => '?').join(', ')})`, params: [...keys] }).map((item) => [item.key, item.value]));
+    const found = new Map(this.byKey(keys).map((item) => [item.key, item.value]));
     return keys.flatMap((key) => { const value = found.get(key); return value === undefined ? [] : [value]; });
+  }
+  /** Seek owners by key. Only actual child rows need to check a shared table's filter. */
+  byKey(keys: readonly string[], digests = false): Array<StoredRecord<T>> {
+    return keys.length ? this.decode(parameters(keys), keys, digests, this.filter) : [];
   }
   /** The keys of the root rows `where` matches (SQL on the root table's columns), in `orderBy`, at most `limit`. */
   keysWhere(where: string, params: readonly SqlValue[], orderBy: string, limit: number): string[] {
@@ -131,7 +136,7 @@ export class Records<T> extends StatementCache {
    * row at a time, and walked side by side: a record is decoded from its own rows only, and no table is held in memory.
    */
   query(query: RecordQuery = {}, options: { digests?: boolean } = {}): Array<StoredRecord<T>> {
-    const { root, keyColumn, tables, order } = this.aggregate;
+    const { root, keyColumn } = this.aggregate;
     const conditions = [query.where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
     const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '', params = query.params ?? [];
     const bound = query.limit === undefined ? params : [...params, Math.max(0, Math.trunc(query.limit))];
@@ -139,19 +144,32 @@ export class Records<T> extends StatementCache {
     const selected = query.limit !== undefined
       ? `SELECT ${keyColumn} FROM ${root.name}${where} ORDER BY ${root.orderBy.map((column) => `${column}${query.descending ? ' DESC' : ''}`).join(', ')} LIMIT ?`
       : where ? `SELECT ${keyColumn} FROM ${root.name}${where}` : undefined;
-    const roots = this.cursor(root, `${selected ? ` WHERE ${keyColumn} IN (${selected})` : ''} ORDER BY ${keyColumn}`, selected ? bound : []);
-    const cursors = tables.filter((table) => table !== root).map((table) => this.cursor(table, `${selected ? ` WHERE ${this.owner} IN (${selected})` : ''} ORDER BY ${table.orderBy.join(', ')}`, selected ? bound : []));
+    return this.decode(selected, selected ? bound : [], options.digests).sort(query.descending ? (a, b) => b.order - a.order : (a, b) => a.order - b.order);
+  }
+  private decode(selected: string | undefined, params: readonly SqlValue[], digests = false, filter?: string): Array<StoredRecord<T>> {
+    const { root, keyColumn, tables, order } = this.aggregate;
+    const match = selected ? ` WHERE ${keyColumn} IN (${selected})` : '';
+    const roots = this.cursor(root, `${match}${filter ? ` AND (${filter})` : ''} ORDER BY ${keyColumn}`, params);
+    const cursors: RowCursor[] = [];
     const records: Array<StoredRecord<T>> = [];
     try {
+      if (selected && !roots.current) return records;
+      const where = selected ? ` WHERE ${this.owner} IN (${selected})` : '';
+      for (const table of tables) if (table !== root) {
+        const owned = filter ? ` AND EXISTS (SELECT 1 FROM ${root.name} WHERE ${keyColumn} = ${table.name}.${this.owner} AND (${filter}))` : '';
+        cursors.push(this.cursor(table, `${where}${owned} ORDER BY ${table.orderBy.join(', ')}`, params));
+      }
       for (; roots.current; roots.next()) {
         const row = roots.current, key = row[keyColumn] as string, children = new Map<TablePlan, Row[]>();
         // Every child table is in owner order, as the root rows are in key order: this record's rows are next in each.
         for (let index = 0; index < cursors.length; index++) {
-          const cursor = cursors[index]!, rows: Row[] = [];
+          const cursor = cursors[index]!;
+          if (!cursor.current || cursor.current[this.owner] !== key) continue;
+          const rows: Row[] = [];
           for (; cursor.current && cursor.current[this.owner] === key; cursor.next()) rows.push(cursor.current);
-          if (rows.length) children.set(cursor.table, rows);
+          children.set(cursor.table, rows);
         }
-        const visited: Encoded | undefined = options.digests ? new Map() : undefined;
+        const visited: Encoded | undefined = digests ? new Map() : undefined;
         const record: StoredRecord<T> = { key, order: row[order] as number, value: decodeRecord(this.aggregate, row, children, visited) };
         if (visited) record.digest = this.digest(visited);
         records.push(record);
@@ -162,7 +180,7 @@ export class Records<T> extends StatementCache {
       roots.close();
       for (const cursor of cursors) cursor.close();
     }
-    return records.sort(query.descending ? (a, b) => b.order - a.order : (a, b) => a.order - b.order);
+    return records;
   }
 
   /**
@@ -220,12 +238,12 @@ export class Records<T> extends StatementCache {
     // A journal entry gets its seq on insert unless one is given (a migration keeps the old ones).
     const columns = root.columns.filter((column) => !(order === 'seq' && column.name === 'seq' && row.seq === null)).map((column) => column.name);
     const updates = columns.filter((column) => column !== keyColumn && column !== 'seq');
-    this.statement(`INSERT INTO ${root.name} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) ON CONFLICT (${keyColumn}) DO ${updates.length ? `UPDATE SET ${updates.map((column) => `${column} = excluded.${column}`).join(', ')}` : 'NOTHING'}`)
+    this.statement(`INSERT INTO ${root.name} (${columns.join(', ')}) VALUES (${parameters(columns)}) ON CONFLICT (${keyColumn}) DO ${updates.length ? `UPDATE SET ${updates.map((column) => `${column} = excluded.${column}`).join(', ')}` : 'NOTHING'}`)
       .run(...columns.map((column) => row[column] ?? null));
   }
   private insert(table: TablePlan, row: Row): void {
     const columns = table.columns.map((column) => column.name);
-    this.statement(`INSERT INTO ${table.name} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...columns.map((column) => row[column] ?? null));
+    this.statement(`INSERT INTO ${table.name} (${columns.join(', ')}) VALUES (${parameters(columns)})`).run(...columns.map((column) => row[column] ?? null));
   }
 }
 
