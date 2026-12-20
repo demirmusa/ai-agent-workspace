@@ -9,7 +9,9 @@ import { executionBackends, type AgentPaths, type ExecutionBackend, type LaunchS
 import { commitTaskBranch } from '../worktrees.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
-import { writeZipArchive } from '../../shared/core/zip-archive.js';
+import { zipFixture } from '../../shared/tests/helpers/zip.js';
+import { RunTransfer, DEFAULT_TRANSFER_LIMITS } from '../service/run-transfer.js';
+import type { ControlContext } from '../service/context.js';
 import { SOURCE_HEADERS } from '../service/run-transfer-protocol.js';
 import { hasNativeBinary, runNative } from '../../shared/tests/helpers/native.js';
 import { removeTempRoot } from './helpers/temp-root.js';
@@ -130,6 +132,23 @@ const bundleOf = (cwd: string, ...revisions: string[]): Buffer => {
 };
 
 describe('run workspace transfer', () => {
+  it.skipIf(!hasNativeBinary)('removes a staged ZIP if the run ends before packing finishes or the packer fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-late-input-')); roots.push(root);
+    const inputDirectory = join(root, 'input'); mkdirSync(inputDirectory);
+    writeFileSync(join(inputDirectory, 'prompt.md'), 'test');
+    const run = { id: 'run_test', status: 'running', inputDirectory };
+    const transfer = new RunTransfer({ run: () => run, store: { directory: root } } as unknown as ControlContext, DEFAULT_TRANSFER_LIMITS);
+    const download = transfer.input(run.id);
+    run.status = 'completed';
+    await expect(download).rejects.toThrow('has ended');
+    const staging = join(root, 'runs', run.id, 'transfer');
+    expect(readdirSync(staging)).toEqual([]);
+    vi.stubEnv('AIWS_NATIVE_BIN', join(root, 'missing'));
+    run.status = 'running';
+    await expect(transfer.input(run.id)).rejects.toThrow('ENOENT');
+    expect(readdirSync(staging)).toEqual([]);
+  });
+
   it.skipIf(!hasNativeBinary)('moves a run to a remote worker with the native binary and delivers its result through the code host with the service\'s credentials', async () => {
     const context = await setup(), { service, host, call } = context;
     let downloaded: any, completed: any, finished: any, uploadedFirst = '';
@@ -332,10 +351,10 @@ describe.skipIf(!hasNativeBinary)('the worker side of the transfer (native binar
     const result = await runNative(args, { TMP: temp, TEMP: temp, TMPDIR: temp });
     return { root, result, temp };
   };
-  const input = writeZipArchive(new Map<string, Buffer | { content: Buffer; executable: boolean }>([
+  const input = hasNativeBinary ? zipFixture(new Map<string, Buffer | { content: Buffer; executable: boolean }>([
     ['input/prompt.md', Buffer.from('Değişiklik yap 🚀\n')], ['input/run.sh', { content: Buffer.from('#!/bin/sh\n'), executable: true }],
     ['input/görsel [1].png', Buffer.from([1, 2, 3])], ['skills/review/SKILL.md', Buffer.from('# Review\n')],
-  ]));
+  ])) : Buffer.alloc(0);
 
   it('writes the input and clones the task branch without a remote, and leaves no temporary file', async () => {
     const source = sourceBundle();
@@ -369,19 +388,19 @@ describe.skipIf(!hasNativeBinary)('the worker side of the transfer (native binar
 
   it('refuses entries that leave their folder, absolute paths, symbolic links and damaged entries, and removes what it wrote', async () => {
     for (const name of ['../escape.txt', 'input/../../escape.txt', '/etc/escape.txt', 'C:/escape.txt', 'input/../skills/../../x', 'other/file.txt', 'input']) {
-      const { root, result, temp } = await download(writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], [name, Buffer.from('x')]])));
+      const { root, result, temp } = await download(zipFixture(new Map([['input/first.txt', Buffer.from('ok')], [name, Buffer.from('x')]])));
       expect(result, name).toEqual({ code: 1, stdout: '', stderr: `✗ The run input has an entry outside its folders: ${name}\n` });
       expect(existsSync(join(root, 'escape.txt'))).toBe(false);
       expect([readdirSync(join(root, 'input')), readdirSync(temp)], name).toEqual([[], []]);
     }
-    const link = writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], ['input/link', Buffer.from('/etc/passwd')]]));
+    const link = zipFixture(new Map([['input/first.txt', Buffer.from('ok')], ['input/link', Buffer.from('/etc/passwd')]]));
     // Mark the second entry as a symbolic link in its external attributes.
     const central = link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), link.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 1);
     link.writeUInt32LE((0o120777 << 16) >>> 0, central + 38);
     const linked = await download(link);
     expect(linked.result.stderr).toBe('✗ ZIP entry input/link is a symbolic link.\n');
     expect(readdirSync(join(linked.root, 'input'))).toEqual([]);
-    const damaged = writeZipArchive(new Map([['input/first.txt', Buffer.from('ok')], ['input/second.txt', Buffer.from('a'.repeat(100))]]));
+    const damaged = zipFixture(new Map([['input/first.txt', Buffer.from('ok')], ['input/second.txt', Buffer.from('a'.repeat(100))]]));
     damaged.writeUInt32LE(10, damaged.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
     const broken = await download(damaged);
     expect(broken.result.stderr).toBe('✗ ZIP entry input/second.txt is damaged.\n');

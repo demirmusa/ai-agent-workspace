@@ -1,5 +1,5 @@
-//! The run input archive (`GET runs/:run/workspace/input`), a ZIP file the service writes with `writeZipArchive` of
-//! `src/shared/core/zip-archive.ts`: stored or deflated entries, no ZIP64. The reader keeps the rules of that module's
+//! The run input archive (`GET runs/:run/workspace/input`), a ZIP file the service packs through `write::pack`.
+//! Stored or deflated entries, no ZIP64. The reader keeps the rules of `src/shared/core/zip-archive.ts`'s
 //! `readZipEntries`, in the same order and with the same messages:
 //!
 //! * the entry count, then per entry of the central directory: encryption, symbolic links, the name (the caller's
@@ -11,6 +11,8 @@
 //! It reads from a file, never the whole archive into memory; a caller that writes files removes them when a later
 //! entry fails. The shared vectors in `src/shared/contract/vectors/`
 //! (`archive-paths.json`, `zip-archives.json`) run against this reader and the TypeScript one.
+
+pub(crate) mod write;
 
 use crate::Error;
 use flate2::{Crc, Decompress, FlushDecompress, Status};
