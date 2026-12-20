@@ -143,7 +143,10 @@ date rules and keeps a summary only for the lifetime of that file verification. 
 or timestamp invalidates it. No provider configuration or credentials are read by the native scan.
 The project index expires on access after 30 seconds and keeps at most 12 projects within an estimated
 48 MiB budget. It stores searchable prefixes of first messages. Visible rows and imports read the
-full first message on demand when the prefix was truncated.
+full first message on demand when the prefix was truncated. External live sessions share one native
+summary batch and one title lookup per scan. Their first messages use the same public display
+limit as the history page. A provider's process registry takes precedence over the transcript
+when it reports the activity of an owned session.
 
 **Hand-over.** `nativeCommands` in the contract lists the command paths the binary owns: `control ask`, `control reply`, `control session`, `control ui`, `control complete`, `control request`, `control organize` (the two task changes a worker's token allows; the operator's `tasks update` stays TypeScript), `control transfer` and `control inspect` (whole groups) and `control runs complete` (one command of the `runs` group, whose other commands stay TypeScript). `cli/index.ts` finds the command words of the command line before it loads the command tree, reading through the options `aiws` and `aiws control` take before a command (`cli.rootOptions` and `cli.controlOptions` of the contract, which a test keeps equal to `program.ts` and `commands/control.ts`) and a `--`; the binary decides the same way, and both run the cases in `src/shared/contract/vectors/native-commands.json`. On a match the CLI runs the binary (`shared/core/native-binary.ts`, which also owns where the binary is) with the whole command line and the same standard streams, passes on SIGINT, SIGTERM and SIGHUP (on Windows a console Ctrl+C reaches the binary itself), and ends with the binary's exit code or signal. The TypeScript CLI owns nothing of such a command: a command moves whole and its TypeScript implementation is deleted in the same change; `aiws control --help` names the binary's commands from the contract. Any other command starts no process.
 

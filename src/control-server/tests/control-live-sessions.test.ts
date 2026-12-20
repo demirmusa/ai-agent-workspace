@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { startControlServer, type RunningControlServer } from '../server.js';
+import * as summaries from '../history-summary.js';
 import type { ProcessEvidence } from '../live-sessions.js';
 import type { ProjectTerminal, Run } from '../types.js';
 
@@ -108,6 +109,31 @@ describe('external live provider sessions', () => {
     const { server, request, codex, scans } = await setup(); codex(); codex(undefined, true, [], randomUUID());
     await Promise.all(Array.from({ length: 8 }, () => request('live-sessions'))); expect(scans()).toBe(1);
     expect(server.service.snapshot().events).toEqual([]);
+  });
+
+  it('keeps full live messages and reports each owned source from one shared summary batch', async () => {
+    const { server, codex, workspace, scans } = await setup();
+    const text = 'Long request ' + 'abc😀'.repeat(12000);
+    for (const source of [codex(), codex()]) {
+      writeFileSync(source.path, jsonl([{ type: 'session_meta', payload: { id: source.id, cwd: workspace } },
+        { type: 'event_msg', payload: { type: 'user_message', message: text } },
+        { type: 'event_msg', payload: { type: 'task_complete' } }]));
+    }
+    const batches = vi.spyOn(summaries, 'summarizeHistory');
+    const page = await server.service.liveSessions.state();
+    expect(page.items).toHaveLength(2);
+    for (const item of page.items) {
+      expect(item).toMatchObject({ firstUserMessage: text, title: 'Native console name', activity: 'idle' });
+      expect(item).not.toHaveProperty('status');
+    }
+    expect(batches).toHaveBeenCalledTimes(1);
+    expect(batches.mock.calls[0]![0]).toHaveLength(2);
+    batches.mockRestore();
+    page.items[0]!.title = 'Changed by caller';
+    page.warnings.push('New warning');
+    expect((await server.service.liveSessions.state()).items[0]!.title).toBe('Native console name');
+    expect((await server.service.liveSessions.state()).warnings).toEqual([]);
+    expect(scans()).toBe(1);
   });
 
   it('keeps the full live context after project activity checks and refreshes names without recreating managed sessions', async () => {
