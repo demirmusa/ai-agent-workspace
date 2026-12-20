@@ -443,6 +443,8 @@ export interface ControlState {
   /** The workspaces projects are grouped in, the default one first (service/workspaces.ts). */
   workspaces?: ProjectWorkspace[];
   agentAvailability?: Record<string, { available: boolean; runId: string | null; status: string }>;
+  /** Task counts per project (db/project-stats.ts), so that clients need not hold every task to count them. */
+  projectStats?: Record<string, ProjectStats>;
   /** Models last read from each provider, refreshed on request from the settings page. */
   providerModels?: Partial<Record<DefaultProvider, ProviderModelCatalog>>;
   /** Registered AI providers as the interface lists them; computed, never persisted. */
@@ -475,3 +477,10 @@ export type ControlTask = Task;
 export class ControlError extends Error {
   constructor(message: string, public statusCode = 400, public readonly headers: Readonly<Record<string, string>> = {}) { super(message); this.name = 'ControlError'; }
 }
+
+/**
+ * One project's tasks counted: `open` as the sidebar counts them (not archived, not done or cancelled, not a session
+ * continuation), `statuses` the tasks that are not archived by status, `archived` the archived ones, and the runs whose
+ * agent is running now.
+ */
+export interface ProjectStats { open: number; statuses: Record<string, number>; archived: number; latestUpdatedAt: string | null; runningAgents: number }

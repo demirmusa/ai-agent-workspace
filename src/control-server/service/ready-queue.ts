@@ -5,7 +5,7 @@ import type { ControlContext } from './context.js';
 export interface ReadyQueueDependencies {
   startTask(taskId: string): Run;
   startQueuedTask(taskId: string): Promise<Run>;
-  /** Publishes pending state changes to clients at once. */
+  /** Commits pending state changes and publishes them to clients at once; mark what was changed before. */
   publish(): void;
   /** A session operation of the task is in progress. */
   continuing(taskId: string): boolean;
@@ -50,6 +50,8 @@ export class ReadyQueueDispatcher {
       if (deps.retryAt(task.id) > current) continue;
       const reason = task.queueReason;
       // Starting prepares the workspace synchronously, so clients first receive the task as it is (a just-created card).
+      // Publishing commits the state first: the changes made so far are marked before it.
+      if (changed.length) ctx.changed({ tasks: changed.splice(0) });
       deps.publish();
       try { deps.startTask(task.id); } catch (error) {
         if (error instanceof ControlError) { task.queueReason = error.message; if (reason !== error.message) changed.push(task); }

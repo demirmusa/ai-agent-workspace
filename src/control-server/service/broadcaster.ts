@@ -1,10 +1,10 @@
 import type { ControlStore } from '../store.js';
 import type { ServiceMetrics } from '../metrics.js';
 import type { ControlState, TaskMessage } from '../types.js';
-import type { ChangeConsumer, StateChange } from '../state-changes.js';
+import type { StateChange } from '../state-changes.js';
+import { CapturedChanges, type BroadcastChanges, type CapturedKind } from '../db/change-capture.js';
 import { JOURNAL_DELTA, type JournalEntries, type JournalKind } from '../store-journal.js';
-import { activeMs, runEnded } from './common.js';
-import { timedRecords } from './state-view.js';
+import { activeMs, activeTimeRunning, runEnded } from './common.js';
 
 export type ChangeEmitter = (event: 'change' | 'update' | 'terminal', ...args: unknown[]) => void;
 
@@ -19,6 +19,11 @@ const TERMINAL_INTERVAL_MS = 16;
 /**
  * Persists state changes in the background and publishes them to clients: the compact
  * state at most once per frame interval, journal deltas, run output and PTY chunks.
+ *
+ * Each broadcast first commits the pending save and then sends the records those commits changed (db/change-capture.ts),
+ * whatever code wrote them. A commit outside a broadcast (a save retried after a failure, a sweep that found an unmarked
+ * change) schedules one; a save of terminal output goes out with the next broadcast. Records the tables refused are
+ * sent from memory with every broadcast until they are stored.
  *
  * The journal is not in memory: the store hands each appended entry over (store-journal.ts), and only the entries
  * since the previous broadcast are kept, to go out as its delta. Every broadcast carries the journal cursor it reaches,
@@ -43,12 +48,13 @@ export class StateBroadcaster {
   private closed = false;
   /** Grows with every change and across restarts, so clients can tell which of two state copies is newer. */
   private changes = Date.now();
-  /** The records changed since the previous broadcast; the patch serializes only those. */
-  private readonly marks: ChangeConsumer;
+  /** The records committed since the previous broadcast; the patch sends those. */
+  private captured = new CapturedChanges();
+  private broadcasting = false;
 
   constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) {
-    this.marks = store.changes.consumer();
     store.journal.onAppend((kind, entry) => this.journaled(kind, entry));
+    store.onCommit((changes, terminal) => { this.captured.merge(changes); if (!terminal && !this.broadcasting) this.schedule(); });
   }
 
   /**
@@ -60,6 +66,9 @@ export class StateBroadcaster {
     this.changes++;
     this.store.scheduleSave(change);
     if (change?.full) this.fullBroadcast = true;
+    this.schedule();
+  }
+  private schedule(): void {
     if (this.broadcastTimer || this.closed) return;
     // Leading edge: an isolated change goes out on the next turn (batching this turn's
     // mutations); bursts are throttled to one broadcast per 40 ms.
@@ -121,12 +130,16 @@ export class StateBroadcaster {
   private broadcast(): void {
     const started = performance.now();
     this.lastBroadcast = Date.now();
-    const delta = this.fullBroadcast ? null : this.journalDelta(), dirty = this.marks.take();
-    dirty.add(timedRecords(this.store.state));
-    dirty.add({ tasks: [...this.touched] }); this.touched.clear();
+    this.broadcasting = true;
+    try { this.store.commitPending(); } finally { this.broadcasting = false; }
+    const refreshed = new Map<CapturedKind, Set<string>>([['runs', new Set(this.store.state.runs.filter(activeTimeRunning).map((run) => run.id))], ['tasks', new Set(this.touched)]]);
+    for (const [kind, ids] of this.store.refusedIds()) { const set = refreshed.get(kind as CapturedKind) ?? new Set(); for (const id of ids) set.add(id); refreshed.set(kind as CapturedKind, set); }
+    const changes: BroadcastChanges = { captured: this.captured, refreshed };
+    this.captured = new CapturedChanges(); this.touched.clear();
+    const delta = this.fullBroadcast ? null : this.journalDelta();
     this.fullBroadcast = false; this.markPublished();
     const cursor = this.store.journal.cursor();
-    if (delta) this.emit('change', this.view(false), delta, dirty, cursor); else this.emit('change', this.view(true), undefined, dirty, cursor);
+    if (delta) this.emit('change', this.view(false), delta, changes, cursor); else this.emit('change', this.view(true), undefined, changes, cursor);
     this.metrics?.broadcasts.record(performance.now() - started);
   }
   /** Entries journaled so far count as delivered; clients load the newest page with the full state. */

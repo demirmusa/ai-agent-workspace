@@ -3,10 +3,9 @@ import type { CodeHostClaimsView } from './code-host-claims.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { effectiveProviderSettings } from '../provider-settings.js';
 import { executionBackends, type RuntimeHandle } from '../execution-backends/index.js';
-import type { StateChange } from '../state-changes.js';
 import type { StoreJournal } from '../store-journal.js';
 import type { ControlState, Project, ProjectTeam, Run, TaskOrganization } from '../types.js';
-import { activeMs, activeTimeRunning, runEnded } from './common.js';
+import { activeMs, runEnded } from './common.js';
 
 const aiProviderInfo = aiProviders.info();
 
@@ -23,6 +22,8 @@ export interface StateViewSources {
   claims: () => CodeHostClaimsView;
   /** The journal's newest page and each task's summary (store-journal.ts). */
   journal: Pick<StoreJournal, 'newest' | 'summary'>;
+  /** Task counts per project (db/project-stats.ts). */
+  projectStats: () => NonNullable<ControlState['projectStats']>;
 }
 
 /** Whether each agent profile can take work now, and the run or planning request that holds it. */
@@ -41,9 +42,6 @@ function projectTeams(projects: readonly Project[], team: StateViewSources['proj
   return entries.length ? { projectTeams: Object.fromEntries(entries) } : {};
 }
 
-/** Records whose view changes with time alone, the active time of a running run; every broadcast compares them. */
-export function timedRecords(state: ControlState): StateChange { return { runs: state.runs.filter(activeTimeRunning) }; }
-
 /**
  * A JSON-ready view sharing objects with the live state: serialize it at once.
  * Terminal replays are never part of the state; they stream separately. Each task carries its journal summary
@@ -55,7 +53,7 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   const tasks = state.tasks.map((task) => { const journal = sources.journal.summary(task.id); return journal ? { ...task, journal } : task; });
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
   const { terminals: _terminals, ...rest } = state, claims = sources.claims();
-  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, agentAvailability: agentAvailability(state, sources),
+  return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
     controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),

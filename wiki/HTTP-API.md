@@ -108,7 +108,7 @@ System administrators only (single-user mode: the local user and the control tok
 
 | `type` | Content |
 |---|---|
-| `state` | First message: full state. Later messages: a `patch` with changed values and per-collection `upsert`, `remove` and `order`, and the new journal entries as `delta: { events, messages }` |
+| `state` | First message: full state. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. Keep records in arrival order and append new ones; only `projects`, `agents`, `skills`, `workflows` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }` |
 | `update` | Batched run output with its journal entries: `{ events, messages, runs, tasks }`; `tasks` holds the new `journal` summary of each task an entry belongs to |
 | `terminal` | `{ runId, offset, data }` PTY output |
 | `shells` | `{ projectId }`: the project terminal list changed |

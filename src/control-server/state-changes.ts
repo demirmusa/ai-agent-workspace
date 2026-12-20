@@ -1,16 +1,16 @@
 /**
- * Which records of the state changed, so that a save and a broadcast serialize only those records instead of the whole
- * state on every change.
+ * Which records of the state changed, so that a save serializes only those records instead of the whole state on every
+ * change. The broadcast does not read these marks: it sends what the save's commits changed (db/change-capture.ts).
  *
  * The service mutates its state in place and then calls `changed()` (or the store's `scheduleSave()`), naming the records
  * it changed in place when it knows them. A record that appears, disappears or moves needs no mark: its consumers compare
- * the ids. A change that names nothing (`changed()`) or asks for a full broadcast marks everything, and the next save and
- * broadcast compare the whole state as before. Top-level values that are not collections are small and always compared.
+ * the ids. A change that names nothing (`changed()`) or asks for a full broadcast marks everything, and the next
+ * save compares the whole state as before. Top-level values that are not collections are small and always compared.
  *
- * The store owns the one `StateChanges`; each consumer (the scheduled save, the state broadcast) takes the marks gathered
- * since it last looked. Besides the marked records, each pass re-checks a rotating slice of the rest, so a mark that a
- * code path forgot delays a record by a few passes instead of losing it. In tests and with `AIWS_DEBUG_STATE_DIFF=1` both
- * consumers also run the full comparison and report every record the marks missed.
+ * The store owns the one `StateChanges`; its consumer, the scheduled save, takes the marks gathered since it last looked.
+ * Besides the marked records, each pass re-checks a rotating slice of the rest, so a mark that a code path forgot delays
+ * a record by a few passes instead of losing it. In tests and with `AIWS_DEBUG_STATE_DIFF=1` the save also runs the full
+ * comparison and reports every record the marks missed.
  */
 
 /** State collections whose records have an `id`: stored one row per record and patched record by record. */
@@ -82,7 +82,7 @@ export const checkingStateChanges = (): boolean => process.env.AIWS_DEBUG_STATE_
 
 /** A record that changed although no mark named it: a `changed()` call is missing its ids. */
 export class MissedChangeError extends Error {
-  constructor(readonly where: 'save' | 'broadcast', readonly collection: string, readonly id: string) {
+  constructor(readonly where: 'save', readonly collection: string, readonly id: string) {
     super(`State change check: ${collection} record ${id} changed without a mark before the ${where}. Name it in the changed() call of the code that changed it.`);
     this.name = 'MissedChangeError';
   }

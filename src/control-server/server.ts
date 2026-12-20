@@ -13,7 +13,7 @@ import { agentSkillTargets, manageAgentSkills, syncProjectManagerSkill } from '.
 import { LOOPBACK_HOSTS, SECURITY_HEADERS, bearerToken, holdBody, listen, loggedUrl, proxyTrust, requestGuard, requestPath, sendError, sendJson } from './http/request.js';
 import { isServicePath, uiAssets } from './http/static-assets.js';
 import { StateStream } from './http/state-stream.js';
-import type { DirtyRecords } from './state-changes.js';
+import type { BroadcastChanges } from './db/change-capture.js';
 import type { JournalCursor, JournalEntries } from './store-journal.js';
 import { RouteContext, routeKey, type RouteServices } from './http/routes/context.js';
 import { Router } from './http/routes/index.js';
@@ -92,7 +92,8 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.store.state.tasks, runs: () => service.store.state.runs, task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
     registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
-    onChange: (listener) => { service.on('change', listener); return () => { service.off('change', listener); }; } });
+    findTask: (taskId) => service.store.state.tasks.find((task) => task.id === taskId), findRun: (runId) => service.store.state.runs.find((run) => run.id === runId),
+    onChange: (listener) => { const changed = (_state: unknown, _delta: unknown, changes: BroadcastChanges): void => listener(changes); service.on('change', changed); return () => { service.off('change', changed); }; } });
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
@@ -161,7 +162,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   attachVoiceRelay(server, voiceRelay);
 
   // Broadcasts are patches against the previous one; a client applies them to the full state it received on connect.
-  service.on('change', (state: ControlState, delta: JournalEntries | undefined, dirty: DirtyRecords, cursor: JournalCursor) => stream.change(state, delta, dirty, cursor));
+  service.on('change', (state: ControlState, delta: JournalEntries | undefined, changes: BroadcastChanges, cursor: JournalCursor) => stream.change(state, delta, changes, cursor));
   service.on('update', (value: object, cursor?: JournalCursor) => stream.send('update', value, cursor));
   for (const type of ['terminal', 'shells', 'files', 'draft', 'organize'] as const) service.on(type, (value: object) => stream.send(type, value));
   plugins.on('plugins', (value: { id: string }) => { stream.send('plugins', value); service.pluginsChanged(); });

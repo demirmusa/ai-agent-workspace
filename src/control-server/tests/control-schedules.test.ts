@@ -135,7 +135,7 @@ describe('recurring schedules', () => {
     expect(Date.parse(stored.nextRunAt!)).toBeGreaterThan(Date.now() + 50 * 60_000);
     await waitFor(() => service.task(created[0]!.id).status, (status) => status === 'running', 5000);
     // While that task is still open, the next occurrence is skipped instead of piling up.
-    stored.nextRunAt = new Date(Date.now() - 1000).toISOString();
+    stored.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [stored] });
     await waitFor(() => service.schedules.schedule(schedule.id).lastOutcome?.status, (status) => status === 'skipped', 5000);
     expect(service.snapshot().tasks.filter((task) => task.scheduleId === schedule.id)).toHaveLength(1);
     // A manual run is extra: it does not count against the timetable.

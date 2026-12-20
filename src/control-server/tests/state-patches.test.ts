@@ -1,29 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import { StatePatches } from '../http/state-patches.js';
+import { CapturedChanges, type BroadcastChanges, type CapturedChange, type CapturedKind } from '../db/change-capture.js';
 
 describe('state patches', () => {
   const task = (id: string, title = id) => ({ id, title });
+  const changes = (captured: Array<[CapturedKind, string, CapturedChange['op'], boolean?]> = [], refreshed: Array<[CapturedKind, string]> = []): BroadcastChanges => {
+    const value = new CapturedChanges();
+    for (const [kind, id, op, moved] of captured) value.add(kind, id, { op, ...(moved ? { moved } : {}) });
+    const sets = new Map<CapturedKind, Set<string>>();
+    for (const [kind, id] of refreshed) { const set = sets.get(kind) ?? new Set(); set.add(id); sets.set(kind, set); }
+    return { captured: value, refreshed: sets };
+  };
 
-  it('sends the first state in full, then only changed records, removals, order and values', () => {
+  it('sends the first state in full, then the captured records, removals and changed values', () => {
     const patches = new StatePatches();
-    expect(patches.next({ tasks: [task('a'), task('b')], settings: { x: 1 } })).toEqual({ state: { tasks: [task('a'), task('b')], settings: { x: 1 } } });
-    expect(patches.next({ tasks: [task('a'), task('b')], settings: { x: 1 } })).toEqual({ patch: {} });
-    expect(patches.next({ tasks: [task('a', 'renamed'), task('b')], settings: { x: 2 } })).toEqual({ patch: { values: { settings: { x: 2 } }, collections: { tasks: { upsert: [task('a', 'renamed')] } } } });
-    expect(patches.next({ tasks: [task('c'), task('a', 'renamed')], settings: { x: 2 } })).toEqual({ patch: { collections: { tasks: { upsert: [task('c')], remove: ['b'], order: ['c', 'a'] } } } });
+    expect(patches.next({ tasks: [task('a'), task('b')], settings: { x: 1 } }, changes())).toEqual({ state: { tasks: [task('a'), task('b')], settings: { x: 1 } } });
+    expect(patches.next({ tasks: [task('a'), task('b')], settings: { x: 1 } }, changes())).toEqual({ patch: {} });
+    expect(patches.next({ tasks: [task('a', 'renamed'), task('b')], settings: { x: 2 } }, changes([['tasks', 'a', 'update']]))).toEqual({ patch: { values: { settings: { x: 2 } }, collections: { tasks: { upsert: [task('a', 'renamed')] } } } });
+    // A captured id the audience does not see (deleted, or filtered out of its state) is removed; tasks carry no order.
+    expect(patches.next({ tasks: [task('a', 'renamed'), task('c')] }, changes([['tasks', 'c', 'insert'], ['tasks', 'b', 'delete'], ['tasks', 'hidden', 'update', true]])))
+      .toEqual({ patch: { values: { settings: null }, collections: { tasks: { upsert: [task('c')], remove: ['b', 'hidden'] } } } });
   });
 
-  it('sends a state carrying the journal in full and a full state again after a reset', () => {
+  it('sends refreshed records without a write, and the order of a catalog whose records moved', () => {
     const patches = new StatePatches();
-    patches.next({ tasks: [task('a')] });
-    expect(patches.next({ tasks: [task('a')], events: [] })).toHaveProperty('state');
-    expect(patches.next({ tasks: [task('a')] })).toEqual({ patch: {} });
-    patches.reset();
-    expect(patches.next({ tasks: [task('a')] })).toHaveProperty('state');
+    patches.next({ runs: [task('r1')], projects: [task('p1'), task('p2')] }, changes());
+    expect(patches.next({ runs: [task('r1')], projects: [task('p2'), task('p1')] }, changes([['projects', 'p1', 'update', true], ['projects', 'p2', 'update', true]], [['runs', 'r1'], ['runs', 'gone']])))
+      .toEqual({ patch: { collections: { runs: { upsert: [task('r1')] }, projects: { upsert: [task('p1'), task('p2')], order: ['p2', 'p1'] } } } });
   });
 
-  it('clears values and collections the state no longer has', () => {
+  it('sends a state carrying the journal in full', () => {
     const patches = new StatePatches();
-    patches.next({ tasks: [task('a')], generalWorkspace: { id: 'g' } });
-    expect(patches.next({})).toEqual({ patch: { values: { generalWorkspace: null }, collections: { tasks: { order: [] } } } });
+    patches.next({ tasks: [task('a')] }, changes());
+    expect(patches.next({ tasks: [task('a')], events: [] }, changes())).toHaveProperty('state');
+    expect(patches.next({ tasks: [task('a')] }, changes())).toEqual({ patch: {} });
   });
 });

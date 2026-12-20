@@ -299,7 +299,7 @@ class ProjectScope implements VisibleScope {
     set('plannerMessages', (messages) => messages.filter((message) => access.sees(message.projectId)));
     set('schedules', (schedules) => access.inProjects(schedules));
     set('workflows', (workflows) => access.inProjects(workflows));
-    for (const key of ['resolvedProviderSettings', 'projectTeams', 'projectClaims', 'organizations', 'ignoredWorkItems', 'codeHostWatch'] as const) set(key, (record) => this.keyed(record as Record<string, unknown>));
+    for (const key of ['resolvedProviderSettings', 'projectStats', 'projectTeams', 'projectClaims', 'organizations', 'ignoredWorkItems', 'codeHostWatch'] as const) set(key, (record) => this.keyed(record as Record<string, unknown>));
     set('agentAvailability', (availability) => Object.fromEntries(Object.entries(availability).map(([agentId, entry]) => [agentId, entry.runId && !this.run(entry.runId) ? { ...entry, runId: null } : entry])));
     if (view.generalWorkspace && !access.sees(view.generalWorkspace.id)) delete filtered.generalWorkspace;
     filtered.access = access.view();

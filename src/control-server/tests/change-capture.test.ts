@@ -1,0 +1,56 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ControlStore } from '../store.js';
+import type { CapturedChanges } from '../db/change-capture.js';
+import type { Project, Question, Run, Task } from '../types.js';
+
+const roots: string[] = [], stores: ControlStore[] = [];
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+const at = '2026-01-01T00:00:00.000Z';
+const project = (id: string): Project => ({ id, name: id, description: '', repositoryPath: `/repo/${id}`, connection: null, createdAt: at, updatedAt: at });
+const task = (id: string, projectId = 'p1'): Task => ({ id, projectId, title: id, description: '', status: 'backlog', priority: 0, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: at, updatedAt: at });
+const run = (id: string, taskId: string): Run => ({ id, taskId, provider: 'codex', status: 'running', startedAt: at, finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', pendingCommands: [], continuation: 0 });
+const question = (id: string, runId: string, taskId: string): Question => ({ id, runId, taskId, text: id, kind: 'question', source: 'agent', answer: null, status: 'pending', createdAt: at, answeredAt: null });
+const find = <T extends { id: string }>(items: T[], id: string): T => items.find((item) => item.id === id)!;
+/** The captured changes as plain values. */
+const plain = (changes: CapturedChanges): Record<string, Record<string, unknown>> => Object.fromEntries([...changes.records].map(([kind, ids]) => [kind, Object.fromEntries(ids)]));
+
+describe('change capture', () => {
+  it('reports the records each commit wrote, with what they were before, and nothing for a write that changed nothing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
+    const store = new ControlStore(root); stores.push(store);
+    const commits: Array<Record<string, Record<string, unknown>>> = [];
+    store.onCommit((changes) => commits.push(plain(changes)));
+    const state = store.state;
+    state.projects.push(project('p1'), project('p2')); state.tasks.push(task('t1'), task('t2'), task('t3', 'p2')); state.runs.push(run('r1', 't1')); state.questions.push(question('q1', 'r1', 't1'));
+    store.save();
+    expect(commits.pop()).toMatchObject({ projects: { p1: { op: 'insert' }, p2: { op: 'insert' } }, tasks: { t1: { op: 'insert' }, t3: { op: 'insert' } }, runs: { r1: { op: 'insert' } }, questions: { q1: { op: 'insert' } } });
+
+    store.save();
+    expect(commits).toEqual([]);
+
+    const t1 = find(state.tasks, 't1'); t1.status = 'ready'; t1.updatedAt = '2026-01-02T00:00:00.000Z'; find(state.runs, 'r1').status = 'completed';
+    store.save();
+    expect(commits.pop()).toEqual({ tasks: { t1: { op: 'update', oldStatus: 'backlog', oldUpdatedAt: at } }, runs: { r1: { op: 'update', oldStatus: 'running' } } });
+
+    // A change in a child table (the task's tags) is the task's change; a reorder moves the records.
+    find(state.tasks, 't2').tags = ['a', 'b'];
+    state.projects.reverse();
+    store.save();
+    expect(commits.pop()).toMatchObject({ tasks: { t2: { op: 'update', oldStatus: 'backlog' } }, projects: { p1: { op: 'update', moved: true }, p2: { op: 'update', moved: true } } });
+
+    // Deleting a project takes its task with it; a deleted question is reported once.
+    state.projects.splice(state.projects.findIndex((item) => item.id === 'p2'), 1); state.tasks.splice(state.tasks.findIndex((item) => item.id === 't3'), 1); state.questions.splice(0, 1);
+    store.save();
+    const deleted = commits.pop()!;
+    expect(deleted.projects!.p2).toMatchObject({ op: 'delete' });
+    expect(deleted.tasks!.t3).toMatchObject({ op: 'delete' });
+    expect(deleted.questions).toEqual({ q1: { op: 'delete' } });
+    expect(commits).toEqual([]);
+  });
+});

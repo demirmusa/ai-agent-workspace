@@ -223,10 +223,13 @@ describe('control store on the relational tables', () => {
   it('writes only the changed parts of a changed record', () => {
     let store = open(directory());
     fill(store.state); store.save();
+    // Rows of the database file only: the change capture's notes (temp triggers, db/change-capture.ts) are left out.
+    const uncaptured = (value: ControlStore): ControlStore => { const db = (value as unknown as { db: DatabaseSync }).db; for (const { name } of db.prepare("SELECT name FROM sqlite_temp_master WHERE type = 'trigger'").all() as Array<{ name: string }>) db.exec(`DROP TRIGGER temp.${name}`); return value; };
+    uncaptured(store);
     const written = (change: () => void): number => { const before = changes(store); change(); store.save(); return changes(store) - before; };
     expect(written(() => undefined)).toBe(0);
     // Read back, every record has the digest of the rows it was read from: a save writes nothing.
-    store = reopen(store);
+    store = uncaptured(reopen(store));
     expect(written(() => undefined)).toBe(0);
     const task = store.state.tasks[0]!;
     // A field of the task's own row: that row only.

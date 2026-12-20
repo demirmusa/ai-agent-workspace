@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StateBroadcaster } from '../service/broadcaster.js';
 import type { ControlStore } from '../store.js';
-import { StateChanges } from '../state-changes.js';
 
 // PTY output relayed to clients: the first chunk of a quiet run goes out on the next turn, not after a timer (an echo
 // must not wait for one), and what follows within 16 ms is merged into one message that keeps the first chunk's offset.
@@ -11,7 +10,7 @@ afterEach(() => { vi.useRealTimers(); });
 function relay() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'performance'] });
   const chunks: Chunk[] = [];
-  const store = { state: { runs: [] }, journal: { onAppend: () => () => {}, cursor: () => ({ events: 0, messages: 0 }) }, changes: new StateChanges(), scheduleSave: () => {} } as unknown as ControlStore;
+  const store = { state: { runs: [] }, journal: { onAppend: () => () => {}, cursor: () => ({ events: 0, messages: 0 }) }, onCommit: () => () => {}, commitPending: () => {}, refusedIds: () => new Map(), scheduleSave: () => {} } as unknown as ControlStore;
   const broadcaster = new StateBroadcaster(store, (event, value) => { if (event === 'terminal') chunks.push(value as Chunk); }, () => ({}) as never);
   return { broadcaster, chunks };
 }

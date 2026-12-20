@@ -5,6 +5,7 @@ import type { CodeHostProvider } from './code-hosts.js';
 import { PLUGIN_API_VERSION, PLUGIN_LIMITS, fail, type PluginManifest } from './plugin-manifest.js';
 import { matchPath, patternParts } from './http/route-pattern.js';
 import { runEnded } from './service/common.js';
+import type { BroadcastChanges } from './db/change-capture.js';
 
 /**
  * Server code of enabled plugins: activation with its context API, plugin routes, task/run events, prompt contributions,
@@ -18,9 +19,13 @@ export interface PluginServerHost {
   tasks(): Task[];
   runs(): Run[];
   task(taskId: string): Task;
+  /** The task or run with this id, or undefined. */
+  findTask(taskId: string): Task | undefined;
+  findRun(runId: string): Run | undefined;
   saveTask(input: unknown, taskId?: string): Promise<Task>;
   sendTaskMessage(taskId: string, input: unknown): Promise<unknown>;
-  onChange(listener: () => void): () => void;
+  /** Calls `listener` after each state broadcast with the records it changed (db/change-capture.ts). */
+  onChange(listener: (changes: BroadcastChanges) => void): () => void;
   /** Adds a plugin's code host (control-server/code-hosts.ts); returns the function that removes it. */
   registerCodeHost(pluginId: string, provider: CodeHostProvider): () => void;
 }
@@ -47,14 +52,12 @@ export class PluginServerRuntimes {
   private readonly runtimes = new Map<string, ServerRuntime>();
   private readonly errors = new Map<string, string>();
   private readonly logs = new Map<string, PluginLogEntry[]>();
-  private snapshot = new Map<string, { status: string; updatedAt: string }>();
-  private runSnapshot = new Map<string, string>();
   private stopWatching: (() => void) | undefined;
 
   constructor(private readonly host: PluginServerHost | undefined, private readonly data: PluginDataStore) {}
 
   /** Starts the task/run event feed. */
-  watch(): void { if (this.host && !this.stopWatching) { this.captureSnapshot(); this.stopWatching = this.host.onChange(() => this.emitStateEvents()); } }
+  watch(): void { if (this.host && !this.stopWatching) this.stopWatching = this.host.onChange((changes) => this.emitStateEvents(changes)); }
   async close(): Promise<void> { this.stopWatching?.(); this.stopWatching = undefined; for (const id of [...this.runtimes.keys()]) await this.deactivate(id); }
   active(id: string): boolean { return this.runtimes.has(id); }
   status(id: string, declared: boolean): PluginServerStatus {
@@ -93,7 +96,7 @@ export class PluginServerRuntimes {
       settings: { get: (key?: string) => { const values = data.settings(id, manifest); return key === undefined ? values : values[key]; }, onChange: (listener: (settings: Record<string, unknown>) => void) => { runtime.settingsListeners.add(listener); return () => runtime.settingsListeners.delete(listener); } },
       storage: { get: async (key?: string) => data.storage(id, key), set: (key: string, value: unknown) => data.setStorage(id, key, value), delete: (key: string) => data.setStorage(id, key, null) },
       routes: { get: route('GET'), post: route('POST'), put: route('PUT'), patch: route('PATCH'), delete: route('DELETE') },
-      events: { on: (event: string, listener: (payload: unknown) => void) => { if (!this.snapshot.size && !this.runSnapshot.size) this.captureSnapshot(); const set = runtime.listeners.get(event) ?? new Set(); set.add(listener); runtime.listeners.set(event, set); return () => set.delete(listener); } },
+      events: { on: (event: string, listener: (payload: unknown) => void) => { const set = runtime.listeners.get(event) ?? new Set(); set.add(listener); runtime.listeners.set(event, set); return () => set.delete(listener); } },
       prompt: { contribute: (contributor: PromptContributor) => { runtime.prompts.push(contributor); return () => { runtime.prompts = runtime.prompts.filter((item) => item !== contributor); }; } },
       // The provider is removed again when the plugin is turned off or its server code stops.
       codeHosts: { register: (provider: CodeHostProvider) => { const remove = host.registerCodeHost(id, provider); runtime.disposers.push(remove); return remove; } },
@@ -153,27 +156,27 @@ export class PluginServerRuntimes {
     }
     return parts.join('\n\n');
   }
-  private captureSnapshot(): void {
-    if (!this.host) return;
-    this.snapshot = new Map(this.host.tasks().map((task) => [task.id, { status: task.status, updatedAt: task.updatedAt }]));
-    this.runSnapshot = new Map(this.host.runs().map((run) => [run.id, run.status]));
-  }
-  private emitStateEvents(): void {
-    if (!this.host || ![...this.runtimes.values()].some((runtime) => runtime.listeners.size)) { if (this.snapshot.size || this.runSnapshot.size) { this.snapshot.clear(); this.runSnapshot.clear(); } return; }
-    const previous = this.snapshot, previousRuns = this.runSnapshot, tasks = this.host.tasks();
-    this.captureSnapshot();
+  /**
+   * Task and run events from the records a broadcast changed: a captured record knows whether it is new, deleted, or
+   * what its status and update time were before (db/change-capture.ts), so nothing is kept to compare with.
+   */
+  private emitStateEvents(changes: BroadcastChanges): void {
+    if (!this.host || ![...this.runtimes.values()].some((runtime) => runtime.listeners.size)) return;
+    const host = this.host;
     const emit = (event: string, payload: unknown): void => { for (const [id, runtime] of this.runtimes) for (const listener of runtime.listeners.get(event) ?? []) this.guard(id, `${event} listener`, () => listener(structuredClone(payload))); };
-    for (const task of tasks) {
-      const before = previous.get(task.id);
-      if (!before) emit('task.created', { task });
-      else if (before.updatedAt !== task.updatedAt) { emit('task.updated', { task }); if (before.status !== task.status) emit('task.statusChanged', { task, from: before.status, to: task.status }); }
+    for (const [id, change] of changes.captured.of('tasks')) {
+      const task = change.op === 'delete' ? undefined : host.findTask(id);
+      if (!task) { if (!change.created) emit('task.deleted', { taskId: id }); continue; }
+      if (change.op === 'insert') { emit('task.created', { task }); continue; }
+      if (change.oldUpdatedAt === undefined || change.oldUpdatedAt === task.updatedAt) continue;
+      emit('task.updated', { task });
+      if (change.oldStatus !== undefined && change.oldStatus !== task.status) emit('task.statusChanged', { task, from: change.oldStatus, to: task.status });
     }
-    const current = new Set(tasks.map((task) => task.id));
-    for (const id of previous.keys()) if (!current.has(id)) emit('task.deleted', { taskId: id });
-    for (const run of this.host.runs()) {
-      const before = previousRuns.get(run.id);
-      if (!before) emit('run.started', { run });
-      else if (before !== run.status && runEnded(run)) emit('run.finished', { run });
+    for (const [id, change] of changes.captured.of('runs')) {
+      const run = change.op === 'delete' ? undefined : host.findRun(id);
+      if (!run) continue;
+      if (change.op === 'insert') emit('run.started', { run });
+      else if (change.oldStatus !== undefined && change.oldStatus !== run.status && runEnded(run)) emit('run.finished', { run });
     }
     emit('state', {});
   }
