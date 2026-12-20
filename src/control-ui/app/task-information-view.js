@@ -47,7 +47,7 @@ function finalStatusText(item){
   const reply=completed&&runById(completed.runId)?.reply?.trim();
   if(reply)return reply;
   if(completed&&(messages.some(entry=>entry.runId===completed.runId&&entry.authorType==='system'&&entry.text===completed.message)
-    ||completed.runId&&olderTaskEntry(item.id,'messages',{runId:completed.runId,authorType:'system'})?.text===completed.message))return completed.message.trim();
+    ||olderTaskEntry(item.id,'messages',{completionId:completed.id,...(completed.runId?{runId:completed.runId}:{})})))return completed.message.trim();
   return (messages.findLast(isAgentReply)||olderTaskEntry(item.id,'messages',{authorType:'agent'}))?.text?.trim()||'';
 }
 function finalStatusHtml(item){

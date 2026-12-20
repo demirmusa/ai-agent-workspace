@@ -31,6 +31,7 @@ function trimTaskJournals(){
   }
   for(const [id,entry] of taskJournals){
     if(shown.has(id))continue;
+    entry.lookups?.clear();
     if(taskJournals.size>TASK_JOURNALS_KEPT||entry.expanded||!taskById(id)){
       entry.controller?.abort();taskJournals.delete(id);
     }
@@ -89,13 +90,18 @@ function olderTaskEntry(taskId,kind,filter){
   const entry=taskJournals.get(taskId);
   if(!entry?.older[kind])return;
   const params=new URLSearchParams({limit:'1',...filter}),path=`/tasks/${encodeURIComponent(taskId)}/${kind}?${params}`;
-  const saved=entry.lookups??=new Map();
-  if(saved.has(path))return saved.get(path);
-  saved.set(path,null);
+  const saved=entry.lookups??=new Map(),known=saved.get(path);
+  if(known&&(!known.retryAt||Date.now()<known.retryAt))return known.value;
+  const lookup={kind,filter};
+  saved.set(path,lookup);
   void api(path).then(page=>{
-    if(taskJournals.get(taskId)!==entry)return;
-    saved.set(path,page.items[0]);scheduleRender();
-  },failure=>reportClientError(failure,'journal summary'));
+    if(taskJournals.get(taskId)!==entry||saved.get(path)!==lookup)return;
+    lookup.value=page.items[0];scheduleRender();
+  },failure=>{
+    if(taskJournals.get(taskId)!==entry||saved.get(path)!==lookup)return;
+    lookup.retryAt=Date.now()+RECORD_RETRY_MS;
+    reportClientError(failure,'journal summary');setTimeout(scheduleRender,RECORD_RETRY_MS);
+  });
 }
 document.addEventListener('click',event=>{
   const button=event.target.closest?.('[data-journal-more]');if(!button)return;
@@ -106,6 +112,12 @@ function mergeTaskJournals(update){
   if(!taskJournals.size)return;
   for(const kind of JOURNAL_KINDS)for(const [taskId,items] of groupByTask(update[kind]||[])){
     const entry=taskJournals.get(taskId);if(!entry)continue;
+    for(const [path,lookup] of entry.lookups||[]){
+      if(lookup.kind!==kind)continue;
+      const {type,authorType,runId,completionId}=lookup.filter;
+      if(items.some(item=>(!type||item.type===type)&&(!runId||item.runId===runId)&&(!authorType||item.authorType===authorType)
+        &&(!completionId||item.authorType==='system')))entry.lookups.delete(path);
+    }
     entry[kind]=mergeJournalEntries(entry[kind],items,Infinity);
     if(!entry.reading)keepTaskJournalTail(entry,kind);
   }

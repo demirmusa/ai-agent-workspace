@@ -232,7 +232,7 @@ The event journal and the task messages are read from the database, oldest first
 | `/api/runs/:id/events` | GET | A run's events |
 | `/api/projects/:id/events` | GET | A project's own events (those whose data names the project, such as code host syncs); `type` keeps only the given types (a comma-separated list, such as `github.sync,github.error`) |
 
-Task journal pages accept `beforeId` in place of `cursor` when live updates have shifted the oldest entry held by the client. The id must belong to that task and journal. Task events can be filtered by `type` (comma-separated). Task messages accept `runId` and `authorType` (`agent`, `user`, `system`).
+Task journal pages accept `beforeId` in place of `cursor` when live updates have shifted the oldest entry held by the client. The id must belong to that task and journal. Task events can be filtered by `type` (comma-separated). Task messages accept `runId` and `authorType` (`agent`, `user`, `system`). `completionId` selects the system message that matches the completion event’s task, run and exact text.
 
 Without `limit`, `cursor` or `beforeId` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With a paging parameter, the server returns one page in the form `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
 

@@ -28,9 +28,11 @@ const eventTypes = (c: RouteContext) => (c.query.get('type') ?? '').split(',').m
 /** The event journal and task messages of a task, a run or a project, read from the database (store-journal.ts). */
 export const journalRoutes: Route[] = [
   route('GET', 'tasks/:task/messages', (c) => {
-    const taskId = c.service.task(c.args.task!).id, runId = c.query.get('runId'), authorType = c.query.get('authorType');
+    const taskId = c.service.task(c.args.task!).id, runId = c.query.get('runId'), authorType = c.query.get('authorType'), completionId = c.query.get('completionId');
     if (authorType !== null && authorType !== 'agent' && authorType !== 'user' && authorType !== 'system') throw new ControlError('Invalid authorType.');
-    return journalReply(c, (query) => c.service.store.journal.messages({ ...query, taskId, ...(runId ? { runId } : {}), ...(authorType ? { authorType } : {}) }), JOURNAL_READ_LIMIT.messages);
+    return journalReply(c, (query) => c.service.store.journal.messages({
+      ...query, taskId, ...(runId ? { runId } : {}), ...(authorType ? { authorType } : {}), ...(completionId ? { completionId } : {}),
+    }), JOURNAL_READ_LIMIT.messages);
   }),
   route('GET', 'tasks/:task/events', (c) => {
     const taskId = c.service.task(c.args.task!).id, types = eventTypes(c);

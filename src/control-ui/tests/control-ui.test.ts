@@ -1106,18 +1106,28 @@ describe('control center renderer with the real local API', () => {
     const append=(i:number)=>{
       const base={taskId:task.id,runId:null,createdAt:new Date(Date.UTC(2026,0,1,0,0,i)).toISOString()};
       journal.appendEvent({...base,id:'e'+i,type:i===0?'completed':'stdout',message:'event '+i});
-      journal.appendMessage({...base,id:'m'+i,agentId:null,authorType:i===0?'agent':'user',authorName:'Agent',text:'message '+i});
+      journal.appendMessage({...base,id:'m'+i,agentId:null,authorType:i===0?'agent':i<3?'system':'user',authorName:'Agent',text:i===1?'event 0':'message '+i});
     };
     for(let i=0;i<309;i++)append(i);
     await server.service.store.flush();
     await remountRenderer({'aiws.project':projectId});
     await wait(()=>expect(element('.task-card').textContent).toContain('Long journal'));
+    window.eval(`(()=>{
+      const original=api;
+      window.api=async(path,...rest)=>{
+        if(path.includes('completionId=')){window.api=original;throw new Error('Temporary summary failure');}
+        return original(path,...rest);
+      };
+    })()`);
     click('.task-card');
     const ids=(kind:string)=>window.eval(`taskJournals.get(selectedTaskId)?.${kind}.map(item=>item.id)`);
     await wait(()=>expect(ids('events')).toHaveLength(300));
     expect(ids('messages')).toHaveLength(300);
     expect(ids('events')[0]).toBe('e9');
     await wait(()=>expect(element('.task-final-status').textContent).toContain('message 0'));
+    await wait(()=>expect(window.eval('[...taskJournals.get(selectedTaskId).lookups.values()].some(item=>item.retryAt)')).toBe(true));
+    window.eval('for(const item of taskJournals.get(selectedTaskId).lookups.values())if(item.retryAt)item.retryAt=1;renderDetail()');
+    await wait(()=>expect(element('.task-final-status').textContent).toContain('event 0'));
     expect(element('[data-journal-more]').textContent).toBe('Önceki kayıtları yükle');
     append(309);server.service.updateTask(task.id,{priority:3});
     await wait(()=>expect(ids('events').at(-1)).toBe('e309'));
@@ -1126,8 +1136,10 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(ids('messages')).toHaveLength(310));
     expect(ids('events')).toEqual(Array.from({length:310},(_,i)=>'e'+i));
     expect(window.document.querySelector('[data-journal-more]')).toBeNull();
+    window.eval("openActivityEntries.add('e1');openRunSummaries.add('run_1');openCopyFields.add('field')");
     click('#close-panel');
     expect(window.eval(`taskJournals.has('${task.id}')`)).toBe(false);
+    expect(window.eval('openActivityEntries.size+openRunSummaries.size+openCopyFields.size')).toBe(0);
   });
 
   it('shows the full task activity history across runs in chronological order and updates it live', async () => {

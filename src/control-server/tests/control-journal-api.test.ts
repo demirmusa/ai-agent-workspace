@@ -45,6 +45,18 @@ function sse(response: Response) {
 }
 
 describe('journal API', () => {
+  it('finds the exact system note for a completion in the same task and run', async () => {
+    const { server, project, task, get } = await setup(), journal = server.service.store.journal;
+    const other = server.service.createTask({ projectId: project.id, title: 'Other' });
+    journal.appendEvent(event('completed', task.id, { type: 'completed', runId: 'one', message: 'Result' }));
+    for (const [id, taskId, runId, text] of [
+      ['summary', task.id, 'one', 'Result'], ['later', task.id, 'one', 'Unrelated'], ['different', task.id, 'two', 'Result'], ['other', other.id, 'one', 'Result'],
+    ] as const) journal.appendMessage({ ...message(id, taskId), authorType: 'system', runId, text });
+    const notes = async (id: string) => (await get<{ items: TaskMessage[] }>(`/tasks/${id}/messages?completionId=completed&limit=1`)).body.items;
+    expect((await notes(task.id)).map((item) => item.id)).toEqual(['summary']);
+    expect(await notes(other.id)).toEqual([]);
+  });
+
   it('pages a task’s, a run’s and a project’s journal from the database and answers the whole list without paging', async () => {
     const { server, project, task, get } = await setup(), journal = server.service.store.journal;
     const other = server.service.createTask({ projectId: project.id, title: 'Quiet task' });
