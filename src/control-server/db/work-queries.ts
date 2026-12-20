@@ -102,6 +102,13 @@ export function matchesDependency(id: string, title: string, issue: number | nul
   return number === null && (folded.startsWith(lower) || title.toLocaleLowerCase().includes(lower));
 }
 
+/** WorkRecords adds unsaved usage to its result in place. Keep stored totals private. */
+function copyTotals(source: ReadonlyMap<string, TaskRunUsage>): Map<string, TaskRunUsage> {
+  const copy = new Map<string, TaskRunUsage>();
+  for (const [id, value] of source) copy.set(id, { ...value });
+  return copy;
+}
+
 export class WorkQueries extends StatementCache {
   constructor(db: DatabaseSync) {
     super(db);
@@ -111,8 +118,13 @@ export class WorkQueries extends StatementCache {
   // No stored matches is the common answer to the service's one-second polls. Memory is always
   // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
   private readonly empty = new Map<string, Set<string>>();
+  /** Only the last bounded page of stored totals. The working set is always added afresh. */
+  private usagePage: { tasks: readonly string[]; skip: readonly string[]; totals: Map<string, TaskRunUsage> } | undefined;
 
-  changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
+  changed(table: 'tasks' | 'runs' | 'questions'): void {
+    this.empty.delete(table);
+    if (table === 'runs') this.usagePage = undefined;
+  }
 
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
   anyTask(query: TaskQuery, accept: (id: string) => boolean): boolean {
@@ -191,6 +203,10 @@ export class WorkQueries extends StatementCache {
   runUsage(taskIds: readonly string[] | undefined, skip: string[]): Map<string, TaskRunUsage> {
     const totals = new Map<string, TaskRunUsage>();
     if (taskIds && !taskIds.length) return totals;
+    const cacheable = taskIds && taskIds.length <= BATCH && skip.length <= BATCH && !this.db.isTransaction;
+    const page = this.usagePage;
+    const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+    if (cacheable && page && same(taskIds, page.tasks) && same(skip, page.skip)) return copyTotals(page.totals);
     this.excluding(skip, (exclude, params) => {
       const read = (batch?: readonly string[]): void => {
         const sql = `SELECT task_id AS taskId, TOTAL(u_input_tokens) AS inputTokens, TOTAL(u_output_tokens) AS outputTokens,
@@ -205,6 +221,7 @@ export class WorkQueries extends StatementCache {
       if (!taskIds) read();
       else for (let start = 0; start < taskIds.length; start += BATCH) read(taskIds.slice(start, start + BATCH));
     });
+    if (cacheable) this.usagePage = { tasks: [...taskIds], skip: [...skip], totals: copyTotals(totals) };
     return totals;
   }
 
@@ -213,7 +230,7 @@ export class WorkQueries extends StatementCache {
     if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
     const params = conditions.flatMap(([, params]) => params);
-    const key = params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
+    const key = !this.db.isTransaction && params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
     if (key && this.empty.get(table)?.has(key)) return [];
     const select = `SELECT id FROM ${table}${where}`;
     let matched = false;
