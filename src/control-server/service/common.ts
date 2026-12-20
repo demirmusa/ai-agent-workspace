@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { renderTerminalScreen } from '../terminal-screen.js';
 import { ControlError, type Run, type Task, type TaskStatus } from '../types.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
+import type { WorkRecords } from '../work-records.js';
 
 /** Shared helpers and constants of the control service modules. */
 
@@ -68,10 +69,10 @@ export function effectivePriorities(all: readonly QueueTask[]): Map<string, numb
 /**
  * Ready queue order. Unplaced tasks run by effective priority (see effectivePriorities), then oldest. Manually placed tasks keep
  * their positions; an unplaced task goes ahead of the first placed task with a lower effective priority. Blocked ones are skipped
- * when dispatched. `all` holds the tasks whose dependencies raise priorities; it defaults to `tasks`.
+ * when dispatched. `all` holds the tasks whose dependencies raise priorities (at least the blocked ones); it defaults to `tasks`.
  */
 export function readyQueue<T extends QueueTask>(tasks: readonly T[], all: readonly QueueTask[] = tasks): T[] {
-  const priorities = effectivePriorities(all), priority = (task: T) => priorities.get(task.id) ?? task.priority;
+  const priorities = effectivePriorities(all === tasks ? tasks : [...tasks, ...all]), priority = (task: T) => priorities.get(task.id) ?? task.priority;
   const placed = tasks.filter((task) => task.queueOrder !== undefined).sort((a, b) => a.queueOrder! - b.queueOrder! || a.createdAt.localeCompare(b.createdAt));
   const unplaced = tasks.filter((task) => task.queueOrder === undefined).sort((a, b) => priority(b) - priority(a) || a.createdAt.localeCompare(b.createdAt));
   const ordered: T[] = [];
@@ -86,9 +87,8 @@ export function continuationOrder(a: Pick<Task, 'queuedContinuation' | 'updatedA
   return (a.queuedContinuation?.queuedAt ?? a.updatedAt).localeCompare(b.queuedContinuation?.queuedAt ?? b.updatedAt) || a.id.localeCompare(b.id);
 }
 /** A queue time after every queued continuation, so two queued within the same millisecond keep their order. */
-export function continuationQueuedAt(tasks: readonly Task[]): string {
-  const latest = Math.max(0, ...tasks.map((task) => Date.parse(task.queuedContinuation?.queuedAt ?? '') || 0));
-  return new Date(Math.max(Date.now(), latest + 1)).toISOString();
+export function continuationQueuedAt(records: Pick<WorkRecords, 'latestContinuationQueuedAt'>): string {
+  return new Date(Math.max(Date.now(), records.latestContinuationQueuedAt() + 1)).toISOString();
 }
 /** A project-relative POSIX path that stays inside the project; a trailing slash marks a folder. */
 export const validAttachedFile = (value: string): boolean => value.length > 0 && value.length <= 1_000 && !/[\\\x00\r\n]/.test(value) && !value.startsWith('/') && !/^[A-Za-z]:/.test(value)

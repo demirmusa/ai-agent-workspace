@@ -41,6 +41,13 @@ export interface TaskQuery {
   withField?: 'handoffRequest' | 'historyResume' | 'externalHistory' | 'usageTrigger' | 'worktree' | 'queuedContinuation' | 'queueOrder' | 'workItem' | undefined;
   /** Tasks blocked by any of these tasks. */
   dependsOnAny?: readonly string[] | undefined;
+  /** Tasks blocked by at least one task. */
+  withDependencies?: true | undefined;
+  /**
+   * Tasks that take their project's default provider (no agent, provider override, command, current run or provider
+   * session of their own) and whose provider is not this one.
+   */
+  inheritsProviderOtherThan?: string | undefined;
   /** Tasks with something to deliver (service/common.ts hasMergeTarget) whose delivery is not settled (deliverySettled). */
   awaitingDelivery?: true | undefined;
 }
@@ -74,6 +81,8 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.workflowId === undefined || task.workflowId === query.workflowId || (task.workflowProgress?.definition.id === query.workflowId && task.workflowProgress.status === 'running'))
   && (query.withField === undefined || task[query.withField] !== undefined)
   && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
+  && (query.withDependencies === undefined || task.dependsOn.length > 0)
+  && (query.inheritsProviderOtherThan === undefined || (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
   && (query.awaitingDelivery === undefined || (hasMergeTarget(task) && !deliverySettled(task)));
 const matchesRun = (run: Run, query: RunQuery): boolean =>
   (query.ids === undefined || query.ids.includes(run.id))
@@ -162,8 +171,11 @@ export class WorkRecords {
   anyTask(query: TaskQuery, where: (task: Task) => boolean = () => true): boolean { return this.tasks(query).some(where); }
   runs(query: RunQuery = {}): Run[] { return this.query('runs', (sql) => sql.runIds(query), (run) => matchesRun(run, query)); }
   questions(query: QuestionQuery = {}): Question[] { return this.query('questions', (sql) => sql.questionIds(query), (question) => matchesQuestion(question, query)); }
-  /** The tasks whose dependencies raise priorities in the ready queue (service/common.ts readyQueue). */
-  priorityTasks(): Task[] { return this.tasks({ archived: false, statuses: OPEN_TASK_STATUSES }); }
+  /**
+   * The tasks whose dependencies raise priorities in the ready queue (service/common.ts readyQueue): the unfinished ones
+   * blocked by another task. Only a blocked task raises a priority, so the others are not read.
+   */
+  priorityTasks(): Task[] { return this.tasks({ archived: false, statuses: OPEN_TASK_STATUSES, withDependencies: true }); }
   /** A task's newest run in collection order. */
   latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
   /** The provider session ids of every run, lower case. */
@@ -181,6 +193,15 @@ export class WorkRecords {
     const wanted = taskIds && new Set(taskIds), memory = this.state().runs.filter((run) => !wanted || wanted.has(run.taskId));
     const inMemory = new Set(this.state().runs.map((run) => run.id)), source = this.source, sql = source?.flushed()?.queries;
     return [...memory, ...(sql?.usageRuns(taskIds).filter((run) => !inMemory.has(run.id) && !source!.removed('runs', run.id)) ?? [])];
+  }
+  /**
+   * The latest time a queued continuation was queued at, in memory or stored (service/common.ts continuationQueuedAt),
+   * without reading the tasks. A stored time an edit in memory replaced may still count: the next queue time only has to
+   * come after it.
+   */
+  latestContinuationQueuedAt(): number {
+    const stored = this.source?.flushed()?.queries.latestContinuationQueuedAt();
+    return Math.max(0, Date.parse(stored ?? '') || 0, ...this.state().tasks.map((task) => Date.parse(task.queuedContinuation?.queuedAt ?? '') || 0));
   }
   /** Whether the task is still stored: work that waited may find it deleted meanwhile. */
   has(task: Task): boolean { return this.byId('tasks', task.id) === task; }

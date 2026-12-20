@@ -5,7 +5,7 @@ import { agentImagePath, MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import { BUNDLE_CONTENT_TYPE, RESULT_BUNDLE_TYPES, SOURCE_HEADERS } from '../../service/run-transfer-protocol.js';
 import { receiveFile, sendFile } from '../request.js';
 import { route, type Route, type RouteContext } from './context.js';
-import { runPageQuery, TASK_PAGE_PARAMETERS, taskPageQuery } from '../page-query.js';
+import { runPageQuery, taskPageQuery } from '../page-query.js';
 
 /** Task and run API: task CRUD, runs and their terminals, history, changes, sending messages and agent graphs (the journal is in journal.ts). */
 const task = (c: RouteContext): string => c.args.task!;
@@ -20,12 +20,8 @@ const taskRoutes: Route[] = [
   route('POST', 'tasks/archive', async (c) => c.send(200, c.service.setTasksArchived(await c.body()))),
   route('POST', 'tasks/reorder', async (c) => c.send(200, c.service.reorderReadyTasks(await c.body()))),
   route('GET', 'tasks/search', taskSearch),
-  /** A page of tasks (`{ items, nextCursor, total }`, http/page-query.ts); without paging parameters every task, as before paging. */
-  route('GET', 'tasks', (c) => {
-    if (TASK_PAGE_PARAMETERS.some((name) => c.query.has(name))) return c.send(200, c.service.taskPage(taskPageQuery(c)));
-    const projectId = c.query.get('projectId');
-    return c.send(200, c.access.inProjects(c.service.publicState(false, true).tasks.filter((item) => projectId === null || item.projectId === projectId)));
-  }),
+  /** A page of tasks (`{ items, nextCursor, total }`, http/page-query.ts). */
+  route('GET', 'tasks', (c) => c.send(200, c.service.taskPage(taskPageQuery(c)))),
   route('POST', 'tasks', async (c) => c.send(201, await c.service.saveTask(await c.body()))),
   route('GET', 'tasks/:task', (c) => c.send(200, c.service.task(task(c)))),
   route('PATCH', 'tasks/:task', async (c) => c.send(200, await c.service.saveTask(await c.body(), task(c)))),

@@ -20,8 +20,10 @@ export const batches = <T>(values: readonly string[], read: (batch: readonly str
   for (let start = 0; start < values.length; start += BATCH) out.push(...read(values.slice(start, start + BATCH)));
   return out;
 };
+/** The condition that matches nothing: `ids` answers it without a statement. */
+const NOTHING = '0';
 /** `column IN (…)`; an empty list matches nothing, as `includes` on an empty array does. */
-const among = (column: string, values: readonly string[]): Condition => values.length ? [`${column} IN (${list(values)})`, [...values]] : ['0', []];
+const among = (column: string, values: readonly string[]): Condition => values.length ? [`${column} IN (${list(values)})`, [...values]] : [NOTHING, []];
 
 const WORKTREE = 'SELECT 1 FROM task_worktrees WHERE task_worktrees.task_id = tasks.id';
 /** The column that holds a required part of each optional task field `TaskQuery.withField` names. */
@@ -36,6 +38,9 @@ const filled = (column: string): string => `COALESCE(${column}, '') <> ''`;
 const AWAITING_DELIVERY = `(EXISTS (${WORKTREE}) OR ${filled('task_branch')} OR COALESCE(pr_number, 0) <> 0 OR COALESCE(wi_number, 0) <> 0)
   AND NOT (status = 'done' AND ${filled('delivery_verified_at')} AND NOT EXISTS (${WORKTREE} AND NOT (${filled('merged_sha')} AND ${filled('cleaned_at')} AND NOT ${filled('cleanup_error')})))`;
 
+/** `TaskQuery.inheritsProviderOtherThan` without the provider: the task has no provider source of its own. */
+const INHERITS_PROVIDER = `NOT ${filled('agent_id')} AND NOT ${filled('provider_override')} AND command_executable IS NULL AND NOT ${filled('current_run_id')} AND hr_source_id IS NULL AND eh_source_id IS NULL`;
+
 function taskConditions(query: TaskQuery): Condition[] {
   const conditions: Condition[] = [];
   if (query.projectId !== undefined) conditions.push(['project_id = ?', [query.projectId]]);
@@ -49,7 +54,9 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.milestoneId !== undefined) conditions.push(['milestone_id = ?', [query.milestoneId]]);
   if (query.workflowId !== undefined) conditions.push(["(workflow_id = ? OR EXISTS (SELECT 1 FROM task_workflow_progress WHERE task_workflow_progress.task_id = tasks.id AND def_id = ? AND status = 'running'))", [query.workflowId, query.workflowId]]);
   if (query.withField !== undefined) conditions.push([PRESENT[query.withField], []]);
-  if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : ['0', []]);
+  if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : [NOTHING, []]);
+  if (query.withDependencies) conditions.push(['EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id)', []]);
+  if (query.inheritsProviderOtherThan !== undefined) conditions.push([`${INHERITS_PROVIDER} AND provider <> ?`, [query.inheritsProviderOtherThan]]);
   if (query.awaitingDelivery) conditions.push([AWAITING_DELIVERY, []]);
   return conditions;
 }
@@ -103,6 +110,10 @@ export class WorkQueries {
     const rows = batches(taskIds, (batch) => this.statement(`SELECT id, task_id AS taskId, provider, started_at AS startedAt, position FROM runs WHERE ${TASK_RUNS} AND task_id IN (${list(batch)})`).all(...batch) as unknown as Array<RunStart & { position: number }>);
     return rows.sort((a, b) => a.position - b.position).map(({ position: _position, ...start }) => start);
   }
+  /** The latest queue time of a stored queued continuation (work-records.ts latestContinuationQueuedAt). */
+  latestContinuationQueuedAt(): string | undefined {
+    return (this.statement('SELECT MAX(qc_queued_at) AS latest FROM tasks WHERE qc_instruction IS NOT NULL').get() as { latest: string | null } | undefined)?.latest ?? undefined;
+  }
   /** The usage of each stored run that reported one, of these tasks or (undefined) of every task, with the run id. */
   usageRuns(taskIds: readonly string[] | undefined): Array<UsageRun & { id: string }> {
     type Row = { id: string; taskId: string; position: number } & NonNullable<UsageRun['usage']>;
@@ -113,6 +124,8 @@ export class WorkQueries {
   }
 
   private ids(table: string, conditions: Condition[]): string[] {
+    // A condition that matches nothing (an empty list) needs no statement.
+    if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
     const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...conditions.flatMap(([, params]) => params)) as Array<{ id: string }>;
     return rows.map((row) => row.id);
