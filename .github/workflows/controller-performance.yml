@@ -1,0 +1,54 @@
+name: Controller performance
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'src/control-server/**'
+      - 'src/shared/**'
+      - 'src/package*.json'
+      - 'src/scripts/perf-workload.mjs'
+      - '.github/workflows/controller-performance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controller-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Compile the controller
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild node-pty
+          npx --no-install tsc -p tsconfig.json
+      - name: Check idle reads, working set, CPU, memory, response and database sizes
+        env:
+          AIWS_PERF_CHECK: '1'
+        run: |
+          for n in 100 10000; do
+            node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs "$n"
+          done
+      - name: Larger fixtures and simulated worker traffic
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for n in 100000 1000000; do
+            node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs "$n"
+          done
+          for n in 10 50 100; do
+            AIWS_PERF_WORKERS="$n" AIWS_PERF_SECONDS=30 node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100
+          done

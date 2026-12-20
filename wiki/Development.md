@@ -402,6 +402,14 @@ node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100 /path/to/
 node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 20000 /path/to/baseline/src
 ```
 
+The Controller performance workflow checks 100 and 10,000 records per collection on controller PRs. Run it manually for 100,000 and 1,000,000 and simulated worker output. The script measures full SQL grouping (`stats`), a committed tag edit plus counter refresh (`edit`), process CPU time in milliseconds, memory in MiB and serialized live response bytes. Set `AIWS_PERF_CHECK=1` for the PR budgets on the two small fixtures. These broad ceilings detect regressions on shared runners. Compare timing trends on the same machine.
+
+For a soak run on a dedicated host, use the following from a built `src` folder. Use 259200 seconds for 72 hours. Each simulated worker appends one event per round. Every round commits the batch, checks the persisted sequence range before normal retention removes older output, then reads live state. This tests the controller callback load without starting containers or making network calls. Every 300 rounds the process logs memory to stderr. Allow disk space for the growing journal.
+
+```sh
+AIWS_PERF_WORKERS=10 AIWS_PERF_SECONDS=86400 node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100
+```
+
 Each invocation creates a temporary home, repository and database. A fresh child opens the generated data with
 scheduling disabled, uses the service directly without an HTTP listener, and closes it before the parent removes
 the fixture. Omit the final argument to seed with the current build. Use the same Node version and OS throughout.
