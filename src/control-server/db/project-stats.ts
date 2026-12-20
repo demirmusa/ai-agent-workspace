@@ -68,8 +68,25 @@ function counters(db: DatabaseSync, delta: boolean) {
         UNION ALL SELECT project, label, 1 FROM current
       ) SELECT project, label, SUM(weight) AS count FROM diff GROUP BY project, label HAVING SUM(weight) <> 0`
       : `SELECT tasks.project_id AS project, aiws_label_key(task_tags.name) AS label, COUNT(DISTINCT task_tags.task_id) AS count
-         FROM task_tags JOIN tasks ON tasks.id = task_tags.task_id WHERE tasks.archived_at IS NULL GROUP BY project, label`),
+         FROM task_tags CROSS JOIN tasks ON tasks.id = task_tags.task_id
+         WHERE task_tags.task_id BETWEEN ? AND ? AND tasks.archived_at IS NULL GROUP BY project, label`),
   };
+}
+
+/** Limit the first read's GROUP BY and DISTINCT sort buffers to a range of the tag primary key.
+ * Include the last task in full, even if its case variants straddle the requested batch size. */
+function* labelBatches(db: DatabaseSync, labels: StatementSync) {
+  const end = db.prepare(`SELECT MAX(task_id) AS id FROM (
+    SELECT task_id FROM task_tags WHERE task_id >= ? ORDER BY task_id LIMIT 4096
+  )`);
+  const next = db.prepare('SELECT MIN(task_id) AS id FROM task_tags WHERE task_id > ?');
+  let first: string | null = '';
+  while (first !== null) {
+    const last = end.get(first)!.id;
+    if (typeof last !== 'string') break;
+    yield* labels.iterate(first, last);
+    first = next.get(last)!.id as string | null;
+  }
 }
 
 export class ProjectStatsQuery {
@@ -123,7 +140,7 @@ export class ProjectStatsQuery {
       const next = { open: (previous?.open ?? 0) + count - closed, closed: (previous?.closed ?? 0) + closed };
       if (next.open || next.closed) item.milestones[milestone] = next; else delete item.milestones[milestone];
     }
-    for (const row of queries.labels.iterate()) {
+    for (const row of before ? queries.labels.iterate() : labelBatches(this.db, queries.labels)) {
       const id = String(row.project), item = of(id), label = String(row.label);
       if (item.labels === before?.[id]?.labels) item.labels = Object.assign(Object.create(null), item.labels);
       const count = (item.labels[label] ?? 0) + Number(row.count);
