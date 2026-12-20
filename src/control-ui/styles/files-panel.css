@@ -1,12 +1,8 @@
 /* Files panel: the right-hand counterpart of the sidebar, toggled from the header. It fades in when opened and its left edge resizes it. */
-.app-shell.files-open{grid-template-columns:232px minmax(0,1fr) var(--files-panel-width)}
+.app-shell.files-open{grid-template-columns:var(--sidebar-width) minmax(0,1fr) var(--files-panel-width)}
 .app-shell.files-open.sidebar-collapsed{grid-template-columns:64px minmax(0,1fr) var(--files-panel-width)}
 /* The header keeps the full width; only the area below it makes room for the panel. */
 .app-shell.files-open>.topbar{grid-column:2/-1}
-@media(max-width:1100px){
-.app-shell.files-open{grid-template-columns:200px minmax(0,1fr) var(--files-panel-width)}
-.app-shell.files-open.sidebar-collapsed{grid-template-columns:64px minmax(0,1fr) var(--files-panel-width)}
-}
 .files-panel{position:relative;grid-column:3;grid-row:2;display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--sidebar)}
 .files-panel:not([hidden]){animation:files-panel-in var(--dur-slow) var(--ease-out)}
 @keyframes files-panel-in{from{opacity:0;transform:translateX(10px)}}

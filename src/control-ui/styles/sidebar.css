@@ -1,5 +1,10 @@
 /* Sidebar: brand, workspace views, projects with their collapsible archive and the agent library, with the system switch and live status at the bottom. The active entry rests on a raised pill with an accent mark at the sidebar edge that render() glides between entries of one list. Collapsed, the sidebar keeps the icons and project tiles; below 760 px it becomes a strip above the header. */
-.sidebar{display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px 0 10px;background:var(--sidebar);border-right:1px solid var(--line)}
+.sidebar{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px 0 10px;background:var(--sidebar);border-right:1px solid var(--line)}
+.sidebar-resize{position:absolute;z-index:2;top:0;bottom:0;right:-3px;width:6px;cursor:col-resize;touch-action:none;outline:none}
+.sidebar-resize::after{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:var(--accent);opacity:0;transition:opacity var(--dur) var(--ease-out)}
+.sidebar-resize:is(:hover,:focus-visible)::after,.resizing-sidebar .sidebar-resize::after{opacity:1}
+.resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-select:none!important}
+.resizing-sidebar .terminal-instance{pointer-events:none}
 .brand-row{display:flex;align-items:center;height:36px;margin:0 0 14px;padding:0 14px}
 .brand{display:flex;align-items:center;gap:10px;min-width:0;color:var(--ink-strong);font-size:14.5px;font-weight:650;letter-spacing:-.2px;line-height:1.15}
 .brand-symbol{display:grid;place-items:center;flex:none;width:28px;height:28px;overflow:hidden;border-radius:var(--radius)}
@@ -42,6 +47,7 @@
 .connection>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .connection>.ui-dot{--dot-size:6px;margin:0 1px}
 .live-indicator.running{color:var(--tone-running)}
+.sidebar-collapsed .sidebar-resize{display:none}
 .sidebar-collapsed .sidebar-label,.sidebar-collapsed .project-archive-chevron,.sidebar-collapsed .brand-name,.sidebar-collapsed .nav-label,.sidebar-collapsed .project-name,.sidebar-collapsed .nav-count,.sidebar-collapsed .sidebar-status,.sidebar-collapsed .system-control .ui-spinner{display:none}
 .sidebar-collapsed .brand-row{justify-content:center;padding:0}
 .sidebar-collapsed .nav-item{justify-content:center;padding:0}
@@ -50,6 +56,7 @@
 .project-dots{display:inline-flex;align-items:center;gap:4px}
 .sidebar-collapsed #project-list .project-dots{position:absolute;top:4px;right:8px}
 @media(max-width:760px){
+.sidebar-resize{display:none}
 .brand-row{height:auto;margin:0;padding:0}
 .brand-name,.sidebar-label,.sidebar-status,.nav-count,.nav-item.active::before,.nav-item .project-icon{display:none}
 .workspace-navigation,#project-list,.project-archive,.project-archive-list,.library-nav,.sidebar-bottom{flex-direction:row;gap:2px;padding:0}
