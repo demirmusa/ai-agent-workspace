@@ -1,6 +1,6 @@
 import { ControlError } from '../../types.js';
 import { QUESTION_POLL_QUERY } from '../../service/questions.js';
-import { questionPageQuery } from '../page-query.js';
+import { dashboardQuery, questionPageQuery } from '../page-query.js';
 import { aiProviders } from '../../ai-providers/index.js';
 import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
@@ -93,6 +93,7 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
   /** A page of questions, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */
   route('GET', 'questions', (c) => c.send(200, c.service.questionPage(questionPageQuery(c)))),
+  route('GET', 'dashboard', (c) => c.send(200, c.service.dashboard(dashboardQuery(c)))),
   route('GET', 'questions/:question', (c) => {
     const { store } = c.service, question = store.records.question(c.args.question!);
     if (!question) throw new ControlError('Question not found.', 404);

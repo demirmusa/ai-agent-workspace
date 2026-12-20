@@ -36,7 +36,11 @@ interface Wall { year: number; month: number; day: number; hour: number; minute:
 const weekdayIndex: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 export function wall(time: number, timezone: string): Wall {
   let format = formatters.get(timezone);
-  if (!format) { format = new Intl.DateTimeFormat('en-US', { timeZone: timezone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short' }); formatters.set(timezone, format); }
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-US', { timeZone: timezone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short' });
+    if (formatters.size >= 32) formatters.delete(formatters.keys().next().value!);
+    formatters.set(timezone, format);
+  }
   const parts: Record<string, string> = {};
   for (const part of format.formatToParts(time)) parts[part.type] = part.value;
   return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour) % 24, minute: Number(parts.minute), weekday: weekdayIndex[parts.weekday!] ?? 0 };
@@ -46,11 +50,15 @@ const daysInMonth = (year: number, month: number): number => new Date(Date.UTC(y
 /** The instant a wall-clock time has in a zone; a time skipped by a DST change moves forward with it. */
 export function zonedTime(year: number, month: number, day: number, hour: number, minute: number, timezone: string): number {
   const target = Date.UTC(year, month - 1, day, hour, minute);
-  let guess = target;
+  let guess = target, previous: number | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
     const seen = wall(guess, timezone), difference = target - Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute);
     if (!difference) return guess;
-    guess += difference;
+    // During a spring-forward gap the guesses alternate across the missing time. Move
+    // forward by the gap whether the zone lies east or west of UTC.
+    const next = guess + difference;
+    if (next === previous) return Math.max(guess, next);
+    previous = guess; guess = next;
   }
   return guess;
 }

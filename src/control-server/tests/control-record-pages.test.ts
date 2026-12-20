@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import type { ControlState, Question, Run, Task } from '../types.js';
 import { everyProvider } from './helpers/every-provider.js';
+import { liveRun } from './fixtures/db-records.js';
 
 const roots: string[] = []; const servers: RunningControlServer[] = [];
 afterEach(async () => {
@@ -36,6 +37,22 @@ async function setup() {
 interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 
 describe('record pages', () => {
+  it('returns dashboard aggregates without hydrating history and validates the calendar', async () => {
+    const { server, task, project, get } = await setup();
+    const owner = task('Dashboard', { status: 'done' });
+    server.service.store.update((tables) => tables.runs.insertNew({ ...liveRun, taskId: owner.id, status: 'completed', startedAt: new Date(Date.now() - 60_000).toISOString(), finishedAt: new Date().toISOString() }, 0));
+    const path = `/dashboard?days=30&projectId=${project.id}&timeZone=Europe%2FIstanbul`;
+    const page = await get<{ days: unknown[]; total: number }>(path);
+    expect(page.status).toBe(200);
+    expect(page.body.days).toHaveLength(30);
+    expect(page.body.total).toBe(1);
+    expect((await get('/dashboard?projectId=other')).body).toMatchObject({ total: 0, agents: [], projects: [], chartUsage: null });
+    expect((await get('/dashboard?projectId=')).body).toMatchObject({ total: 0, nextExpiry: null, projects: [], chartUsage: null });
+    expect((await get('/dashboard?days=365')).status).toBe(400);
+    expect((await get('/dashboard?timeZone=Unknown/Unknown')).status).toBe(400);
+    expect(server.service.store.state.runs).toHaveLength(0);
+  });
+
   it('counts Unicode labels once per task and updates run-only counts without mutating old statistics', async () => {
     const { server, project, task, run } = await setup();
     const item = task('Labels', { tags: ['Üye', 'üYE', '__proto__', 'constructor'] });
