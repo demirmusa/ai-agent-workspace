@@ -21,6 +21,33 @@ const find = <T extends { id: string }>(items: T[], id: string): T => items.find
 const plain = (changes: CapturedChanges): Record<string, Record<string, unknown>> => Object.fromEntries([...changes.records].map(([kind, ids]) => [kind, Object.fromEntries(ids)]));
 
 describe('change capture', () => {
+  it('reuses label counts only until a tag, archive flag, task owner or tagged task changes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
+    const store = new ControlStore(root); stores.push(store);
+    store.state.projects.push(project('p1'), project('p2'));
+    store.state.tasks.push({ ...task('t1'), tags: ['one'] }, task('t2'), task('t3', 'p2'));
+    store.save();
+    const labels = (projectId = 'p1') => store.projectStats()[projectId]!.labels;
+    const first = labels();
+    const change = (fields: Partial<Task>) => { Object.assign(store.records.task('t1')!, fields); store.save(); };
+    change({ title: 'New', status: 'done', updatedAt: '2026-03-01T00:00:00.000Z' });
+    expect(labels()).toBe(first);
+    expect(store.projectStats().p1!.statuses.done).toBe(1);
+    change({ tags: ['two', 'TWO'] });
+    change({ title: 'Next' });
+    expect(labels()).toEqual({ two: 1 });
+    expect(first).toEqual({ one: 1 });
+    change({ archivedAt: at });
+    expect(labels()).toEqual({});
+    delete store.records.task('t1')!.archivedAt; store.save();
+    expect(labels()).toEqual({ two: 1 });
+    change({ projectId: 'p2' });
+    expect(labels()).toEqual({});
+    expect(labels('p2')).toEqual({ two: 1 });
+    store.records.removeTasks(new Set(['t1'])); store.save();
+    expect(labels('p2')).toEqual({});
+  });
+
   it('reports the records each commit wrote, with what they were before, and nothing for a write that changed nothing', () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
     const store = new ControlStore(root); stores.push(store);
