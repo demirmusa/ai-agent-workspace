@@ -113,7 +113,7 @@ export class HistoryTaskImporter {
             externalHistory: { sourceId: session.id, provider: session.provider, sessionId: session.sessionId, importedAt: timestamp, status: sourceStatus, syncedStatus: status },
             createdAt: session.createdAt, updatedAt: timestamp,
           };
-          this.store.records.addTasks(task); mutated = true; result.imported++; result.taskIds.push(task.id);
+          this.store.records.addTasks(task); this.store.scheduleSave({}); mutated = true; result.imported++; result.taskIds.push(task.id);
         } catch (error) { result.errors.push({ sourceId: candidate.id, message: error instanceof Error ? error.message : 'Session could not be imported.' }); }
       }
     } finally { if (mutated) this.changed(); }
@@ -132,7 +132,7 @@ export class HistoryTaskImporter {
       const stillPresent = this.store.records.has(task); if (!stillPresent) continue;
       if (task.status !== source.syncedStatus) continue; // The user deliberately moved this imported card.
       if (source.status === observed && task.status === next) continue;
-      task.status = next; source.status = observed; source.syncedStatus = next; task.updatedAt = new Date().toISOString(); mutated = true;
+      task.status = next; source.status = observed; source.syncedStatus = next; task.updatedAt = new Date().toISOString(); this.store.scheduleSave({ tasks: [task] }); mutated = true;
     } } finally { if (mutated) this.changed(); }
   }
 }

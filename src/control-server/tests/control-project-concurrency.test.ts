@@ -18,12 +18,12 @@ describe('project concurrency limit', () => {
     value.updateSettings({ maxConcurrent: limit === 'global' ? 1 : 6 });
     const project = value.createProject({ name: 'Limited', repositoryPath: root, ...(limit === 'project' ? { maxConcurrent: 1 } : {}) });
     const occupied = value.createTask({ projectId: project.id, title: 'Delivering' });
-    value.task(occupied.id).status = 'completing';
+    { const stored = value.task(occupied.id); stored.status = 'completing'; value.store.scheduleSave({ tasks: [stored] }); }
     const task = value.createTask({ projectId: project.id, title: 'Next', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("queued start")'] } });
     await expect(value.startTaskOrQueue(task.id)).resolves.toMatchObject({ queued: true, task: { id: task.id, status: 'ready', queueReason: expect.stringContaining('slots') } });
     expect(value.snapshot().runs).toHaveLength(0);
     expect(() => value.startTask(task.id)).toThrow(/slots/);
-    value.task(occupied.id).status = 'done';
+    { const stored = value.task(occupied.id); stored.status = 'done'; value.store.scheduleSave({ tasks: [stored] }); }
     await vi.waitFor(() => expect(value.snapshot().runs.some(run => run.taskId === task.id)).toBe(true), { timeout: 5000 });
     expect(value.task(task.id).queueReason).toBeUndefined();
   });
@@ -38,6 +38,7 @@ describe('project concurrency limit', () => {
       const stored = value.task(task.id); stored.status = status;
       if (status === 'review') stored.taskBranch = 'archived-branch';
       if (status === 'ready') stored.queuedContinuation = { instruction: 'Resolve conflicts', confirmationRequired: false, mergeRecovery: true };
+      value.store.scheduleSave({ tasks: [stored] });
       value.setTasksArchived({ taskIds: [task.id], archived: true });
     }
     const next = value.createTask({ projectId: project.id, title: 'Start now', provider: 'command', command: { executable: process.execPath, args: ['-e', 'console.log("started")'] } });

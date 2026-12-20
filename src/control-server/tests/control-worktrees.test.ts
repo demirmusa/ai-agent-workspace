@@ -450,7 +450,7 @@ describe('task pull request integration', () => {
     if (scenario !== 'local-only') git(repo, 'push', 'origin', 'develop');
     if (scenario === 'deleted' || scenario === 'no-evidence') {
       git(repo, 'branch', '-D', branch);
-      if (scenario === 'deleted') stored.pullRequest = { number: 42, headSha };
+      if (scenario === 'deleted') { stored.pullRequest = { number: 42, headSha }; service.store.scheduleSave({ tasks: [stored] }); }
     }
     writeFileSync(join(repo, 'unrelated.txt'), 'Keep user changes');
     const create = vi.spyOn(ControlGitHub.prototype, 'createTaskPullRequest').mockRejectedValue(new ControlError('Task branch changed.', 409));
