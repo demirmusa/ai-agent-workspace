@@ -61,18 +61,21 @@ describe('plugin manifests', () => {
     expect(() => mergeTaskPluginData(undefined, { 'acme.big': { text: 'x'.repeat(70_000) } })).toThrow('64 KiB');
   });
 
-  it.skipIf(!hasNativeBinary)('packs folders into ZIP archives that read back identically and refuses escaping entries', () => {
+  it.skipIf(!hasNativeBinary)('packs folders into ZIP archives that read back identically and refuses escaping entries', async () => {
     const packed = packPluginFolder(example);
     expect(packed.manifest.id).toBe('aiws.example');
-    const files = readZipArchive(packed.archive);
+    const files = await readZipArchive(packed.archive);
     expect([...files.keys()].sort()).toEqual(['README.md', 'icon.svg', 'package.json', 'plugin.js', 'plugin.json', 'server.js', 'style.css']);
     expect(files.get('plugin.js')!.toString('utf8')).toBe(readFileSync(join(example, 'plugin.js'), 'utf8'));
     // A ZIP of a folder (one top-level directory) is unwrapped.
-    const nested = readZipArchive(zipFixture(new Map([['my-plugin/plugin.json', Buffer.from('{}')], ['my-plugin/a.js', Buffer.from('x')]])));
+    const nested = await readZipArchive(zipFixture(new Map([['my-plugin/plugin.json', Buffer.from('{}')], ['my-plugin/a.js', Buffer.from('x')]])));
     expect([...nested.keys()].sort()).toEqual(['a.js', 'plugin.json']);
-    expect(() => readZipArchive(zipFixture(new Map([['../evil.js', Buffer.from('x')], ['plugin.json', Buffer.from('{}')]])))).toThrow('inside the plugin folder');
-    expect(() => readZipArchive(zipFixture(new Map([['readme.txt', Buffer.from('x')]])))).toThrow('plugin.json');
-    expect(() => readZipArchive(Buffer.from('not a zip'))).toThrow('not a ZIP');
+    await expect(readZipArchive(zipFixture(new Map([['../evil.js', Buffer.from('x')], ['plugin.json', Buffer.from('{}')]])))).rejects.toThrow('inside the plugin folder');
+    await expect(readZipArchive(zipFixture(new Map([['readme.txt', Buffer.from('x')]])))).rejects.toThrow('plugin.json');
+    await expect(readZipArchive(Buffer.from('not a zip'))).rejects.toThrow('not a ZIP');
+    // The plugin name rule runs before later errors, even while a large entry is still in the pipe.
+    const invalid = zipFixture(new Map([['a'.repeat(301), Buffer.alloc(512 * 1024)], ['../bad', Buffer.from('x')]]));
+    await expect(readZipArchive(invalid)).rejects.toThrow('ZIP entry must be a relative file path.');
   });
 });
 

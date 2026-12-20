@@ -2,6 +2,9 @@
   "$comment": "Plain data the TypeScript code and the Rust binary (rust/) share. This file is their only owner: TypeScript reads it through native-contract.ts, Rust through the build script of the aiws-contract crate. Keys starting with $ are notes. See AGENTS.md.",
   "transfer": {
     "packCommand": "pack",
+    "unpackCommand": "unpack",
+    "pluginArchiveBytes": 83886080,
+    "pluginLimits": { "files": 1000, "fileBytes": 10485760, "totalBytes": 52428800 },
     "runInputLimits": { "files": 5000, "fileBytes": 33554432, "totalBytes": 134217728 },
     "runInputFolders": ["input", "skills"],
     "sourceHeaders": { "branch": "X-AIWS-Branch", "commit": "X-AIWS-Commit" },

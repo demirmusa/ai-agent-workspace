@@ -1,5 +1,5 @@
 {
-  "$comment": "ZIP archives both readers must read alike: readZipEntries (src/shared/core/zip-archive.ts, the writer of the run input) and the run input reader of the native binary (rust/crates/aiws-worker/src/archive.rs). Each case gives its limits, the archive (base64) and either the files (path → base64 content and execute bit) or the error message. The entry rule is archivePath; a refused name fails with \"ZIP entry <name> must stay inside the archive.\". Generated from the TypeScript writer with patched headers; regenerate the archives only together with both readers.",
+  "$comment": "Shared ZIP reader cases for Rust worker extraction and the TypeScript installer calling the offline native reader. Each case gives limits, the archive (base64) and either the files (path to base64 content and execute bit) or the exact error. The test name rule is archivePath.",
   "cases": [
     {
       "name": "files",

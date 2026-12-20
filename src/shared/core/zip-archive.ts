@@ -1,7 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, lstatSync, openSync, readdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { crc32, inflateRawSync } from 'node:zlib';
 import { NATIVE_CONTRACT } from '../contract/native-contract.js';
 import { NodeCommandRunner } from './command.js';
 import { nativeBinary } from './native-binary.js';
@@ -10,8 +9,7 @@ import { nativeBinary } from './native-binary.js';
  * ZIP archives in and out (stored or deflated entries) and the checked file list of a folder to pack. Plugin packages
  * (control-server/plugin-archive.ts) and the run input remote workers download (control-server/service/run-transfer.ts) use
  * these. Entries are always files: a reader refuses symbolic links, encrypted entries and paths that leave the archive.
- * The native binary reads the run input with the same rules (rust/crates/aiws-worker/src/archive.rs); the shared vectors
- * archive-paths.json and zip-archives.json in shared/contract/vectors run against both readers.
+ * rust/crates/aiws-worker/src/archive.rs owns the ZIP format. Plugin paths also follow the manifest's rules.
  */
 export interface ArchiveLimits { files: number; fileBytes: number; totalBytes: number }
 /** A file of an archive; `executable` keeps the owner's execute bit. */
@@ -22,7 +20,8 @@ export type ArchiveFailure = (message: string) => never;
 // Windows cannot create these names (CON, NUL, COM1...), nor names ending in a dot or space.
 const RESERVED_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$|[. ]$/i;
 const MIB = 1024 * 1024;
-const PACK = ['control', 'transfer', NATIVE_CONTRACT.transfer.packCommand];
+const TRANSFER = ['control', 'transfer'];
+const PACK = [...TRANSFER, NATIVE_CONTRACT.transfer.packCommand];
 
 /**
  * A relative file path inside an archive or folder, written with forward slashes, or undefined when it could leave it:
@@ -35,41 +34,60 @@ export function archivePath(value: string): string | undefined {
 }
 
 /**
- * Reads a ZIP archive into path → file. `path` checks each entry's name (archivePath, or a stricter rule of the caller)
- * and returns the path to store it under. The declared sizes are checked against `limits` before anything is inflated,
- * and inflation stops at the declared size, so a ZIP bomb stops at the per-file limit.
+ * Read a plugin ZIP through the worker's native reader. Each name precedes validation of the entry,
+ * then its byte length, execute flag and raw contents. Nothing goes to disk during validation.
  */
-export function readZipEntries(data: Buffer, limits: ArchiveLimits, path: (name: string) => string, fail: ArchiveFailure): Map<string, ArchiveFile> {
-  let end = -1;
-  for (let offset = data.length - 22; offset >= Math.max(0, data.length - 65_557); offset--) if (data.readUInt32LE(offset) === 0x06054b50) { end = offset; break; }
-  if (end < 0) fail('The file is not a ZIP archive.');
-  const count = data.readUInt16LE(end + 10), directoryOffset = data.readUInt32LE(end + 16);
-  if (count === 0xffff || directoryOffset === 0xffffffff) fail('ZIP64 archives are not supported.');
-  if (count > limits.files) fail(`An archive may contain at most ${limits.files} files.`);
-  const files = new Map<string, ArchiveFile>(); let offset = directoryOffset, total = 0;
-  for (let index = 0; index < count; index++) {
-    if (offset + 46 > data.length || data.readUInt32LE(offset) !== 0x02014b50) fail('The ZIP central directory is damaged.');
-    const flags = data.readUInt16LE(offset + 8), method = data.readUInt16LE(offset + 10), compressed = data.readUInt32LE(offset + 20), size = data.readUInt32LE(offset + 24);
-    const checksum = data.readUInt32LE(offset + 16), nameLength = data.readUInt16LE(offset + 28), extraLength = data.readUInt16LE(offset + 30), commentLength = data.readUInt16LE(offset + 32), attributes = data.readUInt32LE(offset + 38), local = data.readUInt32LE(offset + 42);
-    const name = data.subarray(offset + 46, offset + 46 + nameLength).toString(flags & 0x800 ? 'utf8' : 'latin1').replace(/\\/g, '/');
-    offset += 46 + nameLength + extraLength + commentLength;
-    if (name.endsWith('/') || name.startsWith('__MACOSX/')) continue;
-    if (flags & 1) fail('Encrypted ZIP entries are not supported.');
-    const mode = attributes >>> 16;
-    if ((mode & 0o170000) === 0o120000) fail(`ZIP entry ${name} is a symbolic link.`);
-    const stored = path(name);
-    if (files.has(stored)) fail(`ZIP entry ${stored} appears twice.`);
-    if (size > limits.fileBytes) fail(`${stored} is larger than ${limits.fileBytes / MIB} MiB.`);
-    total += size; if (total > limits.totalBytes) fail(`An archive may hold at most ${limits.totalBytes / MIB} MiB.`);
-    if (local + 30 > data.length || data.readUInt32LE(local) !== 0x04034b50) fail('A ZIP entry header is damaged.');
-    const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28), raw = data.subarray(start, start + compressed);
-    if (method !== 0 && method !== 8) fail(`ZIP entry ${stored} uses an unsupported compression method.`);
-    let content: Buffer;
-    try { content = method === 0 ? Buffer.from(raw) : inflateRawSync(raw, { maxOutputLength: Math.max(size, 1) }); } catch { return fail(`ZIP entry ${stored} is damaged.`); }
-    if (content.length !== size || crc32(content) !== checksum) fail(`ZIP entry ${stored} is damaged.`);
-    files.set(stored, { content, ...((mode & 0o111) && (mode & 0o170000) === 0o100000 ? { executable: true } : {}) });
+export async function readZipEntries(data: Buffer, limits: ArchiveLimits, path: (name: string) => string, fail: ArchiveFailure): Promise<Map<string, ArchiveFile>> {
+  const args = [data.length, limits.files, limits.fileBytes, limits.totalBytes].map(String);
+  const child = spawn(nativeBinary(), [...TRANSFER, NATIVE_CONTRACT.transfer.unpackCommand, ...args], { windowsHide: true });
+  let error: Error | undefined, diagnostic = '';
+  const closed = new Promise<number | null>((resolve) => {
+    child.once('error', (cause) => { error = cause; });
+    child.once('close', resolve);
+  });
+  child.stderr.setEncoding('utf8').on('data', (text: string) => { diagnostic += text; });
+  child.stdin.once('error', (cause) => { error ??= cause; });
+  child.stdin.end(data);
+  const chunks = child.stdout.iterator();
+  let rest: Buffer = Buffer.alloc(0), truncated = false;
+  // A pipe can split any field across chunks. Allocate only the current field, after the native size check.
+  const take = async (length: number, optional = false): Promise<Buffer | undefined> => {
+    const bytes = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      if (!rest.length) {
+        const chunk = await chunks.next();
+        if (chunk.done) { truncated = !optional || offset !== 0; return undefined; }
+        rest = chunk.value;
+      }
+      const copied = rest.copy(bytes, offset);
+      rest = rest.subarray(copied); offset += copied;
+    }
+    return bytes;
+  };
+  const files = new Map<string, ArchiveFile>();
+  try {
+    for (;;) {
+      const header = await take(4, true);
+      if (!header) break;
+      const name = await take(header.readUInt32LE());
+      if (!name) break;
+      const stored = path(name.toString());
+      const entry = await take(5);
+      if (!entry) break;
+      const content = await take(entry.readUInt32LE());
+      if (!content) break;
+      files.set(stored, { content, ...(entry[4] ? { executable: true } : {}) });
+    }
+    const code = await closed;
+    if (code !== 0 && diagnostic) fail(diagnostic.trimEnd().replace(/^✗ /, ''));
+    if (error) throw error;
+    if (code !== 0 || truncated) fail('Cannot read ZIP archive.');
+    return files;
+  } finally {
+    if (child.exitCode === null) { child.stdout.destroy(); child.kill(); }
+    await closed;
   }
-  return files;
 }
 
 /** A checked source for the native writer in aiws-worker/src/archive/write.rs. Only names and sizes cross

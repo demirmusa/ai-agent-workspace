@@ -4,8 +4,8 @@ import { PLUGIN_INSTALL_BODY_BYTES, PLUGIN_LIMITS, fail, pluginRelativePath, rea
 
 /** Plugin packages: ZIP archives in and out (shared/core/zip-archive.ts), and the checked file list of a plugin folder. */
 /** Reads a plugin ZIP into path → content. Symbolic links, encrypted entries and paths outside the plugin folder are refused. */
-export function readZipArchive(data: Buffer): Map<string, Buffer> {
-  const entries = readZipEntries(data, PLUGIN_LIMITS, (name) => pluginRelativePath(name, 'ZIP entry'), fail);
+export async function readZipArchive(data: Buffer): Promise<Map<string, Buffer>> {
+  const entries = await readZipEntries(data, PLUGIN_LIMITS, (name) => pluginRelativePath(name, 'ZIP entry'), fail);
   const files = new Map([...entries].map(([path, file]) => [path, file.content]));
   // Zipping a folder puts everything under that folder's name; such a single top folder is the plugin root.
   if (files.has('plugin.json')) return files;
