@@ -145,7 +145,10 @@ export class StaticAssets {
     if (cached?.tag === tag) { this.cache.delete(file); this.cache.set(file, cached); return cached; }
     if (cached) this.forget(file, cached);
     // Reserve the entry before yielding. Concurrent requests share the same read and gzip and count it once.
-    const asset: CachedAsset = { tag, bytes: size * 2, body: readFile(file).catch(() => {
+    const asset: CachedAsset = { tag, bytes: size * 2, body: readFile(file).then((body) => {
+      if (body.length !== size && this.cache.get(file) === asset) this.forget(file, asset);
+      return body;
+    }, () => {
       if (this.cache.get(file) === asset) this.forget(file, asset);
       throw notFound();
     }) };
