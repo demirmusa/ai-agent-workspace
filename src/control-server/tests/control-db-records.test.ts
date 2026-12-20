@@ -4,6 +4,7 @@ import { AGGREGATES, createSchema } from '../db/schema.js';
 import { openRepositories, type Repositories } from '../db/repositories.js';
 import { blankRow, encodeRecord, UnstorableValueError, type Aggregate, type MappedNode } from '../db/mapping.js';
 import { Records, transaction } from '../db/records.js';
+import { WorkQueries } from '../db/work-queries.js';
 import { runs as runMapping } from '../db/codecs/runs.js';
 import { tasks as taskMapping } from '../db/codecs/tasks.js';
 import { CHANGE_FEED } from '../db/codecs/code-host.js';
@@ -34,6 +35,28 @@ const digestParts = (digest: string): string[] => digest.match(/[\s\S]{8}/g) ?? 
 const changes = (db: DatabaseSync): number => (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
 
 describe('relational records', () => {
+  it('keeps a bounded usage page independent of working copies, writes and rollbacks', () => {
+    const { db, repos } = open();
+    try {
+      transaction(db, () => seed(repos));
+      const query = new WorkQueries(db), run = fixtures.fullRun, id = run.taskId!;
+      const read = (skip: string[] = []) => query.runUsage([id], skip).get(id);
+      const first = read()!, original = first.totalTokens;
+      expect(original).toBeGreaterThan(0);
+      first.totalTokens = 0;
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('BEGIN; UPDATE runs SET u_total_tokens = 0;');
+      expect(read()!.totalTokens).toBe(0);
+      db.exec('ROLLBACK;');
+      expect(read()!.totalTokens).toBe(original);
+      expect(read([run.id])?.totalTokens ?? 0).toBe(0);
+      expect(read()!.totalTokens).toBe(original);
+      db.exec('UPDATE runs SET u_total_tokens = 0');
+      query.changed('runs');
+      expect(read()!.totalTokens).toBe(0);
+    } finally { db.close(); }
+  });
+
   it('reads only the matching owners and children of shared tables in caller order', () => {
     const { db, repos } = open();
     try {
