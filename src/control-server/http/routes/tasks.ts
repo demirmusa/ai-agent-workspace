@@ -89,8 +89,8 @@ const runRoutes: Route[] = [
     await service.attachments.materialize(image.url, item.inputDirectory, paths);
     return c.send(201, { ...image, path: agentImagePath(paths, image.id) });
   }),
-  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) })); }),
-  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item, events: c.service.runEvents(item.id) }, c.args.agent!, c.params())); }),
+  route('GET', 'runs/:run/agents', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.tree(c.service.runProject(item), { run: item })); }),
+  route('GET', 'runs/:run/agents/:agent/transcript', async (c) => { const item = c.service.run(run(c)); return c.send(200, await c.service.agentGraph.transcript(c.service.runProject(item), { run: item }, c.args.agent!, c.params())); }),
   route('GET', 'runs/:run/context', async (c) => c.send(200, await c.service.runContext(run(c), c.query.get('agent') || undefined))),
   route('POST', 'runs/:run/context', async (c) => c.send(200, await c.service.openRunContextFile(run(c), await c.body()))),
   /** A page of runs, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */

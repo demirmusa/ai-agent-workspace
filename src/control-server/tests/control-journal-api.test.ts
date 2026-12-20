@@ -45,6 +45,17 @@ function sse(response: Response) {
 }
 
 describe('journal API', () => {
+  it('reads only complete stdout chunks in the agent graph budget and hides deleted tasks', async () => {
+    const { server, task } = await setup(), journal = server.service.store.journal;
+    for (const id of ['first', 'second', 'last']) journal.appendEvent(event(id, task.id, { runId: 'r' }));
+    journal.appendEvent(event('notice', task.id, { runId: 'r', type: 'command' }));
+    journal.appendEvent(event('other', task.id, { runId: 'other' }));
+    expect(journal.runOutput('r', 10).map((row) => row.message)).toEqual(['second', 'last']);
+    expect(journal.runOutput('r', 9)).toEqual([{ message: 'last', createdAt: at(0) }]);
+    journal.deleteTasks(new Set([task.id]));
+    expect(journal.runOutput('r', 10)).toEqual([]);
+  });
+
   it('finds the exact system note for a completion in the same task and run', async () => {
     const { server, project, task, get } = await setup(), journal = server.service.store.journal;
     const other = server.service.createTask({ projectId: project.id, title: 'Other' });
