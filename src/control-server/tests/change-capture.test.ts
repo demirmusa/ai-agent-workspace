@@ -34,18 +34,18 @@ describe('change capture', () => {
     store.save();
     expect(commits).toEqual([]);
 
-    const t1 = find(state.tasks, 't1'); t1.status = 'ready'; t1.updatedAt = '2026-01-02T00:00:00.000Z'; find(state.runs, 'r1').status = 'completed';
+    const t1 = store.records.task('t1')!; t1.status = 'ready'; t1.updatedAt = '2026-01-02T00:00:00.000Z'; store.records.run('r1')!.status = 'completed';
     store.save();
     expect(commits.pop()).toEqual({ tasks: { t1: { op: 'update', oldStatus: 'backlog', oldUpdatedAt: at } }, runs: { r1: { op: 'update', oldStatus: 'running' } } });
 
     // A change in a child table (the task's tags) is the task's change; a reorder moves the records.
-    find(state.tasks, 't2').tags = ['a', 'b'];
+    store.records.task('t2')!.tags = ['a', 'b'];
     state.projects.reverse();
     store.save();
     expect(commits.pop()).toMatchObject({ tasks: { t2: { op: 'update', oldStatus: 'backlog' } }, projects: { p1: { op: 'update', moved: true }, p2: { op: 'update', moved: true } } });
 
     // Deleting a project takes its task with it; a deleted question is reported once.
-    state.projects.splice(state.projects.findIndex((item) => item.id === 'p2'), 1); store.records.removeTasks(new Set(['t3'])); store.records.removeTasks(new Set([state.questions[0]!.taskId]));
+    state.projects.splice(state.projects.findIndex((item) => item.id === 'p2'), 1); store.records.removeTasks(new Set(['t3'])); store.records.removeTasks(new Set([store.records.questions()[0]!.taskId]));
     store.save();
     const deleted = commits.pop()!;
     expect(deleted.projects!.p2).toMatchObject({ op: 'delete' });

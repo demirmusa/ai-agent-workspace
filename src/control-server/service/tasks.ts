@@ -96,11 +96,11 @@ export class TaskManager {
     const resolved = await this.resolveDependencyRefs(projectId, value.dependencyRefs, taskId);
     // Network lookups above are read-only; imports and the saved task are committed together.
     const state = this.ctx.state; const oldIgnored = structuredClone(state.ignoredWorkItems);
-    const known = new Set(this.ctx.records.tasks().map((task) => task.id));
+    const added = this.ctx.records.addedCount();
     this.ctx.records.addTasks(...resolved.imports);
     if (state.ignoredWorkItems?.[projectId]) state.ignoredWorkItems[projectId] = state.ignoredWorkItems[projectId]!.filter((number) => !resolved.imports.some((task) => task.workItem?.number === number));
     try { return taskId ? this.deps.updateTask(taskId, { ...value, dependsOn: resolved.ids }) : this.deps.createTask({ ...value, dependsOn: resolved.ids }); }
-    catch (error) { this.ctx.records.removeTasks(new Set(this.ctx.records.tasks().filter((task) => !known.has(task.id)).map((task) => task.id))); if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
+    catch (error) { this.ctx.records.removeTasks(new Set(this.ctx.records.addedSince(added))); if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
   }
   async search(input: { projectId: string; q: string; excludeTaskId?: string; limit?: number; cursor?: string }): Promise<TaskSearchResult> {
     const project = this.ctx.project(input.projectId); const q = input.q.trim();

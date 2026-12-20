@@ -77,8 +77,8 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     expect(asked.stdout).toBe(`${JSON.stringify(question, null, 2)}\n`);
 
     const waiting = aiws(['control', 'ask', 'Onay?', '--approval'], env);
-    await vi.waitFor(() => expect(service.store.state.questions.some((entry) => entry.text === 'Onay?' && entry.kind === 'approval')).toBe(true), { timeout: 10_000, interval: 50 });
-    service.answer(service.store.state.questions.find((entry) => entry.text === 'Onay?')!.id, { answer: 'Evet, devam 👍' });
+    await vi.waitFor(() => expect(service.store.records.questions().some((entry) => entry.text === 'Onay?' && entry.kind === 'approval')).toBe(true), { timeout: 10_000, interval: 50 });
+    service.answer(service.store.records.questions().find((entry) => entry.text === 'Onay?')!.id, { answer: 'Evet, devam 👍' });
     expect(await waiting).toEqual({ code: 0, stdout: 'Evet, devam 👍\n', stderr: '' });
 
     const replied = await aiws(['control', 'reply', 'Bitti: çalışıyor.'], env);

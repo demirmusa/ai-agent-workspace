@@ -8,6 +8,7 @@ import { ControlStore } from '../store.js';
 import { DirtyRecords, onMissedChange, StateChanges, SWEEP_SLICES, type MissedChangeError, type StateChange } from '../state-changes.js';
 import type { BroadcastChanges } from '../db/change-capture.js';
 import type { ControlState, Project, Question, Run, Task } from '../types.js';
+import { everyRecord } from './helpers/work-records.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], services: ControlService[] = [];
 const open = (): ControlStore => { const root = mkdtempSync(join(tmpdir(), 'aiws-changes-')); roots.push(root); const store = new ControlStore(root); stores.push(store); return store; };
@@ -80,10 +81,24 @@ describe('marked saves', () => {
   /** The records in memory, the work collections in their stored places (the array order is not their place). */
   const memory = (store: ControlStore): unknown => {
     const placed = <T extends { id: string }>(items: T[], stored: T[]): T[] => { const at = new Map(stored.map((item, index) => [item.id, index])); return [...items].sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity)); };
-    const stored = store.readPersisted();
-    return JSON.parse(JSON.stringify([store.state.projects, placed(store.state.tasks, stored.tasks), placed(store.state.runs, stored.runs), placed(store.state.questions, stored.questions)]));
+    const stored = store.readPersisted(), state = view(store);
+    return JSON.parse(JSON.stringify([state.projects, placed(state.tasks, stored.tasks), placed(state.runs, stored.runs), placed(state.questions, stored.questions)]));
   };
-  const load = (store: ControlStore): Collections => { const value = fixture(); Object.assign(store.state, value); store.save(); return store.state as unknown as Collections; };
+  /**
+   * The store's collections as the script edits them: reading tasks, runs or questions reads every one into memory first
+   * (memory holds only the working set), in collection order.
+   */
+  const view = (store: ControlStore): Collections => {
+    const state = store.state as unknown as Collections;
+    // The array in memory, holding every record in collection order.
+    const all = <T>(memory: T[], records: T[]): T[] => { memory.splice(0, memory.length, ...records); return memory; };
+    return {
+      get projects() { return state.projects; }, set projects(value) { state.projects = value; },
+      get tasks() { return all(store.state.tasks, store.records.tasks()); }, get runs() { return all(store.state.runs, store.records.runs()); }, get questions() { return all(store.state.questions, store.records.questions()); },
+      get settings() { return state.settings; }, set settings(value) { state.settings = value; },
+    } as Collections;
+  };
+  const load = (store: ControlStore): Collections => { const value = fixture(); Object.assign(store.state, value); store.save(); return view(store); };
 
   it('write the same rows as a full save over a scripted sequence of mutations', () => {
     marksOnly(); vi.useFakeTimers();
@@ -104,6 +119,34 @@ describe('marked saves', () => {
     store.scheduleSave({ questions: ['q2'] }); vi.advanceTimersByTime(200);
     expect(missed.map((error) => [error.where, error.collection, error.id])).toEqual([['save', 'runs', 'r2']]);
     expect(persisted(store)).toEqual(memory(store));
+  });
+
+  it('store an edit to a record that left memory while something still held it', () => {
+    vi.useFakeTimers();
+    const missed: MissedChangeError[] = []; onMissedChange((error) => missed.push(error));
+    const store = open(); load(store);
+    const held = store.records.task('t3')!;
+    vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('tasks', 't3')).toBeUndefined();
+    held.title = 'Held';
+    store.scheduleSave({}); vi.advanceTimersByTime(200);
+    expect(missed.map((error) => [error.where, error.collection, error.id])).toEqual([['save', 'tasks', 't3']]);
+    expect(store.records.peek('tasks', 't3')).toBe(held);
+    vi.advanceTimersByTime(200);
+    expect(find(store.readPersisted().tasks, 't3').title).toBe('Held');
+  });
+
+  it('leave the runs of removed tasks out of usage and session ids before the save deletes them', () => {
+    vi.useFakeTimers();
+    const store = open(), state = load(store);
+    const ended: Run = { ...run('r5', 't3'), status: 'completed', finishedAt: at, sessionId: 'SESSION-5', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: null, recordedAt: at } };
+    state.runs.push(ended); store.save(); vi.advanceTimersByTime(60_000);
+    expect(store.records.peek('runs', 'r5')).toBeUndefined();
+    expect(store.records.usageRuns(['t3'])).toHaveLength(1);
+    expect(store.records.runSessionIds().has('session-5')).toBe(true);
+    store.records.removeTasks(new Set(['t3']));
+    expect(store.records.usageRuns(['t3'])).toEqual([]);
+    expect(store.records.runSessionIds().has('session-5')).toBe(false);
   });
 
   it('pick up an unmarked change by their sweep, and an explicit save compares everything', () => {
@@ -177,8 +220,8 @@ describe('broadcasts and saves of the service', () => {
     await service.store.flush();
     const { events: _events, messages: _messages, ...view } = service.publicState(true) as unknown as Client;
     expect(client).toEqual(copy(view));
-    const stored = service.store.readPersisted();
-    expect(copy([stored.projects, stored.tasks, stored.runs, stored.questions])).toEqual(copy([service.store.state.projects, service.store.state.tasks, service.store.state.runs.map(({ terminalOutput: _output, ...item }) => item), service.store.state.questions]));
+    const stored = service.store.readPersisted(), records = everyRecord(service.store);
+    expect(copy([stored.projects, stored.tasks, stored.runs, stored.questions])).toEqual(copy([service.store.state.projects, records.tasks, records.runs.map(({ terminalOutput: _output, ...item }) => item), records.questions]));
     expect(missed).toEqual([]);
   }, 20_000);
 });

@@ -13,6 +13,7 @@ import type { ControlState, Project, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
 import { V1_SCHEMA_SQL, writeV1Database, type V1Data } from './fixtures/db-v1.js';
 import { storedEvents, storedMessages } from './helpers/journal.js';
+import { everyRecord } from './helpers/work-records.js';
 
 const roots: string[] = [], stores: ControlStore[] = [];
 const freeDiskBytes = storageMaintenance.freeDiskBytes;
@@ -101,7 +102,8 @@ describe('upgrade of a version 1 database', () => {
     expect(errors(root)).toContain(join(root, 'control.db.pre-v2'));
     expect(errors(root)).toMatch(/Upgraded the control database .*Left out because their project, task or run no longer exists: runs run_orphan\./);
 
-    const state = store.state;
+    // Every task, run and question, as memory holds only the working set.
+    const state = { ...store.state, ...everyRecord(store) };
     expect(state.projects.map((project) => project.id)).toEqual(['project_full', 'project_azure', 'project_min', 'project_legacy']);
     // The legacy fields went through the same normalization the older version applied when it loaded them.
     const legacy = state.projects.find((project) => project.id === 'project_legacy')!;
@@ -154,11 +156,11 @@ describe('upgrade of a version 1 database', () => {
     });
 
     // A second start finds the new schema and upgrades nothing.
-    const snapshot: ControlState = structuredClone(store.state), backup = statSync(join(root, 'control.db.pre-v2')).mtimeMs, log = errors(root);
+    const snapshot: ControlState = structuredClone({ ...store.state, ...everyRecord(store) }), backup = statSync(join(root, 'control.db.pre-v2')).mtimeMs, log = errors(root);
     close(store); store = open(root);
     expect(errors(root)).toBe(log);
     expect(statSync(join(root, 'control.db.pre-v2')).mtimeMs).toBe(backup);
-    expect({ ...store.state, settings: undefined }).toEqual({ ...snapshot, settings: undefined });
+    expect({ ...store.state, ...everyRecord(store), settings: undefined }).toEqual({ ...snapshot, settings: undefined });
   });
 
   it('leaves the version 1 database untouched when a record cannot be converted', () => {
@@ -173,7 +175,7 @@ describe('upgrade of a version 1 database', () => {
     expect(errors(root)).toContain('stays as it was');
     // Fixed, the next start upgrades it.
     const db = new DatabaseSync(v1); db.prepare("DELETE FROM records WHERE id = 'task_bad'").run(); db.close();
-    expect(open(root).state.tasks).toHaveLength(4);
+    expect(open(root).records.tasks()).toHaveLength(4);
     expect(version(v1)).toBe(SCHEMA_VERSION);
   });
 

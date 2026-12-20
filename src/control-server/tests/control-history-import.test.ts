@@ -44,11 +44,11 @@ describe('explicit provider history to task import', () => {
     const result = await importer.import(project);
     expect(result).toMatchObject({ imported: 135, skipped: 0, errors: [], warnings: [] }); expect(result.taskIds).toHaveLength(135);
     expect(history.list.mock.calls.map(([, query]) => query?.cursor ?? null)).toEqual([null, '100']); expect(changed).toHaveBeenCalledTimes(1);
-    for (const [index, task] of store.state.tasks.entries()) {
+    for (const [index, task] of store.records.tasks().entries()) {
       expect(task).toMatchObject({ title: items[index]!.title, description: items[index]!.firstUserMessage, status: index === 0 ? 'running' : 'done', autoStart: false, currentRunId: null, autoMerge: false, workflowId: null });
       expect(task.externalHistory).toMatchObject({ sourceId: items[index]!.id, provider: items[index]!.provider, sessionId: items[index]!.sessionId }); expect(task.historyResume).toBeUndefined();
     }
-    expect(store.state.runs).toEqual([]); expect(history.detail).not.toHaveBeenCalled();
+    expect(store.records.runs()).toEqual([]); expect(history.detail).not.toHaveBeenCalled();
     expect(store.readPersisted().tasks).toHaveLength(135);
   });
 
@@ -61,13 +61,13 @@ describe('explicit provider history to task import', () => {
     const [first, same] = await Promise.all([importer.import(project), importer.import(project)]);
     expect(first).toEqual(same); expect(first).toMatchObject({ imported: 2, skipped: 2, errors: [] }); expect(history.list).toHaveBeenCalledTimes(1);
     const repeated = await importer.import(project); expect(repeated).toMatchObject({ imported: 0, skipped: 4, taskIds: [] });
-    expect(store.state.tasks).toHaveLength(4); expect(store.state.runs).toHaveLength(1); expect(changed).toHaveBeenCalledTimes(1);
+    expect(store.records.tasks()).toHaveLength(4); expect(store.records.runs()).toHaveLength(1); expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it('maps only proven provider states and reports unknown histories without claiming completion', async () => {
     const { project, store, changed } = fixture(); const states: AgentExecutionStatus[] = ['completed', 'running', 'waiting', 'failed', 'interrupted', 'stopped', 'pending', 'unknown'];
     const items = states.map((status, index) => session(index, status)); const result = await new HistoryTaskImporter(fakeHistory(items).value, store, changed).import(project);
-    expect(store.state.tasks.map((task) => task.status)).toEqual(['done', 'running', 'waiting', 'failed', 'cancelled', 'cancelled', 'backlog', 'backlog']);
+    expect(store.records.tasks().map((task) => task.status)).toEqual(['done', 'running', 'waiting', 'failed', 'cancelled', 'cancelled', 'backlog', 'backlog']);
     expect(result.warnings).toEqual(['Sessions without a proven completion or active state were imported into Backlog.']);
     expect(historyTaskStatus('completed')).toBe('done');
   });
@@ -76,7 +76,7 @@ describe('explicit provider history to task import', () => {
     const { project, store, changed } = fixture(); const items = [session(0, 'running'), session(1, 'completed'), session(2, 'completed'), session(3, 'unknown')];
     const activity = vi.fn(async (_project: Project, _provider: unknown, uuid: string) => uuid === items[1]!.sessionId ? 'working' as const : uuid === items[2]!.sessionId || uuid === items[3]!.sessionId ? 'idle' as const : null);
     const result = await new HistoryTaskImporter(fakeHistory(items).value, store, changed, activity).import(project);
-    expect(store.state.tasks.map((task) => task.status)).toEqual(['backlog', 'running', 'done', 'waiting']); expect(result.warnings).toHaveLength(1);
+    expect(store.records.tasks().map((task) => task.status)).toEqual(['backlog', 'running', 'done', 'waiting']); expect(result.warnings).toHaveLength(1);
   });
 
   it('keeps per-session errors separate and validates current project ownership before mutation', async () => {
@@ -84,25 +84,25 @@ describe('explicit provider history to task import', () => {
     history.resolve.mockRejectedValueOnce(new Error('Session moved to another project.'));
     const result = await new HistoryTaskImporter(history.value, store, changed).import(project);
     expect(result).toMatchObject({ imported: 1, skipped: 0, errors: [{ sourceId: items[0]!.id, message: 'Session moved to another project.' }] });
-    expect(store.state.tasks[0]!.externalHistory!.sessionId).toBe(items[1]!.sessionId);
+    expect(store.records.tasks()[0]!.externalHistory!.sessionId).toBe(items[1]!.sessionId);
     await expect(new HistoryTaskImporter(history.value, store, changed).import({ ...project, id: 'different-project' })).rejects.toThrow('Project changed');
-    expect(store.state.tasks).toHaveLength(1);
+    expect(store.records.tasks()).toHaveLength(1);
   });
 
   it('uses only the shared public transcript adapter as compatibility fallback and persists no transcript or tool events', async () => {
     const { project, store, changed } = fixture(); const item = session(0); delete item.firstUserMessage; const history = fakeHistory([item]);
     history.detail.mockResolvedValue({ session: item, messages: [{ id: 'public-user', taskId: '', runId: item.id, agentId: null, authorType: 'user', authorName: 'User', text: 'The first real public user request.', createdAt: at }], events: [{ id: 'private-unused', message: 'SHOULD_NOT_COPY_TRANSCRIPT', data: { secret: 'PRIVATE_UNUSED_TOOL' } }] as any, nextCursor: null, warnings: [], truncated: false });
     const result = await new HistoryTaskImporter(history.value, store, changed).import(project);
-    expect(result.imported).toBe(1); expect(store.state.tasks[0]!.description).toBe('The first real public user request.');
+    expect(result.imported).toBe(1); expect(store.records.tasks()[0]!.description).toBe('The first real public user request.');
     expect(store.persistedSnapshot()).not.toMatch(/SHOULD_NOT_COPY_TRANSCRIPT|PRIVATE_UNUSED_TOOL/); expect(storedEvents(store)).toEqual([]); expect(storedMessages(store)).toEqual([]);
   });
 
   it('reconciles linked source progress while preserving manually moved cards and ignoring disappearance', async () => {
     const { project, store, changed } = fixture(); const items = [session(0, 'running'), session(1, 'running'), session(2, 'completed')]; const history = fakeHistory(items); const importer = new HistoryTaskImporter(history.value, store, changed);
-    await importer.import(project); store.state.tasks[1]!.status = 'backlog'; store.scheduleSave({ tasks: [store.state.tasks[1]!] });
+    await importer.import(project); store.records.tasks()[1]!.status = 'backlog'; store.scheduleSave({ tasks: [store.records.tasks()[1]!] });
     await importer.reconcile(project, [{ ...items[0]!, status: 'completed' }, { ...items[1]!, status: 'completed' }, { ...items[2]!, status: 'unknown' }]);
-    expect(store.state.tasks.map((task) => task.status)).toEqual(['done', 'backlog', 'done']); expect(changed).toHaveBeenCalledTimes(2);
-    await importer.reconcile(project, []); expect(store.state.tasks).toHaveLength(3); expect(changed).toHaveBeenCalledTimes(2);
+    expect(store.records.tasks().map((task) => task.status)).toEqual(['done', 'backlog', 'done']); expect(changed).toHaveBeenCalledTimes(2);
+    await importer.reconcile(project, []); expect(store.records.tasks()).toHaveLength(3); expect(changed).toHaveBeenCalledTimes(2);
   });
 
   it('uses actual scoped Codex history without modifying its source or creating tasks for native children', async () => {
@@ -123,7 +123,7 @@ describe('explicit provider history to task import', () => {
     writeFileSync(join(codexHome, 'sessions', 'other.jsonl'), jsonl([{ type: 'session_meta', timestamp: at, payload: { id: randomUUID(), cwd: other } }]));
     const original = readFileSync(path, 'utf8'); const history = new SessionHistory({ codexHome, claudeHome });
     const result = await new HistoryTaskImporter(history, store, changed).import(project);
-    expect(result).toMatchObject({ imported: 1, skipped: 0, errors: [] }); expect(store.state.tasks[0]).toMatchObject({ title: 'Exact terminal title', description: 'Create the public report.\nUse the existing files.', status: 'done', currentRunId: null });
+    expect(result).toMatchObject({ imported: 1, skipped: 0, errors: [] }); expect(store.records.tasks()[0]).toMatchObject({ title: 'Exact terminal title', description: 'Create the public report.\nUse the existing files.', status: 'done', currentRunId: null });
     expect(readFileSync(path, 'utf8')).toBe(original); expect(store.persistedSnapshot()).not.toMatch(/PRIVATE_|base_instructions|role.*developer/);
   });
 
@@ -140,7 +140,7 @@ describe('explicit provider history to task import', () => {
     ].map((row) => JSON.stringify(row)).join('\n') + '\n');
     const original = readFileSync(path, 'utf8');
     const result = await new HistoryTaskImporter(new SessionHistory({ codexHome, claudeHome }), store, changed).import(project);
-    expect(result).toMatchObject({ imported: 1, skipped: 0, errors: [] }); expect(store.state.tasks[0]).toMatchObject({ title: 'Invoice console session', description: 'Prepare the invoice page.\nKeep the filters.', status: 'done' });
+    expect(result).toMatchObject({ imported: 1, skipped: 0, errors: [] }); expect(store.records.tasks()[0]).toMatchObject({ title: 'Invoice console session', description: 'Prepare the invoice page.\nKeep the filters.', status: 'done' });
     expect(readFileSync(path, 'utf8')).toBe(original); expect(store.persistedSnapshot()).not.toContain('PRIVATE_');
   });
 

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { deflateSync, inflateSync } from 'node:zlib';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
-import type { ControlSettings, ControlState, ProjectLabel, ProjectStats, Run } from './types.js';
+import type { ControlSettings, ControlState, ProjectLabel, ProjectStats, Question, Run, Task } from './types.js';
 import type { ServiceMetrics } from './metrics.js';
 import { DEFAULT_AUDIT_RETENTION_DAYS, type AuditFilter, type AuditRecord, type AuditStorage } from './audit-log.js';
 import { mergeLabels, validateLabel } from './labels.js';
@@ -12,7 +12,8 @@ import { ControlError, DEFAULT_REVIEW_SLOT, DEFAULT_TASK_MERGE_MODE } from './ty
 import { ErrorLog } from './error-log.js';
 import { runEnded } from './service/common.js';
 import { replayCut } from './replay-cut.js';
-import { RECORD_COLLECTIONS, StateChanges, type StateChange } from './state-changes.js';
+import { checkingStateChanges, MissedChangeError, RECORD_COLLECTIONS, reportMissedChange, StateChanges, type StateChange } from './state-changes.js';
+import { liveRecords } from './service/state-view.js';
 import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
@@ -50,6 +51,10 @@ export function decodeReplay(encoding: string, data: Uint8Array): string {
   return inflateSync(data).toString('utf8');
 }
 /** A run or terminal whose replay no longer grows: the chunks of anything else are its live, append-only replay. */
+/** What the replay checks read of a run's stored row (`replayOwner`, `replayOwners`). */
+const REPLAY_OWNER_COLUMNS = 'runs.id AS id, runs.terminal_kind IS NOT NULL AS terminal, runs.status AS status, runs.started_at AS startedAt, runs.finished_at AS finishedAt';
+type ReplayOwnerRow = { id: string; terminal: number; status: Run['status']; startedAt: string; finishedAt: string | null };
+const replayOwner = (row: ReplayOwnerRow): { run: Run; terminal: boolean } => ({ run: { id: row.id, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt } as Run, terminal: Boolean(row.terminal) });
 const replayFinished = (run: Run): boolean => Boolean(run.finishedAt) || runEnded(run);
 /** Appends a PTY chunk to the run's in-memory replay and returns the chunk's offset in the run's terminal stream. */
 export function appendReplay(run: Run, previous: string, data: string): number {
@@ -64,6 +69,8 @@ export function appendReplay(run: Run, previous: string, data: string): number {
 /** The event journal's retention: the newest events the database keeps. */
 const STORED_EVENTS = 200_000;
 const NOTHING_UNSTORED: ReadonlySet<string> = new Set();
+/** How soon records read into memory leave it again when no save does that first. */
+const EVICTION_MS = 1000;
 /** A save that failed, or left a record the tables refused, is tried again after 1 s, then 2, 4, … up to a minute. */
 const SAVE_RETRY_MS = 1000, SAVE_RETRY_MAX_MS = 60_000;
 const lockHeartbeatMs = 10_000;
@@ -280,6 +287,8 @@ export class ControlStore implements AuditStorage {
   private stats: Record<string, ProjectStats> | undefined;
   private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
   private maintenanceTimer: NodeJS.Timeout | undefined;
+  private evictionTimer: NodeJS.Timeout | undefined;
+  private queries!: WorkQueries;
   /** Replays may be rewritten once a backup exists or none was needed (see backUp). */
   private replaysWritable = false;
   /** The run whose chunks the maintenance looked at last; the next step continues after it, so a restart simply starts over. */
@@ -311,29 +320,34 @@ export class ControlStore implements AuditStorage {
       // The replay tables keep the shape of version 1, which created them at every start: a database copied without them gets them back.
       else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
-      this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables);
+      this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables); this.queries = new WorkQueries(db);
       this.journal = new StoreJournal(db, this.tables, (entries) => this.refusedEntries(entries), () => Boolean(this.db) && !this.closed);
       this.journal.onAppend((kind) => { if (kind === 'events') this.insertsSincePrune++; this.schedule(1000); });
       this.prepare();
       if (fresh && existsSync(this.legacyPath)) this.state = this.importLegacy();
-      else { this.state = this.load(); this.normalize(); }
+      else { this.state = this.load(); this.normalize((projectId) => this.tables.tasks.query({ where: 'project_id = ?', params: [projectId] }).map((item) => item.value)); }
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
       this.prepareStorage(fresh);
       this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
       this.recordPages = new RecordPages(db, this.tables);
-      const queries = new WorkQueries(db), stateTables = this.stateTables;
+      const queries = this.queries, stateTables = this.stateTables;
       this.records.connect({
-        flushed: () => {
-          // Marked records are matched in memory, so only a mark of everything is committed first.
-          let marked = this.saveMarks.peek();
-          if (marked.all) { this.commitPending(); marked = this.saveMarks.peek(); }
-          return this.closed || (this.dirty && Date.now() < this.retryAt) ? undefined : { queries, marked };
-        },
+        flushed: () => this.closed || !this.db ? undefined : { queries, marked: this.saveMarks.peek() },
         mark: (change) => this.changes.mark(change),
         remove: (name, ids) => { stateTables.remove(name, ids); this.dirty = true; this.schedule(150); },
         unstored: () => stateTables.orphans.size || stateTables.refused.size ? new Set([...stateTables.orphans, ...stateTables.refused.keys()]) : NOTHING_UNSTORED,
+        load: (name, ids) => stateTables.load(name, ids) as unknown as Array<Task | Run | Question>,
+        position: (name, id) => stateTables.position(name, id),
+        compare: (name, item) => stateTables.compare(name, item as unknown as { id: string } & Record<string, unknown>),
+        removed: (name, id) => stateTables.removed(name, id),
+        evicted: (name, id) => stateTables.evict(name, id),
+        release: (name, id) => stateTables.release(name, id),
+        loaded: () => this.scheduleEviction(),
       });
+      // The latest runs of the live tasks join the working set.
+      this.evict();
+      if (checkingStateChanges()) this.checkWorkingSet();
     } catch (error) { this.closed = true; this.close(true); throw error; }
   }
   /**
@@ -392,6 +406,8 @@ export class ControlStore implements AuditStorage {
       trimReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ? AND offset + length <= ?'),
       deleteReplay: db.prepare('DELETE FROM terminal_replays WHERE run_id = ?'),
       replayLengths: db.prepare('SELECT run_id, length FROM terminal_replays'),
+      replayOwner: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM runs WHERE id = ?`),
+      replayOwners: db.prepare(`SELECT ${REPLAY_OWNER_COLUMNS} FROM terminal_replays JOIN runs ON runs.id = terminal_replays.run_id`),
     };
   }
   /** The settings file and its text; undefined when there is none. */
@@ -400,9 +416,13 @@ export class ControlStore implements AuditStorage {
     const raw = readFileSync(this.settingsPath, 'utf8');
     try { return { value: JSON.parse(raw) as ControlSettings, raw }; } catch { throw new Error(`Damaged control settings: ${this.settingsPath}`); }
   }
-  /** Reads the stored state; with track, it also becomes what the next save compares with. */
+  /**
+   * Reads the stored state; with track, it also becomes what the next save compares with, and of the tasks, runs and
+   * questions only the live ones are read (the working set, work-records.ts). Without track every record is read.
+   */
   private load(track = true): ControlState {
-    const state = { ...emptyControlState(), ...(track ? this.stateTables : new StateTables(this.tables)).read(track) } as ControlState;
+    const work = track ? this.queries.liveIds(this.tables.schedules.all().flatMap((schedule) => schedule.lastTaskId ? [schedule.lastTaskId] : [])) : undefined;
+    const state = { ...emptyControlState(), ...(track ? this.stateTables : new StateTables(this.tables)).read(track, work) } as ControlState;
     const settings = this.readSettings();
     if (settings) { state.settings = settings.value; if (track) this.persistedSettings = settings.raw; }
     return state;
@@ -436,14 +456,15 @@ export class ControlStore implements AuditStorage {
     // Interrupted JSON saves of older versions.
     for (const name of readdirSync(this.directory)) if (/^\.state-.*\.tmp$/.test(name)) { try { unlinkSync(join(this.directory, name)); } catch { /* Keep. */ } }
   }
-  private normalize(): void {
+  /** `projectTasks`: where a project's tasks are read (the stored ones, when memory holds only the working set). */
+  private normalize(projectTasks = (projectId: string) => (this.state.tasks ?? []).filter((item) => item.projectId === projectId)): void {
     const state = this.state;
     state.settings = normalizeSettings(state.settings);
     for (const project of [...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])]) {
       if (project.providerSettings) { delete (project.providerSettings as Record<string, unknown>).providerEnv; migrateProjectProviders(project.providerSettings as Record<string, unknown>, state.settings); }
       project.useWorktree ??= false; project.mainBranch ??= 'main';
       // Projects from before labels existed adopt the tags their tasks already use.
-      if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of (state.tasks ?? []).filter((item) => item.projectId === project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
+      if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of projectTasks(project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
     }
     state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
     if (!Array.isArray(state.agents) || !Array.isArray(state.skills)) throw new Error('Damaged control agent or skill catalog');
@@ -545,8 +566,11 @@ export class ControlStore implements AuditStorage {
     this.commitPending();
     return this.recordPages;
   }
-  /** Writes every change since the previous save in one transaction, comparing every record. */
-  save(): void { this.write(false); }
+  /**
+   * Writes every change since the previous save in one transaction, comparing every record, also those that left memory
+   * while something still holds them (work-records.ts adopt).
+   */
+  save(): void { if (!this.closed && this.db) this.records.adopt(undefined); this.write(false); }
   /**
    * Writes every change since the previous save in one transaction. A scheduled save (`marked`) encodes only the records
    * that are new or marked since the previous save, plus a sweep slice (db/state-tables.ts).
@@ -572,11 +596,38 @@ export class ControlStore implements AuditStorage {
       throw error;
     }
     this.captured();
+    this.evict();
     const settings = JSON.stringify(this.state.settings, null, 2);
     if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
     this.refusedRecords();
     if (this.insertsSincePrune > 5000) this.prune();
     this.metrics?.saves.record(performance.now() - started);
+  }
+  /**
+   * Drops the tasks, runs and questions that are neither live nor taken this turn from memory (work-records.ts evict);
+   * one whose edit was not marked is marked and saved first.
+   */
+  private evict(): void {
+    if (this.evictionTimer) { clearTimeout(this.evictionTimer); this.evictionTimer = undefined; }
+    if (this.closed || !this.db) return;
+    if (this.records.evict(this.saveMarks.peek())) { this.dirty = true; this.schedule(150); }
+  }
+  /** Records were read into memory: they leave it again shortly, unless a save does that first. */
+  private scheduleEviction(): void {
+    if (this.evictionTimer || this.closed) return;
+    this.evictionTimer = setTimeout(() => { this.evictionTimer = undefined; try { this.evict(); } catch (error) { this.report([`AIWS could not release records from memory: ${(error as Error).message}`]); } }, EVICTION_MS);
+    this.evictionTimer.unref();
+  }
+  /**
+   * Under the change check, after the start: memory holds exactly the live records of the stored state
+   * (service/state-view.ts liveRecords), so the database's choice of the working set mirrors it.
+   */
+  private checkWorkingSet(): void {
+    const stored = new StateTables(this.tables).read(false), live = liveRecords(stored as ControlState, new Map());
+    for (const name of ['tasks', 'runs', 'questions'] as const) {
+      const expected = new Set(live[name].map((item) => item.id)), actual = new Set(this.state[name].map((item) => item.id));
+      for (const id of new Set([...expected, ...actual])) if (expected.has(id) !== actual.has(id)) reportMissedChange(new MissedChangeError('query', name, id));
+    }
   }
   /** After a failed write: nothing of it was kept, so the next save writes everything again. */
   private rollback(): void {
@@ -619,6 +670,8 @@ export class ControlStore implements AuditStorage {
    * write. The service's `changed()` comes here; the next broadcast commits the write first (`commitPending`).
    */
   scheduleSave(change?: StateChange, delay = 150): void {
+    // A marked record that left memory comes back, so that this save writes it.
+    this.records.adopt(change);
     this.changes.mark(change); this.dirty = true; this.schedule(delay);
   }
   private schedule(delay: number): void {
@@ -720,13 +773,24 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db) return step;
     const started = performance.now(), spent = (): boolean => performance.now() - started >= budgetMs, statements = this.statements;
     if (this.replaysWritable) {
-      const owners = new Map<string, { run: Run; terminal: boolean }>();
-      for (const run of this.state.runs) owners.set(run.id, { run, terminal: false });
-      for (const run of this.state.terminals) owners.set(run.id, { run, terminal: true });
+      // A replay's run: the instance in memory, else what the checks read of the stored one (a project terminal is always
+      // in memory); a stored run is read whole only for the replay it compacts.
+      const terminals = new Map(this.state.terminals.map((run) => [run.id, run]));
+      const owner = (runId: string): { run: Run; terminal: boolean; stored?: boolean } | undefined => {
+        const terminal = terminals.get(runId);
+        if (terminal) return { run: terminal, terminal: true };
+        const run = this.records.peek('runs', runId) as Run | undefined;
+        if (run) return { run, terminal: false };
+        const row = statements.replayOwner!.get(runId) as ReplayOwnerRow | undefined;
+        return row ? { ...replayOwner(row), stored: true } : undefined;
+      };
       this.pass.started ||= now;
       const handle = (runId: string): 'removed' | ReturnType<ControlStore['compact']> => {
-        const owner = owners.get(runId);
-        return !owner ? 'removed' : this.settled(owner.run, now) ? this.compact(owner.run, this.replayLimit(owner, now)) : 'skipped';
+        const found = owner(runId);
+        if (!found) return 'removed';
+        if (!this.settled(found.run, now)) return 'skipped';
+        const run = found.stored ? this.tables.runs.get(runId) as Run | undefined : found.run;
+        return run ? this.compact(run, this.replayLimit(found, now)) : 'removed';
       };
       while (!step.more) {
         const cursor = this.chunkCursor, runId = (statements.nextChunkRun!.get(cursor) as { run_id: string } | undefined)?.run_id;
@@ -742,8 +806,11 @@ export class ControlStore implements AuditStorage {
       }
       if (!step.more && !this.replayChecks.length && now >= this.replayCheckDue) {
         this.replayCheckDue = now + REPLAY_CHECK_MS;
+        // What the limits read of each run, from the stored rows; a run in memory may be newer.
+        const stored = new Map((statements.replayOwners!.all() as ReplayOwnerRow[]).map((row) => [row.id, replayOwner(row)]));
+        const limits = (runId: string): { run: Run; terminal: boolean } | undefined => { const memory = terminals.get(runId) ?? this.records.peek('runs', runId) as Run | undefined; return memory ? { run: memory, terminal: terminals.has(runId) } : stored.get(runId); };
         this.replayChecks = (statements.replayLengths!.all() as Array<{ run_id: string; length: number }>)
-          .filter(({ run_id: runId, length }) => { const owner = owners.get(runId); return !owner || length > this.replayLimit(owner, now); }).map((row) => row.run_id);
+          .filter(({ run_id: runId, length }) => { const found = limits(runId); return !found || length > this.replayLimit(found, now); }).map((row) => row.run_id);
       }
       while (!step.more && this.replayChecks.length) {
         const runId = this.replayChecks.at(-1)!, result = handle(runId);
@@ -942,6 +1009,7 @@ export class ControlStore implements AuditStorage {
     if (this.lockTimer) { clearInterval(this.lockTimer); this.lockTimer = undefined; }
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
     if (this.maintenanceTimer) { clearTimeout(this.maintenanceTimer); this.maintenanceTimer = undefined; }
+    if (this.evictionTimer) { clearTimeout(this.evictionTimer); this.evictionTimer = undefined; }
     try { this.db?.close(); } catch { /* Already closed. */ }
     this.db = undefined;
     try {

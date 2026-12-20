@@ -17,7 +17,7 @@ describe('conversation reply to an open question', () => {
     const question = service.ask(run.id, { text: 'Which database?' });
     expect(service.run(run.id).status).toBe('waiting');
     service.postMessage(task.id, { text: 'Postgres', authorType: 'user' });
-    expect(service.store.state.questions.find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Postgres' });
+    expect(service.store.records.questions().find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Postgres' });
     expect(service.run(run.id).status).toBe('running');
     expect(service.task(task.id).status).toBe('running');
   });

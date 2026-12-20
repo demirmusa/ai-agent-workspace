@@ -166,31 +166,31 @@ describe('terminal replay storage', () => {
     let store = open(directory());
     store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a', null), run('run_live', 'task_a', null));
     const first = output(30_000, 'a');
-    store.appendTerminal(store.state.runs[0]!, first.slice(0, 10_000)); store.save(); store.appendTerminal(store.state.runs[0]!, first.slice(10_000)); store.save();
-    store.appendTerminal(store.state.runs[1]!, 'still running'); store.save();
-    Object.assign(store.state.runs[0]!, { status: 'completed', finishedAt: iso(Date.now()), exitCode: 0 }); store.save();
+    store.appendTerminal(store.records.runs()[0]!, first.slice(0, 10_000)); store.save(); store.appendTerminal(store.records.runs()[0]!, first.slice(10_000)); store.save();
+    store.appendTerminal(store.records.runs()[1]!, 'still running'); store.save();
+    Object.assign(store.records.runs()[0]!, { status: 'completed', finishedAt: iso(Date.now()), exitCode: 0 }); store.save();
     // A closing PTY may still flush output: nothing is compacted during the grace period.
     expect(store.maintain(25, Date.now())).toMatchObject({ compacted: 0 });
     expect(store.maintain(25, later())).toMatchObject({ compacted: 1, more: false });
     expect(rows(store, 'terminal_chunks', 'run_a')).toHaveLength(0);
     expect(rows(store, 'terminal_replays', 'run_a')).toEqual([expect.objectContaining({ offset: 0, length: 30_000, encoding: 'deflate' })]);
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe(first);
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe(first);
     // A live run's chunks are never touched.
     expect(rows(store, 'terminal_chunks', 'run_live')).toHaveLength(1); expect(rows(store, 'terminal_replays', 'run_live')).toHaveLength(0);
     // The run continues: new output is appended as chunks after the compressed row.
-    Object.assign(store.state.runs[0]!, { status: 'running', finishedAt: null, exitCode: null });
-    store.appendTerminal(store.state.runs[0]!, '\u001b[32mmore\u001b[0m'); store.save();
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
+    Object.assign(store.records.runs()[0]!, { status: 'running', finishedAt: null, exitCode: null });
+    store.appendTerminal(store.records.runs()[0]!, '\u001b[32mmore\u001b[0m'); store.save();
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
     store = reopen(store);
     expect(rows(store, 'terminal_chunks', 'run_a')).toEqual([expect.objectContaining({ offset: 30_000 })]);
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
-    expect(store.state.runs[0]!.terminalLength).toBe(30_013);
-    Object.assign(store.state.runs[0]!, { status: 'failed', finishedAt: iso(Date.now()), exitCode: 1 }); store.save(); delete store.state.runs[0]!.terminalOutput;
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
+    expect(store.records.runs()[0]!.terminalLength).toBe(30_013);
+    Object.assign(store.records.runs()[0]!, { status: 'failed', finishedAt: iso(Date.now()), exitCode: 1 }); store.save(); delete store.records.runs()[0]!.terminalOutput;
     expect(store.maintain(25, later())).toMatchObject({ compacted: 1 });
     expect(rows(store, 'terminal_chunks', 'run_a')).toHaveLength(0);
     expect(rows(store, 'terminal_replays', 'run_a')).toEqual([expect.objectContaining({ offset: 0, length: 30_013 })]);
     store = reopen(store);
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe(`${first}\u001b[32mmore\u001b[0m`);
     expect(store.persistedSnapshot()).toContain('more');
   });
 
@@ -231,27 +231,27 @@ describe('terminal replay storage', () => {
     store.state.tasks.push(task('task_a'));
     store.state.runs.push(run('run_old', 'task_a', now - 20 * DAY), run('run_recent', 'task_a', now - 2 * DAY));
     store.state.terminals.push(terminal('shell_old', now - 20 * DAY));
-    for (const item of [...store.state.runs, ...store.state.terminals]) store.appendTerminal(item, long);
+    for (const item of [...store.records.runs(), ...store.state.terminals]) store.appendTerminal(item, long);
     store.save();
     expect(await drain(store, now)).toMatchObject({ compacted: 3 });
-    const kept = store.terminalOutput(store.state.runs[0]!);
+    const kept = store.terminalOutput(store.records.runs()[0]!);
     // The newest output as it was, after the screen the older output left (see the render test below).
     expect(kept.length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT); expect(kept.length).toBeGreaterThan(RETAINED_REPLAY_LIMIT - 10_000);
     expect(long.endsWith(kept.slice(-(RETAINED_REPLAY_LIMIT - 10_000)))).toBe(true);
     expect(rows(store, 'terminal_replays', 'run_old')[0]).toMatchObject({ offset: 300_000 - kept.length, length: kept.length });
-    expect(store.terminalOutput(store.state.runs[1]!)).toBe(long);
+    expect(store.terminalOutput(store.records.runs()[1]!)).toBe(long);
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(long);
     // The hourly check trims a run once it passes the retention.
     expect(await drain(store, now + 15 * DAY)).toMatchObject({ trimmed: 1, compacted: 0 });
-    expect(store.terminalOutput(store.state.runs[1]!).length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
+    expect(store.terminalOutput(store.records.runs()[1]!).length).toBeLessThanOrEqual(RETAINED_REPLAY_LIMIT);
     expect(store.terminalOutput(store.state.terminals[0]!)).toBe(long);
 
     store = open(directory());
     store.state.settings.replayRetentionDays = 0;
     store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_old', 'task_a', now - 400 * DAY));
-    store.appendTerminal(store.state.runs[0]!, long); store.save();
+    store.appendTerminal(store.records.runs()[0]!, long); store.save();
     expect(await drain(store, now)).toMatchObject({ compacted: 1, trimmed: 0 });
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe(long);
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe(long);
     expect(await drain(store, now + 400 * DAY)).toMatchObject({ trimmed: 0 });
     expect(TERMINAL_REPLAY_LIMIT).toBeGreaterThan(RETAINED_REPLAY_LIMIT);
   });
@@ -360,8 +360,8 @@ describe('terminal replay storage', () => {
     store.state.tasks.push(task('task_a'));
     for (let index = 0; index < 5; index++) store.state.runs.push(run(`run_${index}`, 'task_a'));
     store.state.runs.push(run('run_live', 'task_a', null)); store.state.terminals.push(terminal('shell_a'));
-    for (const item of [...store.state.runs, ...store.state.terminals]) for (let chunk = 0; chunk < 4; chunk++) { store.appendTerminal(item, output(5_000, `${item.id}-${chunk}`)); store.save(); }
-    const expected = new Map([...store.state.runs, ...store.state.terminals].map((item) => [item.id, store.terminalOutput(item)]));
+    for (const item of [...store.records.runs(), ...store.state.terminals]) for (let chunk = 0; chunk < 4; chunk++) { store.appendTerminal(item, output(5_000, `${item.id}-${chunk}`)); store.save(); }
+    const expected = new Map([...store.records.runs(), ...store.state.terminals].map((item) => [item.id, store.terminalOutput(item)]));
     close(store);
     makeOlder(join(root, 'control.db'));
     const raw = new DatabaseSync(join(root, 'control.db')); raw.prepare("INSERT INTO terminal_chunks (run_id, offset, data) VALUES ('run_gone', 0, 'orphan')").run(); raw.close();
@@ -379,7 +379,7 @@ describe('terminal replay storage', () => {
     expect(statSync(backup).mtimeMs).toBe(backupTime);
     const rest = await drain(store, later(), 0);
     expect(rest.compacted + rest.removed).toBe(5); expect(rest.steps).toBeGreaterThanOrEqual(5);
-    for (const item of [...store.state.runs, ...store.state.terminals]) {
+    for (const item of [...store.records.runs(), ...store.state.terminals]) {
       expect(store.terminalOutput(item)).toBe(expected.get(item.id));
       expect(rows(store, 'terminal_chunks', item.id)).toHaveLength(item.id === 'run_live' ? 4 : 0);
       expect(rows(store, 'terminal_replays', item.id)).toHaveLength(item.id === 'run_live' ? 0 : 1);
@@ -395,15 +395,15 @@ describe('terminal replay storage', () => {
     let store = open(directory());
     store.state.tasks.push(task('task_a'), task('task_b'));
     store.state.runs.push(run('run_compact', 'task_a'), run('run_mixed', 'task_a'), run('run_chunks', 'task_b', null)); store.state.terminals.push(terminal('shell_a'));
-    for (const item of [...store.state.runs, ...store.state.terminals]) store.appendTerminal(item, `output of ${item.id}`);
+    for (const item of [...store.records.runs(), ...store.state.terminals]) store.appendTerminal(item, `output of ${item.id}`);
     store.save(); store.maintain(25, later());
-    Object.assign(store.state.runs[1]!, { status: 'running', finishedAt: null }); store.appendTerminal(store.state.runs[1]!, ' and more'); store.save();
+    Object.assign(store.records.runs()[1]!, { status: 'running', finishedAt: null }); store.appendTerminal(store.records.runs()[1]!, ' and more'); store.save();
     expect(rows(store, 'terminal_replays', 'run_mixed')).toHaveLength(1); expect(rows(store, 'terminal_chunks', 'run_mixed')).toHaveLength(1);
     store.records.removeTasks(new Set(['task_a'])); store.state.terminals = [];
     store.save(); store = reopen(store);
     for (const id of ['run_compact', 'run_mixed', 'shell_a']) { expect(rows(store, 'terminal_replays', id)).toHaveLength(0); expect(rows(store, 'terminal_chunks', id)).toHaveLength(0); }
     expect(store.persistedSnapshot()).not.toContain('output of run_compact');
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe('output of run_chunks');
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe('output of run_chunks');
   });
 });
 
@@ -431,7 +431,7 @@ describe('database vacuum', () => {
     const build = () => {
       const root = directory(), store = open(root);
       store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'), run('run_b', 'task_a'));
-      for (let chunk = 0; chunk < 40; chunk++) { for (const item of store.state.runs) store.appendTerminal(item, output(20_000, `${item.id}-${chunk}`)); store.save(); }
+      for (let chunk = 0; chunk < 40; chunk++) { for (const item of store.records.runs()) store.appendTerminal(item, output(20_000, `${item.id}-${chunk}`)); store.save(); }
       close(store); makeOlder(join(root, 'control.db'));
       // Free pages, as deleted runs leave them.
       const raw = new DatabaseSync(join(root, 'control.db')); raw.exec("DELETE FROM terminal_chunks WHERE run_id = 'run_b'; PRAGMA wal_checkpoint(TRUNCATE)"); raw.close();
@@ -466,13 +466,13 @@ describe('database vacuum', () => {
     // The second start finds nothing to do.
     store = reopen(store);
     expect(readFileSync(join(root, 'logs', 'errors.log'), 'utf8').match(/Compacting control\.db once/g)).toHaveLength(1);
-    expect(store.terminalOutput(store.state.runs[0]!)).toHaveLength(40 * 20_000);
+    expect(store.terminalOutput(store.records.runs()[0]!)).toHaveLength(40 * 20_000);
   });
 
   it('vacuums on demand: incremental steps in incremental mode, the full VACUUM on an older database', async () => {
     const root = directory(); let store = open(root);
     store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'));
-    for (let chunk = 0; chunk < 20; chunk++) { store.appendTerminal(store.state.runs[0]!, output(20_000, `${chunk}`)); store.save(); }
+    for (let chunk = 0; chunk < 20; chunk++) { store.appendTerminal(store.records.runs()[0]!, output(20_000, `${chunk}`)); store.save(); }
     store.records.removeTasks(new Set(['task_a'])); store.save();
     expect(databaseStatistics(store.path).freelistCount).toBeGreaterThan(0);
     const incremental = await store.vacuum();

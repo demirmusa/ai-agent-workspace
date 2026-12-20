@@ -48,8 +48,8 @@ describe('GitHub plugin switch', () => {
     await expect(service.saveTask({ projectId: project.id, title: 'Blocked', dependencyRefs: ['#77'] })).rejects.toThrow(/not found/);
     expect(lookup).not.toHaveBeenCalled();
     const task = service.createTask({ projectId: project.id, title: 'Linked', description: 'x' });
-    service.store.state.tasks.find((item) => item.id === task.id)!.workItem = { number: 5, url: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
-    (service as any).codeHostSync.postComment(service.store.state.projects.find((item) => item.id === project.id), service.store.state.tasks.find((item) => item.id === task.id), 'hello');
+    service.store.records.tasks().find((item) => item.id === task.id)!.workItem = { number: 5, url: 'https://github.com/owner/repo/issues/5', updatedAt: '', lastSyncedAt: '' };
+    (service as any).codeHostSync.postComment(service.store.state.projects.find((item) => item.id === project.id), service.store.records.tasks().find((item) => item.id === task.id), 'hello');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(posted).toEqual([]);
     service.pluginEnabled = () => true;
@@ -217,7 +217,7 @@ describe('GitHub issue conversation', () => {
     expect(posted[0]).toMatchObject({ issue: 5 }); expect(posted[0]!.body).toContain('Which database should I use?');
     comments.mockResolvedValueOnce([remoteComment(1, 'Use Postgres', 'NONE'), remoteComment(2, 'Use Postgres'), remoteComment(2, 'duplicate'), remoteComment(3, `bot ${COMMENT_MARKER}`)]);
     await service.sync(project.id);
-    expect(service.store.state.questions.find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
+    expect(service.store.records.questions().find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
     expect(storedEvents(service.store).some((event) => event.type === 'github.comment.ignored')).toBe(true);
     expect(reactions).toEqual(['eyes']);
     expect(service.run(run.id).status).toBe('running');

@@ -175,7 +175,7 @@ describe('recurring schedules', () => {
     const schedule = service.schedules.create({ projectId: project.id, timezone: 'UTC', recurrence: { kind: 'interval', every: 1, unit: 'hours' }, task: { title: 'Blocked report', provider: 'command', command } });
     // The previous occurrence is still waiting in Ready with a queue problem.
     const previous = service.schedules.runNow(schedule.id);
-    const stored = service.store.state.tasks.find((task) => task.id === previous.id)!;
+    const stored = service.store.records.tasks().find((task) => task.id === previous.id)!;
     stored.dependsOn = [service.createTask({ projectId: project.id, title: 'Unfinished dependency', status: 'backlog' }).id]; service.store.scheduleSave({ tasks: [stored] });
     await waitFor(() => service.task(previous.id).queueReason, Boolean, 5000);
     service.store.state.schedules[0]!.nextRunAt = new Date(Date.now() - 1000).toISOString(); service.store.scheduleSave({ schedules: [service.store.state.schedules[0]!] });

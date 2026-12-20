@@ -657,7 +657,7 @@ describe('task pull request integration', () => {
     const { service, project } = setup();
     service.updateSettings({ taskMergeMode: 'pull-request' });
     const delivery = (service as any).delivery, needsUpdate = vi.spyOn(delivery, 'taskPullRequestNeedsUpdate');
-    const created = service.createTask({ projectId: project.id, title: 'Reviewed' }), stored = service.store.state.tasks.find(item => item.id === created.id)!;
+    const created = service.createTask({ projectId: project.id, title: 'Reviewed' }), stored = service.store.records.tasks().find(item => item.id === created.id)!;
     Object.assign(stored, { status: 'review', taskBranch: 'aiws/reviewed', autoMerge: false, pullRequest: { number: 5, url: 'https://github.com/test/repo/pull/5' } });
     delivery.tick();
     expect(needsUpdate).not.toHaveBeenCalled();
@@ -687,7 +687,7 @@ describe('task pull request integration', () => {
     service.startTask(item.id);
     await vi.waitFor(() => expect(service.task(item.id).pullRequest?.number).toBe(17), { timeout: 15000 });
     expect(service.task(item.id).status).toBe('review');
-    expect(service.store.state.runs.find((run) => run.id === service.task(item.id).currentRunId)?.pullRequest).toEqual({ number: 17, url: 'https://github.com/owner/repo/pull/17' });
+    expect(service.store.records.runs().find((run) => run.id === service.task(item.id).currentRunId)?.pullRequest).toEqual({ number: 17, url: 'https://github.com/owner/repo/pull/17' });
     expect(merge).not.toHaveBeenCalled();
     expect(existsSync(join(repo, 'result.txt'))).toBe(false);
     service.updateTask(item.id, { status: 'done' });
