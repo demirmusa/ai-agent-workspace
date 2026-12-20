@@ -352,6 +352,70 @@ The provider's credentials are read only on the server and never reach the brows
 
 Performance work is measured before and after with the same tool and the same scenario, so the results of different changes can be compared.
 
+### Isolated controller comparison
+
+Build both revisions, then run the same `src/scripts/perf-workload.mjs` from each revision's built `src` directory.
+Use an absolute path to the newer script on a revision that predates it. Pass the baseline's built `src` directory
+as the last argument in both runs to include the cost of installing any new indexes at startup.
+
+```bash
+node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 100 /path/to/baseline/src
+node --expose-gc --max-semi-space-size=4 scripts/perf-workload.mjs 20000 /path/to/baseline/src
+```
+
+Each invocation creates a temporary home, repository and database. A fresh child opens the generated data with
+scheduling disabled, uses the service directly without an HTTP listener, and closes it before the parent removes
+the fixture. Omit the final argument to seed with the current build. Use the same Node version and OS throughout.
+
+The December 2026 comparison used Windows, an i7-14700HX and Node 26.13.0. Each size has that many tasks, ended
+runs, answered questions, events and messages **per collection**. One task is in review and owns every run and
+question. Half the tasks are done and the remainder are in backlog. Each task has two tags, a 350-character
+description, one message and one event. This exercises both long single-task histories and a wide board.
+
+The table reports medians across three fresh processes per size and revision, alternating run order. The baseline
+was `1d894bc` and the revised controller was `ac25dc9`. Time is in milliseconds unless otherwise marked.
+
+| Measurement | 100 before | 100 after | 20,000 before | 20,000 after |
+|---|---:|---:|---:|---:|
+| Service constructor | 59.7 | 53.1 | 674.9 | 276.1 |
+| Task objects retained at startup | 51 | 1 | 10,001 | 1 |
+| First live state with JSON encoding | 3.33 | 2.24 | 381.4 | 67.8 |
+| Warm live state with JSON encoding | 0.365 | 0.107 | 66.213 | 0.118 |
+| Warm page of 50 done tasks in update order | 1.41 | 1.17 | 21.01 | 1.49 |
+| Warm idle tick | 0.133 | 0.028 | 55.004 | 0.033 |
+| SQLite read calls per warm idle tick | 7 | 0 | 7 | 0 |
+| RSS after forced GC, MiB | 92.07 | 92.61 | 244.50 | 100.31 |
+| JS heap after forced GC, MiB | 17.75 | 17.68 | 43.11 | 17.69 |
+| Full project statistics recomputation | 0.34 | 0.20 | 217.25 | 56.26 |
+| First dependency search | 3.69 | 0.75 | 742.74 | 13.55 |
+| Task objects after search | 100 | 1 | 20,000 | 1 |
+| Database pages including free pages, MiB | 1.01 | 1.09 | 27.65 | 33.57 |
+
+Warm timings use the median of 11 calls within each process, or five for forced statistics recomputation.
+The state measurement serializes `publicState(false)` without the journal. The idle probe counts synchronous
+SQLite statement reads during consecutive calls to `tick()`. Scheduled maintenance, real agents, HTTP traffic
+and browser rendering are outside this measurement. The memory sample precedes the search for `t1` with a limit
+of ten. RSS is a point sample, so a sub-MiB difference in a small process should be treated as noise.
+
+The new indexes consume extra disk space. Sharing a covering index between the board and project status counts
+saved 0.82 MiB in the large case. Changes to tags, archive state or project membership invalidate label counts.
+Other edits reuse the counts. The service reuses the most recent bounded SQL usage page until the run table or
+working set changes. In-memory counters are added on every read. A full export, the first aggregation and a search
+for arbitrary title substrings can still cost more as history grows.
+
+**Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
+14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
+and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's
+peak RSS increase from 19.37 to 26.69 MiB. With 100 runs, the first aggregate took 14.48 ms against 4.59 ms for
+one page and returned 2,414 bytes against 61,531. These figures exclude the browser and network.
+
+**Rust scope.** The native worker commands, separate UI server and proxy, and ZIP reader and writer benefit from
+avoiding a resident JS runtime or keeping large transfers off the controller event loop. Native process startup
+adds latency on tiny archives. The controller still runs the HTTP API, scheduling, provider integrations,
+embedded static route and JavaScript plugin host. SQLite owns relational filtering and aggregation. A complete
+Rust rewrite would still need a compatible JavaScript plugin runtime and the desktop integration. No end-to-end
+rewrite was benchmarked. The build and package installer compile the Rust workspace locally with Cargo.
+
 ### Snapshot
 
 ```bash
