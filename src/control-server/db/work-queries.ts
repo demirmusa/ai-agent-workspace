@@ -13,6 +13,7 @@ import type { TaskRunUsage } from '../service/state-view.js';
 import { LIVE_TASK_STATUSES } from '../service/state-view.js';
 import { sessionLinksSql } from './session-links.js';
 import { AGENT_RUN, RUN_RECENCY, TASK_RUNS } from './codecs/runs.js';
+import { DEPENDENCY_CANDIDATE, UNARCHIVED_TASK } from './codecs/tasks.js';
 
 /** Latest run and latest agent run per selected task. Both probes stop at the first matching index entry. */
 export function latestRunSelection(taskIds: readonly string[]): string {
@@ -56,7 +57,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.projectId !== undefined) conditions.push(['project_id = ?', [query.projectId]]);
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
   if (query.statuses !== undefined) conditions.push(among('status', query.statuses));
-  if (query.archived !== undefined) conditions.push([query.archived ? "archived_at IS NOT NULL AND archived_at <> ''" : "(archived_at IS NULL OR archived_at = '')", []]);
+  if (query.archived !== undefined) conditions.push([query.archived ? "archived_at IS NOT NULL AND archived_at <> ''" : UNARCHIVED_TASK, []]);
   if (query.workItemNumber !== undefined) conditions.push(['wi_number = ?', [query.workItemNumber]]);
   if (query.agentId !== undefined) conditions.push(['agent_id = ?', [query.agentId]]);
   if (query.skillId !== undefined) conditions.push(['EXISTS (SELECT 1 FROM task_skill_ids WHERE task_skill_ids.task_id = tasks.id AND skill_id = ?)', [query.skillId]]);
@@ -154,7 +155,7 @@ export class WorkQueries extends StatementCache {
     const questions = this.statement("SELECT id, task_id AS taskId, run_id AS runId FROM questions WHERE status = 'pending' ORDER BY position").all() as Array<{ id: string; taskId: string; runId: string }>;
     const unfinished = this.statement(`SELECT id, task_id AS taskId FROM runs WHERE ${TASK_RUNS} AND status NOT IN (${list(ENDED)}) ORDER BY position`).all(...ENDED) as Array<{ id: string; taskId: string | null }>;
     const live = [...LIVE_TASK_STATUSES];
-    const tasks = new Set(this.ids('tasks', [[`(archived_at IS NULL OR archived_at = '') AND (status IN (${list(live)}) OR (status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''))`, live]]));
+    const tasks = new Set(this.ids('tasks', [[`${UNARCHIVED_TASK} AND (status IN (${list(live)}) OR (status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''))`, live]]));
     for (const id of [...scheduleTaskIds, ...questions.map((question) => question.taskId), ...unfinished.flatMap((run) => run.taskId ? [run.taskId] : [])]) tasks.add(id);
     return { tasks: [...tasks], runs: [...new Set([...unfinished.map((run) => run.id), ...questions.map((question) => question.runId)])], questions: questions.map((question) => question.id) };
   }
@@ -182,8 +183,8 @@ export class WorkQueries extends StatementCache {
       return query(' AND id NOT IN (SELECT id FROM temp.work_skip)', []);
     } finally { this.db.exec('DELETE FROM temp.work_skip'); }
   }
-  dependencyWindow(query: TaskQuery, lower: string, key: string | null, number: number | null, skip: string[], offset: number, limit: number): DependencyRow[] {
-    const conditions = taskConditions(query);
+  dependencyWindow(projectId: string, lower: string, key: string | null, number: number | null, skip: string[], offset: number, limit: number): DependencyRow[] {
+    const conditions: Condition[] = [['project_id = ?', [projectId]], [DEPENDENCY_CANDIDATE, []]];
     if (number !== null && !key) conditions.push(['wi_number = ?', [number]]);
     else conditions.push(['aiws_dependency(id, title, wi_number, ?, ?, ?)', [lower, key, number]]);
     const where = conditions.map(([condition]) => condition).join(' AND ');

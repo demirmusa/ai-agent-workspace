@@ -19,9 +19,7 @@ import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import { batches, matchesDependency, type DependencyRow, type WorkQueries } from './db/work-queries.js';
 import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-view.js';
-
-/** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
-export const OPEN_TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
+import { OPEN_TASK_STATUSES } from './db/codecs/tasks.js';
 
 type SessionKey = Pick<HistoricalSession, 'provider' | 'sessionId'>;
 
@@ -221,7 +219,7 @@ export class WorkRecords {
     if (sql) {
       const skip = this.taskOverrides();
       if (excludeId) skip.push(excludeId);
-      for (const row of sql.dependencyWindow(query, lower, key, number, skip, from, offset - from + limit + 1)) rows.push(row);
+      for (const row of sql.dependencyWindow(projectId, lower, key, number, skip, from, offset - from + limit + 1)) rows.push(row);
     }
     rows.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     return { rows: rows.slice(offset - from, offset - from + limit + 1), pastEnd: offset - from > rows.length };
