@@ -23,12 +23,18 @@ export const batches = <T>(values: readonly string[], read: (batch: readonly str
 /** `column IN (…)`; an empty list matches nothing, as `includes` on an empty array does. */
 const among = (column: string, values: readonly string[]): Condition => values.length ? [`${column} IN (${list(values)})`, [...values]] : ['0', []];
 
+const WORKTREE = 'SELECT 1 FROM task_worktrees WHERE task_worktrees.task_id = tasks.id';
 /** The column that holds a required part of each optional task field `TaskQuery.withField` names. */
 const PRESENT: Record<NonNullable<TaskQuery['withField']>, string> = {
   handoffRequest: 'ho_run_id IS NOT NULL', historyResume: 'hr_source_id IS NOT NULL', externalHistory: 'eh_source_id IS NOT NULL',
-  usageTrigger: 'ut_provider IS NOT NULL', worktree: 'EXISTS (SELECT 1 FROM task_worktrees WHERE task_worktrees.task_id = tasks.id)',
+  usageTrigger: 'ut_provider IS NOT NULL', worktree: `EXISTS (${WORKTREE})`,
   queuedContinuation: 'qc_instruction IS NOT NULL', queueOrder: 'queue_order IS NOT NULL', workItem: 'wi_number IS NOT NULL',
 };
+
+const filled = (column: string): string => `COALESCE(${column}, '') <> ''`;
+/** `TaskQuery.awaitingDelivery`: service/common.ts hasMergeTarget and not deliverySettled. */
+const AWAITING_DELIVERY = `(EXISTS (${WORKTREE}) OR ${filled('task_branch')} OR COALESCE(pr_number, 0) <> 0 OR COALESCE(wi_number, 0) <> 0)
+  AND NOT (status = 'done' AND ${filled('delivery_verified_at')} AND NOT EXISTS (${WORKTREE} AND NOT (${filled('merged_sha')} AND ${filled('cleaned_at')} AND NOT ${filled('cleanup_error')})))`;
 
 function taskConditions(query: TaskQuery): Condition[] {
   const conditions: Condition[] = [];
@@ -44,6 +50,7 @@ function taskConditions(query: TaskQuery): Condition[] {
   if (query.workflowId !== undefined) conditions.push(["(workflow_id = ? OR EXISTS (SELECT 1 FROM task_workflow_progress WHERE task_workflow_progress.task_id = tasks.id AND def_id = ? AND status = 'running'))", [query.workflowId, query.workflowId]]);
   if (query.withField !== undefined) conditions.push([PRESENT[query.withField], []]);
   if (query.dependsOnAny !== undefined) conditions.push(query.dependsOnAny.length ? [`EXISTS (SELECT 1 FROM task_depends_on WHERE task_depends_on.task_id = tasks.id AND depends_on_id IN (${list(query.dependsOnAny)}))`, [...query.dependsOnAny]] : ['0', []]);
+  if (query.awaitingDelivery) conditions.push([AWAITING_DELIVERY, []]);
   return conditions;
 }
 const ENDED = NATIVE_CONTRACT.runs.endedStatuses;
