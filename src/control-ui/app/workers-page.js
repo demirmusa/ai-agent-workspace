@@ -127,5 +127,5 @@ function pollWorkers(){
   const item=task();if(!item||$('#task-panel').hidden)return;
   for(const run of taskRuns(item.id))if(runShowsWorker(run))void loadRunWorker(run.id);
 }
-const workersTimer=setInterval(pollWorkers,workersPollMs);
+window.AIWSUI.visibleInterval(pollWorkers,workersPollMs);
 document.addEventListener('click',event=>{if(event.target.closest('button[data-workers-refresh]'))void loadWorkers();});

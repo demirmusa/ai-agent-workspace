@@ -49,5 +49,4 @@ function renderContextPanel(selected){
 }
 document.addEventListener('click',event=>{const button=event.target.closest('[data-open-context]'),item=task();if(button&&item)openContext(item,button);});
 // A live agent's map follows every two seconds; a finished one is reread at most every 15 seconds.
-const contextPoll=setInterval(()=>{if(document.hidden)return;const selected=childAgentSelection;if(selected?.kind!=='context')return;const run=state.runs.find(value=>value.id===selected.runId);if(run&&['running','waiting'].includes(run.status)||Date.now()-contextEntry(selected.runId,selected.agentId).at>15000)void loadContext(selected);},2000);
-window.addEventListener('pagehide',()=>clearInterval(contextPoll));
+window.AIWSUI.visibleInterval(()=>{const selected=childAgentSelection;if(selected?.kind!=='context')return;const run=state.runs.find(value=>value.id===selected.runId);if(run&&['running','waiting'].includes(run.status)||Date.now()-contextEntry(selected.runId,selected.agentId).at>15000)void loadContext(selected);},2000);

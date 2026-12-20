@@ -129,5 +129,6 @@ function pollAgentSources(){
   }
   if(paths.size)scheduleAgentPoll();
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleAgentPoll();});
-window.addEventListener('pagehide',()=>clearTimeout(agentSourceTimer));
+function stopAgentPoll(){clearTimeout(agentSourceTimer);agentSourceTimer=0;}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAgentPoll();else scheduleAgentPoll();});
+window.addEventListener('pagehide',stopAgentPoll);

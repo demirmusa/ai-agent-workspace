@@ -92,8 +92,7 @@ function setChangesBody(element,html){
 }
 document.addEventListener('click',event=>{const button=event.target.closest('[data-open-changes]'),item=task();if(!button||!item)return;openChanges({key:`task:${item.id}`,path:`/tasks/${encodeURIComponent(item.id)}/changes`,title:globalThis.AIWSI18n.text('Değişiklikler'),taskId:item.id,button});});
 // An open list and the count of a working task follow the work; each source is read at most every 15 seconds.
-const changesPoll=setInterval(()=>{if(document.hidden)return;const selected=childAgentSelection;if(selected?.kind==='changes')void loadChanges(selected.key,selected.path);const item=task();if(item&&!$('#task-panel').hidden)loadTaskChanges(item);},5000);
-window.addEventListener('pagehide',()=>clearInterval(changesPoll));
+window.AIWSUI.visibleInterval(()=>{const selected=childAgentSelection;if(selected?.kind==='changes')void loadChanges(selected.key,selected.path);const item=task();if(item&&!$('#task-panel').hidden)loadTaskChanges(item);},5000);
 document.addEventListener('click',event=>{
   if(!event.target.closest?.('#child-changes-host'))return;
   const selected=childAgentSelection;if(selected?.kind!=='changes')return;

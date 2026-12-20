@@ -96,13 +96,13 @@
       painted = true; ticking();
     }
     // Live agents count their time every second without re-rendering anything else.
-    let timer = 0;
+    let timer = null;
     function ticking() {
       const live = tree?.agents.some(agent => liveAgent.includes(agent.status) && !agent.elapsedMs); if (live === Boolean(timer)) return;
-      if (live) timer = setInterval(() => { for (const entry of nodes.values()) { const elapsed = agentElapsed(entry.agent); if (entry.time && entry.time.textContent !== elapsed) entry.time.textContent = elapsed; } summary.tick(); }, 1000); else { clearInterval(timer); timer = 0; }
+      if (live) timer = global.AIWSUI.visibleInterval(() => { if (!element.isConnected) return; for (const entry of nodes.values()) { const elapsed = agentElapsed(entry.agent); if (entry.time && entry.time.textContent !== elapsed) entry.time.textContent = elapsed; } summary.tick(); }, 1000); else { timer(); timer = null; }
     }
     update(initial);
-    return { element, update, destroy() { destroyed = true; clearInterval(timer); summary.close(false); resize?.disconnect(); if (frame) global.cancelAnimationFrame?.(frame); element.remove(); } };
+    return { element, update, destroy() { destroyed = true; timer?.(); summary.close(false); resize?.disconnect(); if (frame) global.cancelAnimationFrame?.(frame); element.remove(); } };
   }
   Object.assign(kit, { agentFlow });
 })(globalThis);

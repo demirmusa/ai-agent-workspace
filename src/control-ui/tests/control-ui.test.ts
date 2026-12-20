@@ -2721,7 +2721,10 @@ describe('control center renderer with the real local API', () => {
     const transport=window.fetch,reads:string[]=[];
     vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{if(String(path).startsWith('/api/live-sessions'))reads.push(String(path));return transport(path as string,init);}) as unknown as Window['fetch']);
     // Browsers number frames and timers separately; a pending frame can carry the poll timer's number.
-    window.eval('renderFrame=liveSessionsTimer;cancelScheduledRender()');
+    const clear=vi.spyOn(window,'clearTimeout');
+    window.eval('cancelScheduledRender();renderFrame=987654;cancelScheduledRender()');
+    expect(clear).not.toHaveBeenCalledWith(987654);
+    clear.mockRestore();
     await wait(()=>expect(reads).toContain('/api/live-sessions'));
   });
 
@@ -3601,6 +3604,41 @@ describe('control center renderer with the real local API', () => {
     expect(server.service.task(child.id).status).toBe(server.service.task(blocker.id).status);
   });
 
+  it('shares refresh bursts and keeps a subsequent read for writes during a request', async () => {
+    await createProject();
+    const transport=window.fetch;let reads=0,release:(()=>void)|undefined;
+    const spy=vi.spyOn(window,'fetch').mockImplementation((async(path:string|URL|Request,init?:RequestInit)=>{
+      const response=await transport(path as never,init as never);
+      if(String(path).startsWith('/api/state')&&++reads===1)await new Promise<void>(resolve=>release=resolve);
+      return response;
+    }) as never);
+    const burst=()=>window.eval('Promise.all(Array.from({length:50},()=>refresh()))') as Promise<void>;
+    try{
+      const first=burst();await wait(()=>expect(release).toBeDefined());
+      const second=burst();expect(reads).toBe(1);
+      release!();await Promise.all([first,second]);
+      expect(reads).toBe(2);
+    }finally{release?.();spy.mockRestore();}
+  });
+  it('shares periodic work by cadence and pauses timers and scheduled renders in hidden tabs', async () => {
+    const interval=vi.spyOn(window,'setInterval'),clear=vi.spyOn(window,'clearInterval');
+    const hidden=(value:boolean)=>{
+      Object.defineProperty(window.document,'hidden',{value,configurable:true});
+      window.document.dispatchEvent(new window.Event('visibilitychange') as unknown as Event);
+    };
+    try{
+      window.eval('window.__stopTimers=[AIWSUI.visibleInterval(()=>{},12345),AIWSUI.visibleInterval(()=>{},12345)]');
+      expect(interval.mock.calls.filter(args=>args[1]===12345)).toHaveLength(1);
+      const timer=interval.mock.results[0]!.value;
+      hidden(true);
+      expect(clear).toHaveBeenCalledWith(timer);
+      window.eval('scheduleRender()');
+      expect(window.eval('[renderTimer,renderFrame]')).toEqual([null,null]);
+      hidden(false);
+      expect(interval.mock.calls.filter(args=>args[1]===12345)).toHaveLength(2);
+      window.eval('window.__stopTimers.forEach(stop=>stop())');
+    }finally{if(window.document.hidden)hidden(false);interval.mockRestore();clear.mockRestore();}
+  });
   it('keeps a new card on the board when a state read older than the live stream arrives', async () => {
     await createProject();const projectId=server.service.snapshot().projects[0]!.id;
     const transport=window.fetch;let reads=0,release:(()=>void)|undefined;
