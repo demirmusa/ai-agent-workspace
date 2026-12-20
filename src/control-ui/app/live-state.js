@@ -12,12 +12,9 @@ void firstState.then(()=>performance.mark('aiws:first-state'));
 // A full broadcast after the first also names the records that went away and were created (`records`), as a patch does.
 function applyState(data,delta,{deferRender=false,fresh=false,records=null}={}) {
   stateReceivedAt=Date.now();stateVersion++;if('events' in data||'messages' in data){journalVersion++;forgetTaskJournals();}
-  for(const [key,change] of Object.entries(records||{})){
-    const removed=new Set(change.remove||[]);
-    for(const id of removed)recordGone(id);
-    if(removed.size&&Array.isArray(state[key])){state[key]=state[key].filter(item=>!removed.has(item.id));for(const id of removed)removedRecordIds.add(id);}
-    for(const id of change.created||[])createdRecordIds[key]?.add(id);
-  }
+  // A full broadcast carries changed records outside its live snapshot separately. Update held records
+  // before keepLoadedRecords combines them with that snapshot.
+  for(const [key,change] of Object.entries(records||{}))state[key]=applyCollectionChange(key,change,true);
   if('schemaVersion' in data)keepLoadedRecords(data,fresh||!streamLive);
   if(data.aiProviders)applyAIProviders(data.aiProviders);
   // A full state (every one carries schemaVersion) without an access summary belongs to someone who may do everything.
@@ -51,16 +48,17 @@ function applyStatePatch(patch,delta){
   // A broadcast that changed nothing the page keeps (a timer, a save) costs no render.
   if(!patch.values&&!patch.collections&&!delta?.events?.length&&!delta?.messages?.length)return;
   const data={...patch.values};
-  for(const [key,change] of Object.entries(patch.collections||{})){
+  for(const [key,change] of Object.entries(patch.collections||{}))data[key]=applyCollectionChange(key,change,false);
+  applyState(data,delta,{deferRender:true});
+}
+function applyCollectionChange(key,change,allOutside){
     const records=new Map((state[key]||[]).map(item=>[item.id,item]));
     for(const id of change.remove||[]){recordGone(id);if(records.delete(id))removedRecordIds.add(id);}
     for(const id of change.created||[])createdRecordIds[key]?.add(id);
     // A changed record the page does not hold joins it only when a view could show it (heldRecordWanted), so the
     // records of other projects do not pile up in the page.
-    for(const item of change.upsert||[]){if(recheckRunning)patchedRecordIds.add(item.id);goneRecordIds.delete(item.id);if(records.has(item.id)||!change.outside?.includes(item.id)||heldRecordWanted(key,item,change.created))records.set(item.id,item);}
-    data[key]=change.order?change.order.map(id=>records.get(id)).filter(Boolean):[...records.values()];
-  }
-  applyState(data,delta,{deferRender:true});
+    for(const item of change.upsert||[]){if(recheckRunning)patchedRecordIds.add(item.id);goneRecordIds.delete(item.id);if(records.has(item.id)||!allOutside&&!change.outside?.includes(item.id)||heldRecordWanted(key,item,change.created))records.set(item.id,item);}
+    return change.order?change.order.map(id=>records.get(id)).filter(Boolean):[...records.values()];
 }
 // Live journal entries join the newest entries of the whole journal and the task journals the page keeps (app/task-journal.js).
 function mergeJournal(update) {

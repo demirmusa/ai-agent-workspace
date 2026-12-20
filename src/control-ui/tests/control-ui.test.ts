@@ -2851,6 +2851,17 @@ describe('control center renderer with the real local API', () => {
     click(`[data-open-task="${tasks[11]!.id}"]`);assertScroll();
     click('#close-panel');assertScroll();
   });
+  it('updates held history on a full live broadcast without loading unrelated history', async () => {
+    await createProject();
+    const task=server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Original'});
+    await wait(()=>expect(element('.task-card').textContent).toContain('Original'));
+    window.eval(`applyState({schemaVersion:state.schemaVersion,tasks:[]},null,{records:{tasks:{upsert:[
+      {...taskById('${task.id}'),title:'Changed'},
+      {...taskById('${task.id}'),id:'unrelated',projectId:'elsewhere'}
+    ]}}})`);
+    expect(element('.task-card').textContent).toContain('Changed');
+    expect(window.eval("taskById('unrelated')")).toBeFalsy();
+  });
   it('uses the default offcanvas with focus restore, Escape, backdrop, edit/delete, and removes the task only after confirmed deletion', async () => {
     await createProject();await createTask('Offcanvas task');click('#close-panel');element('.task-card').focus();click('.task-card');
     expect(element('#task-panel').getAttribute('role')).toBe('dialog');expect(element('#task-panel').getAttribute('aria-modal')).toBe('true');expect(element('.app-shell').classList.contains('inline-session')).toBe(false);
@@ -2863,7 +2874,9 @@ describe('control center renderer with the real local API', () => {
     element<HTMLInputElement>('#info-title').value='Discarded title';element('#info-title').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}) as unknown as Event);
     expect(element('#task-panel').hidden).toBe(false);expect(element<HTMLInputElement>('#info-title').value).toBe('Offcanvas task');
     click('.panel-actions [data-action="delete-task"]');expect(element('#modal').textContent).toContain('Blocked by');expect(server.service.snapshot().tasks).toHaveLength(1);submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(0));await wait(()=>expect(window.document.querySelector('.task-card')).toBeNull());expect(element('#task-panel').hidden).toBe(true);expect(element('#modal').hasAttribute('open')).toBe(false);
+    await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(0));await wait(()=>expect(window.document.querySelector('.task-card')).toBeNull());
+    // The stream can remove the card before the DELETE handler finishes refreshing and closes the dialog.
+    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));expect(element('#task-panel').hidden).toBe(true);
     const css=await uiStyleSource();expect(css).toContain('width:var(--task-panel-width,60%);min-width:560px');
   });
   it('deletes a referenced task and drops it from the Blocked by list of its dependents', async () => {

@@ -105,7 +105,15 @@
     const removed = host.bridge.removedRecordIds?.() || new Set();
     for (const id of previous.tasks.keys()) if (!next.tasks.has(id) && removed.has(id)) emit('task:deleted', { taskId: id });
     // Likewise a run the page did not hold has started only when the server reports it as created.
-    for (const run of state.runs) { const before = previous.runs.get(run.id); if (!before) { if (created.runs.has(run.id)) emit('run:started', { run }); } else if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run }); }
+    for (const run of state.runs) {
+      const before = previous.runs.get(run.id);
+      if (!before) {
+        if (!created.runs.has(run.id)) continue;
+        emit('run:started', { run });
+      }
+      // A short run can already be over when its creation reaches the page.
+      if (before !== run.status && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) emit('run:finished', { run });
+    }
     emit('state', { state });
   }
   let lastScreen = null, lastSelectedTask = null;
