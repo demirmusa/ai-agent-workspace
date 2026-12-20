@@ -23,6 +23,24 @@ async function ready(pages: RecordPages): Promise<void> {
 }
 
 describe('optional local task search index', () => {
+  it('keeps exact search and writes available if SQLite lacks FTS5', async () => {
+    enable();
+    const db = new DatabaseSync(':memory:');
+    createSchema(db);
+    const tables = openRepositories(db), pages = new RecordPages(db, tables, () => undefined);
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    const setup = vi.spyOn(db, 'exec').mockImplementationOnce(() => { throw new Error('no such module: fts5'); });
+    try {
+      await setImmediate();
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('no such module: fts5'));
+      expect(db.prepare("SELECT name FROM sqlite_temp_schema WHERE name LIKE 'search_%'").all()).toEqual([]);
+      tables.projects.insertNew(minimalProject, 0);
+      tables.tasks.insertNew({ ...minimalTask, title: 'İstanbul' }, 0);
+      expect(pages.tasks({ q: 'istanbul' }).total).toBe(1);
+      expect(pages.searchIndex!.candidates('absent')).toBeUndefined();
+    } finally { setup.mockRestore(); warning.mockRestore(); pages.searchIndex?.close(); db.close(); }
+  });
+
   it('narrows indexed lookups, keeps exact substring and page semantics and bypasses broad searches', async () => {
     const db = new DatabaseSync(':memory:');
     createSchema(db);
@@ -96,6 +114,8 @@ describe('optional local task search index', () => {
       try {
         external.exec("UPDATE tasks SET description = 'external edit'");
         expect(count('external')).toBe(1);
+        // The generation reset runs synchronously before the queued rebuild.
+        expect(db.prepare("UPDATE projects SET name = 'reset'").run().changes).toBe(1);
         await ready(pages);
         expect(index.candidates('external')).toHaveLength(1);
       } finally { external.close(); }
