@@ -20,7 +20,7 @@ export interface PlanOptions extends PlanContext {
   defaultProvider?: DefaultProvider;
   defaultModels?: Partial<Record<DefaultProvider, string>>;
   timeoutMs?: number;
-  executionMode?: ExecutionMode; worker?: WorkerSpec; controlUrl?: string; token?: string;
+  executionMode?: ExecutionMode; worker?: WorkerSpec | ((provider: Provider) => WorkerSpec); controlUrl?: string; token?: string;
   onOutput?: (stream: 'stdout' | 'stderr', text: string) => void; signal?: AbortSignal;
   dataDir?: string;
   providerArgs?: ProviderArgs;
@@ -77,7 +77,8 @@ async function providerTurn(project: Project, task: Task, run: Run, prompt: stri
       if (options.signal?.aborted) { abort(); return; }
       options.signal?.addEventListener('abort', abort, { once: true });
       try {
-        handle = launchRuntime(project, task, run, prompt, { readOnly: access.readOnly, worker: options.worker ?? defaultWorker(), controlUrl: access.controlUrl, ...(access.token ? { token: access.token } : {}), ...(options.providerArgs ? { providerArgs: options.providerArgs } : {}), ...(options.credentials ? { credentials: options.credentials } : {}) }, {
+        const worker = typeof options.worker === 'function' ? options.worker(run.provider) : options.worker ?? defaultWorker();
+        handle = launchRuntime(project, task, run, prompt, { readOnly: access.readOnly, worker, controlUrl: access.controlUrl, ...(access.token ? { token: access.token } : {}), ...(options.providerArgs ? { providerArgs: options.providerArgs } : {}), ...(options.credentials ? { credentials: options.credentials } : {}) }, {
           output: (stream, text) => { options.onOutput?.(stream === 'terminal' ? 'stdout' : stream, text); if (stream !== 'stderr') stdout += text; else stderr = `${stderr}${text}`.slice(-8_000); if (stdout.length > 4_000_000) { void handle?.stop(); finish(new ControlError(`${subject} output exceeded the size limit.`, 502)); } },
           close: (code, error) => finish(code === 0 ? undefined : new ControlError(`${subject} provider exited ${code}: ${error ?? stderr.slice(-2_000)}`, 502)),
         });

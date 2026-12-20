@@ -277,7 +277,7 @@ export class RunLauncher {
     const { ctx, deps } = this, { url, token: controlToken } = deps.connection();
     // The worker's finish step may still upload its result after the run ended, until its process exits.
     const token = deps.runTokens.forRun(run, controlToken, () => !runEnded(run), () => ctx.handles.has(run.id));
-    const options: RuntimeOptions = { worker: resolveWorker(ctx.state.settings, ctx.project(projectId)), providerArgs: deps.execution.launchProviderArgs(projectId),
+    const options: RuntimeOptions = { worker: resolveWorker(ctx.state.settings, ctx.project(projectId), run.provider), providerArgs: deps.execution.launchProviderArgs(projectId),
       controlUrl: url, ...(token ? { token } : {}), ...(accountEnv ? { accountEnv } : {}), ...(credentials ? { credentials } : {}), ...(aiProviders.isHistoryProvider(run.historyResume?.provider) ? { providerHome: deps.history.home(run.historyResume.provider) } : {}) };
     return { options, token, controlToken };
   }
