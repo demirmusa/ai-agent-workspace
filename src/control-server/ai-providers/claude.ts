@@ -151,7 +151,7 @@ export class ClaudeProvider extends AIProvider {
   readonly workerPackage = { name: '@anthropic-ai/claude-code', version: CLAUDE_CODE_VERSION, versionArg: 'CLAUDE_CODE_VERSION' };
   readonly name = 'Claude Code';
   override readonly icon = '/icons/claude.png';
-  override readonly history = true;
+  override readonly historyTitles = 'transcript';
   readonly executable = 'claude';
   override readonly reasoningEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
   override readonly reasoningFlag = '--effort';

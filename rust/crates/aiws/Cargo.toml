@@ -16,9 +16,11 @@ aiws-contract.workspace = true
 aiws-ui.workspace = true
 aiws-worker.workspace = true
 clap.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 
-[dev-dependencies]
-serde_json.workspace = true
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

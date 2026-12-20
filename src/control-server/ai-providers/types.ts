@@ -134,6 +134,8 @@ export interface IAIProvider {
   readonly nativeTerminal: boolean;
   /** Its local session history can be browsed, imported and resumed (see HistoryProvider). */
   readonly history: boolean;
+  /** How a session is named, and its corresponding transcript layout. */
+  readonly historyTitles: 'index' | 'transcript' | null;
   /** Not a history provider, but readSessionConversation can read a run's conversation from its own session storage. */
   readonly sessionConversation: boolean;
   /** A fresh run gets its session ID up front, so follow-up work can resume it. */

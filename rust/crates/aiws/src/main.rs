@@ -7,6 +7,7 @@
 
 mod dispatch;
 mod forward;
+mod history;
 
 use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
@@ -67,8 +68,18 @@ enum Control {
     Organize(Organize),
     #[command(subcommand)]
     Transfer(Transfer),
+    /// Offline controller inspections, with input on stdin.
+    #[command(subcommand)]
+    Inspect(Inspect),
     #[command(subcommand)]
     Runs(Runs),
+}
+
+#[derive(Subcommand)]
+enum Inspect {
+    /// Summarize verified session files from a JSON Lines manifest.
+    #[command(name = aiws_contract::inspection::HISTORY_COMMAND)]
+    History,
 }
 
 fn main() -> ExitCode {
@@ -129,6 +140,7 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Transfer(Transfer::Upload(upload)) => upload.run(&mut context),
         Control::Transfer(Transfer::Pack) => aiws_worker::pack_zip(),
         Control::Transfer(Transfer::Unpack(command)) => command.run(),
+        Control::Inspect(Inspect::History) => history::run().map_err(|error| Error(error.to_string())),
         Control::Runs(runs) => runs.run(&mut context),
         Control::Ui(ui) => ui.run(forward::package_folder()),
     };

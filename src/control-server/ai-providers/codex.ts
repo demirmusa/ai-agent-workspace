@@ -154,7 +154,7 @@ export class CodexProvider extends AIProvider {
   readonly workerPackage = { name: '@openai/codex', version: CODEX_CLI_VERSION, versionArg: 'CODEX_CLI_VERSION' };
   readonly name = 'Codex';
   override readonly icon = '/icons/codex.svg';
-  override readonly history = true;
+  override readonly historyTitles = 'index';
   readonly executable = 'codex';
   override readonly reasoningEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh'];
   // Sources: learn.chatgpt.com/docs/models.
