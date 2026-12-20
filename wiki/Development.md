@@ -511,6 +511,33 @@ for one million events fell from 3,229 to 2,719 ms. The WAL measured immediately
 no-op checks fell from 234,086,072 to 35,003,552 bytes and the process peak RSS increase from 28.05 to
 8.95 MiB. At 200,000 events the first check fell from 63.52 to 3.47 ms, at 100 from 0.29 to 0.21 ms.
 
+**Optional task search index.** With `AIWS_CONTROL_TASK_SEARCH_INDEX=1` the store builds a contentless FTS5
+trigram index in its own TEMP database. Each turn handles up to 500 tasks. The index has no stored positions
+or source texts. It narrows selective queries to candidate row IDs. The original SQL predicate still checks the
+exact substring, Turkish case folding, literal wildcards, project visibility, archive state and all other filters.
+Queries with fewer than three characters or more than 500 candidates, queries during indexing and installations
+without the required FTS5 support use the regular SQL path.
+
+Connection-local triggers record changes to task keys, titles, descriptions, work item numbers and ordered
+tags. Failed transactions roll back these notes. Search uses the regular predicate while changes are pending.
+After a write on a different connection or a schema change, the next eligible query schedules a rebuild.
+Closing the controller discards the index. Leaving the option unset avoids both the build and its triggers.
+
+The following Windows and Node 26.13 probe read the first 50 done tasks in update order and the exact count
+in one synthetic project. It compared the same query with and without the candidate filter, checking the entire
+response for equality. Times are medians in milliseconds across three processes.
+
+| Search | 10,000 off | 10,000 on | 100,000 off | 100,000 on |
+|---|---:|---:|---:|---:|
+| `IŞIK` (two matches) | 58.42 | 0.95 | 1,275.70 | 1.61 |
+| `missing-örnek` | 61.20 | 0.61 | 1,706.02 | 1.56 |
+| `sample` (all done tasks) | 28.44 | 27.88 | 802.25 | 793.91 |
+
+The temporary index used 589,824 and 5,144,576 bytes respectively. The main database and WAL did not grow.
+Building took 178.2 and 1,763.4 ms across 21 and 201 event-loop turns. The longest observed turn took 73.3 ms.
+The fixture used repeated 350-character descriptions and two tags per task. Distinct text increases index size.
+Full positional detail on the larger fixture would have added 49,614,848 bytes in a separate disk probe.
+
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
 and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's
