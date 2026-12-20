@@ -205,6 +205,30 @@ describe('plugin manager through the control API', () => {
     expect(await seen(1)).toEqual(['task.deleted']);
   });
 
+  it('reads tasks and runs from the database for server plugins: every one, or a page with query()', async () => {
+    const { running, root, call } = await server();
+    const directory = plugin(root, { id: 'acme.reader', name: 'Reader', version: '1.0.0', server: 'server.js' }, {
+      'server.js': `export function activate(context) {
+  context.routes.get('/all', () => ({ tasks: context.aiws.tasks().map((task) => task.title).sort(), runs: context.aiws.runs().length, live: context.aiws.state().tasks.map((task) => task.title) }));
+  context.routes.get('/page', (request) => context.aiws.tasks.query({ status: request.query.status, limit: 1, cursor: request.query.cursor }));
+  context.routes.get('/runs', (request) => context.aiws.runs.query({ taskId: request.query.taskId }));
+}`,
+    });
+    expect((await call('/api/plugins', 'POST', { path: directory })).status).toBe(201);
+    const repository = join(root, 'repo'); mkdirSync(repository);
+    const project = (await call('/api/projects', 'POST', { name: 'Reader', repositoryPath: repository })).body;
+    for (const [title, status] of [['Idea', 'backlog'], ['Shipped', 'done'], ['Also shipped', 'done'], ['Up next', 'ready']]) await call('/api/tasks', 'POST', { projectId: project.id, title, description: '', status });
+    expect((await call('/api/plugins/acme.reader/routes/all')).body).toEqual({ tasks: ['Also shipped', 'Idea', 'Shipped', 'Up next'], runs: 0, live: ['Up next'] });
+    const first = (await call('/api/plugins/acme.reader/routes/page?status=done')).body;
+    expect(first).toMatchObject({ items: [{}], total: 2, nextCursor: expect.any(String) });
+    const second = (await call(`/api/plugins/acme.reader/routes/page?status=done&cursor=${encodeURIComponent(first.nextCursor)}`)).body;
+    expect([first.items[0].title, second.items[0].title].sort()).toEqual(['Also shipped', 'Shipped']); expect(second.nextCursor).toBeNull();
+    expect((await call('/api/plugins/acme.reader/routes/runs?taskId=none')).body).toEqual({ items: [], nextCursor: null, total: 0 });
+    // Reading every record is deprecated: the plugin log says so once per activation.
+    await call('/api/plugins/acme.reader/routes/all');
+    expect((await running.plugins.pluginLogs('acme.reader')).filter((entry: { message: string }) => entry.message.includes('will be removed'))).toHaveLength(2);
+  });
+
   it('installs ZIP archives and linked development folders and reports broken plugins without loading them', async () => {
     const { running, root, call } = await server();
     const zipped = await call('/api/plugins', 'POST', { archive: packPluginFolder(themeExample).archive.toString('base64'), fileName: 'sunset.zip' });

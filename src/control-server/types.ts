@@ -480,7 +480,8 @@ export class ControlError extends Error {
 
 /**
  * One project's tasks counted: `open` as the sidebar counts them (not archived, not done or cancelled, not a session
- * continuation), `statuses` the tasks that are not archived by status, `archived` the archived ones, and the runs whose
- * agent is running now.
+ * continuation), `statuses` the board's tasks by status (not archived, not a session continuation), `archived` the archived
+ * ones, the runs whose agent is running now, the open (not done or cancelled) and closed tasks of each milestone (archived
+ * ones too, not session continuations), and the tasks that are not archived of each label (lower case).
  */
-export interface ProjectStats { open: number; statuses: Record<string, number>; archived: number; latestUpdatedAt: string | null; runningAgents: number }
+export interface ProjectStats { open: number; statuses: Record<string, number>; archived: number; latestUpdatedAt: string | null; runningAgents: number; milestones: Record<string, { open: number; closed: number }>; labels: Record<string, number> }

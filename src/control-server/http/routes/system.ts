@@ -1,4 +1,5 @@
 import { ControlError } from '../../types.js';
+import { questionPageQuery } from '../page-query.js';
 import { aiProviders } from '../../ai-providers/index.js';
 import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
@@ -52,7 +53,8 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'system/workers', async (c) => c.send(200, await c.service.workers())),
   /** Returns the database's free space to the file system now. */
   route('POST', 'system/vacuum', async (c) => { await c.body(); return c.send(200, await c.service.store.vacuum()); }),
-  route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0'), c.access), revision: c.service.stateRevision() })),
+  /** The live state (service/state-view.ts liveRecords); `?all=1` holds every task, run and question as well, for older clients. */
+  route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0', c.query.get('all') === '1' || c.query.get('all') === 'true'), c.access), revision: c.service.stateRevision() })),
   /** The Server-Sent Events feed: the state the listener may see, then its changes. EventSource cannot send headers, so it may carry the token as ?token=. */
   route('GET', 'events', (c) => { c.app.stream.open(c.request, c.response, c.principal); }),
   route('GET', 'settings', (c) => c.send(200, c.service.publicState(false).settings)),
@@ -88,6 +90,8 @@ export const systemRoutes: readonly Route[] = [
     return c.send(202, { ok: true, ...await c.service.receiveCodeHostWebhook(host, { headers: { ...c.request.headers }, body }) });
   }),
   route('GET', 'workspace', (c) => c.send(200, c.service.project(GENERAL_WORKSPACE_ID))),
-  route('GET', 'questions/:question', (c) => c.send(200, c.service.publicState(false).questions.find((item) => item.id === c.args.question) ?? (() => { throw new ControlError('Question not found.', 404); })())),
+  /** A page of questions, newest first (`{ items, nextCursor, total }`, http/page-query.ts). */
+  route('GET', 'questions', (c) => c.send(200, c.service.questionPage(questionPageQuery(c)))),
+  route('GET', 'questions/:question', (c) => c.send(200, c.service.questionPage({ ids: [c.args.question!], limit: 1 }).items[0] ?? (() => { throw new ControlError('Question not found.', 404); })())),
   route('POST', 'questions/:question/answer', async (c) => c.send(200, c.service.answer(c.args.question!, await c.body()))),
 ];

@@ -5,6 +5,7 @@ import type { StateChange } from '../state-changes.js';
 import { CapturedChanges, type BroadcastChanges, type CapturedKind } from '../db/change-capture.js';
 import { JOURNAL_DELTA, type JournalEntries, type JournalKind } from '../store-journal.js';
 import { activeMs, activeTimeRunning, runEnded } from './common.js';
+import type { RecordViews } from './state-view.js';
 
 export type ChangeEmitter = (event: 'change' | 'update' | 'terminal', ...args: unknown[]) => void;
 
@@ -21,7 +22,8 @@ const TERMINAL_INTERVAL_MS = 16;
  * state at most once per frame interval, journal deltas, run output and PTY chunks.
  *
  * Each broadcast first commits the pending save and then sends the records those commits changed (db/change-capture.ts),
- * whatever code wrote them. A commit outside a broadcast (a save retried after a failure, a sweep that found an unmarked
+ * whatever code wrote them: the view holds the live state, and changed tasks, runs and questions outside it go along
+ * (`records`), so a client that loaded them keeps them current. A commit outside a broadcast (a save retried after a failure, a sweep that found an unmarked
  * change) schedules one; a save of terminal output goes out with the next broadcast. Records the tables refused are
  * sent from memory with every broadcast until they are stored.
  *
@@ -52,7 +54,9 @@ export class StateBroadcaster {
   private captured = new CapturedChanges();
   private broadcasting = false;
 
-  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics) {
+  constructor(private readonly store: ControlStore, private readonly emit: ChangeEmitter, private readonly view: (includeJournal: boolean) => ControlState, private readonly metrics?: ServiceMetrics,
+    /** The views of changed tasks, runs and questions that the (live) view does not hold. */
+    private readonly records: (ids: Record<'tasks' | 'runs' | 'questions', Iterable<string>>) => RecordViews = () => ({})) {
     store.journal.onAppend((kind, entry) => this.journaled(kind, entry));
     store.onCommit((changes, terminal) => { this.captured.merge(changes); if (!terminal && !this.broadcasting) this.schedule(); });
   }
@@ -134,12 +138,17 @@ export class StateBroadcaster {
     try { this.store.commitPending(); } finally { this.broadcasting = false; }
     const refreshed = new Map<CapturedKind, Set<string>>([['runs', new Set(this.store.state.runs.filter(activeTimeRunning).map((run) => run.id))], ['tasks', new Set(this.touched)]]);
     for (const [kind, ids] of this.store.refusedIds()) { const set = refreshed.get(kind as CapturedKind) ?? new Set(); for (const id of ids) set.add(id); refreshed.set(kind as CapturedKind, set); }
+    // A task's view sums its runs' usage (state-view.ts taskRunUsage): a changed run changes its task's view.
+    const changedRuns = this.captured.of('runs');
+    if (changedRuns.size) { const tasks = refreshed.get('tasks')!; for (const run of this.store.state.runs) if (run.taskId && changedRuns.has(run.id)) tasks.add(run.taskId); }
     const changes: BroadcastChanges = { captured: this.captured, refreshed };
     this.captured = new CapturedChanges(); this.touched.clear();
     const delta = this.fullBroadcast ? null : this.journalDelta();
     this.fullBroadcast = false; this.markPublished();
     const cursor = this.store.journal.cursor();
-    if (delta) this.emit('change', this.view(false), delta, changes, cursor); else this.emit('change', this.view(true), undefined, changes, cursor);
+    const changedIds = (kind: CapturedKind): Set<string> => new Set([...changes.captured.of(kind).keys(), ...(refreshed.get(kind) ?? [])]);
+    const records = this.records({ tasks: changedIds('tasks'), runs: changedIds('runs'), questions: changedIds('questions') });
+    if (delta) this.emit('change', this.view(false), delta, changes, cursor, records); else this.emit('change', this.view(true), undefined, changes, cursor, records);
     this.metrics?.broadcasts.record(performance.now() - started);
   }
   /** Entries journaled so far count as delivered; clients load the newest page with the full state. */

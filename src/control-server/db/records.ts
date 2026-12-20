@@ -91,6 +91,22 @@ export class Records<T> {
   /** Every record in collection order. */
   all(): T[] { return this.query().map((item) => item.value); }
   get(key: string): T | undefined { return this.query({ where: `${this.aggregate.keyColumn} = ?`, params: [key] })[0]?.value; }
+  /** The records with these keys, in the order given; a key without a record is left out. */
+  getMany(keys: readonly string[]): T[] {
+    if (!keys.length) return [];
+    const found = new Map(this.query({ where: `${this.aggregate.keyColumn} IN (${keys.map(() => '?').join(', ')})`, params: [...keys] }).map((item) => [item.key, item.value]));
+    return keys.flatMap((key) => { const value = found.get(key); return value === undefined ? [] : [value]; });
+  }
+  /** The keys of the root rows `where` matches (SQL on the root table's columns), in `orderBy`, at most `limit`. */
+  keysWhere(where: string, params: readonly SqlValue[], orderBy: string, limit: number): string[] {
+    const { root, keyColumn } = this.aggregate, conditions = [where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
+    return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ${Math.max(0, Math.trunc(limit))}`, params).map((row) => row.key as string);
+  }
+  /** How many root rows `where` matches. */
+  count(where: string, params: readonly SqlValue[]): number {
+    const conditions = [where, this.filter].filter(Boolean).map((condition) => `(${condition})`);
+    return Number(this.rows(`SELECT COUNT(*) AS count FROM ${this.aggregate.root.name}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}`, params)[0]?.count ?? 0);
+  }
   keys(): string[] {
     const { root, keyColumn } = this.aggregate;
     return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''} ORDER BY ${root.orderBy.join(', ')}`).map((row) => row.key as string);

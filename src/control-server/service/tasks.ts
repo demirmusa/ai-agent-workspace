@@ -4,7 +4,7 @@ import { ControlError, type Project, type Task, type TaskSchedule, type TaskSear
 import { jsonObject } from '../validation.js';
 import { taskTitle } from '../../shared/core/task-title.js';
 import { discardTaskWorktree } from '../worktrees.js';
-import { ACTIVE_TASK_STATUSES, continuationQueuedAt, has, newId, now, readyQueue, text } from './common.js';
+import { ACTIVE_TASK_STATUSES, continuationQueuedAt, createdNow, has, newId, now, readyQueue, text } from './common.js';
 import type { ControlContext } from './context.js';
 import type { TaskFieldValidator } from './task-fields.js';
 
@@ -42,7 +42,7 @@ export class TaskManager {
   create(input: unknown, extra: Pick<Task, 'scheduleId' | 'scheduledFor'> = {}): Task {
     const fields = this.deps.fields.validate(jsonObject(input));
     if (ACTIVE_TASK_STATUSES.includes(fields.status)) throw new ControlError('Start a run to enter an active status.');
-    const task: Task = { id: newId('task'), ...fields, ...extra, currentRunId: null, createdAt: now(), updatedAt: now() };
+    const created = createdNow(), task: Task = { id: newId('task'), ...fields, ...extra, currentRunId: null, createdAt: created, updatedAt: created };
     this.ctx.state.tasks.push(task); this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
   }
   createScheduled(schedule: TaskSchedule, occurrence: string | null): Task {
@@ -226,7 +226,7 @@ export class TaskManager {
       const host = this.deps.activeHost(project);
       if (number === undefined || !Number.isSafeInteger(number) || !host?.workItems) throw new ControlError(`Blocked by reference '${reference}' was not found in this project.`);
       const remote = await host.workItems.lookup(project, number);
-      const timestamp = now(), status = remote.state === 'closed' ? 'done' : 'backlog';
+      const timestamp = createdNow(), status = remote.state === 'closed' ? 'done' : 'backlog';
       const imported: Task = { id: newId('task'), projectId, externalDependency: true, title: remote.title, description: remote.body, status, provider: this.ctx.providerSettings(projectId).defaultProvider, priority: 0, dependsOn: [], autoStart: false, currentRunId: null, createdAt: timestamp, updatedAt: timestamp,
         workItem: { number: remote.number, url: remote.url, ...(remote.nodeId ? { remoteId: remote.nodeId } : {}), baseline: { title: remote.title, description: remote.body, status } } };
       imports.push(imported); ids.push(imported.id);

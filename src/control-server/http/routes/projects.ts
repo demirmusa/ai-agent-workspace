@@ -123,6 +123,8 @@ export const projectRoutes: readonly Route[] = [
   route('GET', 'onboarding/:job', (c) => c.send(200, c.service.onboarding.job(c.args.job!))),
   route('POST', 'onboarding/:job/cancel', async (c) => { await c.body(); return c.send(200, c.service.onboarding.cancel(c.args.job!)); }),
   route('GET', 'projects/:project', (c) => c.send(200, c.service.project(project(c)))),
+  /** The provider sessions the project's tasks hold, with their task: the interface links history sessions to tasks. */
+  route('GET', 'projects/:project/session-tasks', (c) => c.send(200, { items: c.service.projectSessionTasks(project(c)) })),
   route('PATCH', 'projects/:project', async (c) => c.send(200, c.service.updateProject(project(c), await c.body()))),
   route('DELETE', 'projects/:project', (c) => { c.service.deleteProject(project(c)); return c.ok(); }),
   route('GET', 'projects/:project/script-candidates', async (c) => c.send(200, await findScriptCandidates(c.service.project(project(c)).repositoryPath))),

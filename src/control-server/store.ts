@@ -18,6 +18,7 @@ import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../share
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { transaction } from './db/records.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
+import { RecordPages } from './db/record-pages.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
 import { ProjectStatsQuery } from './db/project-stats.js';
 import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
@@ -269,6 +270,7 @@ export class ControlStore implements AuditStorage {
   private statements: Record<string, StatementSync> = {};
   private capture: ChangeCapture | undefined;
   private statsQuery: ProjectStatsQuery | undefined;
+  private recordPages: RecordPages | undefined;
   /** The project statistics as of the last commit that changed tasks or runs; read again after the next one. */
   private stats: Record<string, ProjectStats> | undefined;
   private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
@@ -314,6 +316,7 @@ export class ControlStore implements AuditStorage {
       this.prune();
       this.prepareStorage(fresh);
       this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
+      this.recordPages = new RecordPages(db, this.tables);
     } catch (error) { this.closed = true; this.close(true); throw error; }
   }
   /**
@@ -515,6 +518,15 @@ export class ControlStore implements AuditStorage {
   projectStats(): Record<string, ProjectStats> {
     if (this.closed || !this.db || !this.statsQuery) return this.stats ?? {};
     return this.stats ??= this.statsQuery.read();
+  }
+  /**
+   * Pages of tasks, runs and questions read from the tables (db/record-pages.ts). A scheduled save is committed first,
+   * so a page holds every change the service marked.
+   */
+  pages(): RecordPages {
+    if (this.closed || !this.db || !this.recordPages) throw new ControlError('The control database is closed.', 503);
+    this.commitPending();
+    return this.recordPages;
   }
   /** Writes every change since the previous save in one transaction, comparing every record. */
   save(): void { this.write(false); }

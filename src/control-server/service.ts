@@ -63,7 +63,8 @@ import { RunOutput } from './service/run-output.js';
 import { RESTART_CONTINUE_MESSAGE, RunPromptBuilder, type PluginPrompt } from './service/run-prompt.js';
 import { RunReports } from './service/run-reports.js';
 import { SettingsManager } from './service/settings.js';
-import { stateView } from './service/state-view.js';
+import { liveRecords, runView, stateView, taskRunUsage, taskView, type RecordViews } from './service/state-view.js';
+import type { Page, QuestionPageQuery, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
 import { DEFAULT_TRANSFER_LIMITS, RunTransfer, type TransferLimits } from './service/run-transfer.js';
@@ -190,7 +191,7 @@ export class ControlService extends EventEmitter {
     const ctx = this.ctx = new ControlContext(this.store, new Journal(this.store, () => this.token, () => [...this.codeHosts.credentialEnv(), ...SERVICE_SECRET_ENV], () => [...this.codeHosts.secrets(), ...this.teamCredentials?.secrets() ?? []]), (change) => this.broadcaster.changed(change), worktreeFolders(this.store.directory, options.worktreesRoot));
     const changed = (): void => ctx.changed();
     this.auditLog = new AuditLog(this.store, { redact: (value) => ctx.journal.redact(value), retentionDays: () => this.store.state.settings.auditRetentionDays, teamOf: (projectId) => { try { return this.teamOf(ctx.project(projectId)); } catch { return undefined; } } });
-    this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder);
+    this.broadcaster = new StateBroadcaster(this.store, (event, ...args) => this.emit(event, ...args), (includeJournal) => this.view(includeJournal), this.metrics.recorder, (ids) => this.changedRecords(ids));
     this.attachments = new Attachments(this.store.directory, (url) => this.codeHosts.imageHost(url)?.images, fetch, () => this.store.state.projects.map((project) => project.repositoryPath));
     this.history = new SessionHistory(options.history);
     this.agentGraph = new AgentGraph(this.history);
@@ -352,7 +353,7 @@ export class ControlService extends EventEmitter {
   }
 
   // State
-  snapshot(): ControlState { return structuredClone(this.view()); }
+  snapshot(): ControlState { return structuredClone(this.view(true, true)); }
   /** The state served to a newly connected client; read-only and shared with the live state. */
   /** A plugin was turned on or off: clients receive the new state (the code host switches are part of it). */
   /**
@@ -363,7 +364,33 @@ export class ControlService extends EventEmitter {
   pluginsStarted(): void { this.codeHostSync.claims.checkUnclaimed(); }
   /** A plugin changed (a code host registered, left, or was turned on or off): claims are checked as at start, and clients receive the new state. */
   pluginsChanged(): void { this.pluginsStarted(); this.broadcaster.changed(); }
-  publicState(includeJournal = true): ControlState { return this.view(includeJournal); }
+  /** The state clients receive: the live state (state-view.ts liveRecords), or with `all` every task, run and question. */
+  publicState(includeJournal = true, all = false): ControlState { return this.view(includeJournal, all); }
+  /** A page of tasks, runs or questions read from the database (db/record-pages.ts), as clients receive them. */
+  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), usage = taskRunUsage(this.store.state.runs, new Set(page.items.map((task) => task.id))); return { ...page, items: page.items.map((task) => taskView(task, this.store.journal, usage)) }; }
+  runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
+  questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
+  /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
+  projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
+  /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */
+  allTasks(): Task[] { const usage = taskRunUsage(this.store.state.runs); return this.store.pages().allTasks().map((task) => taskView(task, this.store.journal, usage)); }
+  allRuns(): Run[] { const current = Date.now(); return this.store.pages().allRuns().map((run) => runView(run, current)); }
+  /**
+   * The views of changed records that are not part of the live state (a task that was just done, a run that ended), so
+   * a broadcast can send them to clients that hold them; `ids` are the changed ids of each kind.
+   */
+  changedRecords(ids: { tasks: Iterable<string>; runs: Iterable<string>; questions: Iterable<string> }): RecordViews {
+    const wanted = { tasks: new Set(ids.tasks), runs: new Set(ids.runs), questions: new Set(ids.questions) };
+    if (!wanted.tasks.size && !wanted.runs.size && !wanted.questions.size) return {};
+    const state = this.store.state, live = liveRecords(state, this.ctx.handles), current = Date.now();
+    const outside = <T extends { id: string }>(items: readonly T[], liveItems: readonly T[], want: Set<string>): T[] => {
+      if (!want.size) return [];
+      for (const item of liveItems) want.delete(item.id);
+      return want.size ? items.filter((item) => want.has(item.id)) : [];
+    };
+    const tasks = outside(state.tasks, live.tasks, wanted.tasks), usage = tasks.length ? taskRunUsage(state.runs, new Set(tasks.map((task) => task.id))) : undefined;
+    return { tasks: tasks.map((task) => taskView(task, this.store.journal, usage)), runs: outside(state.runs, live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside(state.questions, live.questions, wanted.questions) };
+  }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
   stateRevision(): number { return this.broadcaster.revision; }
   /** The service's rolling measurements with the PTYs running now: project terminals and task runs in a native terminal. */
@@ -591,8 +618,8 @@ export class ControlService extends EventEmitter {
     await ctx.settle(15_000);
     this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
-  private view(includeJournal = true): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats() }, includeJournal);
+  private view(includeJournal = true, all = false): ControlState {
+    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats() }, includeJournal, all);
   }
   private hasDrainingWork(): boolean {
     const state = this.store.state;

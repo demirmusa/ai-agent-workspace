@@ -19,6 +19,12 @@ export const runEnded = (run: Pick<Run, 'status'>): boolean => finishedRunStatus
 export class ExecutionCapacityError extends ControlError {}
 
 export const now = (): string => new Date().toISOString();
+let lastCreated = 0;
+/**
+ * The creation time of a new task: now, but always later than the previous one this process gave, so tasks created
+ * within one millisecond keep the order they were created in wherever they are sorted by it (pages, the interface).
+ */
+export const createdNow = (): string => { lastCreated = Math.max(Date.now(), lastCreated + 1); return new Date(lastCreated).toISOString(); };
 export const newId = (prefix: string): string => `${prefix}_${randomUUID()}`;
 /** A required text field; `fallback` replaces only a missing value. */
 export function text(value: unknown, name: string, max = 20_000, fallback?: string): string {
