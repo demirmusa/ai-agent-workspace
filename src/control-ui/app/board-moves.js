@@ -7,7 +7,7 @@ const optimisticMoves=new Map();
 const moveRequestTimeout=30000;
 async function reorderReadyTasks(ids){
   if(!ids.length)return;
-  ids.forEach((id,index)=>{const item=state.tasks.find(value=>value.id===id);if(item)item.queueOrder=index;});render();
+  ids.forEach((id,index)=>{const item=taskById(id);if(item)item.queueOrder=index;});render();
   try{await api('/tasks/reorder','POST',{projectId,taskIds:ids});toast(globalThis.AIWSI18n.text('Hazır sırası güncellendi'));}
   catch(cause){error(cause.message);}
   finally{await refresh();}

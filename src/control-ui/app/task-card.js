@@ -7,7 +7,7 @@ function cardBlockers(item) {
   return `<div class="card-blocked"><span class="card-blocked-label">${esc(globalThis.AIWSI18n.text('Önce bitmeli'))}</span>${blockers.map(blocker=>`<button type="button" class="card-blocker${blocker.status==='done'?' is-done':''}" data-focus-task="${esc(blocker.id)}" title="${esc(`${blocker.title} · ${statuses[blocker.status]||blocker.status} · ${globalThis.AIWSI18n.text('Bu göreve git ve vurgula')}`)}">${esc(taskKey(blocker))}</button>`).join('')}</div>`;
 }
 function focusBoardTask(id) {
-  const element=document.querySelector(`#board [data-open-task="${CSS.escape(id)}"]`);
+  const element=showTaskRow(id);
   if(!element){void revealTask(id).then(found=>{if(!found)toast(globalThis.AIWSI18n.text('Görev bu panoda görünmüyor'));});return;}
   element.scrollIntoView?.({behavior:'smooth',block:'center',inline:'center'});element.focus({preventScroll:true});
   element.classList.remove('focus-blink');void element.offsetWidth;element.classList.add('focus-blink');
