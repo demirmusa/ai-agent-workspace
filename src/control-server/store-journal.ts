@@ -60,7 +60,7 @@ export class StoreJournal {
   /** Deleted tasks whose stored journal the next save deletes, in the transaction that deletes the tasks. */
   private readonly deleting = new Set<string>();
   private deleted: string[] = [];
-  /** At most a page of summaries, including misses, invalidated on append, deletion or retention. */
+  /** At most a page of summaries, including misses. Only hot entries are updated as events arrive. */
   private readonly summaries = new Map<string, TaskJournalSummary | undefined>();
   private readonly listeners = new Set<JournalListener>();
   /** `open` tells whether the store's database is still open: once it is closed, reads find nothing and nothing is written. */
@@ -72,7 +72,10 @@ export class StoreJournal {
   appendEvent(entry: ControlEvent): number {
     const seq = ++this.last.events;
     this.waiting.events.push({ seq, entry });
-    if (entry.taskId) this.summaries.delete(entry.taskId);
+    if (entry.taskId && this.summaries.has(entry.taskId)) {
+      const prior = this.summaries.get(entry.taskId);
+      this.summaries.set(entry.taskId, { messages: prior?.messages ?? 0, events: [...prior?.events ?? [], entry].slice(-TASK_JOURNAL_EVENTS) });
+    }
     for (const listener of this.listeners) listener('events', entry, seq);
     return seq;
   }
@@ -80,7 +83,10 @@ export class StoreJournal {
   appendMessage(entry: TaskMessage): number {
     const seq = ++this.last.messages;
     this.waiting.messages.push({ seq, entry });
-    this.summaries.delete(entry.taskId);
+    if (this.summaries.has(entry.taskId)) {
+      const prior = this.summaries.get(entry.taskId);
+      this.summaries.set(entry.taskId, { messages: (prior?.messages ?? 0) + 1, events: prior?.events ?? [] });
+    }
     for (const listener of this.listeners) listener('messages', entry, seq);
     return seq;
   }
@@ -105,7 +111,10 @@ export class StoreJournal {
     const refused: RefusedEntry[] = [];
     const flush = <T extends ControlEvent | TaskMessage>(journal: Journal<T>, entries: Array<Waiting<T>>, what: string): Array<Waiting<T>> => entries.filter(({ seq, entry }) => {
       const error = this.tables.isolated(() => journal.append(entry, seq));
-      if (error) refused.push({ what: `${what} ${entry.id}`, error });
+      if (error) {
+        if (entry.taskId) this.summaries.delete(entry.taskId);
+        refused.push({ what: `${what} ${entry.id}`, error });
+      }
       return error !== undefined;
     });
     this.waiting.events = flush(this.tables.events, this.waiting.events, 'journal event');
@@ -119,6 +128,7 @@ export class StoreJournal {
     const undo = this.undo;
     this.undo = undefined; this.deleted = [];
     if (!undo) return;
+    this.summaries.clear();
     const merge = <T>(before: Array<Waiting<T>>, now: Array<Waiting<T>>): Array<Waiting<T>> => {
       const seqs = new Set(now.map((item) => item.seq));
       return [...before.filter((item) => !seqs.has(item.seq)), ...now].sort((a, b) => a.seq - b.seq);

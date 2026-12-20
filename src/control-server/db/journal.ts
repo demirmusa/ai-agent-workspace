@@ -66,8 +66,8 @@ export const openMessages = (db: DatabaseSync): Journal<TaskMessage> => new Jour
 export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, ids: readonly string[], count: number): Map<string, TaskJournalSummary> {
   const found = new Map<string, TaskJournalSummary>();
   const wanted = `WITH wanted(task) AS (VALUES ${ids.map(() => '(?)').join(', ')})`;
-  const messages = db.prepare(`${wanted} SELECT task, COUNT(*) AS n FROM wanted JOIN messages ON task_id = task GROUP BY task`);
-  for (const { task, n } of messages.iterate(...ids)) found.set(String(task), { messages: Number(n), events: [] });
+  const messages = db.prepare(`${wanted} SELECT task, (SELECT COUNT(*) FROM messages WHERE task_id = task) AS n FROM wanted`);
+  for (const { task, n } of messages.iterate(...ids)) if (n) found.set(String(task), { messages: Number(n), events: [] });
   const rows = events.records.query({ where: `seq IN (${wanted} SELECT e.seq FROM wanted CROSS JOIN events e
     WHERE e.seq IN (SELECT seq FROM events WHERE task_id = task ORDER BY seq DESC LIMIT ?))`, params: [...ids, count] });
   for (const { value } of rows) {

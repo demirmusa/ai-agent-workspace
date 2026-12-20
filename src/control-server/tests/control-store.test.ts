@@ -30,6 +30,11 @@ describe('SQLite control store', () => {
     expect(journal.summariesFor(Array.from({ length: 520 }, (_, i) => String(i))).size).toBe(520);
     append('unknown', 'new');
     expect(journal.summariesFor(['unknown']).get('unknown')?.events[0]?.id).toBe('new');
+    journal.appendMessage({ id: 'm', taskId: 'unknown', runId: null, agentId: null, authorType: 'user', authorName: 'user', text: 'Hello', createdAt: at });
+    expect(journal.summariesFor(['unknown']).get('unknown')?.messages).toBe(1);
+    expect(journal.pending).toBe(true);
+    journal.flush();
+    expect(journal.summariesFor(['unknown']).get('unknown')?.messages).toBe(1);
     journal.keepNewestEvents(1);
     expect(journal.summariesFor(['1']).size).toBe(0);
     journal.deleteTasks(new Set(['unknown']));
