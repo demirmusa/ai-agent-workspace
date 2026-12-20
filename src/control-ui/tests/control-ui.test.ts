@@ -3702,7 +3702,17 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element<HTMLSelectElement>('#detail-status').value).toBe('review'));
     expect(card.textContent).toContain('Interrupted drag');
     if(recovery==='Escape')window.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}) as unknown as Event);
-    else if(recovery==='hidden'){Object.defineProperty(window.document,'hidden',{configurable:true,value:true});window.document.dispatchEvent(new window.Event('visibilitychange'));}
+    else if(recovery==='hidden'){
+      const visibility=(hidden:boolean)=>{
+        Object.defineProperty(window.document,'hidden',{configurable:true,value:hidden});
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+      };
+      visibility(true);
+      expect(card.classList.contains('dragging')).toBe(false);
+      expect(window.document.querySelector('.drop-placeholder,.drag-over,.blocker-drop-target')).toBeNull();
+      expect(window.eval('renderFrame===null&&renderTimer===null')).toBe(true);
+      visibility(false);
+    }
     else if(recovery==='detached source'){card.remove();dragEvent('dragend',card);}
     else window.dispatchEvent(new window.Event(recovery,{bubbles:true}));
     await wait(()=>expect(element('[data-drop-status="review"]').textContent).toContain('Updated during drag'));
