@@ -108,8 +108,8 @@ describe('helm chart', () => {
     const env = plainEnv(manifests);
     expect(kubernetesSettingsFromEnv(env)).toEqual({ connection: { namespace: 'aiws-runs' }, providerSecret: 'aiws-provider-keys', ttlSeconds: 600 });
     expect(env).toMatchObject({ AIWS_CONTROL_EXECUTION_MODE: 'kubernetes', AIWS_CONTROL_DATA_DIR: '/data', AIWS_CONTROL_DOCKER_IMAGE: 'ghcr.io/demirmusa/aiws-control-worker:0.2.0' });
-    expect(container.resources).toMatchObject({ requests: { memory: '256Mi' }, limits: { memory: '4Gi' } });
-    expect(env.NODE_OPTIONS).toBe('--max-semi-space-size=4');
+    expect(container.resources).toMatchObject({ requests: { cpu: '100m', memory: '192Mi' }, limits: { memory: '1536Mi' } });
+    expect(env.NODE_OPTIONS).toBe('--max-old-space-size=768 --max-semi-space-size=4');
     // Workers reach the service at its Service's cluster address.
     const service = one(manifests, 'Service');
     expect(new URL(env.AIWS_CONTROL_AGENT_URL!)).toMatchObject({ hostname: 'aiws-control.aiws.svc.cluster.local', port: String(service.spec.ports[0].port) });
@@ -330,7 +330,7 @@ describe('helm chart', () => {
     expect(controlContainer(render('aiws-control', 'aiws', ...separate, '--set', 'ui.image.tag=edge'), 'ui').image).toBe('ghcr.io/demirmusa/aiws-control-ui:edge');
     // The native server writes no files: no writable folder, and a small memory budget (it measured 6.5 to 10 MB).
     expect(ui.spec.template.spec.volumes).toBeUndefined(); expect(container.volumeMounts).toBeUndefined();
-    expect(container.resources).toEqual({ requests: { cpu: '50m', memory: '16Mi' }, limits: { cpu: '1', memory: '64Mi' } });
+    expect(container.resources).toEqual({ requests: { cpu: '25m', memory: '16Mi' }, limits: { cpu: '1', memory: '64Mi' } });
     expect(env).toEqual({ AIWS_UI_HOST: '0.0.0.0', AIWS_UI_PORT: String(DEFAULT_UI_PORT), AIWS_UI_CONTROLLER_URL: service.AIWS_CONTROL_AGENT_URL, AIWS_CONTROL_TRUSTED_PROXIES: '10.244.0.0/16' });
     expect(container.ports).toEqual([{ name: 'http', containerPort: DEFAULT_UI_PORT, protocol: 'TCP' }]);
     expect(container.livenessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' }); expect(container.readinessProbe.httpGet).toEqual({ path: NATIVE_CONTRACT.uiServer.healthPath, port: 'http' });

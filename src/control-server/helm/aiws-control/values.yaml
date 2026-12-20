@@ -86,8 +86,8 @@ controlToken:
 # default the UI Ingress's address), AIWS_AUTH_ALLOWED, AIWS_AUTH_OIDC_ISSUER, AIWS_AUTH_OIDC_CLIENT_ID,
 # AIWS_AUTH_CODE_HOST, AIWS_GIT_USER_NAME and AIWS_GIT_USER_EMAIL. Names that look like secrets are refused here: put them in controlSecrets.
 env:
-  # Limit the young generation while keeping Node's default old-space budget for large migrations.
-  NODE_OPTIONS: "--max-semi-space-size=4"
+  # Leave room in the pod for SQLite, buffers, Git and the native archive writer.
+  NODE_OPTIONS: "--max-old-space-size=768 --max-semi-space-size=4"
 
 persistence:
   # The data directory (/data): database, settings, logs, cloned repositories and task worktrees.
@@ -132,7 +132,7 @@ ui:
   # and forwarding the API.
   resources:
     requests:
-      cpu: 50m
+      cpu: 25m
       memory: 16Mi
     limits:
       cpu: "1"
@@ -223,11 +223,11 @@ serviceAccount:
 
 resources:
   requests:
-    cpu: 250m
-    memory: 256Mi
+    cpu: 100m
+    memory: 192Mi
   limits:
     cpu: "2"
-    memory: 4Gi
+    memory: 1536Mi
 
 podAnnotations: {}
 nodeSelector: {}
