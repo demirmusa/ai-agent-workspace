@@ -100,5 +100,38 @@
     }
     return installingAmd;
   }
-  global.AIWSUI = Object.freeze({ loadVendors, installAmd, loadAsset, configureFloatingConsole, floatConsole, closeFloatingConsole, esc, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
+  // One timer per cadence for every visible clock and poll. Suspend the timers
+  // themselves in the background, including those of detached conversation views.
+  const intervals = new Map();
+  function setIntervalVisibility(group, visible) {
+    if (!visible) { clearInterval(group.timer); group.timer = null; return; }
+    group.timer ??= setInterval(() => {
+      // A callback may add or remove another clock while redrawing a view.
+      for (const task of [...group.tasks]) {
+        if (!group.tasks.has(task)) continue;
+        try { task(); } catch (error) { queueMicrotask(() => { throw error; }); }
+      }
+    }, group.period);
+  }
+  function visibleInterval(task, period) {
+    let group = intervals.get(period);
+    if (!group) {
+      group = { period, tasks: new Set(), timer: null };
+      intervals.set(period, group);
+      setIntervalVisibility(group, !document.hidden);
+    }
+    group.tasks.add(task);
+    return () => {
+      if (!group.tasks.delete(task) || group.tasks.size) return;
+      setIntervalVisibility(group, false);
+      intervals.delete(period);
+    };
+  }
+  function syncIntervals() {
+    for (const group of intervals.values()) setIntervalVisibility(group, !document.hidden);
+  }
+  document.addEventListener('visibilitychange', syncIntervals);
+  global.addEventListener('pageshow', syncIntervals);
+  global.addEventListener('pagehide', () => { for (const group of intervals.values()) setIntervalVisibility(group, false); });
+  global.AIWSUI = Object.freeze({ visibleInterval, loadVendors, installAmd, loadAsset, configureFloatingConsole, floatConsole, closeFloatingConsole, esc, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
 })(window);

@@ -22,5 +22,5 @@ document.addEventListener('keydown',event=>{
   if(handled){event.preventDefault();event.stopPropagation();}
 },true);
 // Output streams live and exits are pushed; this only reconciles shells opened elsewhere. A deleted project's terminal views are released.
-const projectShellTimer=setInterval(()=>{if(document.hidden)return;for(const [id,entry] of projectShells)if(state.projects.length&&!state.projects.some(item=>item.id===id)&&!isGeneralProject(id)){for(const pane of entry.views.values())pane.view?.destroy();projectShells.delete(id);}else if(activeScreen==='board'&&id===projectId&&projectTab()==='terminal'||terminalDockShown(id)||allTerminalsVisible()||workspaceHasFloatingConsole(entry))void loadProjectShells(id);},5000);
-window.addEventListener('pagehide',()=>{clearInterval(projectShellTimer);for(const entry of projectShells.values())for(const pane of entry.views.values())pane.view?.destroy();});
+window.AIWSUI.visibleInterval(()=>{for(const [id,entry] of projectShells)if(state.projects.length&&!state.projects.some(item=>item.id===id)&&!isGeneralProject(id)){for(const pane of entry.views.values())pane.view?.destroy();projectShells.delete(id);}else if(activeScreen==='board'&&id===projectId&&projectTab()==='terminal'||terminalDockShown(id)||allTerminalsVisible()||workspaceHasFloatingConsole(entry))void loadProjectShells(id);},5000);
+window.addEventListener('pagehide',()=>{for(const entry of projectShells.values())for(const pane of entry.views.values())pane.view?.destroy();});

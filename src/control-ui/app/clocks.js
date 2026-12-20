@@ -7,5 +7,4 @@ function elapsed(run) {
   return clockDuration(seconds);
 }
 function refreshRunTimers(root=document){for(const element of root.querySelectorAll('[data-run-timer]')){const run=runById(element.dataset.runTimer);if(!run)continue;const finished=run.finishedAt&&!['running','waiting'].includes(run.status)&&Number.isFinite(Date.parse(run.finishedAt));const value=finished?agoShort(run.finishedAt):elapsed(run);if(element.textContent!==value)element.textContent=value;if(finished){const title=dateTime(run.finishedAt,{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});if(element.title!==title)element.title=title;}}}
-const elapsedTimer=setInterval(()=>{if(!document.hidden)refreshRunTimers();},1000);
-window.addEventListener('pagehide',()=>clearInterval(elapsedTimer));
+window.AIWSUI.visibleInterval(refreshRunTimers,1000);

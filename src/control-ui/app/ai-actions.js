@@ -40,13 +40,13 @@ async function createAllAIDrafts(workspace,status='backlog'){if(workspace.creati
 function updateAITab(){const tab=$('#project-tab-ai-count');if(!tab)return;const workspace=projectId?aiWorkspaces.get(projectId):null,count=workspace?aiOpenDrafts(workspace).length:0,label=workspace?.busy?'●':count?String(count):'';tab.hidden=!label;tab.textContent=label;tab.classList.toggle('busy',Boolean(workspace?.busy));}
 function aiWorkspaceActivity(event){const workspace=aiWorkspaces.get(event.projectId);if(!workspace?.busy||workspace.requestId!==event.requestId||typeof event.activity!=='string')return;workspace.activity=[...workspace.activity,event.activity].slice(-4);if(aiVisible(workspace))renderAIProgress(workspace);}
 // The elapsed time ticks once a second only while some workspace is working; renderAIProgress starts and stops the clock.
-let aiProgressTimer=0;
+let aiProgressTimer=null;
 function aiProgressClock(){
   const working=[...aiWorkspaces.values()].some(workspace=>workspace.busy||workspace.organizing);
-  if(working&&!aiProgressTimer)aiProgressTimer=setInterval(()=>{if(document.hidden)return;for(const workspace of aiWorkspaces.values())if((workspace.busy||workspace.organizing)&&aiVisible(workspace))renderAIProgress(workspace);aiProgressClock();},1000);
-  else if(!working&&aiProgressTimer){clearInterval(aiProgressTimer);aiProgressTimer=0;}
+  if(working&&!aiProgressTimer)aiProgressTimer=window.AIWSUI.visibleInterval(()=>{for(const workspace of aiWorkspaces.values())if((workspace.busy||workspace.organizing)&&aiVisible(workspace))renderAIProgress(workspace);aiProgressClock();},1000);
+  else if(!working&&aiProgressTimer){aiProgressTimer();aiProgressTimer=null;}
 }
-window.addEventListener('pagehide',()=>{clearInterval(aiProgressTimer);for(const workspace of aiWorkspaces.values())workspace.controller?.abort();});
+window.addEventListener('pagehide',()=>{for(const workspace of aiWorkspaces.values())workspace.controller?.abort();});
 
 function mergeAIDrafts(workspace,proposals){
   workspace.turn++;const previous=new Map(workspace.drafts.map(draft=>[draft.key,draft])),seen=new Set(),next=[];

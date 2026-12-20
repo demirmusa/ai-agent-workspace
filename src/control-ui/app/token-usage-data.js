@@ -58,8 +58,7 @@ function renderTokenUsage() {
   renderTokenFooter();
   const host = $('#token-usage-detail'); if (host && $('#modal')?.open) patchTokenUsage(host,tokenUsageData?.providers||[]);
 }
-const tokenUsagePoll=setInterval(()=>{if(!document.hidden)void loadTokenUsage();},60000);
-const tokenUsageClock=setInterval(()=>{if(!document.hidden)renderTokenUsage();},1000);
+window.AIWSUI.visibleInterval(()=>{void loadTokenUsage();},60000);
+window.AIWSUI.visibleInterval(renderTokenUsage,1000);
 // Hidden windows (minimized or in the tray) skip all drawing; catch up once when shown.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void loadTokenUsage();});
-window.addEventListener('pagehide',()=>{clearInterval(tokenUsagePoll);clearInterval(tokenUsageClock);});

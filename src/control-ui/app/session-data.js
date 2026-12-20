@@ -48,10 +48,10 @@ function pollLiveSessions(){
   if(selectedHistory?.external&&selectedHistory.session.active!==false)void loadSelectedHistory(true);
   if(current?.externalHistory&&activeRun(current))taskHistory(current,true,true);
 }
-const liveSessionsTimer=setInterval(pollLiveSessions,2000);
+window.AIWSUI.visibleInterval(pollLiveSessions,2000);
 document.addEventListener('click',event=>{
   const target=event.target.closest('button,[data-open-task]');if(!target)return;
   if(target.dataset.externalSession)openExternalSession(target.dataset.externalSession);
   else if(target.hasAttribute('data-refresh-live'))void loadLiveSessions();
 });
-window.addEventListener('pagehide',()=>{clearInterval(liveSessionsTimer);for(const view of consoleViews.values())view.controller.destroy();consoleViews.clear();});
+window.addEventListener('pagehide',()=>{for(const view of consoleViews.values())view.controller.destroy();consoleViews.clear();});

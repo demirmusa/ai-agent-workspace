@@ -4,6 +4,5 @@
 // connect: loading both would download and parse the whole state twice.
 stream();
 const firstStateFallback=setTimeout(()=>void refresh(),1500);
-void firstState.then(()=>{clearTimeout(firstStateFallback);window.AIWSPlugins?.start(pluginBridge);});
+void firstState.then(()=>{clearTimeout(firstStateFallback);window.AIWSPlugins?.start(pluginBridge);if(!document.hidden)void loadTokenUsage();});
 void loadSavedTaskDraft();
-void loadTokenUsage();

@@ -101,8 +101,7 @@ window.addEventListener('resize',()=>{if(!$('#git-panel').hidden)placeGitPanel()
 // every 30 seconds otherwise, and again when the window comes back. The server reads Git asynchronously and
 // the loading guard skips a tick while the previous read still runs, so nothing waits on it.
 let gitLastLoad=0;
-const gitPoll=setInterval(()=>{if(document.hidden||!gitProject()||git.loading)return;if(!$('#git-panel').hidden||Date.now()-gitLastLoad>=30000)void loadGit();},5000);
+window.AIWSUI.visibleInterval(()=>{if(!gitProject()||git.loading)return;if(!$('#git-panel').hidden||Date.now()-gitLastLoad>=30000)void loadGit();},5000);
 const gitWake=()=>{if(!document.hidden&&gitProject()&&Date.now()-gitLastLoad>=5000)void loadGit();};
 document.addEventListener('visibilitychange',gitWake);window.addEventListener('focus',gitWake);
-window.addEventListener('pagehide',()=>clearInterval(gitPoll));
 function syncGitProject(){const current=gitProject();if((current?.id||null)===git.projectId){renderGitStatus();return;}git.projectId=current?.id||null;git.data=null;git.error='';git.result=null;renderGit();if(current)void loadGit();}
