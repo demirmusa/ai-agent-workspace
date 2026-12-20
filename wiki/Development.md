@@ -502,6 +502,18 @@ and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. S
 peak RSS increase from 19.37 to 26.69 MiB. With 100 runs, the first aggregate took 14.48 ms against 4.59 ms for
 one page and returned 2,414 bytes against 61,531. These figures exclude the browser and network.
 
+The dashboard now computes previous-period usage without loading snapshot details. SQLite materializes
+timestamps once for the chart, the rolling week and older active runs. Completed-task totals use the existing
+update-time index to avoid scanning all completed history. That range can include recent edits from unrelated
+projects, which are filtered inside SQL before grouping.
+
+On Windows with Node 26.13, a 14-day dashboard with eight projects and one run per task took 249.5 ms before
+and 195.9 ms after this change at 50,000 tasks. The peak RSS increase fell from 23.80 to 21.27 MiB. At 100
+tasks the times were 14.7 and 14.2 ms. These are medians of three fresh processes per revision. A separate
+single run with one million tasks and runs outside the period took 534 and 15.6 ms. With all one million
+runs inside the chart, the same two revisions took 6.48 and 4.66 seconds. The responses matched byte for
+byte. Computing the exact median and grouped charts still depends on the volume inside the selected period.
+
 **Rust scope.** The native worker commands, separate UI server and proxy, and ZIP reader and writer benefit from
 avoiding a resident JS runtime or keeping large transfers off the controller event loop. Native process startup
 adds latency on tiny archives. The controller still runs the HTTP API, scheduling, provider integrations,

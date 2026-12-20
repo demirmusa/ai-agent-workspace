@@ -3,7 +3,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { validateTimezone, wall, zonedTime } from '../schedules.js';
 import { ControlError } from '../types.js';
 import { ACTIVE_RUN, TASK_RUNS } from './codecs/runs.js';
-import { CONTINUATION_TASK } from './codecs/tasks.js';
+import { CONTINUATION_TASK, TASKS_UPDATED_INDEX, UNARCHIVED_TASK } from './codecs/tasks.js';
 
 const DAY = 86_400_000;
 export interface DashboardQuery { projectIds: readonly string[] | undefined; days: number; timeZone: string }
@@ -43,11 +43,15 @@ function addUsage(sum: Usage, row: Metric): Usage {
 }
 
 /** Sum measured runs only. An unpriced run contributes tokens and marks a partial cost. */
-const totals = `COUNT(*) AS total, SUM(state = 'completed') AS done, SUM(state = 'failed') AS failed,
-  SUM(active) AS live, CASE WHEN COUNT(tokens) THEN TOTAL(tokens) END AS tokens,
+const totals = `CASE WHEN COUNT(tokens) THEN TOTAL(tokens) END AS tokens,
   SUM(cost) AS cost, COUNT(tokens) = COUNT(cost) AS complete`;
-const group = (kind: string, label: string, clause: string) =>
-  `SELECT '${kind}' AS kind, ${label} AS label, provider, ${totals} FROM sample ${clause}`;
+const instant = (column: string) => `ROUND(unixepoch(${column}, 'subsec') * 1000)`;
+function group(kind: string, label: string, clause: string) {
+  const counts = kind === 'slot' || kind === 'agent' ? 'SUM(succeeded) AS done, SUM(failed) AS failed, SUM(active) AS live' : '0, 0, 0';
+  const metric = kind === 'project' ? 'TOTAL(tokens), NULL, 0' : totals;
+  return `SELECT '${kind}' AS kind, ${label} AS label, ${kind === 'agent' ? 'provider' : 'NULL'} AS provider,
+    COUNT(*) AS total, ${counts}, ${metric} FROM sample ${clause}`;
+}
 
 /** Quarter hours anchored to the first local midnight also cover fixed offsets and half-hour
  * clock changes. The browser's local day and hour are derived once per occupied slot. */
@@ -64,40 +68,48 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
     projects: [], agents: [], providers: [], heatmap: Array.from({ length: 7 }, () => Array<number>(24).fill(0)), medianSeconds: null, failing: null,
   };
   if (projectIds && !projectIds.length) return result;
-  const previous = start(-days), week = now - 7 * DAY;
+  const previous = start(-days), week = now - 7 * DAY, chart = result.days[0]!.start;
   // ISO timestamps can contain UTC offsets. Use the indexed text ranges as a first pass,
   // then compare exact instants. The second run seek supplies older sessions still live.
   const params: Record<string, SQLInputValue> = {
-    $range: new Date(previous - DAY).toISOString(), $previous: previous, $chart: result.days[0]!.start,
+    $range: new Date(Math.min(chart, week) - DAY).toISOString(), $through: new Date(now + DAY).toISOString(),
+    $previous: previous, $chart: chart,
+    $priorFrom: new Date(previous - DAY).toISOString(), $priorTo: new Date(chart + DAY).toISOString(),
     $taskRange: new Date(week - DAY).toISOString(), $week: week, $day: now - DAY, $now: now,
   };
   const bind = (key: string, value: string) => { params[key] = value; return key; };
   const visible = projectIds ? ` AND t.project_id IN (${projectIds.map((id, i) => bind('$project' + i, id)).join(',')})` : '';
   const names = labels.map(({ id, name }, i) => `WHEN ${bind('$id' + i, id)} THEN ${bind('$name' + i, name)}`).join(' ');
-  const label = names ? `CASE c.provider ${names} ELSE c.provider END` : 'c.provider';
-  const candidates = (where: string) => `SELECT r.id, r.position, r.provider, r.status AS state, r.${ACTIVE_RUN} AS active,
-    ROUND(unixepoch(r.started_at, 'subsec') * 1000) AS started, ROUND(unixepoch(r.finished_at, 'subsec') * 1000) AS finished,
+  const label = names ? `CASE r.provider ${names} ELSE r.provider END` : 'r.provider';
+  const candidates = (where: string) => `SELECT r.position, r.provider, r.status = 'completed' AS succeeded,
+    r.status = 'failed' AS failed, r.${ACTIVE_RUN} AS active, COALESCE(NULLIF(s.agent_name, ''), ${label}) AS agent,
+    ${instant('r.started_at')} AS started, ${instant('r.finished_at')} AS finished,
     r.u_total_tokens AS tokens, r.u_cost_usd AS cost, t.project_id AS project
-    FROM runs r CROSS JOIN tasks t ON t.id = r.task_id WHERE r.${TASK_RUNS} AND ${where}${visible}`;
-  const sql = `WITH candidates AS (
-      ${candidates('r.started_at >= $range')}
+    FROM runs r CROSS JOIN tasks t ON t.id = r.task_id LEFT JOIN run_snapshots s ON s.run_id = r.id
+    WHERE r.${TASK_RUNS} AND ${where}${visible}`;
+  // Prior-period totals need no snapshots or agent groups. Read just their counters in a
+  // separate index range, keeping older runs out of the temporary chart rows. The rolling
+  // week can start before the first chart day, and a live run can be older than both.
+  const sql = `WITH prior AS (
+      SELECT r.u_total_tokens AS tokens, r.u_cost_usd AS cost, ${instant('r.started_at')} AS started
+      FROM runs r CROSS JOIN tasks t ON t.id = r.task_id
+      WHERE r.${TASK_RUNS} AND r.started_at BETWEEN $priorFrom AND $priorTo${visible}
+    ), candidates AS MATERIALIZED (
+      ${candidates('r.started_at BETWEEN $range AND $through')}
       UNION ALL ${candidates(`r.started_at < $range AND r.${ACTIVE_RUN}`)}
-    ), sample AS MATERIALIZED (
-      SELECT c.position, c.project, c.provider, c.state, c.active, c.started, c.tokens, c.cost,
-        CASE WHEN c.started >= $chart AND c.finished >= c.started
-          THEN CAST((c.finished - c.started + 500) / 1000 AS INTEGER) END AS duration,
-        COALESCE(NULLIF(s.agent_name, ''), ${label}) AS agent
-      FROM candidates c LEFT JOIN run_snapshots s ON s.run_id = c.id
-      WHERE (c.started >= $previous OR active) AND c.started <= $now
+    ), sample AS NOT MATERIALIZED (
+      SELECT * FROM candidates WHERE started <= $now
     ), durations AS (
-      SELECT duration FROM sample WHERE duration IS NOT NULL
+      SELECT CAST((finished - started + 500) / 1000 AS INTEGER) AS duration FROM sample
+      WHERE started >= $chart AND finished >= started
     ), completed AS MATERIALIZED (
-      SELECT project_id, ROUND(unixepoch(updated_at, 'subsec') * 1000) AS updated,
-        (archived_at IS NULL OR archived_at = '') AND NOT (${CONTINUATION_TASK}) AS board
-      FROM tasks t WHERE status = 'done' AND updated_at >= $taskRange${visible}
+      SELECT project_id, ${instant('updated_at')} AS updated,
+        ${UNARCHIVED_TASK} AND NOT (${CONTINUATION_TASK}) AS board
+      FROM tasks t INDEXED BY ${TASKS_UPDATED_INDEX}
+      WHERE status = 'done' AND updated_at BETWEEN $taskRange AND $through${visible}
     )
     ${group('slot', `CAST((started - $chart) / ${SLOT} AS INTEGER) * ${SLOT} + $chart`, 'WHERE started >= $chart GROUP BY label')}
-    UNION ALL ${group('previous', 'NULL', 'WHERE started >= $previous AND started < $chart')}
+    UNION ALL SELECT 'previous', NULL, NULL, COUNT(*), 0, 0, 0, ${totals} FROM prior WHERE started >= $previous AND started < $chart
     UNION ALL ${group('recent', 'NULL', 'WHERE started >= $day')}
     UNION ALL ${group('provider', 'provider', 'WHERE started >= $chart GROUP BY provider')}
     UNION ALL ${group('project', 'project', 'WHERE started >= $chart GROUP BY project')}
@@ -117,7 +129,7 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
     )
     UNION ALL SELECT * FROM (
       SELECT 'failing', agent, provider, COUNT(*), 0, 0, 0, NULL, NULL, 0 FROM sample
-      WHERE started >= $chart AND state = 'failed' GROUP BY agent ORDER BY COUNT(*) DESC, MIN(position) LIMIT 1
+      WHERE started >= $chart AND failed GROUP BY agent ORDER BY COUNT(*) DESC, MIN(position) LIMIT 1
     )
     UNION ALL SELECT * FROM (
       SELECT 'duration', duration, NULL, 0, 0, 0, 0, NULL, NULL, 0 FROM durations

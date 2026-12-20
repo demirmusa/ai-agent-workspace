@@ -91,6 +91,34 @@ describe('relational records', () => {
     } finally { db.close(); }
   });
 
+  it('separates previous-period usage from chart rows across offsets, the rolling week and project scope', () => {
+    const { db, repos } = open();
+    try {
+      const { minimalProject, minimalTask, liveRun } = fixtures;
+      const now = Date.parse('2026-12-08T12:30:00Z');
+      for (const projectId of ['visible', 'hidden']) {
+        repos.projects.put({ ...minimalProject, id: projectId });
+        repos.tasks.put({ ...minimalTask, id: projectId, projectId, status: 'done', updatedAt: '2026-12-07T23:00:00-02:00' });
+        for (const [name, startedAt] of [
+          ['before', '2026-11-25T00:00:00+01:00'], ['prior', '2026-11-25T00:00:00Z'],
+          ['week', '2026-12-01T14:00:00Z'], ['chart', '2026-12-01T23:30:00-02:00'],
+          ['future', '2026-12-08T10:00:00-04:00'],
+        ] as const) {
+          repos.runs.put({ ...liveRun, id: projectId + name, taskId: projectId, startedAt,
+            status: name === 'prior' ? 'running' : 'completed', usage: { ...liveRun.usage!, totalTokens: 3 } });
+        }
+      }
+      const result = dashboard(db, { days: 7, timeZone: 'UTC', projectIds: ['visible'] }, [], now);
+      expect(result.previous).toMatchObject({ total: 2, usage: { totalTokens: 6 } });
+      expect(result.days[0]).toMatchObject({ total: 1, done: 1, usage: { totalTokens: 3 } });
+      expect(result.total).toBe(1);
+      expect(result.recent).toEqual({ done: 1, usage: null });
+      expect(result.projects).toMatchObject([{ projectId: 'visible', total: 2, done: 1, live: 1, chartTotal: 1, chartTokens: 3 }]);
+      expect(result.agents).toMatchObject([{ total: 3, live: 1, done: 2 }]);
+      expect(result.nextExpiry).toBe(Date.parse('2026-12-08T14:00:00Z') + 1);
+    } finally { db.close(); }
+  });
+
   it.each([
     ['+00:01', '2026-11-01T23:59:00Z', '2026-11-08T10:00:00Z'],
     ['America/Santiago', '2026-09-06T04:00:00Z', '2026-09-12T10:00:00Z'],
