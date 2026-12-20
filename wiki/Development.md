@@ -433,6 +433,11 @@ At 50,000 tasks the peak RSS increase over both batches and initial read fell fr
 The main database remained 27,865,088 bytes and the WAL after the two batches remained 1,236,032 bytes.
 These figures exclude HTTP serialization and UI work.
 
+A second change bounds the initial label grouping by primary key. It processes about 4,096 tag rows at a time,
+finishing the last task of each batch to count repeated labels just once. In a separate alternating run of the
+same test against `13198ec`, the first read at 50,000 tasks fell from 240.8 to 192.0 ms and the peak RSS
+increase from 30.89 to 10.88 MiB. With 100 tasks the first reads took 1.8 and 1.7 ms respectively.
+
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
 and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's

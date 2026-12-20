@@ -140,6 +140,22 @@ describe('change capture', () => {
     } finally { db.close(); }
   });
 
+  it('counts a label only once if its task spans cold-read batch boundaries', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      createSchema(db);
+      const tables = openRepositories(db);
+      tables.projects.insertNew(project('p1'), 0);
+      tables.tasks.insertNew({ ...task('a'), tags: ['tag'] }, 0);
+      const tags = Array.from({ length: 5000 }, (_, i) => i % 2 ? 'Tag' : 'TAG');
+      tables.tasks.insertNew({ ...task('b'), tags: [...tags, 'other'] }, 1);
+      tables.tasks.insertNew({ ...task('c'), tags: ['tag', 'other'] }, 2);
+      tables.tasks.insertNew({ ...task('d'), tags: ['tag'], archivedAt: at }, 3);
+      const query = new ProjectStatsQuery(db);
+      expect(query.read().p1!.labels).toEqual({ tag: 3, other: 2 });
+    } finally { db.close(); }
+  });
+
   it('reuses label counts only until a tag, archive flag, task owner or tagged task changes', () => {
     const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
     const store = new ControlStore(root); stores.push(store);
