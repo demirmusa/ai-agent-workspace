@@ -8,6 +8,9 @@ import { likeText, parameters, Records } from './records.js';
 import { AUDIT_CUTOFF_META } from './schema.js';
 import { MetaValues } from './service-tables.js';
 
+/** Let SQLite checkpoint between oversized retention batches on an imported journal. */
+const RETENTION_BATCH = 8192;
+
 /** A page of a journal, oldest first; `nextCursor` is the `before` of the next (older) page, null when none is left. */
 export interface JournalPage<T> { items: T[]; nextCursor: number | null }
 /**
@@ -73,8 +76,20 @@ export class Journal<T extends ControlEvent | TaskMessage> {
   deleteTask(taskId: string): number { return this.records.deleteWhere('task_id = ?', [taskId]); }
   /** Keeps only the newest `count` entries. */
   keepNewest(count: number): number {
-    const table = this.records.aggregate.root.name;
-    return this.records.deleteWhere(`seq <= (SELECT seq FROM ${table} ORDER BY seq DESC LIMIT 1 OFFSET ?)`, [Math.max(0, Math.trunc(count))]);
+    const table = this.records.aggregate.root.name, limit = Math.max(0, Math.trunc(count));
+    // An unfiltered COUNT uses SQLite's compact index pages. Skip the ordered walk and write
+    // transaction at startup when retention is already satisfied.
+    if (this.records.count('', []) <= limit) return 0;
+    const cutoff = this.db.prepare(`SELECT seq FROM ${table} ORDER BY seq DESC LIMIT 1 OFFSET ?`).get(limit)?.seq;
+    if (typeof cutoff !== 'number') return 0;
+    // A fixed cutoff keeps the newest entries safe across batches and gaps in seq. With no
+    // outer transaction each batch commits independently and a retry resumes at the oldest row.
+    let removed = 0;
+    for (;;) {
+      const n = this.records.deleteWhere(`seq IN (SELECT seq FROM ${table} WHERE seq <= ? ORDER BY seq LIMIT ?)`, [cutoff, RETENTION_BATCH]);
+      removed += n;
+      if (n < RETENTION_BATCH) return removed;
+    }
   }
 }
 export const openEvents = (db: DatabaseSync): Journal<ControlEvent> => new Journal(db, events);

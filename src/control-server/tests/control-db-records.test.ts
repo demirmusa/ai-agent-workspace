@@ -281,6 +281,34 @@ describe('relational records', () => {
     expect(repos.messages.records.all().map((message) => message.text)).toEqual(['düzeltildi', '', 'Başladı']);
   });
 
+  it('resumes interrupted event retention across sequence gaps without losing recent rows or children', () => {
+    const { db, repos } = open();
+    try {
+      db.exec(`WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM s WHERE n<20000)
+        INSERT INTO events(seq,id,type,message,created_at) SELECT n*2, 'event'||n, 'sample', 'test', 'at' FROM s`);
+      repos.events.append(fixtures.events[4]!);
+      const last = repos.events.last();
+      db.exec('BEGIN');
+      expect(repos.events.keepNewest(0)).toBe(20001);
+      db.exec('ROLLBACK');
+      expect(repos.events.records.count('', [])).toBe(20001);
+      db.exec(`CREATE TEMP TRIGGER refuse_retention BEFORE DELETE ON events WHEN OLD.seq = 30000
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+      expect(() => repos.events.keepNewest(2)).toThrow('interrupted');
+      const left = repos.events.records.count('', []);
+      expect(left).toBeLessThan(20001);
+      expect(left).toBeGreaterThan(2);
+      db.exec('DROP TRIGGER refuse_retention');
+      expect(repos.events.keepNewest(2)).toBe(left - 2);
+      expect(repos.events.records.keys()).toEqual(['event20000', fixtures.events[4]!.id]);
+      expect(repos.events.records.get(fixtures.events[4]!.id)).toStrictEqual(fixtures.events[4]);
+      expect(repos.events.keepNewest(2)).toBe(0);
+      expect(repos.events.keepNewest(0)).toBe(2);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM event_data_fields').get()).toEqual({ n: 0 });
+      expect(repos.events.last()).toBe(last);
+    } finally { db.close(); }
+  });
+
   it('keeps the audit log append-only and filters it', () => {
     const { db, repos } = open();
     const seqs = fixtures.auditRecords.map((record) => repos.audit.append(record));

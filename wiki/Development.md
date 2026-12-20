@@ -481,6 +481,16 @@ times were 18.7 and 19.6 ms. These are medians of three fresh processes timing `
 warmup. The first open that installed the two indexes on the large fixture took 1,150.4 ms. The figures exclude
 the first insertion, the first statistics read and any one-time deletion of events above the retention limit.
 
+**Journal retention.** An exact unfiltered count skips the write and ordered scan when at most 200,000 events
+remain. Above that limit, the store fixes the cutoff by sequence order, even with gaps, and removes the oldest
+entries in batches of 8,192. Foreign keys remove their related fields in the same statement. An interrupted
+startup can resume at the oldest remaining event. An enclosing transaction still owns all its batches.
+
+In three isolated runs on Windows and Node 26.13 with synthetic 150-character events, median retention time
+for one million events fell from 3,229 to 2,719 ms. The WAL measured immediately after retention and three
+no-op checks fell from 234,086,072 to 35,003,552 bytes and the process peak RSS increase from 28.05 to
+8.95 MiB. At 200,000 events the first check fell from 63.52 to 3.47 ms, at 100 from 0.29 to 0.21 ms.
+
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
 and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's
