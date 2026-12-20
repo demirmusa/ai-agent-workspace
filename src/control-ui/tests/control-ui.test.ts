@@ -1011,6 +1011,16 @@ describe('control center renderer with the real local API', () => {
     click('[data-open-task]'); click('#detail-tab-info');
     await wait(() => expect(element('[data-plugin-slot="task-detail-sidebar"] #plugin-detail-section').textContent).toBe('5'));
     const task = server.service.snapshot().tasks[0]!;
+    expect((await window.eval(`window.__pluginAiws.tasks.query({ids:['${task.id}']})`)).items).toMatchObject([{id:task.id}]);
+    expect(window.eval(`(()=>{
+      const events=[],run={id:'short',status:'completed'};
+      for(const name of ['run:started','run:finished'])window.__pluginAiws.events.on(name,()=>events.push(name));
+      mergeLoadedRecords({runs:[run]});
+      const patch={collections:{runs:{upsert:[run],created:[run.id],outside:[run.id]}}};
+      applyStatePatch(patch);applyStatePatch(patch);
+      applyStatePatch({collections:{runs:{remove:[run.id]}}});
+      return events;
+    })()`)).toEqual(['run:started','run:finished']);
     await window.eval(`window.__pluginAiws.tasks.setData('${task.id}',{estimate:8,risk:'high'})`);
     await wait(() => expect(element('#plugin-detail-section').textContent).toBe('8'));
     click('[data-plugin-task-action="acme.ui/mark"]'); expect(window.eval('window.__actionTask')).toBe(task.id);
