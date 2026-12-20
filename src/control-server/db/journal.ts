@@ -14,7 +14,13 @@ export interface JournalPage<T> { items: T[]; nextCursor: number | null }
  * Which entries a page holds: those of a task, a run or (events only) a project's events of some types, or all; older
  * than `before`. A page is the newest `limit` of them.
  */
-export interface JournalQuery { taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number }
+export interface JournalQuery {
+  taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number;
+  /** A live task view can discard an old page and resume before the first entry it still holds. */
+  beforeId?: string;
+  /** Message journal only. */
+  authorType?: TaskMessage['authorType'];
+}
 
 /**
  * One journal on disk: entries are appended with the `seq` the store gave them (store.ts keeps the counter, so an entry
@@ -40,7 +46,12 @@ export class Journal<T extends ControlEvent | TaskMessage> {
     if (query.runId !== undefined) { where.push('run_id = ?'); params.push(query.runId); }
     if (query.projectId !== undefined) { where.push('project_id = ?'); params.push(query.projectId); }
     if (query.types?.length) { where.push(`type IN (${query.types.map(() => '?').join(', ')})`); params.push(...query.types); }
+    if (query.authorType) { where.push('author_type = ?'); params.push(query.authorType); }
     if (query.before !== undefined) { where.push('seq < ?'); params.push(query.before); }
+    if (query.beforeId !== undefined && query.taskId !== undefined) {
+      where.push(`seq < (SELECT seq FROM ${this.records.aggregate.root.name} WHERE id = ? AND task_id = ?)`);
+      params.push(query.beforeId, query.taskId);
+    }
     const limit = Math.max(1, Math.trunc(query.limit));
     const rows = this.records.query({ ...(where.length ? { where: where.join(' AND '), params } : {}), descending: true, limit: limit + 1 });
     const items = rows.slice(0, limit).reverse();

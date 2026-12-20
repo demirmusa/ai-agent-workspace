@@ -50,7 +50,7 @@ function trimLoadedRecords(){
  * recheck's read.
  */
 const goneRecordIds=new Set(),patchedRecordIds=new Set();let recheckRunning=false;
-function recordGone(id){goneRecordIds.add(id);if(goneRecordIds.size>5000)goneRecordIds.delete(goneRecordIds.values().next().value);}
+function recordGone(id){timelineHistory?.runs.delete(id);goneRecordIds.add(id);if(goneRecordIds.size>5000)goneRecordIds.delete(goneRecordIds.values().next().value);}
 /**
  * Adds records read from the server. Without `replace` a held task stays unless the read one is newer, and a held run
  * or question stays (a broadcast may have changed it since the read); with `replace` (a read that checks held records

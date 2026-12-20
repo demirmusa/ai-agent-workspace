@@ -51,5 +51,7 @@ function renderTaskAgentSession(selected){
   let note=childAgentPanel.querySelector('.child-agent-notice');if(!note){note=document.createElement('div');note.className='history-context-note child-agent-notice';host.prepend(note);}
   const loading=group.runs.map(run=>runTranscriptRecords(run)).filter(Boolean),failed=loading.find(entry=>entry.error);
   note.textContent=failed?.error||(loading.some(entry=>entry.loading)?globalThis.AIWSI18n.text('Agent kayıtları yükleniyor…'):group.handoff?globalThis.AIWSI18n.template`${group.handoff.fromAgentName} ajanından devralındı${group.handoff.reason?` · ${group.handoff.reason}`:''}`:'');note.hidden=!note.textContent;
+  const button=taskJournalButton(item.id);
+  if(button){note.insertAdjacentHTML('beforeend',button);note.hidden=false;}
   $('[data-child-more]',$('.child-agent-footer'))?.remove();
 }

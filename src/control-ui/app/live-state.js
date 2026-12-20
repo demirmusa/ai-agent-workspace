@@ -70,7 +70,7 @@ function applyCollectionChange(key,change,allOutside){
 // Live journal entries join the newest entries of the whole journal and the task journals the page keeps (app/task-journal.js).
 function mergeJournal(update) {
   if(!update.events?.length&&!update.messages?.length)return;
-  state.events=mergeJournalEntries(state.events||[],update.events,JOURNAL_ENTRIES_KEPT.events);state.messages=mergeJournalEntries(state.messages||[],update.messages,JOURNAL_ENTRIES_KEPT.messages);
+  for(const kind of JOURNAL_KINDS)state[kind]=mergeJournalEntries(state[kind]||[],update[kind],TASK_JOURNAL_PAGE);
   mergeTaskJournals(update);journalVersion++;
 }
 function applyActivityUpdate(update) {

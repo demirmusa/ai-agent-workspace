@@ -42,10 +42,13 @@ function taskInformationHtml(item,run,active,usedAgent){
  * A summary is journaled word for word as a system message; a run that merely exited journals different texts.
  */
 function finalStatusText(item){
-  const messages=taskMessages(item.id),completed=taskEvents(item.id).findLast(event=>event.type==='completed'&&event.message?.trim());
-  const reply=completed&&state.runs.find(run=>run.id===completed.runId)?.reply?.trim();
-  const summary=completed&&messages.some(entry=>entry.runId===completed.runId&&entry.authorType==='system'&&entry.text===completed.message)?completed.message.trim():'';
-  return reply||summary||messages.filter(entry=>entry.authorType==='agent'&&entry.text?.trim()).at(-1)?.text.trim()||'';
+  const messages=taskMessages(item.id),completed=taskEvents(item.id).findLast(event=>event.type==='completed'&&event.message?.trim())
+    ||olderTaskEntry(item.id,'events',{type:'completed'});
+  const reply=completed&&runById(completed.runId)?.reply?.trim();
+  if(reply)return reply;
+  if(completed&&(messages.some(entry=>entry.runId===completed.runId&&entry.authorType==='system'&&entry.text===completed.message)
+    ||completed.runId&&olderTaskEntry(item.id,'messages',{runId:completed.runId,authorType:'system'})?.text===completed.message))return completed.message.trim();
+  return (messages.findLast(isAgentReply)||olderTaskEntry(item.id,'messages',{authorType:'agent'}))?.text?.trim()||'';
 }
 function finalStatusHtml(item){
   if(item.status!=='done')return '';
