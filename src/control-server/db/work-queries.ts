@@ -3,7 +3,9 @@
  * stored records that match, in collection order (`position`). work-records.ts resolves the ids to the instances the
  * service edits. The conditions mirror work-records.ts `matchesTask`, `matchesRun` and `matchesQuestion`.
  */
-import type { SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { taskKeySuffix } from '../../shared/core/task-title.js';
+import type { Task } from '../types.js';
 import { parameters as list, StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
@@ -91,7 +93,21 @@ function questionConditions(query: QuestionQuery): Condition[] {
   return conditions;
 }
 
+export type DependencyRow = Pick<Task, 'id' | 'title' | 'description' | 'status' | 'createdAt'> & { number: number | null; url: string | null };
+/** #42 is a work item only. Bare digits can also begin a short task key. */
+export function matchesDependency(id: string, title: string, issue: number | null, lower: string, key: string | null, number: number | null): boolean {
+  if (number !== null && issue === number) return true;
+  const folded = id.toLocaleLowerCase();
+  if (key && taskKeySuffix(folded).startsWith(key)) return true;
+  return number === null && (folded.startsWith(lower) || title.toLocaleLowerCase().includes(lower));
+}
+
 export class WorkQueries extends StatementCache {
+  constructor(db: DatabaseSync) {
+    super(db);
+    db.function('aiws_dependency', { deterministic: true }, (id, title, issue, lower, key, number) =>
+      Number(matchesDependency(String(id), String(title), issue as number | null, String(lower), key as string | null, number as number | null)));
+  }
   // No stored matches is the common answer to the service's one-second polls. Memory is always
   // matched separately, including unsaved changes. A commit affecting the table forgets the answers.
   private readonly empty = new Map<string, Set<string>>();
@@ -99,6 +115,9 @@ export class WorkQueries extends StatementCache {
   changed(table: 'tasks' | 'runs' | 'questions'): void { this.empty.delete(table); }
 
   taskIds(query: TaskQuery): string[] { return this.ids('tasks', taskConditions(query)); }
+  anyTask(query: TaskQuery, accept: (id: string) => boolean): boolean {
+    return this.ids('tasks', taskConditions(query), accept).length > 0;
+  }
   runIds(query: RunQuery): string[] { return this.ids('runs', runConditions(query)); }
   questionIds(query: QuestionQuery): string[] { return this.ids('questions', questionConditions(query)); }
   /** Matching task and run ids only. Session keys are provider UUIDs compared without case. */
@@ -151,6 +170,15 @@ export class WorkQueries extends StatementCache {
       return query(' AND id NOT IN (SELECT id FROM temp.work_skip)', []);
     } finally { this.db.exec('DELETE FROM temp.work_skip'); }
   }
+  dependencyWindow(query: TaskQuery, lower: string, key: string | null, number: number | null, skip: string[], offset: number, limit: number): DependencyRow[] {
+    const conditions = taskConditions(query);
+    if (number !== null && !key) conditions.push(['wi_number = ?', [number]]);
+    else conditions.push(['aiws_dependency(id, title, wi_number, ?, ?, ?)', [lower, key, number]]);
+    const where = conditions.map(([condition]) => condition).join(' AND ');
+    return this.excluding(skip, (exclude, params) => this.statement(`SELECT id, title, CASE WHEN title = '' THEN description ELSE '' END AS description,
+      status, created_at AS createdAt, wi_number AS number, wi_url AS url FROM tasks WHERE ${where}${exclude}
+      ORDER BY created_at, id LIMIT ? OFFSET ?`).all(...conditions.flatMap(([, values]) => values), ...params, limit, offset) as DependencyRow[]);
+  }
   syncSummary(projectId: string, skip: string[]): { count: number; latest: string; unsynced: boolean } {
     return this.excluding(skip, (exclude, params) => {
       const row = this.statement(`SELECT COUNT(*) AS n, MAX(updated_at) AS latest,
@@ -180,20 +208,31 @@ export class WorkQueries extends StatementCache {
     return totals;
   }
 
-  private ids(table: string, conditions: Condition[]): string[] {
+  private ids(table: string, conditions: Condition[], first?: (id: string) => boolean): string[] {
     // A condition that matches nothing (an empty list) needs no statement.
     if (conditions.some(([sql]) => sql === NOTHING)) return [];
     const where = conditions.length ? ` WHERE ${conditions.map(([sql]) => `(${sql})`).join(' AND ')}` : '';
     const params = conditions.flatMap(([, params]) => params);
     const key = params.length <= 12 && params.every((value) => typeof value === 'string' && value.length <= 64) ? where + JSON.stringify(params) : undefined;
     if (key && this.empty.get(table)?.has(key)) return [];
-    const rows = this.statement(`SELECT id FROM ${table}${where} ORDER BY position`).all(...params) as Array<{ id: string }>;
-    if (!rows.length && key) {
+    const select = `SELECT id FROM ${table}${where}`;
+    let matched = false;
+    if (first) {
+      // A stored match hidden by an unsaved edit is not a cacheable miss. Stop at the first visible id.
+      for (const { id } of this.statement(select).iterate(...params)) {
+        matched = true;
+        if (first(id as string)) return [id as string];
+      }
+    } else {
+      const rows = this.statement(`${select} ORDER BY position`).all(...params) as Array<{ id: string }>;
+      if (rows.length) return rows.map((row) => row.id);
+    }
+    if (!matched && key) {
       let absent = this.empty.get(table);
       if (!absent) this.empty.set(table, absent = new Set());
       if (absent.size >= 32) absent.delete(absent.values().next().value!);
       absent.add(key);
     }
-    return rows.map((row) => row.id);
+    return [];
   }
 }
