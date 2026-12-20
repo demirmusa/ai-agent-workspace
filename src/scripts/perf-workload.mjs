@@ -83,7 +83,7 @@ const mib = bytes => +(bytes / 1048576).toFixed(2);
 async function soak(service) {
   const { store } = service;
   // Normal retention can remove earlier rounds. Check each committed range while it is current.
-  const probe = store.db.prepare("SELECT MAX(seq) AS last, COUNT(*) AS n FROM events WHERE seq > ? AND id GLOB 'sim-*'");
+  const probe = store.db.prepare("SELECT MAX(seq) AS last, COUNT(*) FILTER (WHERE id GLOB 'sim-*') AS n FROM events WHERE seq > ?");
   let cursor = store.db.prepare('SELECT COALESCE(MAX(seq),0) AS last FROM events').get().last;
   const start = performance.now(), cpu = process.cpuUsage();
   let rounds = 0, peakRss = 0, peakHeap = 0, worstRound = 0;
