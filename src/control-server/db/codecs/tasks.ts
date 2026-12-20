@@ -7,6 +7,10 @@ import { command, historyResume, runTrigger, workflowFields } from './shared.js'
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
 export const CONTINUATION_TASK = 'COALESCE(session_continuation, 0) <> 0';
+export const OPEN_TASK_STATUSES: readonly Task['status'][] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
+/** Use the identical predicate in the partial index and the picker so LIMIT stops the ordered scan. */
+export const UNARCHIVED_TASK = "(archived_at IS NULL OR archived_at = '')";
+export const DEPENDENCY_CANDIDATE = `${UNARCHIVED_TASK} AND status IN ('${OPEN_TASK_STATUSES.join("', '")}')`;
 export const STATUS_GROUP = ['project_id', 'status'];
 export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
 
@@ -69,6 +73,7 @@ export const tasks = aggregate<Task>({
     { name: 'tasks_slot', columns: ['position'], where: 'qc_awaiting_slot = 1' },
     { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
     { name: 'tasks_created', columns: ['created_at', 'id'] },
+    { name: 'tasks_dependency', columns: ['project_id', 'created_at', 'id'], where: DEPENDENCY_CANDIDATE },
     { name: 'tasks_updated', columns: ['updated_at', 'id'] },
     { name: 'tasks_work_item', columns: ['project_id', 'wi_number'], where: 'wi_number IS NOT NULL' },
     { name: 'tasks_schedule', columns: ['schedule_id'], where: 'schedule_id IS NOT NULL' },

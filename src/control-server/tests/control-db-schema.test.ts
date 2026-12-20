@@ -2,10 +2,30 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { AGGREGATES, createSchema, ensureIndexes, schemaSql, SCHEMA_VERSION } from '../db/schema.js';
 import { aggregate, integer, list, struct, text, union } from '../db/mapping.js';
+import { WorkQueries } from '../db/work-queries.js';
 
 const fresh = (): DatabaseSync => { const db = new DatabaseSync(':memory:'); createSchema(db); return db; };
 
 describe('relational schema', () => {
+  it('stops matching after the first dependency page in creation order', () => {
+    const db = fresh();
+    try {
+      db.exec('DROP INDEX tasks_dependency');
+      ensureIndexes(db);
+      const queries = new WorkQueries(db);
+      db.exec(`PRAGMA foreign_keys = OFF;
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<200)
+        INSERT INTO tasks(id, project_id, position, title, description, status, priority, provider, auto_start, created_at, updated_at)
+        SELECT printf('t%03d',n), 'p', n, 'test', '', CASE WHEN n%2=1 THEN 'done' ELSE 'ready' END, 1, 'codex', 0, 'at', 'at' FROM seq`);
+      let visits = 0;
+      db.function('aiws_dependency', (_id, _title, _issue, _lower, _key, _number) => { visits++; return 1; });
+      const rows = queries.dependencyWindow('p', 'test', null, null, ['t002'], 0, 3);
+      expect(rows.map(row => row.id)).toEqual(['t004', 't006', 't008']);
+      expect(visits).toBeGreaterThan(0);
+      expect(visits).toBeLessThanOrEqual(4);
+    } finally { db.close(); }
+  });
+
   it('shares one covering index for task status counts and active board cursors', () => {
     const db = fresh();
     try {
