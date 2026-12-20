@@ -31,7 +31,8 @@ import { transaction } from './records.js';
 import { openRepositories, type Repositories } from './repositories.js';
 import { AUDIT_CUTOFF_META, SCHEMA_VERSION, schemaSql, V1_GUARD_SQL } from './schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META, CONTROLLER_META, SCHEMA_MIGRATED_META, type Sealer, type StoredClaim } from './service-tables.js';
-import { StateTables } from './state-tables.js';
+import { StateTables, WORK_COLLECTIONS } from './state-tables.js';
+import { BATCH } from './work-queries.js';
 
 const MB = 1024 * 1024;
 /** The copy of a version 1 database (and of settings.json) taken before the upgrade, next to the original. */
@@ -115,6 +116,8 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     const [refused] = writer.refused;
     if (refused) throw new Error(`${refused[0]}: ${refused[1].message}`, { cause: refused[1] });
 
+    writer.forget(); // No further writes need the per-record digests.
+
     const rows = <T>(table: string, order: string): Iterable<T> => present.includes(table as typeof V1_TABLES[number]) ? db.prepare(`SELECT * FROM ${aside(table)} ORDER BY ${order}`).iterate() as Iterable<T> : [];
     // Each row is copied or the upgrade stops, naming it.
     const copy = <T extends { seq: number; data: string }>(what: string, table: string, put: (row: T, value: unknown) => void): number => {
@@ -135,7 +138,7 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     }
 
     // Everything reads back as the normalized v1 state, and as many journal entries as were copied are there.
-    verify(state, new StateTables(tables).read(false), new Set(writer.orphans));
+    verify(state, tables, writer.orphans);
     const counted = (table: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
     if (counted('events') !== events || counted('messages') !== messages || counted('audit') !== audit) throw new Error('the journal or the audit log was not copied completely');
     const violations = db.prepare('PRAGMA foreign_key_check').all();
@@ -200,15 +203,27 @@ function convertMeta(tables: Repositories, key: string, value: string, sealer: S
 }
 
 /** Compares the state read back from the tables with the normalized v1 state; throws at the first difference. */
-function verify(expected: ControlState, actual: Partial<ControlState>, orphans: ReadonlySet<string>): void {
-  const source = expected as unknown as Record<string, unknown>, read = actual as Record<string, unknown>;
+function verify(expected: ControlState, tables: Repositories, orphans: ReadonlySet<string>): void {
+  // Read the small catalogs and top-level values once. For work records keep only the ordered keys and one
+  // batch of decoded rows alongside the normalized v1 state. The database's order must match v1 independently.
+  const read = new StateTables(tables).read(false, Object.fromEntries([...WORK_COLLECTIONS].map((name) => [name, []])));
   for (const name of RECORD_COLLECTIONS) {
-    // As v1 stored them: undefined fields left out, and runs without their in-memory replay.
-    const want = (JSON.parse(JSON.stringify(source[name] ?? [])) as Array<Record<string, unknown>>).filter((item) => !orphans.has(`${name} ${item.id as string}`)).map(({ terminalOutput: _output, ...item }) => item);
-    const got = (read[name] ?? []) as unknown[];
-    if (want.length !== got.length) throw new Error(`${name}: ${want.length} records were written, ${got.length} read back`);
-    want.forEach((item, index) => { const path = difference(item, got[index]); if (path !== undefined) throw new Error(`${name} ${item.id as string} reads back differently at ${path || 'the record'}`); });
+    const want = (expected[name] ?? []).filter((item) => !orphans.has(`${name} ${item.id}`));
+    const keys = WORK_COLLECTIONS.has(name) ? tables[name].keys() : undefined;
+    const catalog = read[name] ?? [], count = keys?.length ?? catalog.length;
+    if (want.length !== count) throw new Error(`${name}: ${want.length} records were written, ${count} read back`);
+    for (let start = 0; start < count; start += BATCH) {
+      const end = Math.min(start + BATCH, count);
+      const got = keys ? tables[name].getMany(keys.slice(start, end)) : catalog.slice(start, end);
+      for (let index = start; index < end; index++) {
+        // As v1 stored each record: undefined fields left out, and runs without their in-memory replay.
+        const { terminalOutput: _output, ...item } = JSON.parse(JSON.stringify(want[index])) as Record<string, unknown>;
+        const path = difference(item, got[index - start]);
+        if (path !== undefined) throw new Error(`${name} ${item.id as string} reads back differently at ${path || 'the record'}`);
+      }
+    }
   }
+  const source = expected as unknown as Record<string, unknown>;
   for (const name of ['generalWorkspace', 'workspaces', 'codeHostWatch', 'ignoredWorkItems', 'providerModels'] as const) {
     const empty = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'object' && Object.keys(value).length === 0);
     const want = empty(source[name]) ? undefined : JSON.parse(JSON.stringify(source[name])) as unknown, got = empty(read[name]) ? undefined : read[name];
