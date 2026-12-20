@@ -5,6 +5,7 @@ import { aiProviders } from './ai-providers/index.js';
 import { createHash } from 'node:crypto';
 import { SessionHistory, type HistoryPointer } from './history.js';
 import { codexToolInput, toolActivity } from './history-records.js';
+import { transcriptPage, type TranscriptQuery } from './history-transcript.js';
 import { WORKFLOW_RUN_ID, workflowEvents, workflowJournal, workflowNodeId, workflowScriptMeta, type WorkflowJournal, type WorkflowScriptMeta } from './claude-workflows.js';
 import { UUID, isUnlinkedFile, isoTimestamp as timestamp, jsonRow, jsonRows, openReadOnly, readRange } from './source-files.js';
 import { ControlError, type AgentExecutionNode, type AgentExecutionStatus, type AgentGraphResult, type AgentTranscript, type ControlEvent, type DefaultProvider, type HistoryProvider, type Project, type Run, type TaskMessage } from './types.js';
@@ -319,10 +320,10 @@ export class AgentGraph {
     const pointer = built.sources.get(node.id) ?? null;
     return { result: built.result, node, pointer: pointer && await isUnlinkedFile(pointer.path, pointer.root) ? pointer : null };
   }
-  async transcript(project: Project, context: AgentGraphContext, agentId: string, query: { limit?: unknown; cursor?: unknown }): Promise<AgentTranscript> {
+  async transcript(project: Project, context: AgentGraphContext, agentId: string, query: TranscriptQuery): Promise<AgentTranscript> {
     const built = await this.build(project, context); const node = built.result.agentTree.agents.find((entry) => entry.id === agentId || entry.aliases?.includes(agentId));
     if (!node) throw new ControlError('This subagent does not belong to the selected session.', 404);
-    if (built.conversation && context.run && node.id === built.result.agentTree.rootId) return conversationTranscript(context.run, built.conversation, built.result.warnings);
+    if (built.conversation && context.run && node.id === built.result.agentTree.rootId) return conversationTranscript(context.run, built.conversation, built.result.warnings, query);
     const pointer = built.sources.get(node.id); if (!pointer || !await isUnlinkedFile(pointer.path, pointer.root)) throw new ControlError('This provider has not exposed a readable subagent transcript yet. Use its native terminal or try again shortly.', 409);
     const detail = await this.history.readPointer(pointer, query); const runId = `agent_transcript:${node.id}`;
     const run: Run = { id: runId, taskId: '', provider: pointer.session.provider, sessionId: pointer.session.sessionId, startedAt: node.startedAt ?? pointer.session.createdAt, finishedAt: node.finishedAt ?? null, exitCode: node.status === 'completed' ? 0 : null, executionMode: 'native', pendingCommands: [], continuation: 0, status: node.status === 'completed' ? 'completed' : node.status === 'failed' ? 'failed' : node.status === 'running' ? 'running' : node.status === 'waiting' ? 'waiting' : 'interrupted', terminalMode: 'stream' };
@@ -331,11 +332,15 @@ export class AgentGraph {
 }
 
 /** A provider-neutral conversation in the stream form the chat renders: messages for the user, Claude-style records for the agent and its tools. */
-function conversationTranscript(run: Run, conversation: SessionConversation, warnings: string[]): AgentTranscript {
+function conversationTranscript(run: Run, conversation: SessionConversation, warnings: string[], query: TranscriptQuery): AgentTranscript {
   const runId = `agent_transcript:run:${run.id}`; const events: ControlEvent[] = []; const messages: TaskMessage[] = [];
   const emit = (id: string, createdAt: string, value: unknown): void => { events.push({ id: `${runId}:${id}`, runId, taskId: null, type: 'stdout', message: `${JSON.stringify(value)}
 `, createdAt }); };
-  for (const entry of conversation.entries) {
+  const { tail, offset, count } = transcriptPage(query);
+  const end = tail && query.cursor != null ? offset : conversation.entries.length;
+  if (end > conversation.entries.length) throw new ControlError('History cursor is outside the session.');
+  const start = tail ? Math.max(0, end - count) : 0;
+  for (const entry of tail ? conversation.entries.slice(start, end) : conversation.entries) {
     const at = entry.at || run.startedAt;
     if (entry.kind === 'user') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, agentId: null, authorType: 'user', authorName: 'User', text: entry.text, createdAt: at });
     else if (entry.kind === 'agent' || entry.kind === 'summary') emit(entry.id, at, { type: 'assistant', message: { id: entry.id, content: [{ type: 'text', text: entry.text }] } });
@@ -344,5 +349,5 @@ function conversationTranscript(run: Run, conversation: SessionConversation, war
     else if (entry.kind === 'tool_result') emit(entry.id, at, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: entry.callId, content: entry.text, is_error: entry.isError }] } });
   }
   const transcriptRun: Run = { ...run, id: runId, taskId: '', terminalMode: 'stream' };
-  return { runs: [transcriptRun], events, messages, questions: [], nextCursor: null, truncated: false, warnings };
+  return { runs: [transcriptRun], events, messages, questions: [], nextCursor: start ? String(start) : null, truncated: start > 0, warnings };
 }

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { aiProviders } from './ai-providers/index.js';
 import { isPathInside, pathKey } from '../shared/core/paths.js';
 import { HISTORY_LIMITS, containsMarker, contentText, firstPublicUser, historyPagination, metaIdentity, publicUserText, resumesAgentTurn, sessionMeta, stamp, titleText } from './history-records.js';
-import { readTranscriptPage } from './history-transcript.js';
+import { readTranscriptPage, type TranscriptQuery } from './history-transcript.js';
 import { UUID, isUnlinkedFile, jsonRows, openReadOnly, readRange } from './source-files.js';
 import { ControlError, type AgentExecutionStatus, type HistoricalSession, type HistoryProvider, type Project, type RunExecutionInfo, type SessionHistoryPage, type SessionHistoryDetail, type SessionHistorySort } from './types.js';
 
@@ -369,5 +369,5 @@ export class SessionHistory {
   async detail(project: Project, sourceId: string, query: { limit?: unknown; cursor?: unknown } = {}): Promise<SessionHistoryDetail> {
     return this.readPointer(await this.resolve(project, sourceId), query);
   }
-  readPointer(pointer: HistoryPointer, query: { limit?: unknown; cursor?: unknown } = {}): Promise<SessionHistoryDetail> { return readTranscriptPage(pointer, query); }
+  readPointer(pointer: HistoryPointer, query: TranscriptQuery = {}): Promise<SessionHistoryDetail> { return readTranscriptPage(pointer, query); }
 }

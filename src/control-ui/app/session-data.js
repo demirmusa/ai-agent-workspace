@@ -10,7 +10,6 @@ function rememberHistoryTranscript(key,entry){
   historyTranscriptCache.set(key,entry);
 }
 const agentSourceCache=new Map();
-const runTranscriptCache=new Map();
 const liveSessions={items:[],managedTitles:{},warnings:[],loading:false,loaded:false,error:''};
 const historyImports=new Map();
 let historySearchTimer=null;
