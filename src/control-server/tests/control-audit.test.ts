@@ -56,7 +56,7 @@ describe('audit log', () => {
       const args = Object.fromEntries(patternParts(key.split(' ')[1]!).filter((part) => part.startsWith(':')).map((part) => [part.slice(1), ids[part.slice(1)] ?? `${part.slice(1)}-1`]));
       const body = { status: 'ready', enabled: false, action: 'discard', branch: 'feature', systemPrompt: secret, nested: { key: secret } };
       const context = { args, readBody: () => Promise.resolve(body), reply: undefined } as unknown as RouteContext;
-      await auditOrigin({ actor: { kind: 'user', name: 'Ada', userId: 'user_ada' }, source: 'ui' }, () => recordRequest(service.auditLog, context, rule, auditSubject(service.store.state, args)));
+      await auditOrigin({ actor: { kind: 'user', name: 'Ada', userId: 'user_ada' }, source: 'ui' }, () => recordRequest(service.auditLog, context, rule, auditSubject(service.store.state, service.store.records, args)));
     }
     const all = records();
     // One record per audited route, newest first.

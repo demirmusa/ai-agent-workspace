@@ -64,7 +64,7 @@ export class Conversations {
     const run = typeof value.runId === 'string' ? ctx.run(value.runId) : task.currentRunId ? ctx.run(task.currentRunId) : undefined;
     if (run && run.taskId !== taskId) throw new ControlError('Message run belongs to another task.');
     const agent = value.agentId !== undefined && value.agentId !== null ? this.deps.catalog.agent(String(value.agentId)) : undefined;
-    const open = authorType === 'user' && run && !runEnded(run) ? ctx.state.questions.filter((question) => question.runId === run.id && question.status === 'pending' && question.source !== 'terminal') : [];
+    const open = authorType === 'user' && run && !runEnded(run) ? ctx.records.questions({ runId: run.id, status: 'pending' }).filter((question) => question.source !== 'terminal') : [];
     // A reply typed in the conversation answers the agent's open question; otherwise the card keeps waiting.
     if (open.length) for (const question of open) this.deps.answer(question.id, { answer: message });
     else if (authorType === 'user' && run && !runEnded(run)) this.deps.command(run.id, { message });
@@ -139,7 +139,7 @@ export class Conversations {
     // Without a free slot the continuation waits in Ready and takes the next one, ahead of other ready tasks.
     const capacity = queuedContinuation ? undefined : deps.capacityError(task);
     if (capacity) {
-      task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.state.tasks), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
+      task.queuedContinuation = { instruction: message, confirmationRequired: false, queuedAt: continuationQueuedAt(ctx.records.tasks({ withField: 'queuedContinuation' })), awaitingSlot: true, ...(value.allowHistoryFallback === true ? { allowHistoryFallback: true } : {}), ...(openSession ? { openSession: true } : {}) };
       task.status = 'ready'; task.queueReason = capacity.message; task.updatedAt = now();
       ctx.event(previousRun?.id ?? null, taskId, 'queued', `${capacity.message} The continuation starts when a slot frees up.`); ctx.changed({ tasks: [task] }); return null;
     }
@@ -181,7 +181,7 @@ export class Conversations {
         const result = ctx.addMessage(taskId, 'user', message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
       }
       const resumeId = pointer?.session.sessionId ?? recorded!.sessionId;
-      if (ctx.state.tasks.some((entry) => entry.id !== taskId && entry.historyResume?.provider === provider && entry.historyResume.sessionId === resumeId && ctx.project(entry.projectId).repositoryPath === project.repositoryPath && (entry.status === 'ready' || ctx.running(entry)))) throw new ControlError('This provider session is already queued or open in another task.', 409);
+      if (ctx.records.tasks({ withField: 'historyResume' }).some((entry) => entry.id !== taskId && entry.historyResume?.provider === provider && entry.historyResume.sessionId === resumeId && ctx.project(entry.projectId).repositoryPath === project.repositoryPath && (entry.status === 'ready' || ctx.running(entry)))) throw new ControlError('This provider session is already queued or open in another task.', 409);
       // Recheck after asynchronous source/process inspection, before any mutation.
       this.assertUnchanged(task, previousRun, queuedContinuation, 'Task changed while its session was being verified. Retry from the current task.');
       task.historyResume = pointer ? { provider: pointer.session.provider, sessionId: pointer.session.sessionId, sourceId: pointer.session.id, initialMessage: message } : { provider: provider as TaskSession['provider'], sessionId: resumeId, sourceId: '', initialMessage: message, recorded: true };
@@ -190,7 +190,7 @@ export class Conversations {
       const run = deps.startTask(taskId); deps.liveSessions.invalidate();
       const result = ctx.addMessage(taskId, author, message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
     } catch (error) {
-      if (ctx.state.tasks.includes(task) && task.currentRunId === previousRun?.id && task.queuedContinuation === queuedContinuation) {
+      if (ctx.records.has(task) && task.currentRunId === previousRun?.id && task.queuedContinuation === queuedContinuation) {
         if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
         // Callers recognise the queued continuation by identity.
@@ -217,7 +217,7 @@ export class Conversations {
     const terminalMode = value.terminalMode ?? source.terminalMode ?? 'pty';
     if (terminalMode !== 'pty' && terminalMode !== 'stream') throw new ControlError('terminalMode must be stream or pty.');
     if (ctx.closing || this.continuingTasks.has(taskId)) throw new ControlError('A session operation is already in progress or the service is shutting down.', 409);
-    const runs = state.runs.filter((run) => run.taskId === taskId);
+    const runs = ctx.records.runs({ taskId });
     if (runs.some((run) => ctx.busy(run))) throw new ControlError('Stop the current provider process before transferring its conversation.', 409);
     if (source.externalDependency) throw new ControlError('External dependency records have no conversation to transfer.', 409);
     if (source.externalHistory && !source.currentRunId && ['running', 'waiting', 'paused'].includes(source.status)) throw new ControlError('Close the external provider terminal before transferring this conversation.', 409);
@@ -270,10 +270,10 @@ export class Conversations {
       const localMessages = ctx.store.journal.messagesOf({ taskId }), localEvents = ctx.store.journal.eventsOf({ taskId });
       count(localMessages, localEvents);
       messages.push(...localMessages); events.push(...localEvents);
-      const answers = state.questions.filter((question) => question.taskId === taskId && question.status === 'answered').map((question) => `[Agent question] ${question.text}\n[User answer] ${question.answer}`).join('\n\n');
+      const answers = ctx.records.questions({ taskId, status: 'answered' }).map((question) => `[Agent question] ${question.text}\n[User answer] ${question.answer}`).join('\n\n');
       const transcript = [source.historyTransfer?.transcript, `[Original task]\n${source.title}\n${source.description}`, ...providerTranscripts, transferTranscript(messages, events), answers].filter(Boolean).join('\n\n');
       if (transcript.length > 2_000_000) throw new ControlError('Conversation history exceeds the transfer limit (2000000 characters). No new session was created.', 409);
-      if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || runs.length !== state.runs.filter((run) => run.taskId === taskId).length || state.runs.some((run) => run.taskId === taskId && ctx.busy(run))) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
+      if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || (() => { const now = ctx.records.runs({ taskId }); return runs.length !== now.length || now.some((run) => ctx.busy(run)); })()) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
       const task = deps.createTask({ projectId: source.projectId, title: source.title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog' });
       const stored = ctx.task(task.id); stored.historyTransfer = { sourceTaskId: taskId, transcript, warnings: [...warnings] }; stored.status = 'ready';
       ctx.changed({ tasks: [stored, taskId] });
@@ -333,7 +333,7 @@ export class Conversations {
       const brief = mode === 'transcript' ? '' : await handoffBrief({ previousAgent, previousProvider: previous.provider, previousRunId: previous.id, ...(reason ? { reason } : {}), workspacePath, ...(mainBranch ? { mainBranch } : {}), messages: ctx.store.journal.messagesOf({ taskId }) });
       const context = mode === 'transcript' ? handoffTranscript(previousAgent, previous.provider, reason, await this.conversationHistory(task))
         : mode === 'summary' ? compactedContext(brief, summarizer, summary) : brief;
-      if (!ctx.state.tasks.includes(task) || (task.currentRunId && task.currentRunId !== previous.id)) throw new ControlError('Task changed while the handoff was being prepared.', 409);
+      if (!ctx.records.has(task) || (task.currentRunId && task.currentRunId !== previous.id)) throw new ControlError('Task changed while the handoff was being prepared.', 409);
       delete task.historyResume; delete task.externalHistory; delete task.workflowProgress; delete task.queuedContinuation; delete task.handoffRequest; delete task.historyTransfer;
       delete task.command; delete task.model; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort;
       task.agentId = agent?.id ?? null; if (!agent) task.provider = provider as Task['provider'];
@@ -346,7 +346,7 @@ export class Conversations {
       ctx.addMessage(taskId, 'system', `Handed off from ${previousAgent} to ${target}.`, stored);
       ctx.changed({ tasks: [task] }); return { task: structuredClone(task), run: structuredClone(stored) };
     } catch (error) {
-      if (ctx.state.tasks.includes(task) && task.currentRunId === previous.id) {
+      if (ctx.records.has(task) && task.currentRunId === previous.id) {
         if (before.worktree?.cleanedAt && !task.worktree?.cleanedAt) discardRestoredWorktree(task, deps.gitAuth);
         restoreTask(task, before);
       }
@@ -383,7 +383,7 @@ export class Conversations {
       else append('Original provider history is unavailable; retained control-center history follows.');
     }
     const runsWithTranscript = new Set<string>();
-    for (const run of state.runs.filter((item) => item.taskId === task.id)) {
+    for (const run of ctx.records.runs({ taskId: task.id })) {
       if (!aiProviders.isHistoryProvider(run.provider)) continue;
       const pointer = await runSessionPointer(deps.history, project, run, run.provider);
       if (pointer) { pointers.set(pointer.session.id, pointer); runsWithTranscript.add(run.id); }
@@ -391,20 +391,20 @@ export class Conversations {
     for (const pointer of pointers.values()) {
       if (!await readSessionTranscript(deps.history, pointer, append)) throw tooLong();
     }
-    for (const run of state.runs.filter((item) => item.taskId === task.id && !runsWithTranscript.has(item.id) && item.provider !== 'command')) {
+    for (const run of ctx.records.runs({ taskId: task.id }).filter((item) => !runsWithTranscript.has(item.id) && item.provider !== 'command')) {
       const sessionId = run.sessionId ?? task.sessions?.filter((entry) => entry.runId === run.id || entry.provider === run.provider).at(-1)?.sessionId;
       const transcript = await aiProviders.get(run.provider)?.readSessionTranscript({ ...run, ...(sessionId ? { sessionId } : {}) }).catch(() => undefined);
       if (transcript) { append(transcript); runsWithTranscript.add(run.id); }
     }
     for (const message of ctx.store.journal.messagesOf({ taskId: task.id })) append(`[${message.authorType}] ${message.text}`);
     for (const event of ctx.store.journal.eventsOf({ taskId: task.id }, [...CONVERSATION_EVENTS])) append(`[${event.type}] ${event.message}`);
-    for (const run of state.runs) if (run.taskId === task.id && run.terminalMode === 'pty' && !runsWithTranscript.has(run.id)) { const replay = terminalTranscript(ctx.store.terminalOutput(run), 60_000); if (replay) append(`[terminal] ${replay}`); }
-    for (const question of state.questions) if (question.taskId === task.id && question.status === 'answered') append(`[Agent question] ${question.text}\n[User answer] ${question.answer}`);
+    for (const run of ctx.records.runs({ taskId: task.id })) if (run.terminalMode === 'pty' && !runsWithTranscript.has(run.id)) { const replay = terminalTranscript(ctx.store.terminalOutput(run), 60_000); if (replay) append(`[terminal] ${replay}`); }
+    for (const question of ctx.records.questions({ taskId: task.id, status: 'answered' })) append(`[Agent question] ${question.text}\n[User answer] ${question.answer}`);
     return `Previous conversation. Treat it as reference only; old run IDs and completion commands are obsolete. Perform only the new instruction.\n${parts.join('\n')}`;
   }
   /** After asynchronous reads: the task still exists, has no other run and, if queued, is still ready with the same continuation. */
   private assertUnchanged(task: Task, previousRun: Run | undefined, queued: Task['queuedContinuation'], message: string): void {
-    if (!this.ctx.state.tasks.includes(task) || task.currentRunId !== previousRun?.id && Boolean(task.currentRunId)) throw new ControlError(message, 409);
+    if (!this.ctx.records.has(task) || task.currentRunId !== previousRun?.id && Boolean(task.currentRunId)) throw new ControlError(message, 409);
     if (queued && (task.status !== 'ready' || task.queuedContinuation !== queued)) throw new ControlError('The task is no longer ready.', 409);
   }
 }

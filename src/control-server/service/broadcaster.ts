@@ -136,11 +136,11 @@ export class StateBroadcaster {
     this.lastBroadcast = Date.now();
     this.broadcasting = true;
     try { this.store.commitPending(); } finally { this.broadcasting = false; }
-    const refreshed = new Map<CapturedKind, Set<string>>([['runs', new Set(this.store.state.runs.filter(activeTimeRunning).map((run) => run.id))], ['tasks', new Set(this.touched)]]);
+    const refreshed = new Map<CapturedKind, Set<string>>([['runs', new Set(this.store.records.runs({ unfinished: true }).filter(activeTimeRunning).map((run) => run.id))], ['tasks', new Set(this.touched)]]);
     for (const [kind, ids] of this.store.refusedIds()) { const set = refreshed.get(kind as CapturedKind) ?? new Set(); for (const id of ids) set.add(id); refreshed.set(kind as CapturedKind, set); }
     // A task's view sums its runs' usage (state-view.ts taskRunUsage): a changed run changes its task's view.
     const changedRuns = this.captured.of('runs');
-    if (changedRuns.size) { const tasks = refreshed.get('tasks')!; for (const run of this.store.state.runs) if (run.taskId && changedRuns.has(run.id)) tasks.add(run.taskId); }
+    if (changedRuns.size) { const tasks = refreshed.get('tasks')!; for (const run of this.store.records.runs({ ids: [...changedRuns.keys()] })) if (run.taskId) tasks.add(run.taskId); }
     const changes: BroadcastChanges = { captured: this.captured, refreshed };
     this.captured = new CapturedChanges(); this.touched.clear();
     const delta = this.fullBroadcast ? null : this.journalDelta();
@@ -160,7 +160,7 @@ export class StateBroadcaster {
     const delta = this.journalDelta();
     if (!delta) { this.changed({ full: true }); return; }
     const current = Date.now();
-    const runs = this.store.state.runs.filter((run) => !runEnded(run)).map((run) => ({ id: run.id, status: run.status, executionInfo: run.executionInfo, lastActivityAt: run.lastActivityAt, activeMs: activeMs(run, current) }));
+    const runs = this.store.records.runs({ unfinished: true }).map((run) => ({ id: run.id, status: run.status, executionInfo: run.executionInfo, lastActivityAt: run.lastActivityAt, activeMs: activeMs(run, current) }));
     // The summaries of the tasks these entries belong to; the next state broadcast carries them in its patch as well.
     const tasks = [...this.touched].flatMap((id) => { const journal = this.store.journal.summary(id); return journal ? [{ id, journal }] : []; });
     this.markPublished();

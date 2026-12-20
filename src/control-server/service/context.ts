@@ -7,6 +7,7 @@ import { ControlError, type ControlSettings, type ControlState, type Project, ty
 import { GENERAL_WORKSPACE_ID, runEnded } from './common.js';
 import type { Journal } from './journal.js';
 import { worktreeFolders, type WorktreeFolders } from '../worktrees.js';
+import type { WorkRecords } from '../work-records.js';
 
 /**
  * What every part of the control service shares: the state and its lookups, the
@@ -25,20 +26,27 @@ export class ControlContext {
   constructor(readonly store: ControlStore, readonly journal: Journal, readonly changed: (change?: StateChange) => void, readonly worktrees: WorktreeFolders = worktreeFolders(store.directory)) {}
 
   get state(): ControlState { return this.store.state; }
+  get records(): WorkRecords { return this.store.records; }
   project(projectId: string): Project {
     const project = this.state.projects.find((item) => item.id === projectId) ?? (projectId === GENERAL_WORKSPACE_ID ? this.state.generalWorkspace : undefined);
     if (!project) throw new ControlError('Project not found.', 404); return project;
   }
   task(taskId: string): Task {
-    const task = this.state.tasks.find((item) => item.id === taskId);
+    const task = this.records.task(taskId);
     if (!task) throw new ControlError('Task not found.', 404); return task;
   }
   run(runId: string): Run {
-    const run = this.state.runs.find((item) => item.id === runId);
+    const run = this.records.run(runId);
     if (!run) throw new ControlError('Run not found.', 404); return run;
   }
   /** The latest run of a task: its current one, else the last it had. */
-  lastRun(task: Task): Run | undefined { return task.currentRunId ? this.run(task.currentRunId) : this.state.runs.filter((run) => run.taskId === task.id).at(-1); }
+  lastRun(task: Task): Run | undefined { return task.currentRunId ? this.run(task.currentRunId) : this.records.latestRun(task.id); }
+  /** Runs that hold their workspace and execution slot (see busy). */
+  busyRuns(): Run[] {
+    const runs = this.records.runs({ unfinished: true }), listed = new Set(runs.map((run) => run.id));
+    for (const runId of this.handles.keys()) { const run = listed.has(runId) ? undefined : this.records.run(runId); if (run) runs.push(run); }
+    return runs;
+  }
   /** A run holds its workspace and execution slot while it is active or its process has not exited yet. */
   busy(run: Run): boolean { return !runEnded(run) || this.handles.has(run.id); }
   /** The task's current run has not ended. */

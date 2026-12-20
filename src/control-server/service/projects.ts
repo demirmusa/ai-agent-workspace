@@ -92,7 +92,7 @@ export class ProjectManager {
   update(projectId: string, input: unknown): Project {
     const project = this.ctx.project(projectId);
     const value = this.validate(jsonObject(input), project);
-    if (value.repositoryPath !== project.repositoryPath && this.ctx.state.tasks.some((task) => task.projectId === projectId && this.ctx.running(task))) throw new ControlError('Stop project runs before changing its repository path.', 409);
+    if (value.repositoryPath !== project.repositoryPath && this.ctx.records.anyTask({ projectId, ids: this.ctx.records.runs({ unfinished: true }).map((run) => run.taskId) }, (task) => this.ctx.running(task))) throw new ControlError('Stop project runs before changing its repository path.', 409);
     const disconnected = JSON.stringify(project.connection) !== JSON.stringify(value.connection);
     if (disconnected && this.deps.syncing(projectId)) throw new ControlError('Wait for synchronization before changing the code host connection.', 409);
     if (value.repositoryPath !== project.repositoryPath) this.ctx.background(this.deps.codeHosts.warmGitAuth([value.repositoryPath]));
@@ -106,7 +106,7 @@ export class ProjectManager {
     if (value.autoStartLabel === undefined) delete project.autoStartLabel;
     this.deps.refreshInheritedProviders(projectId);
     if (disconnected) {
-      for (const task of this.ctx.state.tasks.filter((item) => item.projectId === projectId)) delete task.workItem;
+      for (const task of this.ctx.records.tasks({ projectId, withField: 'workItem' })) delete task.workItem;
       unlinkMilestones(project);
       if (this.ctx.state.ignoredWorkItems) delete this.ctx.state.ignoredWorkItems[projectId];
       if (this.ctx.state.codeHostWatch) delete this.ctx.state.codeHostWatch[projectId];
@@ -160,7 +160,7 @@ export class ProjectManager {
     }
     const labels = validateLabels(value.labels.map((entry: unknown) => { const { previousName: _previous, ...label } = jsonObject(entry); return label; }));
     const kept = new Set(labels.map((label) => labelKey(label.name))), known = new Set((project.labels ?? []).map((label) => labelKey(label.name)));
-    for (const task of this.ctx.state.tasks.filter((item) => item.projectId === projectId && item.tags?.length)) {
+    for (const task of this.ctx.records.tasks({ projectId }).filter((item) => item.tags?.length)) {
       const tags = canonicalTags(task.tags!.map((tag) => renames.get(labelKey(tag)) ?? tag).filter((tag) => kept.has(labelKey(tag)) || !known.has(labelKey(tag))), labels);
       if (JSON.stringify(tags) !== JSON.stringify(task.tags)) { task.tags = tags; task.updatedAt = now(); }
     }

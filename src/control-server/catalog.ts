@@ -102,7 +102,7 @@ export class ControlCatalog {
     delete value.model; delete value.reasoningEffort; delete value.command; delete value.templateSource; Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed(); return structuredClone(value);
   }
   deleteAgent(agentId: string): void {
-    this.agent(agentId); if (this.store.state.tasks.some((task) => task.agentId === agentId)) throw new ControlError('Agent is assigned to tasks. Unassign those tasks first.', 409);
+    this.agent(agentId); if (this.store.records.anyTask({ agentId })) throw new ControlError('Agent is assigned to tasks. Unassign those tasks first.', 409);
     if (this.store.state.workflows.some((workflow) => workflow.steps.some((step) => step.agentId === agentId))) throw new ControlError('Agent is used by a workflow. Update that workflow first.', 409);
     this.store.state.agents = this.store.state.agents.filter((item) => item.id !== agentId); this.changed();
   }
@@ -122,7 +122,7 @@ export class ControlCatalog {
   }
   deleteSkill(skillId: string): void {
     this.skill(skillId);
-    if (this.store.state.agents.some((agent) => agent.skillIds.includes(skillId)) || this.store.state.tasks.some((task) => task.skillIds?.includes(skillId))) throw new ControlError('Skill is referenced by an agent or task. Remove those references first.', 409);
+    if (this.store.state.agents.some((agent) => agent.skillIds.includes(skillId)) || this.store.records.anyTask({ skillId })) throw new ControlError('Skill is referenced by an agent or task. Remove those references first.', 409);
     this.store.state.skills = this.store.state.skills.filter((skill) => skill.id !== skillId); this.changed();
   }
   /** Copies a skill folder of the server into the library, with the same limits as a skill written in the editor. */

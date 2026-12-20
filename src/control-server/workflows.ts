@@ -51,7 +51,7 @@ export class WorkflowCatalog {
   }
   delete(workflowId: string): void {
     this.workflow(workflowId);
-    if (this.store.state.tasks.some((task) => task.workflowId === workflowId || (task.workflowProgress?.definition.id === workflowId && task.workflowProgress.status === 'running'))) throw new ControlError('Workflow is assigned to tasks. Remove those assignments or finish its runs first.', 409);
+    if (this.store.records.anyTask({ workflowId })) throw new ControlError('Workflow is assigned to tasks. Remove those assignments or finish its runs first.', 409);
     this.store.state.workflows = this.store.state.workflows.filter((workflow) => workflow.id !== workflowId); this.changed();
   }
 }

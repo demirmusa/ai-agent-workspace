@@ -34,7 +34,7 @@ export class MilestoneManager {
     const project = this.ctx.project(projectId), milestone = this.milestone(project, milestoneId);
     project.milestones = project.milestones!.filter((entry) => entry.id !== milestoneId);
     if (milestone.remote && project.connection) project.milestoneDeletions = [...new Set([...(project.milestoneDeletions ?? []), milestone.remote.number])];
-    for (const task of this.ctx.state.tasks) if (task.projectId === projectId && task.milestoneId === milestoneId) { delete task.milestoneId; task.updatedAt = now(); }
+    for (const task of this.ctx.records.tasks({ projectId, milestoneId })) { delete task.milestoneId; task.updatedAt = now(); }
     if (project.currentMilestoneId === milestoneId) delete project.currentMilestoneId;
     return this.saved(project);
   }
@@ -79,7 +79,7 @@ export class MilestoneManager {
     project.milestones = next;
     if (deletions.size) project.milestoneDeletions = [...deletions]; else delete project.milestoneDeletions;
     const known = new Set(next.map((entry) => entry.id));
-    for (const task of this.ctx.state.tasks) if (task.projectId === project.id && task.milestoneId && !known.has(task.milestoneId)) delete task.milestoneId;
+    for (const task of this.ctx.records.tasks({ projectId: project.id })) if (task.milestoneId && !known.has(task.milestoneId)) delete task.milestoneId;
     settleCurrentMilestone(project);
     for (const error of result.errors) this.ctx.event(null, null, `${host.id}.error`, `Milestone ${error}`, { projectId: project.id });
   }

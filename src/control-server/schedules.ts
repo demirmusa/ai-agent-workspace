@@ -282,7 +282,7 @@ export class ScheduleCatalog {
     this.host.changed(); return task;
   }
   private open(schedule: TaskSchedule): Task | undefined {
-    return this.store.state.tasks.find((task) => task.scheduleId === schedule.id && !task.archivedAt && OPEN_STATUSES.has(task.status));
+    return this.store.records.tasks({ scheduleId: schedule.id, archived: false, statuses: [...OPEN_STATUSES] })[0];
   }
   private outcome(schedule: TaskSchedule, value: Omit<ScheduleOutcome, 'at'>): void {
     schedule.lastOutcome = { at: new Date().toISOString(), ...value };

@@ -43,7 +43,7 @@ export class TaskManager {
     const fields = this.deps.fields.validate(jsonObject(input));
     if (ACTIVE_TASK_STATUSES.includes(fields.status)) throw new ControlError('Start a run to enter an active status.');
     const created = createdNow(), task: Task = { id: newId('task'), ...fields, ...extra, currentRunId: null, createdAt: created, updatedAt: created };
-    this.ctx.state.tasks.push(task); this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
+    this.ctx.records.addTasks(task); this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
   }
   createScheduled(schedule: TaskSchedule, occurrence: string | null): Task {
     return this.deps.createTask(this.deps.fields.templateInput(schedule.projectId, schedule.task), { scheduleId: schedule.id, scheduledFor: occurrence ?? now() });
@@ -55,7 +55,7 @@ export class TaskManager {
     const restart = fields.status === 'ready' && task.status === 'cancelled' && !task.externalHistory && !task.historyResume;
     // A task that already ran continues its original conversation when it returns to ready, from any status.
     const requeue = fields.status === 'ready' && task.status !== 'ready' && !restart && !task.externalDependency && task.workflowProgress?.status !== 'running'
-      && (['review', 'completing', 'done'].includes(task.status) ? Boolean(task.currentRunId || task.externalHistory) : !task.externalHistory && this.ctx.state.runs.some((run) => run.taskId === task.id && aiProviders.isHistoryProvider(run.provider)));
+      && (['review', 'completing', 'done'].includes(task.status) ? Boolean(task.currentRunId || task.externalHistory) : !task.externalHistory && this.ctx.records.runs({ taskId: task.id }).some((run) => aiProviders.isHistoryProvider(run.provider)));
     if (task.externalHistory && (fields.projectId !== task.projectId || fields.provider !== task.externalHistory.provider || fields.agentId || fields.model || fields.command || fields.workflowId || fields.skillIds?.length)) throw new ControlError('Imported sessions retain their original provider and project. Create a new task to use a different execution profile.', 409);
     if (task.historyResume && (fields.projectId !== task.projectId || fields.provider !== task.historyResume.provider || fields.agentId || fields.model || fields.command || fields.workflowId || fields.skillIds?.length)) throw new ControlError('Historical sessions retain their original provider and project. Create a separate task to use another agent, model, workflow or skills.', 409);
     const active = this.ctx.running(task);
@@ -82,7 +82,7 @@ export class TaskManager {
     const descriptionChanged = fields.description !== task.description;
     delete task.model; delete task.command; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.account; delete task.pullRequest; delete task.terminalMode; delete task.scheduledAt; delete task.usageTrigger; delete task.attachedFiles; delete task.pluginData; delete task.milestoneId;
     Object.assign(task, fields, { updatedAt: now() });
-    if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.state.tasks) };
+    if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.records.tasks({ withField: 'queuedContinuation' })) };
     else if (fields.status !== 'ready') delete task.queuedContinuation;
     if (task.historyResume) task.historyResume.initialMessage = task.description;
     this.deps.learnLabels(task.projectId, task.tags ?? []); this.ctx.changed({ tasks: [task], projects: [task.projectId] }); return structuredClone(task);
@@ -95,11 +95,12 @@ export class TaskManager {
     const projectId = text(value.projectId, 'projectId', 200, taskId ? this.ctx.task(taskId).projectId : undefined);
     const resolved = await this.resolveDependencyRefs(projectId, value.dependencyRefs, taskId);
     // Network lookups above are read-only; imports and the saved task are committed together.
-    const state = this.ctx.state, oldTasks = state.tasks; const oldIgnored = structuredClone(state.ignoredWorkItems);
-    state.tasks = [...oldTasks, ...resolved.imports];
+    const state = this.ctx.state; const oldIgnored = structuredClone(state.ignoredWorkItems);
+    const known = new Set(this.ctx.records.tasks().map((task) => task.id));
+    this.ctx.records.addTasks(...resolved.imports);
     if (state.ignoredWorkItems?.[projectId]) state.ignoredWorkItems[projectId] = state.ignoredWorkItems[projectId]!.filter((number) => !resolved.imports.some((task) => task.workItem?.number === number));
     try { return taskId ? this.deps.updateTask(taskId, { ...value, dependsOn: resolved.ids }) : this.deps.createTask({ ...value, dependsOn: resolved.ids }); }
-    catch (error) { state.tasks = oldTasks; if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
+    catch (error) { this.ctx.records.removeTasks(new Set(this.ctx.records.tasks().filter((task) => !known.has(task.id)).map((task) => task.id))); if (oldIgnored === undefined) delete state.ignoredWorkItems; else state.ignoredWorkItems = oldIgnored; throw error; }
   }
   async search(input: { projectId: string; q: string; excludeTaskId?: string; limit?: number; cursor?: string }): Promise<TaskSearchResult> {
     const project = this.ctx.project(input.projectId); const q = input.q.trim();
@@ -115,14 +116,14 @@ export class TaskManager {
     // `#42` names a work item; a bare 42 names a work item or the start of a short key, which can be all digits (AIWS-300324).
     const queryMatches = (task: Task) => number === undefined ? task.id.toLocaleLowerCase().startsWith(lower) || keyMatches(task) || task.title.toLocaleLowerCase().includes(lower)
       : task.workItem?.number === number || (!q.startsWith('#') && keyMatches(task));
-    const matches = this.ctx.state.tasks.filter((task) => task.projectId === project.id && task.id !== input.excludeTaskId && queryMatches(task));
+    const matches = this.ctx.records.tasks({ projectId: project.id }).filter((task) => task.id !== input.excludeTaskId && queryMatches(task));
     // Only active tasks can block others; completed, cancelled or archived ones are hidden from the picker.
     const local = matches.filter((task) => !task.archivedAt && task.status !== 'done' && task.status !== 'cancelled')
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const items: TaskSearchResult['items'] = local.map((task) => ({ id: task.id, reference: task.id, code: task.workItem ? `#${task.workItem.number}` : task.id, title: taskTitle(task), status: task.status, projectId: task.projectId, remote: false,
       ...(task.workItem ? { workItemNumber: task.workItem.number, ...(task.workItem.url ? { workItemUrl: task.workItem.url } : {}) } : {}) }));
     const host = this.deps.activeHost(project);
-    if (number !== undefined && !matches.some((task) => task.workItem?.number === number) && host?.workItems && !this.ctx.state.tasks.some((task) => task.id === input.excludeTaskId && task.workItem?.number === number)) {
+    if (number !== undefined && !matches.some((task) => task.workItem?.number === number) && host?.workItems && !(input.excludeTaskId && this.ctx.records.task(input.excludeTaskId)?.workItem?.number === number)) {
       if (!Number.isSafeInteger(number)) throw new ControlError(`Invalid ${host.workItems.noun} number.`);
       try { const remote = await host.workItems.lookup(project, number); if (remote.state !== 'closed') items.push({ id: null, reference: `#${remote.number}`, code: `#${remote.number}`, title: remote.title, status: 'backlog', projectId: project.id, workItemNumber: remote.number, workItemUrl: remote.url, remote: true }); }
       catch (error) { if (!(error instanceof ControlError) || error.statusCode !== 404) throw error; }
@@ -149,7 +150,7 @@ export class TaskManager {
     if (typeof projectId !== 'string') throw new ControlError('projectId is required.');
     this.ctx.project(projectId);
     if (!Array.isArray(value.taskIds) || !value.taskIds.length || value.taskIds.length > 1000 || value.taskIds.some((id) => typeof id !== 'string')) throw new ControlError('taskIds must contain 1..1000 task IDs.');
-    const ids = [...new Set(value.taskIds as string[])], queue = readyQueue(this.ctx.state.tasks.filter((task) => task.projectId === projectId && task.status === 'ready' && !task.archivedAt), this.ctx.state.tasks);
+    const ids = [...new Set(value.taskIds as string[])], queue = readyQueue(this.ctx.records.tasks({ projectId, statuses: ['ready'], archived: false }), this.ctx.records.priorityTasks());
     const index = new Map(queue.map((task, position) => [task.id, position])), positions = ids.map((id) => index.get(id) ?? -1);
     if (positions.some((position) => position < 0)) throw new ControlError('Only ready tasks of this project can be reordered.', 409);
     const slots = [...positions].sort((a, b) => a - b), ordered = [...queue];
@@ -183,15 +184,14 @@ export class TaskManager {
   }
   /** Deletes every task of a project at once; nothing is deleted when one of them cannot be. */
   deleteProjectTasks(projectId: string): void {
-    const tasks = this.ctx.state.tasks.filter((task) => task.projectId === projectId);
+    const tasks = this.ctx.records.tasks({ projectId });
     for (const task of tasks) this.assertDeletable(task);
     const ids = new Set(tasks.map((task) => task.id));
-    if (this.ctx.state.tasks.some((task) => task.projectId !== projectId && task.dependsOn.some((dependency) => ids.has(dependency)))) throw new ControlError('Other project tasks depend on this project. Remove those Blocked by references first.', 409);
+    if (this.ctx.records.anyTask({ dependsOnAny: [...ids] }, (task) => task.projectId !== projectId)) throw new ControlError('Other project tasks depend on this project. Remove those Blocked by references first.', 409);
     this.purge(ids);
   }
   refreshInheritedProviders(projectId?: string): void {
-    for (const task of this.ctx.state.tasks) {
-      if (projectId && task.projectId !== projectId) continue;
+    for (const task of this.ctx.records.tasks({ projectId })) {
       if (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory) task.provider = this.ctx.providerSettings(task.projectId).defaultProvider;
     }
   }
@@ -201,14 +201,12 @@ export class TaskManager {
   }
   /** Removes tasks with their runs, questions and journal entries. */
   private purge(ids: ReadonlySet<string>): void {
-    const state = this.ctx.state, kept = <T extends { taskId: string | null }>(item: T): boolean => !item.taskId || !ids.has(item.taskId);
-    state.tasks = state.tasks.filter((item) => !ids.has(item.id));
-    for (const task of state.tasks) {
-      if (!task.dependsOn.some((id) => ids.has(id))) continue;
+    const records = this.ctx.records;
+    records.removeTasks(ids);
+    for (const task of records.tasks({ dependsOnAny: [...ids] })) {
       task.dependsOn = task.dependsOn.filter((id) => !ids.has(id));
       task.updatedAt = now();
     }
-    state.runs = state.runs.filter(kept); state.questions = state.questions.filter(kept);
     this.ctx.store.journal.deleteTasks(ids);
     this.deps.forget(ids);
     this.ctx.changed({ full: true });
@@ -219,7 +217,7 @@ export class TaskManager {
     const ids: string[] = []; const imports: Task[] = [];
     for (const reference of [...new Set((raw as string[]).map((value) => value.trim()))]) {
       const issue = /^#?([1-9]\d*)$/.exec(reference); const number = issue ? Number(issue[1]) : undefined;
-      const candidates = [...this.ctx.state.tasks, ...imports].filter((task) => task.projectId === projectId && (number !== undefined ? task.workItem?.number === number : task.id === reference || (reference.length >= 4 && task.id.startsWith(reference))));
+      const candidates = [...this.ctx.records.tasks({ projectId, ...(number !== undefined ? { workItemNumber: number } : {}) }), ...imports].filter((task) => task.projectId === projectId && (number !== undefined ? task.workItem?.number === number : task.id === reference || (reference.length >= 4 && task.id.startsWith(reference))));
       if (candidates.some((task) => task.id === excludeTaskId)) throw new ControlError('A task cannot be blocked by itself.');
       if (candidates.length > 1) throw new ControlError(`Blocked by reference '${reference}' is ambiguous. Select a specific task result.`);
       if (candidates[0]) { ids.push(candidates[0].id); continue; }

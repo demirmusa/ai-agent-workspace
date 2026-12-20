@@ -147,10 +147,10 @@ export class TaskDelivery {
   /** Retries due merges and cleanups; repeated failures back off. */
   tick(): void {
     const current = Date.now();
-    for (const task of this.ctx.state.tasks) {
-      if (task.worktree?.mergedSha && task.status === 'completing' && current - (this.lastMerge.get(task.id) ?? 0) >= this.retryDelay(task.id)) this.ctx.background(this.cleanupMergedTask(task));
+    for (const task of this.ctx.records.tasks({ statuses: ['completing'], withField: 'worktree' })) {
+      if (task.worktree?.mergedSha && current - (this.lastMerge.get(task.id) ?? 0) >= this.retryDelay(task.id)) this.ctx.background(this.cleanupMergedTask(task));
     }
-    for (const task of this.ctx.state.tasks) {
+    for (const task of this.ctx.records.tasks({ archived: false, statuses: ['review', 'completing', 'done'] })) {
       if (!this.merging.has(task.id) && !this.waitsForUser(task) && current - (this.lastMerge.get(task.id) ?? 0) >= this.retryDelay(task.id) && this.shouldAutoMerge(task)) this.ctx.background(this.autoMerge(task));
     }
   }
@@ -201,7 +201,7 @@ export class TaskDelivery {
       if (!mergeRequested && !deps.autoMerge(task)) return;
       const project = ctx.project(task.projectId), { host, pullRequests } = this.pullRequests(project);
       const result = await pullRequests.merge(project, { ...task, autoMerge: !!mergeRequested || deps.autoMerge(task) });
-      if (ctx.closing || !ctx.state.tasks.includes(task)) return;
+      if (ctx.closing || !ctx.records.has(task)) return;
       this.setPullRequest(task, { number: result.number, url: result.url, merged: result.merged, ...(mergeRequested && !result.merged ? { mergeRequested: true } : {}), mergeStatus: result.message, ...(result.headSha ? { headSha: result.headSha } : {}) });
       task.status = result.merged || mergeRequested || deps.autoMerge(task) ? 'completing' : 'review';
       if (result.merged && !result.alreadyMerged) this.recordMerge(task, host, `${events}.merge`, result);
@@ -211,7 +211,7 @@ export class TaskDelivery {
       if (result.merged) await this.finishMergedTask(task, result.headSha, result.headRef ?? task.taskBranch, result.mergeSha);
     } catch (error) {
       const message = (error as Error).message;
-      if (error instanceof PullRequestConflict && task.currentRunId && ctx.run(task.currentRunId).provider !== 'command' && !ctx.closing && ctx.state.tasks.includes(task)) {
+      if (error instanceof PullRequestConflict && task.currentRunId && ctx.run(task.currentRunId).provider !== 'command' && !ctx.closing && ctx.records.has(task)) {
         const project = ctx.project(task.projectId), branch = task.worktree?.branch ?? task.taskBranch;
         if (branch) {
           const mainBranch = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
@@ -224,10 +224,10 @@ export class TaskDelivery {
         }
       }
       const retry = requested || !!task.pullRequest?.merged;
-      if (error instanceof LocalMainPullFailure && ctx.state.tasks.includes(task)) {
+      if (error instanceof LocalMainPullFailure && ctx.records.has(task)) {
         const project = ctx.project(task.projectId), repository = task.worktree?.repositoryPath ?? project.repositoryPath, main = task.worktree?.mainBranch ?? project.mainBranch ?? project.defaultBranch ?? 'main';
         if (this.recoverWithAgent(task, localMainPullInstruction(this.deliveryHost(project)?.name ?? 'the code host', repository, main, message), `Local ${main} could not be pulled after the merge. The agent is asked to resolve it; the task finishes once local ${main} contains origin/${main}.`, `${events}.merge.recovery`, message, true)) return;
-      } else if (ctx.state.tasks.includes(task)) {
+      } else if (ctx.records.has(task)) {
         if (this.retriesRemoteFailure(task, error)) {
           if (retry) this.requestDeliveryRetry(task);
           task.updatedAt = now();
@@ -237,7 +237,7 @@ export class TaskDelivery {
         if (this.recoverFailure(task, message, `${events}.merge.recovery`, retry)) return;
       }
       task.status = 'failed'; task.updatedAt = now();
-      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.state.tasks.includes(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed({ tasks: [task] }); }
+      if (this.recordMergeFailure(task.id, message) && !ctx.closing && ctx.records.has(task)) { ctx.event(task.currentRunId, task.id, `${events}.merge.error`, message); ctx.changed({ tasks: [task] }); }
     }
     finally { this.merging.delete(task.id); }
   }
@@ -269,12 +269,12 @@ export class TaskDelivery {
   /** The task forgets a merged pull request when it continues, so the run that delivered it keeps its own record. */
   private setPullRequest(task: Task, pull: NonNullable<Task['pullRequest']>): void {
     task.pullRequest = pull;
-    const run = this.ctx.state.runs.find((entry) => entry.id === task.currentRunId);
+    const run = task.currentRunId ? this.ctx.records.run(task.currentRunId) : undefined;
     if (run) run.pullRequest = { number: pull.number, ...(pull.url ? { url: pull.url } : {}) };
   }
   mergeLocalTask(task: Task): void {
     const { ctx } = this, tree = task.worktree!;
-    if (ctx.state.runs.some((run) => ctx.busy(run) && (run.taskId === task.id || ctx.runWorkspace(run) === tree.repositoryPath))) throw new ControlError('An agent is still using the task or main workspace. Wait for it to exit before merging.', 409);
+    if (ctx.busyRuns().some((run) => run.taskId === task.id || ctx.runWorkspace(run) === tree.repositoryPath)) throw new ControlError('An agent is still using the task or main workspace. Wait for it to exit before merging.', 409);
     task.status = 'completing';
     if (tree.mergedSha) { ctx.background(this.cleanupMergedTask(task)); return; }
     try {
@@ -304,7 +304,7 @@ export class TaskDelivery {
   /** The session that did the work gets the failure as a new instruction; false when no agent can take it or its attempts are used up. */
   private recoverWithAgent(task: Task, instruction: string, notice: string, eventType: string, diagnostics: string, retry: boolean): boolean {
     const { ctx } = this, attempts = this.deliveryRecoveries.get(task.id) ?? 0;
-    if (!task.currentRunId || ctx.run(task.currentRunId).provider === 'command' || ctx.closing || !ctx.state.tasks.includes(task) || attempts >= MAX_DELIVERY_RECOVERIES) return false;
+    if (!task.currentRunId || ctx.run(task.currentRunId).provider === 'command' || ctx.closing || !ctx.records.has(task) || attempts >= MAX_DELIVERY_RECOVERIES) return false;
     this.deliveryRecoveries.set(task.id, attempts + 1);
     if (retry) this.requestDeliveryRetry(task);
     task.queuedContinuation = { instruction, confirmationRequired: false, mergeRecovery: true };
@@ -343,12 +343,12 @@ export class TaskDelivery {
       ctx.changed({ tasks: [task] }); return task.id;
     } catch (error) {
       if (task.worktree) { try { git(project.repositoryPath, 'worktree', 'remove', '--force', task.worktree.path); git(project.repositoryPath, 'branch', '-D', task.worktree.branch); } catch { /* Best effort. */ } }
-      ctx.state.tasks.splice(ctx.state.tasks.indexOf(task), 1); ctx.changed({ tasks: [task] }); throw error;
+      ctx.records.removeTasks(new Set([task.id])); ctx.changed({ tasks: [task] }); throw error;
     }
   }
   private async cleanupMergedTask(task: Task): Promise<void> {
     const { ctx } = this, tree = task.worktree;
-    if (!tree?.mergedSha || this.merging.has(`cleanup:${task.id}`) || ctx.state.runs.some((run) => ctx.busy(run) && (run.taskId === task.id || run.workspacePath === tree.path))) return;
+    if (!tree?.mergedSha || this.merging.has(`cleanup:${task.id}`) || ctx.busyRuns().some((run) => run.taskId === task.id || run.workspacePath === tree.path)) return;
     this.merging.add(`cleanup:${task.id}`);
     task.status = 'completing'; this.lastMerge.set(task.id, Date.now()); ctx.changed({ tasks: [task] });
     try {
@@ -415,7 +415,7 @@ export class TaskDelivery {
   /** Local commits do not block the pull: they are merged with origin. Git refuses a merge that would overwrite uncommitted changes. */
   private async pullLocalMain(task: Task, repository: string, main: string): Promise<'waiting' | undefined> {
     const { ctx } = this, remote = `refs/remotes/origin/${main}`;
-    const busy = ctx.state.runs.some((run) => ctx.busy(run) && ctx.runWorkspace(run) === repository);
+    const busy = ctx.busyRuns().some((run) => ctx.runWorkspace(run) === repository);
     let head = gitQuery(repository, ['symbolic-ref', '--short', 'HEAD']);
     if (!task.worktree && head === task.taskBranch) {
       if (busy) return 'waiting';

@@ -162,7 +162,7 @@ export class CodeHostSync {
     if (!host.workItems) throw new ControlError(`${host.name} does not sync work items.`, 409);
     if (this.syncingProjects.has(projectId)) throw new ControlError('Project sync is already running.', 409);
     this.syncingProjects.add(projectId);
-    const before = state.tasks.filter((task) => task.projectId === projectId).map((task) => structuredClone(task)), milestonesBefore = structuredClone(project.milestones ?? []);
+    const before = ctx.records.tasks({ projectId }).map((task) => structuredClone(task)), milestonesBefore = structuredClone(project.milestones ?? []);
     const projectUpdatedAt = project.updatedAt, startedAt = Date.now(); let dirty = false;
     const started = new Date(startedAt - 60_000).toISOString();
     state.codeHostWatch ??= {};
@@ -176,7 +176,7 @@ export class CodeHostSync {
       const previous = new Map(before.map((task) => [task.id, task])), opened = new Set(result.opened ?? []);
       for (const remote of result.tasks) {
         if (remote.workItem && state.ignoredWorkItems?.[projectId]?.includes(remote.workItem.number)) continue;
-        const current = state.tasks.find((task) => task.id === remote.id || (remote.workItem && task.projectId === projectId && task.workItem?.number === remote.workItem.number));
+        const current = ctx.records.task(remote.id) ?? (remote.workItem ? ctx.records.tasks({ projectId, workItemNumber: remote.workItem.number })[0] : undefined);
         if (current) {
           const original = previous.get(current.id);
           if (original && current.updatedAt !== original.updatedAt) { dirty = true; if (remote.workItem) current.workItem = remote.workItem; }
@@ -190,7 +190,7 @@ export class CodeHostSync {
           const added = { ...remote, projectId };
           // The pushed status reaches the host on the next sync, which the dirty mark brings forward.
           if (added.workItem && opened.has(added.workItem.number) && this.startIntake(project, host, added, result.openedBy?.[added.workItem.number])) dirty = true;
-          state.tasks.push(added);
+          ctx.records.addTasks(added);
         }
       }
       const leftOut = (result.untrusted ?? []).map((number) => `#${number}`).join(', ');
@@ -201,12 +201,12 @@ export class CodeHostSync {
       if (result.milestones) this.deps.applyMilestones(project, milestonesBefore, result.milestones, host);
       const learned = mergeLabels(project.labels ?? [], result.labels ?? []);
       if (learned.added.length) project.labels = learned.labels;
-      const tags = state.tasks.filter((item) => item.projectId === projectId && item.tags?.length).flatMap((task) => task.tags!);
+      const tags = ctx.records.tasks({ projectId }).flatMap((task) => task.tags ?? []);
       if (tags.length) this.deps.learnLabels(projectId, [...new Set(tags)]);
       // Edits that arrived during the sync were kept locally, so they still have to be pushed.
       if (project.updatedAt !== projectUpdatedAt) dirty = true;
       project.updatedAt = now();
-      this.changes.synced(projectId, { remote: remoteMark, since: project.updatedAt, tasks: state.tasks.filter((task) => task.projectId === projectId).length, dirty, at: Date.now(), startedAt });
+      this.changes.synced(projectId, { remote: remoteMark, since: project.updatedAt, tasks: ctx.records.tasks({ projectId }).length, dirty, at: Date.now(), startedAt });
       if (started > watch.issuesSince) watch.issuesSince = started;
       // A broadcast may commit while the comments load: mark what changed so far (without scheduling one).
       ctx.store.changes.mark({ projects: [project] });
@@ -234,11 +234,11 @@ export class CodeHostSync {
     this.syncingProjects.add(projectId);
     try {
       if (this.hosts.ofProject(project) === host) await this.claims.ensure(project, host);
-      const tasks = state.tasks.filter((task) => task.projectId === projectId);
+      const tasks = ctx.records.tasks({ projectId });
       const result = await host.workItems.download(structuredClone(project), tasks.map((task) => structuredClone(task)), { defaultProvider: ctx.providerSettings(projectId).defaultProvider, images: this.deps.attachments });
       if (this.stopped(host)) return { imported: 0, repository: result.repository };
       const imported = result.tasks.map((task) => ({ ...task, projectId }));
-      state.tasks.push(...imported);
+      ctx.records.addTasks(...imported);
       // Downloading a work item again also brings back one whose task was deleted earlier.
       const ignored = state.ignoredWorkItems?.[projectId];
       if (ignored) state.ignoredWorkItems![projectId] = ignored.filter((number) => !imported.some((task) => task.workItem?.number === number));
@@ -263,7 +263,7 @@ export class CodeHostSync {
     const number = task.workItem?.number, host = this.workHost(project); if (!number || !host?.comments) return;
     void host.comments.post(project, number, this.ctx.journal.redact(body), this.deps.attachments).then((comment) => {
       if (this.ctx.closing) return; this.ctx.event(runId, task.id, `${host.id}.comment`, `Posted a comment on ${host.workItems?.noun ?? 'work item'} #${number}.`, { url: comment.url }); this.ctx.changed();
-    }).catch((error) => { if (!this.ctx.closing && this.ctx.state.tasks.includes(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
+    }).catch((error) => { if (!this.ctx.closing && this.ctx.records.has(task)) { this.ctx.event(runId, task.id, `${host.id}.comment.error`, (error as Error).message); this.ctx.changed({}); } });
   }
   /**
    * Decides whether a new work item (one the sync reports as `opened`: opened after the connection by someone with write
@@ -311,10 +311,10 @@ export class CodeHostSync {
       if (watch.seenComments.includes(comment.id)) continue;
       watch.seenComments = [...watch.seenComments, comment.id].slice(-1000);
       if (comment.own || comment.createdAt < watch.connectedAt) continue;
-      const task = ctx.state.tasks.find((item) => item.projectId === project.id && !item.externalDependency && !item.archivedAt && item.workItem?.number === comment.workItem);
+      const task = ctx.records.tasks({ projectId: project.id, archived: false, workItemNumber: comment.workItem }).find((item) => !item.externalDependency);
       if (!task) continue;
       const request = triggeredRequest(comment.body, trigger);
-      const pending = ctx.state.questions.find((question) => question.taskId === task.id && question.status === 'pending');
+      const pending = ctx.records.questions({ taskId: task.id, status: 'pending' })[0];
       if (!pending && request === null) continue;
       // The host's trust filter (write access) is the first gate and stays silent; the project's rule for linked users is the second.
       if (!comment.trusted) {

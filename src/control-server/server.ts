@@ -79,7 +79,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     directory = auth.store && new Directory(auth.store, { methods: () => auth.methods(), projects: () => service.store.state.projects, project: (projectId) => service.project(projectId), setProjectTeam: (projectId, teamId) => service.setProjectTeam(projectId, teamId), codeHost: (id) => service.codeHosts.get(id), audit: (type, message, data) => service.audit(type, message, data),
       concurrencyLimit: (value) => executionBackends.concurrencyLimit(value, service.store.state.settings.executionMode, 'Team maxConcurrent'), teamsChanged: () => service.teamsChanged() });
     // Teams' own provider credentials; without sign-in there are no teams and every run gets the installation's.
-    credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state });
+    credentials = auth.store && directory && new ProviderCredentials(auth.store, directory, { directory: service.store.directory, audit: (type, message, data) => service.audit(type, message, data), state: () => service.store.state, records: () => service.store.records });
     if (directory) { const teams = directory; service.teamOf = (project) => teams.teamOf(project); service.projectTeam = (project) => teams.projectTeam(project); }
     service.teamCredentials = credentials;
   } catch (error) { await service.close(); throw error; }
@@ -93,13 +93,13 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
   const plugins = new PluginManager(service.store.directory, { state: () => service.publicState(false), tasks: () => service.allTasks(), runs: () => service.allRuns(), taskPage: (query) => service.taskPage(query), runPage: (query) => service.runPage(query), task: (taskId) => service.task(taskId),
     saveTask: (input, taskId) => service.saveTask(input, taskId), sendTaskMessage: (taskId, input) => service.sendTaskMessage(taskId, input),
     registerCodeHost: (pluginId, provider) => { const remove = service.codeHosts.register(pluginId, provider); service.pluginsChanged(); return () => { remove(); service.pluginsChanged(); }; },
-    findTask: (taskId) => service.store.state.tasks.find((task) => task.id === taskId), findRun: (runId) => service.store.state.runs.find((run) => run.id === runId),
+    findTask: (taskId) => service.store.records.task(taskId), findRun: (runId) => service.store.records.run(runId),
     onChange: (listener) => { const changed = (_state: unknown, _delta: unknown, changes: BroadcastChanges): void => listener(changes); service.on('change', changed); return () => { service.off('change', changed); }; } });
   service.pluginPrompt = (task, run) => plugins.promptContributions(task, run);
   service.pluginEnabled = (id) => plugins.isEnabled(id);
   await plugins.start();
   service.pluginsStarted();
-  const permissions = new Permissions({ state: () => service.store.state, directory });
+  const permissions = new Permissions({ state: () => service.store.state, records: () => service.store.records, directory });
   // Code host triggers act as the person their account is linked to, with that person's roles.
   service.codeHostTrigger = (project, host, account, action) => permissions.codeHostTrigger(project, host, account, action);
   const stream = new StateStream({ service, permissions, auth, metrics: service.metrics.recorder });
@@ -144,7 +144,7 @@ export async function startControlServer(options: ControlServerOptions = {}): Pr
     // Every route passes the one permission check first (auth/permissions.ts); a route without a declared permission is refused.
     await permissions.authorize(context.principal, permission, context);
     // Everything the request causes is recorded with its principal and client (audit-log.ts); the route's audit rule records the request itself once it succeeded.
-    const rule = ROUTE_AUDIT[routeKey(found.route)], subject = rule && auditSubject(service.store.state, context.args);
+    const rule = ROUTE_AUDIT[routeKey(found.route)], subject = rule && auditSubject(service.store.state, service.store.records, context.args);
     await auditOrigin({ actor: auditActor(context.principal), source: requestSource(request, context.principal) }, async () => {
       await found.route.handle(context);
       if (rule && subject && response.statusCode < 400) await recordRequest(service.auditLog, context, rule, subject);

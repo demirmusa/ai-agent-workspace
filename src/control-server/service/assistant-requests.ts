@@ -95,7 +95,7 @@ export class AssistantRequests {
     const onOutput = lineReader((line) => { if (ctx.closing) return; const activity = planningActivity(line); if (activity) deps.emit('draft', { projectId, requestId, activity }); });
     try {
       const options = {
-        agents: state.agents, workflows: state.workflows, existingTasks: state.tasks.filter((task) => task.projectId === projectId), skillsCatalog: state.skills, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
+        agents: state.agents, workflows: state.workflows, existingTasks: ctx.records.tasks({ projectId }), skillsCatalog: state.skills, defaultProvider: settings.defaultProvider, defaultModels: settings.defaultModels,
         ...(value.draft === undefined ? {} : { currentDraft: jsonObject(value.draft) }), ...(workspace ? { currentDrafts: currentDrafts.map((draft) => jsonObject(draft)) } : {}), dataDir: ctx.store.directory, signal: abort.signal, onOutput,
         executionMode: state.settings.executionMode, worker: resolveWorker(state.settings, project), providerArgs: deps.launchProviderArgs(project.id), ...this.credentials(project), ...(choice ? { choice } : {}),
       };
@@ -122,8 +122,7 @@ export class AssistantRequests {
     // An optional milestoneId narrows the run to one milestone's tasks; 'none' selects the tasks without a milestone.
     const milestoneId = value.milestoneId === undefined || value.milestoneId === null || value.milestoneId === '' ? '' : text(value.milestoneId, 'milestoneId', 100);
     if (this.organizing.has(projectId)) throw new ControlError('Task organization is already running for this project.', 409);
-    const tasks = ctx.state.tasks.filter((task) => task.projectId === projectId && !task.archivedAt
-      && (!milestoneId || (milestoneId === 'none' ? !task.milestoneId : task.milestoneId === milestoneId)));
+    const tasks = ctx.records.tasks({ projectId, archived: false }).filter((task) => (!milestoneId || (milestoneId === 'none' ? !task.milestoneId : task.milestoneId === milestoneId)));
     if (!tasks.some((task) => task.status === 'backlog' && !task.externalDependency)) throw new ControlError('There are no backlog tasks to organize.', 409);
     const settings = ctx.providerSettings(project.id), provider = settings.defaultProvider; const requestId = newId('organize'); const abort = new AbortController();
     const credentials = this.credentials(project);

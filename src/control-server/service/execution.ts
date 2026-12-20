@@ -36,7 +36,7 @@ export class ExecutionResolver {
   }
   /** The best idle agent profile for a task: matching capabilities and words of the task. */
   chooseAgent(task: Task): AgentDefinition | undefined {
-    const busy = new Set(this.ctx.state.runs.filter((run) => this.ctx.busy(run)).map((run) => run.executionSnapshot?.agent?.id));
+    const busy = new Set(this.ctx.busyRuns().map((run) => run.executionSnapshot?.agent?.id));
     for (const agentId of this.planningAgents) busy.add(agentId);
     const taskWords = new Set(words(`${task.title} ${task.description} ${(task.tags ?? []).join(' ')}`).filter((value) => value.length > 2));
     const score = (agent: AgentDefinition): number => words(`${agent.name} ${agent.description} ${(agent.capabilities ?? []).join(' ')}`).filter((word) => taskWords.has(word)).length;

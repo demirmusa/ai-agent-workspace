@@ -10,6 +10,7 @@ import { ORGANIZER_TOKEN_ROUTES, RUN_TOKEN_ROUTES } from '../run-tokens.js';
 import { VOICE_ROUTE } from '../voice.js';
 import type { ControlState } from '../types.js';
 import type { RunningControlServer } from '../server.js';
+import { WorkRecords } from '../work-records.js';
 import { MASTER, call, ok, oidcOptions, openStream, signInTestKit, signedIn, status } from './helpers/sign-in.js';
 
 const { temporary, provider, boot } = signInTestKit();
@@ -43,7 +44,7 @@ describe('route permissions', () => {
   });
 
   it('refuses everyone, also the local user, on a route without a declared permission', async () => {
-    const permissions = new Permissions({ state: () => ({ projects: [], tasks: [], runs: [], questions: [], schedules: [] }) as unknown as ControlState, directory: undefined });
+    const permissions = new Permissions({ state: () => ({ projects: [], tasks: [], runs: [], questions: [], schedules: [] }) as unknown as ControlState, records: () => new WorkRecords(() => ({ tasks: [], runs: [], questions: [] }) as unknown as ControlState), directory: undefined });
     const request: PermissionRequest = { method: 'GET', parts: ['api', 'x'], args: {}, query: new URLSearchParams(), body: async () => undefined };
     await expect(permissions.authorize({ kind: 'local' }, undefined, request)).rejects.toMatchObject({ statusCode: 403 });
     await expect(permissions.authorize({ kind: 'local' }, 'system', request)).resolves.toBeUndefined();
@@ -63,7 +64,7 @@ describe('visible state', () => {
     resolvedProviderSettings: { pa: {}, pb: {} }, organizations: { pb: {} }, agentAvailability: { agent: { available: false, runId: 'rb', status: 'running' } }, settings: { systemEnabled: true },
   } as unknown as ControlState;
   const directory = { memberships: () => [{ teamId: 'team_a', role: 'viewer' }], teamOf: (project: { teamId?: string }) => project.teamId ?? 'default' };
-  const permissions = new Permissions({ state: () => state, directory: directory as never });
+  const permissions = new Permissions({ state: () => state, records: () => new WorkRecords(() => state), directory: directory as never });
   const viewer = { kind: 'user', user: { id: 'u', admin: false }, session: {} } as never;
 
   it('shows a viewer of team A nothing of team B: projects, tasks, runs, questions, journal, schedules, workflows and keyed records', () => {
