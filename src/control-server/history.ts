@@ -7,19 +7,20 @@ import { mapLimit } from '../shared/core/concurrency.js';
 import { indexedTitles, summarizeHistory, type HistorySummary, type SourceFile } from './history-summary.js';
 import { aiProviders } from './ai-providers/index.js';
 import { isPathInside, pathKey } from '../shared/core/paths.js';
-import { HISTORY_LIMITS, containsMarker, firstPublicUser, historyPagination, metaIdentity, sessionMeta, stamp, titleText } from './history-records.js';
+import { HISTORY_LIMITS, cachedPrefix, containsMarker, firstPublicUser, historyPagination, metaIdentity, sessionMeta, stamp, titleText } from './history-records.js';
 import { readTranscriptPage, type TranscriptQuery } from './history-transcript.js';
 import { UUID, isUnlinkedFile, jsonRows, openReadOnly, readRange } from './source-files.js';
 import { ControlError, type AgentExecutionStatus, type HistoricalSession, type HistoryProvider, type Project, type RunExecutionInfo, type SessionHistoryPage, type SessionHistoryDetail, type SessionHistorySort } from './types.js';
 
 export { HISTORY_LIMITS, codexToolInput, toolActivity } from './history-records.js';
-export interface HistoryOptions { codexHome?: string; claudeHome?: string }
+export type HistoryOptions = Partial<Record<`${HistoryProvider}Home`, string>>;
 /** `managed`: a session AIWS launched for one of its runs, read without the project cwd filter. */
 export interface HistoryPointer { session: HistoricalSession; path: string; root: string; related?: boolean; managed?: boolean; childAgentId?: string; startOrdinal?: number }
 type Pointer = HistoryPointer;
 const sourceFingerprint = (stat: import('node:fs').Stats): string => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 interface Verification { fingerprint: string; source: SourceFile; cwd: string; at: number; summary?: HistorySummary }
-interface Index { expires: number; pointers: Pointer[]; warnings: string[] }
+interface Index { expires: number; pointers: Pointer[]; warnings: string[]; bytes: number }
+const INDEX_MS = 30000, REFRESH_MS = 2000, INDEX_PROJECTS = 12, SEARCH_CACHE_CHARS = 1024;
 const SORTS: readonly SessionHistorySort[] = ['recent', 'oldest', 'created'];
 /** A source verified this recently and unchanged since (same size and times) is not re-read by the next check. */
 const VERIFIED_MS = 5000;
@@ -57,10 +58,11 @@ export class SessionHistory {
   private titles: { fingerprint: string; values: Map<string, string> } | undefined;
   private titleLoading: Promise<Map<string, string>> | undefined;
   private hydrated = new WeakSet<Pointer>();
+  private shortened = new WeakSet<Pointer>();
   private haystacks = new WeakMap<Pointer, { source: string; text: string }>();
   private verified = new WeakMap<Pointer, Verification>();
   constructor(options: HistoryOptions = {}) {
-    this.roots = { codex: resolve(options.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex')), claude: resolve(options.claudeHome ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')) };
+    this.roots = Object.fromEntries(aiProviders.historyIds().map(id => [id, resolve(options[`${id}Home`] ?? aiProviders.require(id).homeDirectory(process.env, homedir()))])) as Record<HistoryProvider, string>;
   }
   home(provider: HistoryProvider): string { return this.roots[provider]; }
   /** Opens a verified source; `read` receives the open file and its size. */
@@ -69,12 +71,21 @@ export class SessionHistory {
     const file = await openReadOnly(pointer.path);
     try { return await read(file, (await file.stat()).size); } finally { await file.close(); }
   }
-  /** Hydrate only visible/selected sources; large provider setup records need not fit the metadata prefix. */
-  private async hydrateFirstUser(pointer: HistoryPointer): Promise<void> {
-    if (pointer.session.firstUserMessage) return;
-    await this.withSource(pointer, async (file, size) => {
+  /** The index only needs the searchable prefix. List and import requests still
+   * receive the full public message up to the existing display limit. */
+  private rememberFirstUser(pointer: Pointer, message: string): void {
+    pointer.session.firstUserMessage = cachedPrefix(message, HISTORY_LIMITS.searchText);
+    if (message.length > HISTORY_LIMITS.searchText) this.shortened.add(pointer);
+    else this.shortened.delete(pointer);
+  }
+  private async hydrateFirstUser(pointer: Pointer, full = false): Promise<string | undefined> {
+    if (pointer.session.firstUserMessage && (!full || !this.shortened.has(pointer))) return pointer.session.firstUserMessage;
+    return this.withSource(pointer, async (file, size) => {
       const message = firstPublicUser(jsonRows((await readRange(file, 0, Math.min(size, HISTORY_LIMITS.firstUserBytes))).toString('utf8')), pointer.session.provider);
-      if (message) { pointer.session.firstUserMessage = message.slice(0, 100000); pointer.session.title = titleText(message); }
+      if (!message) return undefined;
+      if (!pointer.session.firstUserMessage) pointer.session.title = titleText(message);
+      this.rememberFirstUser(pointer, message);
+      return message.slice(0, HISTORY_LIMITS.userText);
     });
   }
   /** Only execution labels are exposed; prompts, config and reasoning content stay private. */
@@ -85,11 +96,12 @@ export class SessionHistory {
       const budget = HISTORY_LIMITS.pageBytes;
       const rows = await read(0, Math.min(size, budget));
       if (size > budget) rows.push(...await read(Math.max(budget, size - budget), Math.min(size - budget, budget)));
+      const indexed = indexedTitles(pointer);
       for (const row of rows) {
         if (row.sessionId && row.sessionId !== pointer.session.sessionId) continue;
-        if (pointer.session.provider === 'codex' && row.type === 'session_meta' && row.payload?.id === pointer.session.sessionId && typeof row.payload?.git?.branch === 'string') info.branch = row.payload.git.branch.slice(0, 500);
-        const context = pointer.session.provider === 'codex' && row.type === 'turn_context' ? row.payload : undefined;
-        const model = context?.model ?? (pointer.session.provider === 'claude' && row.type === 'assistant' && !row.isSidechain ? row.message?.model : undefined);
+        if (indexed && row.type === 'session_meta' && row.payload?.id === pointer.session.sessionId && typeof row.payload?.git?.branch === 'string') info.branch = row.payload.git.branch.slice(0, 500);
+        const context = indexed && row.type === 'turn_context' ? row.payload : undefined;
+        const model = context?.model ?? (!indexed && row.type === 'assistant' && !row.isSidechain ? row.message?.model : undefined);
         if (typeof model === 'string' && model.length <= 200) { info.model = model; info.modelSource = 'reported'; }
         const effort = context?.effort ?? context?.reasoning_effort;
         if (typeof effort === 'string' && effort.length <= 100) info.reasoningEffort = effort;
@@ -118,21 +130,53 @@ export class SessionHistory {
    * generated itself (Claude Code `ai-title`), and only then the first user message. Check for changes on each call so a
    * rename made outside AIWS shows up the next time the list loads.
    */
-  async canonicalTitle(pointer: HistoryPointer, summary?: HistorySummary): Promise<string> {
+  async canonicalTitle(pointer: HistoryPointer): Promise<string> {
     await this.hydrateFirstUser(pointer);
     if (indexedTitles(pointer)) return (await this.codexTitles())?.get(pointer.session.sessionId) ?? pointer.session.title;
-    try { return (summary ?? (await this.summaries([pointer]))[0]!).title || pointer.session.title; }
-    catch { return pointer.session.title; }
+    try { return (await this.summaries([pointer]))[0]!.title || pointer.session.title; }
+    catch (error) { if (error instanceof ControlError && error.statusCode === 409) return pointer.session.title; throw error; }
+  }
+  private async namedSession(pointer: Pointer, summary: HistorySummary, names: Map<string, string> | null): Promise<HistoricalSession> {
+    const firstUserMessage = await this.hydrateFirstUser(pointer, true);
+    const title = (indexedTitles(pointer) ? names?.get(pointer.session.sessionId) : summary.title) || pointer.session.title;
+    return { ...pointer.session, ...(firstUserMessage ? { firstUserMessage } : {}), title, status: summary.status };
   }
   // A task's removed worktree keeps its sessions under the recorded folder, so only the project listing requires the folder.
   private async scope(project: Project, strict = false): Promise<string> {
     try { return await realpath(project.repositoryPath); } catch { if (strict) throw new ControlError('Project folder is unavailable. Restore it before opening its sessions.', 409); return resolve(project.repositoryPath); }
   }
+  /** Expire on access, with no idle timer. Reserve space for search and title
+   * hydration in each entry so a later search cannot grow past the budget. */
+  private pruneIndexes(now: number, incoming?: Index): void {
+    let bytes = incoming?.bytes ?? 0;
+    for (const [key, index] of this.indexes) {
+      if (index.expires <= now) this.indexes.delete(key);
+      else bytes += index.bytes;
+    }
+    for (const [key, index] of this.indexes) {
+      if (this.indexes.size + Number(Boolean(incoming)) <= INDEX_PROJECTS && bytes <= HISTORY_LIMITS.scanBytes) break;
+      this.indexes.delete(key);
+      bytes -= index.bytes;
+    }
+  }
   private async index(project: Project, refresh = false, strict = false): Promise<Index> {
-    const cwd = await this.scope(project, strict); const cacheKey = pathKey(cwd); const previous = this.indexes.get(cacheKey);
-    if (previous && previous.expires > Date.now() && (!refresh || previous.expires - 28000 > Date.now())) return previous;
+    const cwd = await this.scope(project, strict), cacheKey = pathKey(cwd), now = Date.now();
+    this.pruneIndexes(now);
+    const previous = this.indexes.get(cacheKey);
+    if (previous && (!refresh || previous.expires - INDEX_MS + REFRESH_MS > now)) {
+      this.indexes.delete(cacheKey);
+      this.indexes.set(cacheKey, previous);
+      return previous;
+    }
     const active = this.pending.get(cacheKey); if (active) return active;
-    const promise = this.scan(cwd).then((index) => { if (this.indexes.size >= 100) this.indexes.delete(this.indexes.keys().next().value!); this.indexes.set(cacheKey, index); return index; }).finally(() => this.pending.delete(cacheKey));
+    const promise = this.scan(cwd).then((index) => {
+      this.indexes.delete(cacheKey);
+      if (index.bytes <= HISTORY_LIMITS.scanBytes) {
+        this.pruneIndexes(Date.now(), index);
+        this.indexes.set(cacheKey, index);
+      }
+      return index;
+    }).finally(() => this.pending.delete(cacheKey));
     this.pending.set(cacheKey, promise); return promise;
   }
   /**
@@ -141,33 +185,46 @@ export class SessionHistory {
    * Order is fixed at scan time so cursors stay stable while visible rows are hydrated.
    */
   async list(project: Project, query: { provider?: unknown; limit?: unknown; cursor?: unknown; refresh?: unknown; q?: unknown; sort?: unknown } = {}, options: { subagents?: (pointer: HistoryPointer) => Promise<number> } = {}): Promise<SessionHistoryPage> {
-    if (query.provider !== undefined && query.provider !== '' && !aiProviders.isHistoryProvider(query.provider)) throw new ControlError('History provider must be codex or claude.');
+    if (query.provider !== undefined && query.provider !== '' && !aiProviders.isHistoryProvider(query.provider)) throw new ControlError(`History provider must be ${aiProviders.historyIds().join(' or ')}.`);
     const sort = query.sort === undefined || query.sort === '' ? 'recent' : String(query.sort) as SessionHistorySort;
     if (!SORTS.includes(sort)) throw new ControlError('History sort must be recent, oldest or created.');
     const terms = searchTerms(query.q); const { count, offset } = historyPagination(query.limit, query.cursor, 30, 100); const index = await this.index(project, query.refresh === '1' || query.refresh === true, true);
-    const matched = terms.length ? await this.search(index.pointers, terms) : index.pointers;
-    const counts: Record<HistoryProvider, number> = { codex: 0, claude: 0 }; for (const item of matched) counts[item.session.provider]++;
-    const filtered = matched.filter((item) => !query.provider || item.session.provider === query.provider);
-    const items = sort === 'oldest' ? [...filtered].reverse() : sort === 'created' ? [...filtered].sort((a, b) => b.session.createdAt.localeCompare(a.session.createdAt) || a.session.id.localeCompare(b.session.id)) : filtered;
-    const visible = items.slice(offset, offset + count), summaries = await this.summaries(visible);
+    const searchNames = terms.length && index.pointers.some(indexedTitles) ? await this.codexTitles() : null;
+    const matched = terms.length ? await this.search(index.pointers, terms, searchNames) : index.pointers;
+    const counts = Object.fromEntries(aiProviders.historyIds().map(id => [id, 0])) as Record<HistoryProvider, number>;
+    const ordered = sort === 'created' ? [...matched].sort((a, b) => b.session.createdAt.localeCompare(a.session.createdAt) || a.session.id.localeCompare(b.session.id)) : matched;
+    const visible: Pointer[] = [];
+    let total = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      const item = ordered[sort === 'oldest' ? ordered.length - 1 - i : i]!;
+      counts[item.session.provider]++;
+      if (query.provider && item.session.provider !== query.provider) continue;
+      if (total >= offset && visible.length < count) visible.push(item);
+      total++;
+    }
+    const summaries = await this.summaries(visible);
+    const names = terms.length ? searchNames : visible.some(indexedTitles) ? await this.codexTitles() : null;
     const page = await mapLimit(visible, 8, async (pointer, i) => {
-      const current = summaries[i]!, title = await this.canonicalTitle(pointer, current);
+      const session = await this.namedSession(pointer, summaries[i]!, names);
       const subagents = options.subagents ? await options.subagents(pointer).catch(() => 0) : 0;
-      return { ...pointer.session, title, status: current.status, ...(subagents ? { subagentCount: subagents } : {}) };
+      if (subagents) session.subagentCount = subagents;
+      return session;
     });
-    return { items: structuredClone(page), nextCursor: offset + count < items.length ? String(offset + count) : null, total: items.length, counts, warnings: [...index.warnings] };
+    return { items: page, nextCursor: offset + count < total ? String(offset + count) : null, total, counts, warnings: [...index.warnings] };
   }
-  private async search(pointers: Pointer[], terms: string[]): Promise<Pointer[]> {
+  private async search(pointers: Pointer[], terms: string[], names: Map<string, string> | null): Promise<Pointer[]> {
     // Large provider setup records can push the first request past the scan prefix.
     // Read those once per index generation, in small bounded batches.
     const missing = pointers.filter((pointer) => !pointer.session.firstUserMessage && !this.hydrated.has(pointer)).slice(0, HISTORY_LIMITS.searchHydrate);
-    for (let start = 0; start < missing.length; start += 8) await Promise.all(missing.slice(start, start + 8).map(async (pointer) => { this.hydrated.add(pointer); try { await this.hydrateFirstUser(pointer); } catch { /* Unreadable sources stay searchable by title and ID. */ } }));
-    const names = pointers.some(indexedTitles) ? await this.codexTitles() : null;
+    await mapLimit(missing, 8, async (pointer) => {
+      this.hydrated.add(pointer);
+      try { await this.hydrateFirstUser(pointer); } catch { /* Unreadable sources stay searchable by title and ID. */ }
+    });
     return pointers.filter((pointer) => {
       const title = (indexedTitles(pointer) ? names?.get(pointer.session.sessionId) : undefined) ?? pointer.session.title;
       let cached = this.haystacks.get(pointer);
       const source = `${title}\0${pointer.session.firstUserMessage?.length ?? 0}`;
-      if (!cached || cached.source !== source) { cached = { source, text: searchable(`${title}\n${(pointer.session.firstUserMessage ?? '').slice(0, HISTORY_LIMITS.searchText)}\n${pointer.session.sessionId}`) }; this.haystacks.set(pointer, cached); }
+      if (!cached || cached.source !== source) { cached = { source, text: searchable(`${title}\n${(pointer.session.firstUserMessage ?? '').slice(0, HISTORY_LIMITS.searchText)}\n${pointer.session.sessionId}`) }; if (cached.text.length <= SEARCH_CACHE_CHARS) this.haystacks.set(pointer, cached); }
       const text = cached.text; return terms.every((term) => text.includes(term));
     });
   }
@@ -177,9 +234,10 @@ export class SessionHistory {
     if (!pointer) pointer = (await this.index(project, true)).pointers.find((item) => item.session.id === sourceId);
     if (!pointer) throw new ControlError('Session not found in this project. Refresh sessions or restore the original history file.', 404);
     const current = (await this.summaries([pointer], await this.scope(project)))[0]!;
-    pointer.session.title = await this.canonicalTitle(pointer, current);
+    const session = await this.namedSession(pointer, current, indexedTitles(pointer) ? await this.codexTitles() : null);
+    pointer.session.title = session.title;
     pointer.session.status = current.status;
-    return pointer;
+    return this.shortened.has(pointer) ? { ...pointer, session } : pointer;
   }
   async findSession(project: Project, provider: HistoryProvider, sessionId: string): Promise<Pointer | null> {
     let index = await this.index(project); let pointer = index.pointers.find((item) => item.session.provider === provider && item.session.sessionId === sessionId);
@@ -218,9 +276,10 @@ export class SessionHistory {
       try { if ((await lstat(directory)).isSymbolicLink()) return []; const handle = await opendir(directory); const entries = []; for await (const entry of handle) { if (!entry.isSymbolicLink()) entries.push({ name: entry.name, directory: entry.isDirectory() }); if (entries.length >= HISTORY_LIMITS.entries) break; } return entries; } catch { return []; }
     };
     const recent = async (path: string): Promise<boolean> => { try { return (await lstat(path)).mtimeMs >= since; } catch { return false; } };
-    if (provider === 'claude') {
+    const layout = aiProviders.require(provider).historyLayout!;
+    if (!layout.indexedTitles) {
       // Claude names a project folder after its cwd with every non-alphanumeric character replaced; long paths get a suffix.
-      const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-'); const projects = join(root, 'projects');
+      const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-'); const projects = join(root, layout.folders[0]!);
       const folders = (await listing(projects)).filter((entry) => entry.directory && (sessionId || pathKey(entry.name) === pathKey(folder) || folder.length > 200 && pathKey(entry.name).startsWith(pathKey(folder.slice(0, 200))))).map((entry) => entry.name);
       folders.sort((a, b) => Number(pathKey(b) === pathKey(folder)) - Number(pathKey(a) === pathKey(folder)));
       for (const name of folders) {
@@ -231,7 +290,7 @@ export class SessionHistory {
       // Codex rollouts live under sessions/YYYY/MM/DD (local date); check the days around the run start.
       const start = Number.isFinite(since) ? since : Date.now(); const days = new Set<string>();
       for (let offset = -1; offset <= 2; offset++) { const day = new Date(start + offset * 86_400_000); days.add(join(String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'))); }
-      for (const folder of ['sessions', 'archived_sessions']) for (const day of days) for (const entry of await listing(join(root, folder, day))) {
+      for (const folder of layout.folders) for (const day of days) for (const entry of await listing(join(root, folder, day))) {
         const path = join(root, folder, day, entry.name);
         if (!entry.directory && entry.name.endsWith('.jsonl') && (sessionId ? entry.name.includes(sessionId) : await recent(path))) candidates.push(path);
       }
@@ -247,7 +306,7 @@ export class SessionHistory {
         const rows = jsonRows((await readRange(file, 0, Math.min(stat.size, HISTORY_LIMITS.firstUserBytes))).toString('utf8'));
         const meta = sessionMeta(rows, provider); const { sessionId: id, cwd: sourceCwd } = metaIdentity(meta, provider);
         if (typeof id !== 'string' || !UUID.test(id) || sessionId && id.toLowerCase() !== sessionId.toLowerCase() || typeof sourceCwd !== 'string' || !isAbsolute(sourceCwd) || !isPathInside(pathKey(cwd), pathKey(resolve(sourceCwd)))) continue;
-        if (provider === 'codex' && meta?.payload?.source?.subagent) continue;
+        if (layout.indexedTitles && meta?.payload?.source?.subagent) continue;
         if (!sessionId && !containsMarker(rows, provider, identity.marker!)) continue;
         const title = firstPublicUser(rows, provider); const updatedAt = stat.mtime.toISOString();
         const session: HistoricalSession = { id: historyId(provider, id, cwd), provider, sessionId: id, title: titleText(title) || `${aiProviders.require(provider).name} · ${id.slice(0, 8)}`, cwd, createdAt: stamp(meta.timestamp ?? meta.payload?.timestamp, updatedAt), updatedAt, canResume: false };
@@ -295,7 +354,13 @@ export class SessionHistory {
   }
   /** Source lookup for a proven live process; no arbitrary source file path is accepted. */
   async discover(identities: Array<{ provider: HistoryProvider; sessionId: string }>): Promise<HistoryPointer[]> {
-    const selected = new Set(identities.filter((item) => UUID.test(item.sessionId)).map((item) => `${item.provider}:${item.sessionId}`));
+    const selected = new Map<HistoryProvider, Set<string>>();
+    for (const { provider, sessionId } of identities) {
+      if (!UUID.test(sessionId)) continue;
+      const ids = selected.get(provider) ?? new Set<string>();
+      ids.add(sessionId);
+      selected.set(provider, ids);
+    }
     if (!selected.size) return [];
     const index = await this.scan(undefined, selected); return index.pointers;
   }
@@ -312,10 +377,12 @@ export class SessionHistory {
     const verified = await mapLimit(pointers, 8, (pointer) => this.verify(pointer, cwd ?? pointer.session.cwd));
     const missing = verified.flatMap((file, i) => file.summary ? [] : [{ pointer: pointers[i]!, file, source: file.source }]);
     if (missing.length) {
-      let results;
-      try { results = await summarizeHistory(missing); }
-      catch { throw new ControlError(CHANGED, 409); }
-      for (const [i, source] of missing.entries()) source.file.summary = results[i]!;
+      const results = await summarizeHistory(missing);
+      for (const [i, source] of missing.entries()) {
+        const summary = results[i];
+        if (!summary) throw new ControlError(CHANGED, 409);
+        source.file.summary = summary;
+      }
     }
     return verified.map(({ summary }, i) => {
       const session = pointers[i]!.session;
@@ -323,18 +390,20 @@ export class SessionHistory {
       return summary!;
     });
   }
-  private async scan(cwd?: string, selected?: Set<string>): Promise<Index> {
+  private async scan(cwd?: string, selected?: Map<HistoryProvider, Set<string>>): Promise<Index> {
     const byId = new Map<string, Pointer>(); const warnings = new Set<string>(); let files = 0, entries = 0, bytes = 0;
     const visit = async (directory: string, root: string, provider: HistoryProvider, depth: number): Promise<void> => {
+      const layout = aiProviders.require(provider).historyLayout!;
+      const selectedIds = selected?.get(provider), names = selectedIds ? [...selectedIds] : undefined;
       if (depth > 5 || entries >= HISTORY_LIMITS.entries || files >= HISTORY_LIMITS.files || bytes >= HISTORY_LIMITS.scanBytes) { warnings.add('History scan reached its safety limit; some older sessions may be omitted.'); return; }
       let children; try { const handle = await opendir(directory); children = []; for await (const entry of handle) { children.push(entry); if (children.length >= HISTORY_LIMITS.entries) break; } } catch { return; }
       children.sort((a, b) => b.name.localeCompare(a.name));
       for (const entry of children) {
         if (++entries > HISTORY_LIMITS.entries || files >= HISTORY_LIMITS.files || bytes >= HISTORY_LIMITS.scanBytes) { warnings.add('History scan reached its safety limit; some older sessions may be omitted.'); break; }
         if (entry.isSymbolicLink()) continue; const path = join(directory, entry.name);
-        if (entry.isDirectory()) { if (provider === 'codex' || depth === 0) await visit(path, root, provider, depth + 1); continue; }
+        if (entry.isDirectory()) { if (layout.indexedTitles || depth === 0) await visit(path, root, provider, depth + 1); continue; }
         if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue; files++;
-        if (selected && ![...selected].some((identity) => identity.startsWith(`${provider}:`) && entry.name.includes(identity.slice(provider.length + 1)))) continue;
+        if (names && !names.some(id => entry.name.includes(id))) continue;
         let file;
         try {
           if (await realpath(path) !== path) continue;
@@ -347,31 +416,38 @@ export class SessionHistory {
             const rest = await readRange(file, head.length, Math.min(stat.size - head.length, HISTORY_LIMITS.firstUserBytes - head.length, HISTORY_LIMITS.scanBytes - bytes)); bytes += rest.length;
             head = Buffer.concat([head, rest]); rows = jsonRows(head.toString('utf8')); meta = sessionMeta(rows, provider);
           }
-          if (provider === 'codex' && meta?.payload?.source?.subagent) continue;
+          if (layout.indexedTitles && meta?.payload?.source?.subagent) continue;
           const { sessionId, cwd: sourceCwd } = metaIdentity(meta, provider);
           if (typeof sessionId !== 'string' || !UUID.test(sessionId) || typeof sourceCwd !== 'string') continue;
-          if (selected && !selected.has(`${provider}:${sessionId}`)) continue;
+          if (selectedIds && !selectedIds.has(sessionId)) continue;
           let actualCwd: string; try { actualCwd = await realpath(sourceCwd); } catch { continue; } if (cwd && pathKey(actualCwd) !== pathKey(cwd)) continue;
           const title = firstPublicUser(rows, provider);
           const timestamp = stat.mtime.toISOString(); const id = historyId(provider, sessionId, actualCwd);
-          const session: HistoricalSession = { id, provider, sessionId, title: titleText(title) || `${aiProviders.require(provider).name} · ${sessionId.slice(0, 8)}`, ...(title.trim() ? { firstUserMessage: title.slice(0, 100000) } : {}), cwd: actualCwd, createdAt: stamp(meta.timestamp ?? meta.payload?.timestamp, timestamp), updatedAt: timestamp, canResume: true };
-          const pointer = { session, path, root }; try { await this.verify(pointer, actualCwd, rows); } catch { continue; }
+          const session: HistoricalSession = { id, provider, sessionId, title: titleText(title) || `${aiProviders.require(provider).name} · ${sessionId.slice(0, 8)}`, cwd: actualCwd, createdAt: stamp(meta.timestamp ?? meta.payload?.timestamp, timestamp), updatedAt: timestamp, canResume: true };
+          const pointer = { session, path, root };
+          if (title.trim()) this.rememberFirstUser(pointer, title);
+          try { await this.verify(pointer, actualCwd, rows); } catch { continue; }
           if (selected) session.title = await this.canonicalTitle(pointer);
           const previous = byId.get(id); if (!previous || previous.session.updatedAt < timestamp) byId.set(id, pointer);
         } catch { warnings.add('Some unreadable or unsupported history files were skipped.'); } finally { await file?.close(); }
       }
     };
-    for (const provider of ['codex', 'claude'] as const) {
+    for (const provider of aiProviders.historyIds()) {
+      if (selected && !selected.has(provider)) continue;
       const root = this.roots[provider];
       try { if ((await lstat(root)).isSymbolicLink() || pathKey(await realpath(root)) !== pathKey(root)) { warnings.add(`${provider} history root cannot be a symbolic link.`); continue; } } catch { continue; }
-      for (const folder of provider === 'codex' ? ['sessions', 'archived_sessions'] : ['projects']) {
+      for (const folder of aiProviders.require(provider).historyLayout!.folders) {
         const directory = join(root, folder); try { if ((await lstat(directory)).isSymbolicLink()) continue; } catch { continue; }
         await visit(directory, root, provider, 0);
       }
     }
     const pointers = [...byId.values()];
     pointers.sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt) || a.session.id.localeCompare(b.session.id));
-    return { pointers, warnings: [...warnings], expires: Date.now() + 30000 };
+    // Count UTF-16 path/message storage, plus metadata, a small normalized
+    // search entry and the maximum preview still missing after this scan.
+    const weight = pointers.reduce((sum, { session, path }) => sum + 3072 + 2 * (path.length + session.cwd.length
+      + SEARCH_CACHE_CHARS + (session.firstUserMessage?.length ?? HISTORY_LIMITS.searchText)), 1024);
+    return { pointers, warnings: [...warnings], expires: Date.now() + INDEX_MS, bytes: weight };
   }
   async detail(project: Project, sourceId: string, query: { limit?: unknown; cursor?: unknown } = {}): Promise<SessionHistoryDetail> {
     return this.readPointer(await this.resolve(project, sourceId), query);

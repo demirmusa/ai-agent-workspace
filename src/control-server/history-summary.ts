@@ -6,7 +6,7 @@ import { inspectNative } from './native-inspect.js';
 import type { AgentExecutionStatus } from './types.js';
 
 export interface HistorySummary { status: AgentExecutionStatus; title: string; timestamp: string }
-export const indexedTitles = (pointer: HistoryPointer): boolean => aiProviders.require(pointer.session.provider).historyTitles === 'index';
+export const indexedTitles = (pointer: HistoryPointer): boolean => aiProviders.require(pointer.session.provider).historyLayout!.indexedTitles;
 
 interface Candidates {
   status: AgentExecutionStatus | null;
@@ -33,12 +33,11 @@ function summary(value: Candidates): HistorySummary {
 }
 
 export interface SourceFile { size: number; device: number; inode: number; created: number }
-export async function summarizeHistory(files: Array<{ pointer: HistoryPointer; source: SourceFile }>): Promise<HistorySummary[]> {
+export async function summarizeHistory(files: Array<{ pointer: HistoryPointer; source: SourceFile }>): Promise<Array<HistorySummary | null>> {
   const input = files.map(({ pointer, source }) => JSON.stringify({ path: pointer.path, id: pointer.session.sessionId, indexed: indexedTitles(pointer), ...source }) + '\n');
-  const result: HistorySummary[] = [];
+  const result: Array<HistorySummary | null> = [];
   await inspectNative(NATIVE_CONTRACT.inspection.historyCommand, input, (value) => {
-    if (!value) throw new Error('Session source changed.');
-    result.push(summary(value as Candidates));
+    result.push(value === null ? null : summary(value as Candidates));
   });
   if (result.length !== files.length) throw new Error('Incomplete session summary.');
   return result;

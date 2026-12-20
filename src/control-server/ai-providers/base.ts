@@ -22,8 +22,8 @@ export abstract class AIProvider implements IAIProvider {
   readonly credentialEnv: readonly string[] = [];
   readonly homeEnv: string | null = null;
   readonly nativeTerminal: boolean = true;
-  readonly historyTitles: IAIProvider['historyTitles'] = null;
-  get history(): boolean { return this.historyTitles !== null; }
+  readonly historyLayout: IAIProvider['historyLayout'] = null;
+  get history(): boolean { return this.historyLayout !== null; }
   readonly sessionConversation: boolean = false;
   readonly assignsSessionId: boolean = false;
   readonly sessionIdPattern: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
