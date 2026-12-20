@@ -86,6 +86,9 @@ describe('container images', () => {
     expect(dockerfile).toContain('COPY --from=build /app/dist ./dist');
     expect(dockerfile).toContain('COPY --from=deps /app/node_modules ./node_modules');
     expect(dockerfile).toMatch(/npm ci --omit=dev --ignore-scripts && npm rebuild node-pty/);
+    expect(dockerfile).toContain('test -f node_modules/node-pty/build/Release/pty.node');
+    expect(dockerfile).toContain('COPY --from=build /ui/node_modules ./node_modules');
+    expect(dockerfile).toContain('node_modules/node-pty/prebuilds');
   });
 
   it('cross-compiles the native binary on the build machine with the toolchain CI uses', () => {
@@ -114,6 +117,8 @@ describe('container images', () => {
     expect(worker).toContain(`RUN ln -s /app/${directory}/${name} /usr/local/bin/aiws`);
     expect(worker).toContain('git config --system user.name "AI Agent Workspace"');
     expect(worker).toMatch(/^USER node$/m);
+    expect(worker).toContain('test ! -L "$opencode/bin/opencode.exe"');
+    expect(worker).toContain('&& opencode --version');
   });
 
   it('builds a UI image of the static native binary and the staged UI files alone', () => {

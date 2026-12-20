@@ -16,6 +16,7 @@ import type { RunRecord } from './codecs/runs.js';
 import type { SqlValue } from './mapping.js';
 import type { Records } from './records.js';
 import { sessionLinksSql, type SessionLink } from './session-links.js';
+import { latestRunSelection } from './work-queries.js';
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number }
 export const PAGE_LIMIT = { default: 50, max: 200 } as const;
@@ -47,11 +48,15 @@ export const TASK_PAGE_ORDERS: readonly TaskPageOrder[] = ['created', 'updated']
 export interface RunPageQuery extends Common {
   ids?: readonly string[] | undefined;
   taskIds?: readonly string[] | undefined;
+  /** Only the newest run and newest agent run of each specified task, as in the live state. */
+  latest?: boolean | undefined;
   statuses?: readonly string[] | undefined;
   /** Only runs that finished at or after this time (ISO 8601). */
   finishedSince?: string | undefined;
   /** Only runs that started at or after this time (ISO 8601). */
   startedSince?: string | undefined;
+  /** Only runs started on or before this time (ISO 8601), for a fixed timeline window. */
+  startedThrough?: string | undefined;
 }
 export interface QuestionPageQuery extends Common {
   ids?: readonly string[] | undefined;
@@ -97,6 +102,15 @@ class Conditions {
     if (values === undefined) return;
     if (!values.length) { this.add('0'); return; }
     this.add(`${column} IN (${values.map(() => '?').join(', ')})`, ...values);
+  }
+  /** By-id lookups check the parent task by key instead of listing a project's entire history. */
+  visibleTasks(table: 'runs' | 'questions', projectIds: readonly string[] | undefined, byId: boolean): void {
+    if (!projectIds) return;
+    const tasks = new Conditions();
+    tasks.in('project_id', projectIds);
+    this.add(byId
+      ? `EXISTS (SELECT 1 FROM tasks WHERE id = ${table}.task_id AND ${tasks.where})`
+      : `task_id IN (SELECT id FROM tasks WHERE ${tasks.where})`, ...tasks.params);
   }
   get where(): string { return this.clauses.join(' AND '); }
 }
@@ -146,16 +160,21 @@ export class RecordPages {
 
   runs(query: RunPageQuery): Page<RunRecord> {
     const where = new Conditions();
-    if (query.projectIds) { where.add(`task_id IN (SELECT id FROM tasks WHERE ${query.projectIds.length ? `project_id IN (${query.projectIds.map(() => '?').join(', ')})` : '0'})`, ...query.projectIds); }
-    where.in('id', query.ids); where.in('task_id', query.taskIds); where.in('status', query.statuses);
+    where.visibleTasks('runs', query.projectIds, Boolean(query.ids || query.taskIds));
+    where.in('id', query.ids); where.in('status', query.statuses);
+    if (query.latest) {
+      if (!query.taskIds?.length || query.taskIds.length > PAGE_LIMIT.max) throw new ControlError(`latest requires 1..${PAGE_LIMIT.max} task ids.`);
+      where.add(`id IN (${latestRunSelection(query.taskIds)})`, ...query.taskIds);
+    } else where.in('task_id', query.taskIds);
     if (query.finishedSince) where.add('finished_at >= ?', query.finishedSince);
     if (query.startedSince) where.add('started_at >= ?', query.startedSince);
+    if (query.startedThrough) where.add('started_at <= ?', query.startedThrough);
     return this.page(this.tables.runs, where, 'started_at', query);
   }
 
   questions(query: QuestionPageQuery): Page<Question> {
     const where = new Conditions();
-    if (query.projectIds) { where.add(`task_id IN (SELECT id FROM tasks WHERE ${query.projectIds.length ? `project_id IN (${query.projectIds.map(() => '?').join(', ')})` : '0'})`, ...query.projectIds); }
+    where.visibleTasks('questions', query.projectIds, Boolean(query.ids || query.taskIds || query.runIds));
     where.in('id', query.ids); where.in('task_id', query.taskIds); where.in('run_id', query.runIds); where.in('status', query.statuses);
     return this.page(this.tables.questions, where, 'created_at', query);
   }

@@ -64,7 +64,7 @@ import { RunOutput } from './service/run-output.js';
 import { RESTART_CONTINUE_MESSAGE, RunPromptBuilder, type PluginPrompt } from './service/run-prompt.js';
 import { RunReports } from './service/run-reports.js';
 import { SettingsManager } from './service/settings.js';
-import { liveRecords, runView, stateView, taskRunUsage, taskViews, type RecordViews } from './service/state-view.js';
+import { liveRecords, runView, stateView, taskViews, type RecordViews } from './service/state-view.js';
 import type { Page, QuestionPageQuery, RunPageQuery, TaskPageQuery } from './db/record-pages.js';
 import { TaskFieldValidator } from './service/task-fields.js';
 import { TaskManager } from './service/tasks.js';
@@ -372,13 +372,13 @@ export class ControlService extends EventEmitter {
   /** The state clients receive: the live state (state-view.ts liveRecords), or with `all` every task, run and question. */
   publicState(includeJournal = true, all = false): ControlState { return this.view(includeJournal, all); }
   /** A page of tasks, runs or questions read from the database (db/record-pages.ts), as clients receive them. */
-  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = taskRunUsage(this.store.records.usageRuns(ids), new Set(ids)); return { ...page, items: taskViews(page.items, this.store.journal, usage) }; }
+  taskPage(query: TaskPageQuery): Page<Task> { const page = this.store.pages().tasks(query), ids = page.items.map((task) => task.id), usage = this.store.records.runUsage(ids); return { ...page, items: taskViews(page.items, this.store.journal, usage) }; }
   runPage(query: RunPageQuery): Page<Run> { const page = this.store.pages().runs(query), current = Date.now(); return { ...page, items: page.items.map((run) => runView(run, current)) }; }
   questionPage(query: QuestionPageQuery): Page<Question> { return this.store.pages().questions(query); }
   /** The provider sessions of a project's tasks with their task (db/record-pages.ts sessionTasks). */
   projectSessionTasks(projectId: string): Array<{ provider: string; sessionId: string; taskId: string }> { return this.store.pages().sessionTasks(this.project(projectId).id); }
   /** Every task and every run read from the database, as clients receive them (the plugin API's tasks() and runs()). */
-  allTasks(): Task[] { const usage = taskRunUsage(this.store.records.usageRuns()); return taskViews(this.store.pages().allTasks(), this.store.journal, usage); }
+  allTasks(): Task[] { return taskViews(this.store.pages().allTasks(), this.store.journal, this.store.records.runUsage()); }
   allRuns(): Run[] { const current = Date.now(); return this.store.pages().allRuns().map((run) => runView(run, current)); }
   /**
    * The views of changed records that are not part of the live state (a task that was just done, a run that ended), so
@@ -393,7 +393,7 @@ export class ControlService extends EventEmitter {
       for (const item of liveItems) want.delete(item.id);
       return want.size ? read([...want]) : [];
     };
-    const tasks = outside((ids) => records.tasks({ ids }), live.tasks, wanted.tasks), usage = tasks.length ? taskRunUsage(records.usageRuns(tasks.map((task) => task.id)), new Set(tasks.map((task) => task.id))) : undefined;
+    const tasks = outside((ids) => records.tasks({ ids }), live.tasks, wanted.tasks), usage = tasks.length ? records.runUsage(tasks.map((task) => task.id)) : undefined;
     return { tasks: taskViews(tasks, this.store.journal, usage), runs: outside((ids) => records.runs({ ids }), live.runs, wanted.runs).map((run) => runView(run, current)), questions: outside((ids) => records.questions({ ids }), live.questions, wanted.questions) };
   }
   /** Orders the copies of the state a client receives over separate connections (state reads and the event stream). */
@@ -625,7 +625,7 @@ export class ControlService extends EventEmitter {
   }
   private view(includeJournal = true, all = false): ControlState {
     return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats(),
-      usageRuns: (taskIds) => this.store.records.usageRuns(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
+      runUsage: (taskIds) => this.store.records.runUsage(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
   }
   /** What live session discovery knows of the service's own work: its unfinished runs with their tasks (live-sessions.ts). */
   private liveContext(): LiveContext {

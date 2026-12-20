@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startControlServer, type RunningControlServer } from '../server.js';
-import { mergeTaskPluginData, packPluginFolder, readZipArchive, validatePluginManifest, writeZipArchive } from '../plugins.js';
+import { mergeTaskPluginData, packPluginFolder, readZipArchive, validatePluginManifest } from '../plugins.js';
+import { hasNativeBinary } from '../../shared/tests/helpers/native.js';
+import { zipFixture } from '../../shared/tests/helpers/zip.js';
 import type { Run } from '../types.js';
 
 const example = fileURLToPath(new URL('../../../examples/plugins/aiws-example-plugin', import.meta.url));
@@ -59,17 +61,17 @@ describe('plugin manifests', () => {
     expect(() => mergeTaskPluginData(undefined, { 'acme.big': { text: 'x'.repeat(70_000) } })).toThrow('64 KiB');
   });
 
-  it('packs folders into ZIP archives that read back identically and refuses escaping entries', () => {
+  it.skipIf(!hasNativeBinary)('packs folders into ZIP archives that read back identically and refuses escaping entries', () => {
     const packed = packPluginFolder(example);
     expect(packed.manifest.id).toBe('aiws.example');
     const files = readZipArchive(packed.archive);
     expect([...files.keys()].sort()).toEqual(['README.md', 'icon.svg', 'package.json', 'plugin.js', 'plugin.json', 'server.js', 'style.css']);
     expect(files.get('plugin.js')!.toString('utf8')).toBe(readFileSync(join(example, 'plugin.js'), 'utf8'));
     // A ZIP of a folder (one top-level directory) is unwrapped.
-    const nested = readZipArchive(writeZipArchive(new Map([['my-plugin/plugin.json', Buffer.from('{}')], ['my-plugin/a.js', Buffer.from('x')]])));
+    const nested = readZipArchive(zipFixture(new Map([['my-plugin/plugin.json', Buffer.from('{}')], ['my-plugin/a.js', Buffer.from('x')]])));
     expect([...nested.keys()].sort()).toEqual(['a.js', 'plugin.json']);
-    expect(() => readZipArchive(writeZipArchive(new Map([['../evil.js', Buffer.from('x')], ['plugin.json', Buffer.from('{}')]])))).toThrow('inside the plugin folder');
-    expect(() => readZipArchive(writeZipArchive(new Map([['readme.txt', Buffer.from('x')]])))).toThrow('plugin.json');
+    expect(() => readZipArchive(zipFixture(new Map([['../evil.js', Buffer.from('x')], ['plugin.json', Buffer.from('{}')]])))).toThrow('inside the plugin folder');
+    expect(() => readZipArchive(zipFixture(new Map([['readme.txt', Buffer.from('x')]])))).toThrow('plugin.json');
     expect(() => readZipArchive(Buffer.from('not a zip'))).toThrow('not a ZIP');
   });
 });
@@ -248,7 +250,7 @@ describe('plugin manager through the control API', () => {
     expect((await running.plugins.pluginLogs('acme.reader')).filter((entry: { message: string }) => entry.message.includes('will be removed'))).toHaveLength(2);
   });
 
-  it('installs ZIP archives and linked development folders and reports broken plugins without loading them', async () => {
+  it.skipIf(!hasNativeBinary)('installs ZIP archives and linked development folders and reports broken plugins without loading them', async () => {
     const { running, root, call } = await server();
     const zipped = await call('/api/plugins', 'POST', { archive: packPluginFolder(themeExample).archive.toString('base64'), fileName: 'sunset.zip' });
     expect(zipped.status).toBe(201);

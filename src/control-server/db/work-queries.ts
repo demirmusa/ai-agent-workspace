@@ -7,10 +7,17 @@ import type { SQLInputValue } from 'node:sqlite';
 import { StatementCache } from './records.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
-import type { RunStart, UsageRun } from '../service/state-view.js';
+import type { TaskRunUsage } from '../service/state-view.js';
 import { LIVE_TASK_STATUSES } from '../service/state-view.js';
-import { TASK_RUNS } from './codecs/runs.js';
 import { sessionLinksSql } from './session-links.js';
+import { AGENT_RUN, RUN_RECENCY, TASK_RUNS } from './codecs/runs.js';
+
+/** Latest run and latest agent run per selected task. Both probes stop at the first matching index entry. */
+export function latestRunSelection(taskIds: readonly string[]): string {
+  const latest = (filter: string) => `SELECT (SELECT id FROM runs WHERE ${TASK_RUNS} AND task_id = selected.id${filter}
+    ORDER BY ${RUN_RECENCY.join(', ')} LIMIT 1) AS id FROM selected`;
+  return `WITH selected(id) AS (SELECT id FROM tasks WHERE id IN (${list(taskIds)})) ${latest('')} UNION ${latest(` AND ${AGENT_RUN}`)}`;
+}
 
 type Condition = [sql: string, params: SQLInputValue[]];
 const list = (values: readonly string[]): string => values.map(() => '?').join(', ');
@@ -105,7 +112,7 @@ export class WorkQueries extends StatementCache {
 
   /**
    * The records the live state starts from (service/state-view.ts liveRecords, without the latest runs, which the
-   * working set adds from `runStarts`): active and scheduled tasks, the latest task of each schedule, pending questions
+   * working set adds from `latestRuns`): active and scheduled tasks, the latest task of each schedule, pending questions
    * with their tasks and runs, and the unfinished runs with their tasks.
    */
   liveIds(scheduleTaskIds: readonly string[]): { tasks: string[]; runs: string[]; questions: string[] } {
@@ -116,22 +123,45 @@ export class WorkQueries extends StatementCache {
     for (const id of [...scheduleTaskIds, ...questions.map((question) => question.taskId), ...unfinished.flatMap((run) => run.taskId ? [run.taskId] : [])]) tasks.add(id);
     return { tasks: [...tasks], runs: [...new Set([...unfinished.map((run) => run.id), ...questions.map((question) => question.runId)])], questions: questions.map((question) => question.id) };
   }
-  /** The start of every stored run of these tasks, in collection order: what their latest run is chosen by. */
-  runStarts(taskIds: readonly string[]): RunStart[] {
-    const rows = batches(taskIds, (batch) => this.statement(`SELECT id, task_id AS taskId, provider, started_at AS startedAt, position FROM runs WHERE ${TASK_RUNS} AND task_id IN (${list(batch)})`).all(...batch) as unknown as Array<RunStart & { position: number }>);
-    return rows.sort((a, b) => a.position - b.position).map(({ position: _position, ...start }) => start);
+  latestRuns(taskIds: readonly string[]): string[] {
+    return batches(taskIds, (batch) => this.statement(latestRunSelection(batch))
+      .all(...batch).flatMap(({ id }) => typeof id === 'string' ? [id] : []));
+  }
+  /** Last by insertion, as distinct from the latest start used in the live view. */
+  lastRun(taskId: string): string | undefined {
+    return this.statement(`SELECT id FROM runs WHERE ${TASK_RUNS} AND task_id = ? ORDER BY position DESC LIMIT 1`).get(taskId)?.id as string | undefined;
   }
   /** The latest queue time of a stored queued continuation (work-records.ts latestContinuationQueuedAt). */
   latestContinuationQueuedAt(): string | undefined {
     return (this.statement('SELECT MAX(qc_queued_at) AS latest FROM tasks WHERE qc_instruction IS NOT NULL').get() as { latest: string | null } | undefined)?.latest ?? undefined;
   }
-  /** The usage of each stored run that reported one, of these tasks or (undefined) of every task, with the run id. */
-  usageRuns(taskIds: readonly string[] | undefined): Array<UsageRun & { id: string }> {
-    type Row = { id: string; taskId: string; position: number } & NonNullable<UsageRun['usage']>;
-    const read = (batch: readonly string[] | undefined): Row[] => this.statement(`SELECT id, task_id AS taskId, position, u_input_tokens AS inputTokens, u_output_tokens AS outputTokens, u_cache_read_tokens AS cacheReadTokens, u_cache_write_tokens AS cacheWriteTokens, u_total_tokens AS totalTokens, u_cost_usd AS costUsd, u_recorded_at AS recordedAt
-      FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}`).all(...(batch ?? [])) as unknown as Row[];
-    const rows = taskIds ? batches(taskIds, read) : read(undefined);
-    return rows.sort((a, b) => a.position - b.position).map(({ id, taskId, position: _position, ...usage }) => ({ id, taskId, usage }));
+  /** One total per task. In-memory runs are counted separately so unsaved edits replace their stored values. */
+  runUsage(taskIds: readonly string[] | undefined, skip: string[]): Map<string, TaskRunUsage> {
+    const totals = new Map<string, TaskRunUsage>();
+    if (taskIds && !taskIds.length) return totals;
+    // A large working set must not exceed SQLite's bind limit. The temporary rows never outlive the query.
+    const large = skip.length > BATCH;
+    const exclude = large ? ' AND id NOT IN (SELECT id FROM temp.usage_skip)' : skip.length ? ` AND id NOT IN (${list(skip)})` : '';
+    const read = (batch?: readonly string[]): void => {
+      const sql = `SELECT task_id AS taskId, TOTAL(u_input_tokens) AS inputTokens, TOTAL(u_output_tokens) AS outputTokens,
+        TOTAL(u_cache_read_tokens) AS cacheReadTokens, TOTAL(u_cache_write_tokens) AS cacheWriteTokens, TOTAL(u_total_tokens) AS totalTokens,
+        SUM(u_cost_usd) AS costUsd, COUNT(u_cost_usd) = COUNT(*) AS costComplete, COUNT(*) AS runs
+        FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${batch ? ` AND task_id IN (${list(batch)})` : ''}${exclude} GROUP BY task_id`;
+      for (const row of this.statement(sql).iterate(...(batch ?? []), ...(large ? [] : skip))) {
+        const { taskId, ...total } = row;
+        totals.set(String(taskId), { ...total, costComplete: Boolean(total.costComplete) } as unknown as TaskRunUsage);
+      }
+    };
+    if (large) this.db.exec('CREATE TEMP TABLE IF NOT EXISTS usage_skip(id TEXT PRIMARY KEY) WITHOUT ROWID');
+    try {
+      if (large) {
+        const insert = this.statement('INSERT OR IGNORE INTO temp.usage_skip VALUES (?)');
+        for (const id of skip) insert.run(id);
+      }
+      if (!taskIds) read();
+      else for (let start = 0; start < taskIds.length; start += BATCH) read(taskIds.slice(start, start + BATCH));
+    } finally { if (large) this.db.exec('DELETE FROM temp.usage_skip'); }
+    return totals;
   }
 
   private ids(table: string, conditions: Condition[]): string[] {

@@ -6,6 +6,7 @@
  *              epoch milliseconds and end is null while the run is open; tone is an AIWSUI tone and label its status text;
  *              project is the name to lead the title with ('' within one project); request is {id, kind: 'approval'|'question', terminal, excerpt} or null.
  *   data.links [{from, to}]: run ids, the dependency's run first.
+ *   data.onWindow?.(from, to, live) receives the visible time bounds, in milliseconds, when the layout changes.
  *   A bar without a request carries data-open-task, so the app's one task opener handles its click.
  *   data.activity(runId) → the run's latest activity lines; data.onOpen(taskId) opens a task from a request; data.onDecide(questionId, 'approve'|'deny') → Promise;
  *   data.onAnswer(questionId).
@@ -63,6 +64,7 @@
     function relayout() {
       now = Date.now();
       const range = span(), { from, to } = visibleWindow(), rows = new Map(data.rows.map(row => [row.key, row])), groups = new Map();
+      data.onWindow?.(from, to, !custom);
       bars.clear(); names.clear(); lanes.clear();
       for (const row of data.rows) names.set(row.key, row.name);
       for (const bar of data.bars) {

@@ -9,6 +9,8 @@ export interface CommandOptions {
   env?: NodeJS.ProcessEnv;
   input?: string;
   stdio?: 'pipe' | 'inherit';
+  /** Route binary output directly to this caller-owned file, keeping only diagnostic text in memory. */
+  stdoutFd?: number;
   timeoutMs?: number;
   redact?: string[];
 }
@@ -59,7 +61,7 @@ export class NodeCommandRunner implements CommandRunner {
         cwd: options.cwd,
         env: options.env ? { ...process.env, ...options.env } : process.env,
         shell: false,
-        stdio: stdio === 'inherit' ? 'inherit' : ['pipe', 'pipe', 'pipe'],
+        stdio: stdio === 'inherit' ? 'inherit' : ['pipe', options.stdoutFd ?? 'pipe', 'pipe'],
         windowsHide: true,
       });
 
@@ -76,6 +78,10 @@ export class NodeCommandRunner implements CommandRunner {
         });
       }
 
+      // A child may refuse the input and exit before reading it all. Report that child's diagnostic
+      // on close, and surface a pipe failure even if the child otherwise exited successfully.
+      let inputError: Error | undefined;
+      child.stdin?.on('error', (error) => { inputError = error; });
       if (options.input !== undefined) {
         child.stdin?.end(options.input);
       } else {
@@ -110,7 +116,7 @@ export class NodeCommandRunner implements CommandRunner {
           stderr: timedOut ? `${stderr}\nCommand timed out.`.trim() : stderr,
         };
         if (result.exitCode === 0) {
-          resolve(result);
+          if (inputError) reject(inputError); else resolve(result);
         } else {
           reject(new CommandError(result, options.redact));
         }

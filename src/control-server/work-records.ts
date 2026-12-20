@@ -18,7 +18,7 @@ import type { ControlState, HistoricalSession, Question, Run, Task, TaskStatus }
 import { deliverySettled, hasMergeTarget, runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import { batches, type WorkQueries } from './db/work-queries.js';
-import { latestRunIds, liveRecords, type RunStart, type UsageRun } from './service/state-view.js';
+import { liveRecords, taskRunUsage, type TaskRunUsage } from './service/state-view.js';
 
 /** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
 export const OPEN_TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
@@ -161,16 +161,13 @@ export class WorkRecords {
    * an edit made without a mark after they left is not lost when nothing else holds them by then.
    */
   private recentlyEvicted: Item[] = [];
-  /**
-   * The start of every run of the tasks of the working set that left memory or was stored before, by task: what their
-   * latest runs are chosen by without asking the database at each save. A run that leaves memory joins its task's list.
-   */
-  private readonly starts = new Map<string, Map<string, RunStart>>();
+  /** Tasks whose latest runs have joined the live set. New runs enter through addRun and leave with their task. */
+  private liveTasks = new Set<string>();
   /** The runs with a process (service/context.ts handles): live whether or not they ended. */
   liveHandles: () => ReadonlyMap<string, unknown> = () => NO_HANDLES;
   constructor(private readonly state: () => ControlState) {}
   /** Lets the database answer the queries (the store, once its tables are open); undefined filters the state again. */
-  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.priority = undefined; this.taken.clear(); this.starts.clear(); this.held.clear(); this.recentlyEvicted = []; }
+  connect(source: WorkRecordsSource | undefined): void { this.source = source; this.priority = undefined; this.taken.clear(); this.liveTasks.clear(); this.held.clear(); this.recentlyEvicted = []; }
 
   task(id: string): Task | undefined { return this.take('tasks', this.byId('tasks', id) as Task | undefined, true); }
   run(id: string): Run | undefined { return this.take('runs', this.byId('runs', id) as Run | undefined, true); }
@@ -194,7 +191,12 @@ export class WorkRecords {
   /** Tasks were marked or committed: answers kept from before are asked again. */
   tasksChanged(): void { this.priority = undefined; }
   /** A task's newest run in collection order. */
-  latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
+  latestRun(taskId: string): Run | undefined {
+    const id = this.source?.flushed()?.queries.lastRun(taskId);
+    if (id && !this.inMemory('runs', id)) this.readBack('runs', [id]);
+    const runs = this.state().runs.filter((run) => run.taskId === taskId);
+    return this.take('runs', this.ordered('runs', runs).at(-1) as Run | undefined);
+  }
   /**
    * First linked task in project order, including imports, resumptions and managed runs. Query only matching
    * link ids. In-memory edits supersede their own stored link, including when a session changed or was cleared.
@@ -220,14 +222,14 @@ export class WorkRecords {
     for (const run of this.state().runs) if (run.sessionId) ids.add(run.sessionId.toLowerCase());
     return ids;
   }
-  /**
-   * The usage of every run of these tasks, or of every task: the runs in memory and the stored usage of the others,
-   * without reading those runs (service/state-view.ts taskRunUsage sums it).
-   */
-  usageRuns(taskIds?: readonly string[]): UsageRun[] {
+  /** Merge the database totals with current runs. Runs leave the database with their deleted task. */
+  runUsage(taskIds?: readonly string[]): ReadonlyMap<string, TaskRunUsage> {
+    const source = this.source, sql = source?.flushed()?.queries;
     const wanted = taskIds && new Set(taskIds), memory = this.state().runs.filter((run) => !wanted || wanted.has(run.taskId));
-    const inMemory = new Set(this.state().runs.map((run) => run.id)), source = this.source, sql = source?.flushed()?.queries;
-    return [...memory, ...(sql?.usageRuns(taskIds).filter((run) => !inMemory.has(run.id) && !source!.removed('runs', run.id)) ?? [])];
+    const skip = memory.filter((run) => source?.position('runs', run.id) !== undefined).map((run) => run.id);
+    const totals = sql?.runUsage(wanted && [...wanted], skip) ?? new Map<string, TaskRunUsage>();
+    for (const id of totals.keys()) if (source?.removed('tasks', id)) totals.delete(id);
+    return taskRunUsage(memory, totals);
   }
   /**
    * The latest time a queued continuation was queued at, in memory or stored (service/common.ts continuationQueuedAt),
@@ -259,7 +261,7 @@ export class WorkRecords {
     state.tasks = state.tasks.filter((task) => !ids.has(task.id));
     state.runs = state.runs.filter((run) => !runs.has(run.id));
     state.questions = state.questions.filter((question) => !questions.has(question.id));
-    for (const id of ids) this.starts.delete(id);
+    for (const id of ids) this.liveTasks.delete(id);
     for (const [name, gone] of [['tasks', ids], ['runs', runs], ['questions', questions]] as const) {
       for (const id of gone) { const item = this.held.get(`${name} ${id}`)?.deref(); if (item) this.finalizer.unregister(item); this.held.delete(`${name} ${id}`); }
       this.source?.remove(name, [...gone]);
@@ -304,14 +306,15 @@ export class WorkRecords {
     this.recentlyEvicted = [];
     let live = liveRecords(state, handles);
     // The latest runs of the live tasks, from the stored runs and the ones in memory, which may be newer.
-    const taskIds = new Set(live.tasks.map((task) => task.id)), inMemory = new Set(state.runs.map((run) => run.id));
-    for (const id of this.starts.keys()) if (!taskIds.has(id)) this.starts.delete(id);
-    const unknown = [...taskIds].filter((id) => !this.starts.has(id));
-    for (const id of unknown) this.starts.set(id, new Map());
-    for (const run of sql.runStarts(unknown)) this.starts.get(run.taskId)!.set(run.id, run);
-    const starts = [...[...this.starts.values()].flatMap((runs) => [...runs.values()]).filter((run) => !inMemory.has(run.id)), ...state.runs];
-    const missing = [...latestRunIds(starts, taskIds)].filter((id) => !inMemory.has(id));
-    if (missing.length) { this.readBack('runs', missing); live = liveRecords(state, handles, starts); }
+    const taskIds = new Set(live.tasks.map((task) => task.id));
+    const unknown = [...taskIds].filter((id) => !this.liveTasks.has(id));
+    const missing = sql.latestRuns(unknown).filter((id) => !this.inMemory('runs', id));
+    if (missing.length) {
+      this.readBack('runs', missing);
+      state.runs = this.ordered('runs', state.runs.slice()) as Run[];
+      live = liveRecords(state, handles);
+    }
+    this.liveTasks = taskIds;
     const keep = { tasks: new Set(live.tasks), runs: new Set(live.runs), questions: new Set(live.questions) } as Record<Collection, Set<Item>>;
     const unstored = source.unstored();
     for (const name of COLLECTIONS) {
@@ -325,7 +328,6 @@ export class WorkRecords {
           continue;
         }
         source.evicted(name, item.id);
-        if (name === 'runs') { const run = item as Run; this.starts.get(run.taskId)?.set(run.id, { id: run.id, taskId: run.taskId, provider: run.provider, startedAt: run.startedAt }); }
         const key = `${name} ${item.id}`;
         this.held.set(key, new WeakRef(item)); this.finalizer.unregister(item); this.finalizer.register(item, key, item);
         this.recentlyEvicted.push(item);

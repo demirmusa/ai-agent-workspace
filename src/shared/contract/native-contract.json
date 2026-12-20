@@ -1,6 +1,7 @@
 {
   "$comment": "Plain data the TypeScript code and the Rust binary (rust/) share. This file is their only owner: TypeScript reads it through native-contract.ts, Rust through the build script of the aiws-contract crate. Keys starting with $ are notes. See AGENTS.md.",
   "transfer": {
+    "packCommand": "pack",
     "runInputLimits": { "files": 5000, "fileBytes": 33554432, "totalBytes": 134217728 },
     "runInputFolders": ["input", "skills"],
     "sourceHeaders": { "branch": "X-AIWS-Branch", "commit": "X-AIWS-Commit" },
@@ -85,6 +86,8 @@
       ".bmp": "image/bmp",
       ".avif": "image/avif"
     },
+    "$gzipPattern": "One explicitly accepted gzip coding, case-insensitive. A qvalue, if present, must be positive.",
+    "gzipPattern": "(?:^|,)[ \\t]*gzip[ \\t]*(?:;[ \\t]*q[ \\t]*=[ \\t]*(?:1(?:\\.0{0,3})?|0\\.(?:[1-9][0-9]{0,2}|0[1-9][0-9]?|00[1-9]))[ \\t]*)?(?:,|$)",
     "compressible": [".html", ".js", ".mjs", ".css", ".json", ".map", ".md", ".txt", ".svg"],
     "cacheLimits": { "entries": 512, "bytes": 67108864, "fileBytes": 8388608, "compressMin": 1024 },
     "vendor": {

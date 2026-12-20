@@ -40,7 +40,7 @@ async function apiDownload(path, fallbackName) {
 // brought (a new task's card) until the record next changes, so an outdated read is repeated instead.
 let appliedStateRevision=0;
 const noteStateRevision=revision=>{if(typeof revision==='number'&&revision>appliedStateRevision)appliedStateRevision=revision;};
-async function refresh() { try { for(let attempt=0;attempt<3;attempt++){const {revision,...data} = await api(streamLive ? '/state?journal=0' : '/state'); if(revision<appliedStateRevision)continue; noteStateRevision(revision); applyState(data); /* The board's pages are read again too; a live stream delivers changes anyway, so only a page without one waits for them. */if(['board','overview'].includes(activeScreen)){const pages=reloadBoardPages();if(!streamLive)await pages;} break;} connection(true); } catch (e) { connection(false); reportClientError(e, 'refresh'); error(e.message); } }
+async function refresh() { try { for(let attempt=0;attempt<3;attempt++){const {revision,...data} = await api(streamLive ? '/state?journal=0' : '/state'); if(revision<appliedStateRevision)continue; noteStateRevision(revision); applyState(data); /* The board's pages are read again too; a live stream delivers changes anyway, so only a page without one waits for them. */if(isTaskBoardPage()){const pages=reloadBoardPages();if(!streamLive)await pages;} break;} connection(true); } catch (e) { connection(false); reportClientError(e, 'refresh'); error(e.message); } }
 /** Sends an error with its stack trace to the server's error log (`<data dir>/logs/errors.log`); a failing report is dropped. */
 function reportClientError(failure, context = '') {
   const known = failure instanceof Error;

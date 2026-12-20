@@ -39,6 +39,9 @@ const MAX_INPUT_ARCHIVE: u64 = RUN_INPUT_LIMITS.total_bytes
 pub enum Transfer {
     Download(Download),
     Upload(Upload),
+    /// Internal: pack checked files from stdin as a ZIP on stdout.
+    #[command(hide = true, name = transfer::PACK_COMMAND)]
+    Pack,
 }
 
 impl Transfer {
@@ -46,6 +49,10 @@ impl Transfer {
         let result = match self {
             Self::Download(download) => download.run(context)?,
             Self::Upload(upload) => upload.run(context)?,
+            Self::Pack => {
+                return archive::write::pack(std::io::stdin().lock(), &mut *context.out)
+                    .map_err(|error| Error(format!("Cannot pack ZIP archive: {error}")));
+            }
         };
         context.print(&result)
     }
