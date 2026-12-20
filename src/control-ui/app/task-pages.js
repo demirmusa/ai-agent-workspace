@@ -15,7 +15,26 @@ let recordCacheEpoch=0,recordScope='';
 function resetRecordLoads(){
   recordCacheEpoch++;
   patchedRecordIds.clear();recheckRunning=false;
-  taskRecordLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+  for(const entry of taskRecordLoads.values()){
+    entry.controller?.abort();entry.controller=null;entry.loaded=false;entry.failedAt=0;
+  }
+  requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+}
+/** Tasks shown in the panel or in a console which remains open independently of it. */
+function pinnedTaskDetails(){
+  const shown=new Set(selectedTaskId?[selectedTaskId]:[]);
+  for(const [key,view] of consoleViews){
+    if(!view.element.isConnected)continue;
+    if(key.startsWith('tile:')){
+      const taskId=runById(key.slice(5))?.taskId;if(taskId)shown.add(taskId);
+    }else if(key.startsWith('task:')&&floatingConsoles.has(view.element))shown.add(key.slice(5));
+  }
+  return shown;
+}
+function recordsTrimmed(){
+  const runs=new Set(state.runs.map(run=>run.id));
+  for(const id of runClockReceivedAt.keys())if(!runs.has(id))runClockReceivedAt.delete(id);
+  derivedCache.clear();stateVersion++;dropRemovedTaskConsoles();window.AIWSPlugins?.recordsLoaded?.();
 }
 /**
  * Leave a small cache warm across navigation. When a larger view is left, release its pages together with
@@ -24,25 +43,19 @@ function resetRecordLoads(){
  */
 function trimLoadedRecords(){
   if(timelineView&&(view!=='timeline'||!isTaskBoardPage()))releaseTimeline();
+  const shown=pinnedTaskDetails();
+  trimTaskJournals(shown);trimTaskDetails(shown);
   const scope=JSON.stringify([openWorkspaceId,activeScreen,projectId,activeScreen==='board'?projectTab():activeScreen==='overview'?overviewTab():'',
     archiveView,query,milestoneFilter]);
   if(scope===recordScope)return;
   recordScope=scope;
   releaseProjectSessions();
   if(RECORD_KINDS.reduce((count,kind)=>count+state[kind].length-liveRecordIds[kind].size,0)<=RECORD_PAGE_MAX)return;
-  const pinned=new Set([selectedTaskId,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks].filter(Boolean));
-  const tiles=new Set();
-  for(const [key,view] of consoleViews)if(floatingConsoles.has(view.element)){
-    if(key.startsWith('task:'))pinned.add(key.slice(5));
-    if(key.startsWith('tile:'))tiles.add(key.slice(5));
-  }
-  for(const run of state.runs)if(tiles.has(run.id)&&run.taskId)pinned.add(run.taskId);
+  const pinned=new Set([...shown,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks]);
   for(const kind of RECORD_KINDS)state[kind]=state[kind].filter(item=>liveRecordIds[kind].has(item.id)||
-    pinned.has(kind==='tasks'?item.id:item.taskId)||kind==='runs'&&tiles.has(item.id));
+    pinned.has(kind==='tasks'?item.id:item.taskId));
   resetRecordLoads();taskPages.clear();
-  const runs=new Set(state.runs.map(run=>run.id));
-  for(const id of runClockReceivedAt.keys())if(!runs.has(id))runClockReceivedAt.delete(id);
-  derivedCache.clear();stateVersion++;dropRemovedTaskConsoles();window.AIWSPlugins?.recordsLoaded?.();
+  recordsTrimmed();
 }
 /**
  * Ids the server removed (tombstones, the newest few thousand): a read that was on its way when the removal arrived
@@ -56,7 +69,7 @@ function recordGone(id){timelineHistory?.runs.delete(id);goneRecordIds.add(id);i
  * or question stays (a broadcast may have changed it since the read); with `replace` (a read that checks held records
  * again) the read one wins unless a held task is newer.
  */
-function mergeLoadedRecords(records,{replace=false}={}){
+function mergeLoadedRecords(records,{replace=false,detail=null}={}){
   let changed=false;
   for(const kind of RECORD_KINDS){
     const items=records[kind];if(!items?.length)continue;
@@ -64,9 +77,11 @@ function mergeLoadedRecords(records,{replace=false}={}){
     for(const item of items){
       if(goneRecordIds.has(item.id)||replace&&patchedRecordIds.has(item.id))continue;
       const position=index.get(item.id),held=position===undefined?null:list[position];
+      // A board, recent list or dashboard read takes ownership of a row originally read for the panel.
+      if(!replace&&!detail&&item.taskId)taskRecordLoads.get(item.taskId)?.extra[kind]?.delete(item.id);
       if(held&&!(kind==='tasks'?item.updatedAt>held.updatedAt||replace&&item.updatedAt===held.updatedAt:replace))continue;
       if(list===state[kind])list=list.slice();
-      if(!held){index.set(item.id,list.length);list.push(item);}
+      if(!held){index.set(item.id,list.length);list.push(item);detail?.extra[kind].add(item.id);}
       else list[position]=item;
       changed=true;
     }
@@ -275,13 +290,63 @@ function loadAllTasks(filter){
   fullTaskLoads.set(key,load);load.catch(failure=>{fullTaskLoads.delete(key);reportClientError(failure,'tasks');});
   return load;
 }
-/** Reads the runs and questions of an opened task once, so its detail shows every run, not only the live ones. */
-function loadTaskRecords(taskId){
-  const known=taskRecordLoads.get(taskId);if(known&&(known.loaded||known.loading||Date.now()-known.failedAt<RECORD_RETRY_MS))return;
-  const entry={loaded:false,loading:true,failedAt:0},epoch=recordCacheEpoch;taskRecordLoads.set(taskId,entry);
-  void Promise.all([readAllPages('/runs',{taskId}),readAllPages('/questions',{taskId})]).then(([runs,questions])=>{if(epoch!==recordCacheEpoch)return;entry.loaded=true;mergeLoadedRecords({runs,questions});},
-    failure=>{entry.failedAt=Date.now();reportClientError(failure,'task records');setTimeout(scheduleRender,RECORD_RETRY_MS);}).finally(()=>{entry.loading=false;});
+const DETAIL_KINDS=['runs','questions'];
+/** A task panel reads its own page of attempts and questions. Later pages are explicitly requested. */
+function loadTaskRecords(taskId,more=false){
+  let entry=taskRecordLoads.get(taskId);
+  if(!entry){
+    entry={loaded:false,failedAt:0,cursors:{},extra:{runs:new Set(),questions:new Set()}};
+    taskRecordLoads.set(taskId,entry);
+  }
+  if(entry.controller||!more&&(entry.loaded||Date.now()-entry.failedAt<RECORD_RETRY_MS))return;
+  const kinds=DETAIL_KINDS.filter(kind=>!entry.loaded||entry.cursors[kind]);if(!kinds.length)return;
+  const controller=entry.controller=new AbortController();
+  void Promise.all(kinds.map(kind=>{
+    const params=new URLSearchParams({taskId,limit:String(TASK_PAGE_LIMIT)});
+    if(entry.loaded)params.set('cursor',entry.cursors[kind]);
+    return api(`/${kind}?${params}`,'GET',undefined,{signal:controller.signal});
+  })).then(pages=>{
+    if(controller.signal.aborted)return;
+    const records={};
+    for(const [index,page] of pages.entries()){
+      const kind=kinds[index];records[kind]=page.items;entry.cursors[kind]=page.nextCursor;
+    }
+    entry.loaded=true;entry.failedAt=0;mergeLoadedRecords(records,{detail:entry});
+  },failure=>{
+    if(controller.signal.aborted)return;
+    entry.failedAt=Date.now();reportClientError(failure,'task records');
+    if(!entry.loaded)setTimeout(scheduleRender,RECORD_RETRY_MS);
+  }).finally(()=>{if(entry.controller===controller){entry.controller=null;scheduleRender();}});
 }
+/** Retain live records and cards while releasing only history fetched by a closed task panel. */
+function trimTaskDetails(shown){
+  let changed=false;
+  for(const [id,entry] of taskRecordLoads){
+    if(shown.has(id)&&taskById(id))continue;
+    entry.controller?.abort();taskRecordLoads.delete(id);
+    for(const kind of DETAIL_KINDS){
+      if(!entry.extra[kind].size)continue;
+      const current=kind==='runs'&&taskById(id)?.currentRunId,previous=state[kind];
+      state[kind]=previous.filter(item=>!entry.extra[kind].has(item.id)||liveRecordIds[kind].has(item.id)||item.id===current);
+      if(previous.length!==state[kind].length)changed=true;
+    }
+  }
+  if(changed)recordsTrimmed();
+}
+/** A task can have many messages for one run, or many runs with very little output. Page the two independently. */
+function taskHistoryButtons(taskId){
+  const journal=taskJournals.get(taskId),records=taskRecordLoads.get(taskId);
+  const button=(name,label,entry)=>'<button type="button" class="button small" data-'+name+'-more="'+esc(taskId)+'"'+(entry.controller?' disabled':'')+'>'+esc(globalThis.AIWSI18n.text(entry.failedAt?'Yeniden dene':label))+'</button>';
+  const entries=journal?.loaded&&JOURNAL_KINDS.some(kind=>journal.older[kind])?button('journal','Önceki kayıtları yükle',journal):'';
+  const attempts=records?.loaded&&DETAIL_KINDS.some(kind=>records.cursors[kind])?button('records','Önceki çalışmaları ve soruları yükle',records):'';
+  return entries+attempts;
+}
+document.addEventListener('click',event=>{
+  const button=event.target.closest?.('[data-records-more],[data-journal-more]');if(!button)return;
+  button.disabled=true;
+  if(button.dataset.recordsMore)loadTaskRecords(button.dataset.recordsMore,true);
+  else loadTaskJournal(button.dataset.journalMore,true);
+});
 /** Reads tasks the page does not hold (a blocker, a link to a finished task) with their runs; returns the ones found. */
 async function loadTasksById(ids,{cards=true}={}){
   const missing=[...new Set(ids)].filter(id=>id&&!taskById(id));if(!missing.length)return [];
