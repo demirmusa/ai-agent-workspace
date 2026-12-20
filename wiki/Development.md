@@ -448,6 +448,17 @@ finishing the last task of each batch to count repeated labels just once. In a s
 same test against `13198ec`, the first read at 50,000 tasks fell from 240.8 to 192.0 ms and the peak RSS
 increase from 30.89 to 10.88 MiB. With 100 tasks the first reads took 1.8 and 1.7 ms respectively.
 
+**Board totals.** Once `projectStats` is available, pages that match its project, status and archive groups
+reuse those counts. Private counters for session continuations keep both the board and API totals exact.
+Search, ID, milestone, timestamp and other filters that need finer detail retain their SQL count. Opening a
+page before the first state read does not trigger a full statistics build.
+
+On Windows with Node 26.13 the median warm database page of 50 done tasks in update order took 85.30 ms
+with a fresh count and 1.97 ms with the saved totals at one million tasks, excluding continuations. Including
+continuations took 69.45 and 1.53 ms respectively. At 100 tasks these pairs took 0.94 and 0.91 ms, and
+0.90 and 0.88 ms. The test alternated both count paths for eleven samples after three warmups, with half of
+one project's tasks done. It includes reading task records and excludes HTTP encoding and journal summaries.
+
 **Dashboard.** A separate test compared fetching and encoding all matching run pages of 200 records with a single
 14-day dashboard aggregate. Across three fresh processes the median for 50,000 runs fell from 11,706 to 210 ms
 and from 30,916,047 to 2,434 bytes. JS heap growth fell from 7.74 to 0.14 MiB. SQL grouping raised the server's

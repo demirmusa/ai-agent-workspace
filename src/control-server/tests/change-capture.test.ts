@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { ControlStore } from '../store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { ChangeCapture, type CapturedChanges } from '../db/change-capture.js';
 import { ProjectStatsQuery } from '../db/project-stats.js';
+import type { TaskPageQuery } from '../db/record-pages.js';
 import { createSchema } from '../db/schema.js';
 import { openRepositories } from '../db/repositories.js';
 import type { Project, Question, Run, Task } from '../types.js';
@@ -154,6 +155,44 @@ describe('change capture', () => {
       const query = new ProjectStatsQuery(db);
       expect(query.read().p1!.labels).toEqual({ tag: 3, other: 2 });
     } finally { db.close(); }
+  });
+
+  it('uses committed board totals only for matching filters and retains private session counts', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aiws-capture-')); roots.push(root);
+    const store = new ControlStore(root); stores.push(store);
+    store.state.projects.push(project('p1'), project('p2'));
+    store.state.tasks.push(task('a'), { ...task('b'), sessionContinuation: true }, { ...task('c'), archivedAt: at },
+      { ...task('d'), archivedAt: at, sessionContinuation: true }, { ...task('e', 'p2'), status: 'done' });
+    store.save();
+    const page = (query: TaskPageQuery) => store.pages().tasks({ limit: 1, ...query });
+    const board = { projectIds: ['p1', 'p1'], statuses: ['backlog', 'backlog'] };
+    const filters = [board, { ...board, sessionContinuation: false }, { archived: true }, { archived: true, sessionContinuation: false },
+      {}, { projectIds: [] }, { statuses: [] }, { projectIds: ['p2', 'p1'], statuses: ['done', 'backlog'] }];
+    const totals = () => filters.map((query) => page(query).total);
+    const expected = totals();
+    expect(expected).toEqual([2, 1, 2, 1, 3, 0, 0, 3]);
+    store.projectStats();
+    const count = store.read((tables) => vi.spyOn(tables.tasks, 'count'))!;
+    expect(totals()).toEqual(expected);
+    expect(page({ ...board, cursor: page(board).nextCursor! }).total).toBe(2);
+    store.state.runs.push(run('r', 'a')); store.save(); store.projectStats();
+    expect(totals()).toEqual(expected);
+    store.records.task('b')!.projectId = 'p2';
+    delete store.records.task('d')!.archivedAt;
+    store.save();
+    expect(totals()).toEqual([2, 1, 1, 1, 4, 0, 0, 4]);
+    store.records.removeTasks(new Set(['b', 'd'])); store.save();
+    expect(totals()).toEqual([1, 1, 1, 1, 2, 0, 0, 2]);
+    expect(count).not.toHaveBeenCalled();
+    expect(page({ statuses: ['done'], archived: true }).total).toBe(0);
+    expect(page({ sessionContinuation: true }).total).toBe(0);
+    expect(page({ archived: 'all' }).total).toBe(3);
+    expect(page({ q: 'e' }).total).toBe(1);
+    expect(page({ ids: ['e'] }).total).toBe(1);
+    expect(page({ milestoneId: 'm' }).total).toBe(0);
+    expect(page({ updatedSince: '2026-02-01T00:00:00Z' }).total).toBe(0);
+    expect(count).toHaveBeenCalledTimes(7);
+    count.mockRestore();
   });
 
   it('reuses label counts only until a tag, archive flag, task owner or tagged task changes', () => {

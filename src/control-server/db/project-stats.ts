@@ -2,8 +2,14 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { ProjectStats } from '../types.js';
 import { CONTINUATION_TASK, MILESTONE_TASK, STATUS_GROUP } from './codecs/tasks.js';
+import type { TaskPageQuery } from './record-pages.js';
 
 type Snapshot = Record<string, ProjectStats>;
+type SessionCounts = Pick<ProjectStats, 'archived' | 'statuses'>;
+function addCount(counts: Record<string, number>, name: string, delta: number): void {
+  const value = (counts[name] ?? 0) + delta;
+  if (value) counts[name] = value; else delete counts[name];
+}
 const CLOSED = "status IN ('done', 'cancelled')";
 const fields = ['project_id', 'status', 'archived_at', 'session_continuation', 'milestone_id', 'updated_at'];
 const names = fields.join(', ');
@@ -53,6 +59,7 @@ function counters(db: DatabaseSync, delta: boolean) {
     tasks: db.prepare(`${prefix} SELECT project_id AS project, status, ${CLOSED} AS closed,
       SUM(${sign} * (archived_at IS NOT NULL)) AS archived,
       SUM(${sign} * (archived_at IS NULL AND NOT (${CONTINUATION_TASK}))) AS count,
+      SUM(${sign}) AS total, SUM(${sign}) FILTER (WHERE archived_at IS NOT NULL AND ${CONTINUATION_TASK}) AS archivedSessions,
       ${delta ? 'MAX(updated_at) FILTER (WHERE weight < 0)' : 'NULL'} AS previous,
       MAX(updated_at) ${delta ? 'FILTER (WHERE weight > 0)' : ''} AS latest
       FROM ${source} GROUP BY ${STATUS_GROUP.join(', ')}`),
@@ -93,12 +100,42 @@ export class ProjectStatsQuery {
   private readonly running: StatementSync;
   private readonly latest: StatementSync;
   private readonly delta;
+  /** The board excludes session continuations, the page API can include them. Keep the extra
+   * counts only for projects with sessions, off the public snapshot and with its lifetime. */
+  private readonly sessions = new WeakMap<ProjectStats, SessionCounts>();
   constructor(private readonly db: DatabaseSync) {
     db.function('aiws_label_key', { deterministic: true }, (tag) => String(tag).toLowerCase());
     db.exec(trackChanges());
     this.delta = counters(db, true);
     this.latest = db.prepare('SELECT MAX(updated_at) AS latest FROM tasks WHERE project_id = ?');
     this.running = db.prepare("SELECT tasks.project_id AS project, COUNT(*) AS count FROM runs JOIN tasks ON tasks.id = runs.task_id WHERE runs.status = 'running' GROUP BY tasks.project_id");
+  }
+
+  private copy(item: ProjectStats): ProjectStats {
+    const next = { ...item }, sessions = this.sessions.get(item);
+    if (sessions) this.sessions.set(next, { archived: sessions.archived, statuses: Object.assign(Object.create(null), sessions.statuses) });
+    return next;
+  }
+
+  /** Only exact matches of the grouped dimensions. More selective pages count their own SQL predicate. */
+  pageTotal(stats: Snapshot, query: TaskPageQuery): number | undefined {
+    if (this.db.isTransaction || query.ids || query.milestoneId || query.updatedSince || query.q?.trim()
+      || query.archived === 'all' || (query.archived && query.statuses) || query.sessionContinuation === true) return;
+    const statuses = query.statuses && new Set(query.statuses);
+    const sum = (values: ProjectStats['statuses']) => {
+      let total = 0;
+      for (const status in values) if (!statuses || statuses.has(status)) total += values[status]!;
+      return total;
+    };
+    let total = 0;
+    for (const id of query.projectIds ? new Set(query.projectIds) : Object.keys(stats)) {
+      const item = stats[id];
+      if (!item) continue;
+      const sessions = this.sessions.get(item);
+      if (query.archived) total += item.archived - (query.sessionContinuation === false ? sessions?.archived ?? 0 : 0);
+      else total += sum(item.statuses) + (sessions && query.sessionContinuation === undefined ? sum(sessions.statuses) : 0);
+    }
+    return total;
   }
 
   /** Merge grouped changes into a new snapshot without modifying a previously published object. */
@@ -110,7 +147,7 @@ export class ProjectStatsQuery {
       if (stats === before) stats = Object.assign(Object.create(null), before);
       let item = stats[project];
       if (!item) item = stats[project] = { open: 0, statuses: Object.create(null), archived: 0, latestUpdatedAt: null, runningAgents: 0, milestones: Object.create(null), labels: Object.create(null) };
-      else if (item === before?.[project]) item = stats[project] = { ...item };
+      else if (item === before?.[project]) item = stats[project] = this.copy(item);
       return item;
     };
     // A later timestamp is known directly. Only deleting or backdating the newest task
@@ -121,9 +158,16 @@ export class ProjectStatsQuery {
       item.archived += Number(row.archived);
       if (count) {
         if (item.statuses === previous?.statuses) item.statuses = Object.assign(Object.create(null), item.statuses);
-        const value = (item.statuses[status] ?? 0) + count;
-        if (value) item.statuses[status] = value; else delete item.statuses[status];
+        addCount(item.statuses, status, count);
         if (!row.closed) item.open += count;
+      }
+      const active = Number(row.total) - Number(row.archived) - count, archived = Number(row.archivedSessions);
+      if (active || archived) {
+        const sessions = this.sessions.get(item) ?? { archived: 0, statuses: Object.create(null) };
+        addCount(sessions.statuses, status, active);
+        sessions.archived += archived;
+        if (sessions.archived || Object.keys(sessions.statuses).length) this.sessions.set(item, sessions);
+        else this.sessions.delete(item);
       }
       if (row.previous !== null && (row.previous || null) === previous?.latestUpdatedAt) lost.add(id);
       if (typeof row.latest === 'string') {
@@ -143,8 +187,7 @@ export class ProjectStatsQuery {
     for (const row of before ? queries.labels.iterate() : labelBatches(this.db, queries.labels)) {
       const id = String(row.project), item = of(id), label = String(row.label);
       if (item.labels === before?.[id]?.labels) item.labels = Object.assign(Object.create(null), item.labels);
-      const count = (item.labels[label] ?? 0) + Number(row.count);
-      if (count) item.labels[label] = count; else delete item.labels[label];
+      addCount(item.labels, label, Number(row.count));
     }
     for (const id of lost) if (!retained.has(id)) {
       const latest = this.latest.get(id)!.latest;
@@ -165,7 +208,8 @@ export class ProjectStatsQuery {
       const runningAgents = counts.get(id) ?? 0;
       if (runningAgents === item.runningAgents) continue;
       if (next === stats) next = Object.assign(Object.create(null), stats);
-      next[id] = { ...item, runningAgents };
+      next[id] = this.copy(item);
+      next[id].runningAgents = runningAgents;
     }
     return next;
   }
