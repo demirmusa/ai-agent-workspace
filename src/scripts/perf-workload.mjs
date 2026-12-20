@@ -8,9 +8,15 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const count = Number(process.argv[2]);
+const option = (name, fallback) => Number(process.env['AIWS_PERF_' + name] || fallback);
+const workers = option('WORKERS', 0), seconds = option('SECONDS', 0);
+if (!Number.isSafeInteger(workers) || workers < 0 || workers > 100 || !Number.isSafeInteger(seconds) || seconds < 0 || seconds > 72 * 3600 || Boolean(seconds) !== Boolean(workers)) {
+  throw new Error('Set AIWS_PERF_WORKERS (1..100) with AIWS_PERF_SECONDS (1..259200).');
+}
 if (!global.gc || !Number.isSafeInteger(count) || count < 1) {
   throw new Error('From src run node --expose-gc scripts/perf-workload.mjs <positive count> [seed src directory]');
 }
@@ -71,8 +77,55 @@ function idle(service) {
     for (const [name, method] of original) proto[name] = method;
   }
 }
+const mib = bytes => +(bytes / 1048576).toFixed(2);
+
+// Simulate concurrent worker callbacks in the controller process. No Git, network, provider or container.
+async function soak(service) {
+  const { store } = service;
+  const probe = store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE id >= 'sim-' AND id < 'sim.'");
+  const start = performance.now(), cpu = process.cpuUsage();
+  let rounds = 0, peakRss = 0, peakHeap = 0, worstRound = 0;
+  do {
+    const then = performance.now();
+    await Promise.all(Array.from({ length: workers }, async (_, worker) => {
+      await delay(worker);
+      const taskId = 't' + (worker % count);
+      store.journal.appendEvent({ id: `sim-${rounds}-${worker}`, taskId, runId: null,
+        type: 'simulation', message: 'worker output', createdAt: new Date().toISOString() });
+    }));
+    await store.flush();
+    service.publicState(false);
+    rounds++;
+    const cost = performance.now() - then;
+    worstRound = Math.max(worstRound, cost);
+    const { rss, heapUsed } = process.memoryUsage();
+    peakRss = Math.max(peakRss, rss);
+    peakHeap = Math.max(peakHeap, heapUsed);
+    if (rounds % 300 === 0) console.error(JSON.stringify({ rounds, rssMiB: mib(rss), heapMiB: mib(heapUsed) }));
+    await delay(Math.max(0, 1000 - cost));
+  } while (performance.now() - start < seconds * 1000);
+  const used = process.cpuUsage(cpu);
+  if (probe.get().n !== rounds * workers) throw new Error('Worker output lost');
+  global.gc();
+  return { workers, rounds, events: rounds * workers, elapsedMs: Math.round(performance.now() - start),
+    cpuMs: Math.round((used.user + used.system) / 1000), peakRss: mib(peakRss), peakHeap: mib(peakHeap),
+    endHeap: mib(process.memoryUsage().heapUsed), worstRoundMs: Math.round(worstRound) };
+}
+
+function check(result) {
+  // Hard invariants and broad ceilings for the two PR fixtures. Timings remain visible for trend analysis.
+  const caps = { tickSql: 0, afterSearch: 1, bytes: 32768, cpuMs: 5000, databaseMiB: 4 + count * 0.0025,
+    rss: 256, heap: 64, search: 100, edit: 100 };
+  const observed = { ...result, ...result.memory };
+  for (const [name, limit] of Object.entries(caps)) {
+    if (!Number.isFinite(observed[name]) || observed[name] > limit) throw new Error(`${name} exceeded ${limit}`);
+  }
+  if (result.loaded.some(n => n !== 1)) throw new Error('History retained at startup');
+}
+
 async function measure(dataDir) {
   const { ControlService } = await load('.', 'service');
+  const cpu = process.cpuUsage();
   const result = { n: count };
   let service;
   result.start = elapsed(() => { service = new ControlService({ dataDir, controlUrl: 'http://127.0.0.1:0' }); });
@@ -90,16 +143,29 @@ async function measure(dataDir) {
     Object.assign(result, idle(service));
     global.gc();
     global.gc();
-    const mib = bytes => +(bytes / 1048576).toFixed(2), memory = process.memoryUsage();
+    const memory = process.memoryUsage();
     result.memory = { rss: mib(memory.rss), heap: mib(memory.heapUsed) };
     result.databaseMiB = mib(store.db.prepare('SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()').get().bytes);
-    result.stats = median(() => store.statsQuery.read(), 5);
+    result.stats = median(() => store.statsQuery.read(), count > 100000 ? 3 : 5);
     const start = performance.now();
     const found = await service.searchTasks({ projectId: 'p', q: 't1', limit: 10 });
     result.search = +(performance.now() - start).toFixed(3);
     result.items = found.items.length;
     result.afterSearch = store.state.tasks.length;
+    let serial = 0;
+    result.edit = median(() => {
+      const task = store.state.tasks.find(t => t.id === 't0');
+      const tag = 'edited' + ++serial;
+      task.tags = ['Label', tag];
+      store.scheduleSave({ tasks: [task] });
+      store.pages();
+      if (store.projectStats().p.labels[tag] !== 1) throw new Error('Stale project counters');
+    }, count > 100000 ? 3 : 5);
+    const used = process.cpuUsage(cpu);
+    result.cpuMs = Math.round((used.user + used.system) / 1000);
+    if (workers) result.soak = await soak(service);
     console.log(JSON.stringify(result));
+    if (process.env.AIWS_PERF_CHECK === '1') check(result);
   } finally { await service.close(); }
 }
 
