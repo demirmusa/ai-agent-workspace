@@ -126,9 +126,21 @@ export class Records<T> extends StatementCache {
     const { root } = this.aggregate;
     return Number(this.rows(`SELECT MAX(position) AS position FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''}`)[0]?.position ?? -1);
   }
-  keys(): string[] {
+  private orderedKeys(where = '') {
     const { root, keyColumn } = this.aggregate;
-    return this.rows(`SELECT ${keyColumn} AS key FROM ${root.name}${this.filter ? ` WHERE ${this.filter}` : ''} ORDER BY ${root.orderBy.join(', ')}`).map((row) => row.key as string);
+    const conditions = [where, this.filter].filter(Boolean).map(condition => `(${condition})`);
+    const clause = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+    return this.statement(`SELECT ${keyColumn} AS key FROM ${root.name}${clause} ORDER BY ${root.orderBy.join(', ')}, ${keyColumn}`);
+  }
+  keys(): string[] { return this.orderedKeys().all().map(row => String(row.key)); }
+  /** One ordered cursor on a snapshot. Decode child tables for only the current batch of keys. */
+  *orderedBatches(where: string, params: SqlValue[], size: number): Generator<T[]> {
+    const batch: string[] = [];
+    for (const row of this.orderedKeys(where).iterate(...params)) {
+      batch.push(String(row.key));
+      if (batch.length === size) { yield this.getMany(batch); batch.length = 0; }
+    }
+    if (batch.length) yield this.getMany(batch);
   }
   /**
    * Records whose root row matches `where` (SQL on the root table's columns), in collection order or the reverse; with

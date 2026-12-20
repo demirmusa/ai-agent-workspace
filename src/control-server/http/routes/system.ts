@@ -10,6 +10,7 @@ import { WEBHOOK_BODY_BYTES } from '../../service/code-host-webhooks.js';
 import { readRawBody } from '../request.js';
 import { personOf } from '../../auth/permissions.js';
 import { route, type Route, type RouteContext } from './context.js';
+import { sendState } from '../state-export.js';
 
 /** Control-center wide API: state, metrics, settings, providers, attachments, live sessions, code hosts, repository and questions. */
 const refresh = (c: RouteContext): boolean => c.query.get('refresh') === '1';
@@ -55,7 +56,7 @@ export const systemRoutes: readonly Route[] = [
   /** Returns the database's free space to the file system now. */
   route('POST', 'system/vacuum', async (c) => { await c.body(); return c.send(200, await c.service.store.vacuum()); }),
   /** The live state (service/state-view.ts liveRecords); `?all=1` holds every task, run and question as well, for older clients. */
-  route('GET', 'state', (c) => c.send(200, { ...c.app.permissions.visibleState(c.service.publicState(c.query.get('journal') !== '0', c.query.get('all') === '1' || c.query.get('all') === 'true'), c.access), revision: c.service.stateRevision() })),
+  route('GET', 'state', sendState),
   /** The Server-Sent Events feed: the state the listener may see, then its changes. EventSource cannot send headers, so it may carry the token as ?token=. */
   route('GET', 'events', (c) => { c.app.stream.open(c.request, c.response, c.principal); }),
   route('PUT', 'events', async (c) => { c.app.stream.subscribe(c.access.key, await c.body()); return c.ok(); }),

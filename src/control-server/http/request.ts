@@ -234,15 +234,21 @@ export async function receiveFile(request: IncomingMessage, response: ServerResp
  */
 export async function sendFile(response: ServerResponse, path: string, size: number, headers: Record<string, string>, timeoutMs: number): Promise<void> {
   response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(size), 'Cache-Control': 'no-store', ...headers });
+  return sendStream(response, createReadStream(path), timeoutMs);
+}
+
+/** Bound the lifetime of streamed files and SQLite read snapshots, including on a stalled socket. */
+export async function sendStream(response: ServerResponse, source: AsyncIterable<string | Buffer>, timeoutMs: number): Promise<void> {
   let expired = false;
   const timer = setTimeout(() => { expired = true; response.destroy(); }, timeoutMs);
-  try { await pipeline(createReadStream(path), response); }
+  try { await pipeline(source, response); }
   catch { throw expired ? new ControlError(`Sending did not finish within ${Math.round(timeoutMs / 1000)} seconds.`, 408) : new ControlError('The download was interrupted.', 400); }
   finally { clearTimeout(timer); }
 }
 
+export const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 export function sendJson(response: ServerResponse, code: number, value: unknown, headers: Readonly<Record<string, string>> = {}): void {
-  response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); response.end(JSON.stringify(value));
+  response.writeHead(code, { ...JSON_HEADERS, ...headers }); response.end(JSON.stringify(value));
 }
 
 /** Replies with the error as JSON; a stream that already started is just ended. */
