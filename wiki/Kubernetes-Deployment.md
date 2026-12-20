@@ -400,6 +400,8 @@ client and server peaked at 321 MiB for a 29.7 MB full state response. The separ
 1.1 MiB at idle and 3.6 MiB after a page, JavaScript, CSS, terminal library and editor loader. These figures
 describe the test workloads. Size for concurrent exports, long replays, local builds and real provider loads.
 For a larger installation, keep the previous 4 GiB limit during upgrade and monitor peak memory.
+Set both `resources.limits.memory` and `env.NODE_OPTIONS` when raising the budget. For example, use
+`4Gi` with `--max-old-space-size=2048 --max-semi-space-size=4` so V8 can use more than 768 MiB.
 
 After migration, small installations can try the following values on a copy of the data. Check peak memory under
 typical load and concurrent `/api/state?all=1` requests before applying them. The container needs room for SQLite,
