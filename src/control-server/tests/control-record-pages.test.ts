@@ -22,7 +22,7 @@ async function setup() {
   const get = async <T>(path: string): Promise<{ status: number; body: T }> => { const response = await fetch(`${server.url}/api${path}`, { headers }); return { status: response.status, body: await response.json() as T }; };
   /** A task with the given fields, written straight into the state and saved. */
   const task = (title: string, fields: Partial<Task> = {}): Task => {
-    const created = server.service.createTask({ projectId: project.id, title }), item = server.service.store.state.tasks.find((entry) => entry.id === created.id)!;
+    const created = server.service.createTask({ projectId: project.id, title }), item = server.service.store.records.tasks().find((entry) => entry.id === created.id)!;
     Object.assign(item, fields); server.service.store.changes.mark({ tasks: [item] }); server.service.store.save();
     return item;
   };
@@ -83,7 +83,7 @@ describe('record pages', () => {
     expect(ids).toContain(scheduled.id); expect(ids).not.toContain(plain.id);
     // A schedule's latest task stays live after it is done, so the schedules tab shows how it went.
     const schedule = server.service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Nightly' } });
-    const opened = server.service.schedules.runNow(schedule.id), item = server.service.store.state.tasks.find((entry) => entry.id === opened.id)!;
+    const opened = server.service.schedules.runNow(schedule.id), item = server.service.store.records.tasks().find((entry) => entry.id === opened.id)!;
     Object.assign(item, { status: 'done' }); server.service.store.changes.mark({ tasks: [item] }); server.service.store.save();
     expect((await get<ControlState>('/state')).body.tasks.map((entry) => entry.id)).toContain(opened.id);
     expect(live.projectStats![project.id]).toMatchObject({ milestones: { m1: { open: 1, closed: 1 } }, labels: { bug: 2, ui: 1 } });

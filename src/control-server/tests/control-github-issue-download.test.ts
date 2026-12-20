@@ -34,9 +34,9 @@ describe('downloading GitHub issues', () => {
   it('imports only the issues the project has no task for, without a GitHub Project and without writing to GitHub', async () => {
     const { service, project } = await setup();
     const linked = service.createTask({ projectId: project.id, title: 'Linked' });
-    service.store.state.tasks.find((task) => task.id === linked.id)!.workItem = { number: 1 };
+    service.store.records.tasks().find((task) => task.id === linked.id)!.workItem = { number: 1 };
     const deleted = service.createTask({ projectId: project.id, title: 'Deleted' });
-    service.store.state.tasks.find((task) => task.id === deleted.id)!.workItem = { number: 4 };
+    service.store.records.tasks().find((task) => task.id === deleted.id)!.workItem = { number: 4 };
     service.deleteTask(deleted.id);
     const slug = vi.spyOn(ControlGitHub.prototype, 'repositorySlug').mockResolvedValue('owner/repo');
     vi.spyOn(ControlGitHub.prototype, 'issues').mockResolvedValue([
@@ -52,7 +52,7 @@ describe('downloading GitHub issues', () => {
     expect(await service.downloadWorkItems(project.id)).toEqual({ imported: 3, repository: 'owner/repo' });
     expect(slug).toHaveBeenCalledWith(project.repositoryPath);
     expect(api).not.toHaveBeenCalled();
-    const tasks = service.store.state.tasks.filter((task) => task.projectId === project.id && task.id !== linked.id);
+    const tasks = service.store.records.tasks().filter((task) => task.projectId === project.id && task.id !== linked.id);
     expect(tasks.map((task) => [task.workItem?.number, task.status, task.description])).toEqual([[3, 'backlog', 'Text'], [4, 'cancelled', 'Body 4'], [5, 'done', 'Body 5']]);
     expect(tasks[0]).toMatchObject({ title: 'Issue 3', tags: ['bug'], workItem: { url: 'https://github.com/owner/repo/issues/3', remoteId: 'I_3', baseline: { title: 'Issue 3', description: 'Text', status: 'backlog', labels: ['bug'], milestone: null } } });
     expect(service.project(project.id).labels).toEqual([{ name: 'bug', color: 'd73a4a', description: 'Broken' }]);

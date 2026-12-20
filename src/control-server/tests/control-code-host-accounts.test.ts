@@ -210,7 +210,7 @@ describe('code host triggers from linked users', () => {
     const question = service.ask(run.id, { text: 'Which database?' });
     fake().comments.push(comment(2, 'bob', '102', 'Use MySQL'), comment(2, 'alice', '101', 'Use Postgres'));
     await service.sync(project.id);
-    expect(service.store.state.questions.find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
+    expect(service.store.records.questions().find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
     await waitFor(() => fake().posted, (items) => items.some((item) => item.body.includes('AIWS could not take this answer:** @bob is not allowed to answer agents in this project.')));
     expect(fake().posted.some((item) => /Bob|member role|viewer|Ops/.test(item.body))).toBe(false);
     await service.stop(run.id);

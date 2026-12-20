@@ -6,6 +6,8 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
 import type { QuestionQuery, RunQuery, TaskQuery } from '../work-records.js';
+import type { RunStart, UsageRun } from '../service/state-view.js';
+import { LIVE_TASK_STATUSES } from '../service/state-view.js';
 import { TASK_RUNS } from './codecs/runs.js';
 
 type Condition = [sql: string, params: SQLInputValue[]];
@@ -50,6 +52,7 @@ function questionConditions(query: QuestionQuery): Condition[] {
   const conditions: Condition[] = [];
   if (query.ids !== undefined) conditions.push(among('id', query.ids));
   if (query.taskId !== undefined) conditions.push(['task_id = ?', [query.taskId]]);
+  if (query.taskIds !== undefined) conditions.push(among('task_id', query.taskIds));
   if (query.runId !== undefined) conditions.push(['run_id = ?', [query.runId]]);
   if (query.status !== undefined) conditions.push(['status = ?', [query.status]]);
   return conditions;
@@ -65,6 +68,32 @@ export class WorkQueries {
   /** The distinct provider session ids of the task runs, lower case. */
   runSessionIds(): string[] {
     return (this.statement(`SELECT DISTINCT lower(session_id) AS id FROM runs WHERE ${TASK_RUNS} AND session_id IS NOT NULL AND session_id <> ''`).all() as Array<{ id: string }>).map((row) => row.id);
+  }
+
+  /**
+   * The records the live state starts from (service/state-view.ts liveRecords, without the latest runs, which the
+   * working set adds from `runStarts`): active and scheduled tasks, the latest task of each schedule, pending questions
+   * with their tasks and runs, and the unfinished runs with their tasks.
+   */
+  liveIds(scheduleTaskIds: readonly string[]): { tasks: string[]; runs: string[]; questions: string[] } {
+    const questions = this.statement("SELECT id, task_id AS taskId, run_id AS runId FROM questions WHERE status = 'pending' ORDER BY position").all() as Array<{ id: string; taskId: string; runId: string }>;
+    const unfinished = this.statement(`SELECT id, task_id AS taskId FROM runs WHERE ${TASK_RUNS} AND status NOT IN (${list(ENDED)}) ORDER BY position`).all(...ENDED) as Array<{ id: string; taskId: string | null }>;
+    const live = [...LIVE_TASK_STATUSES];
+    const tasks = new Set(this.ids('tasks', [[`(archived_at IS NULL OR archived_at = '') AND (status IN (${list(live)}) OR (status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''))`, live]]));
+    for (const id of [...scheduleTaskIds, ...questions.map((question) => question.taskId), ...unfinished.flatMap((run) => run.taskId ? [run.taskId] : [])]) tasks.add(id);
+    return { tasks: [...tasks], runs: [...new Set([...unfinished.map((run) => run.id), ...questions.map((question) => question.runId)])], questions: questions.map((question) => question.id) };
+  }
+  /** The start of every stored run of these tasks, in collection order: what their latest run is chosen by. */
+  runStarts(taskIds: readonly string[]): RunStart[] {
+    if (!taskIds.length) return [];
+    return this.statement(`SELECT id, task_id AS taskId, provider, started_at AS startedAt FROM runs WHERE ${TASK_RUNS} AND task_id IN (${list(taskIds)}) ORDER BY position`).all(...taskIds) as unknown as RunStart[];
+  }
+  /** The usage of each stored run that reported one, of these tasks or (undefined) of every task, with the run id. */
+  usageRuns(taskIds: readonly string[] | undefined): Array<UsageRun & { id: string }> {
+    if (taskIds && !taskIds.length) return [];
+    const rows = this.statement(`SELECT id, task_id AS taskId, u_input_tokens AS inputTokens, u_output_tokens AS outputTokens, u_cache_read_tokens AS cacheReadTokens, u_cache_write_tokens AS cacheWriteTokens, u_total_tokens AS totalTokens, u_cost_usd AS costUsd, u_recorded_at AS recordedAt
+      FROM runs WHERE ${TASK_RUNS} AND u_total_tokens IS NOT NULL${taskIds ? ` AND task_id IN (${list(taskIds)})` : ''} ORDER BY position`).all(...(taskIds ?? [])) as unknown as Array<{ id: string; taskId: string } & NonNullable<UsageRun['usage']>>;
+    return rows.map(({ id, taskId, ...usage }) => ({ id, taskId, usage }));
   }
 
   private ids(table: string, conditions: Condition[]): string[] {

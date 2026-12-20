@@ -51,10 +51,10 @@ describe('automatic agent orchestration', () => {
     const root = temp(); const value = await service(root);
     const project = value.createProject({ name: 'Archived drain', repositoryPath: directory(root, 'archived-drain') });
     const task = value.createTask({ projectId: project.id, title: 'Archived mid-merge' });
-    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { status: 'completing', archivedAt: new Date().toISOString() }); value.store.scheduleSave({ tasks: [task.id] });
+    Object.assign(value.store.records.tasks().find((item) => item.id === task.id)!, { status: 'completing', archivedAt: new Date().toISOString() }); value.store.scheduleSave({ tasks: [task.id] });
     value.updateSettings({ systemEnabled: false });
     expect(value.snapshot().systemStatus).toBe('stopped');
-    Object.assign(value.store.state.tasks.find((item) => item.id === task.id)!, { archivedAt: undefined }); value.store.scheduleSave({ tasks: [task.id] });
+    Object.assign(value.store.records.tasks().find((item) => item.id === task.id)!, { archivedAt: undefined }); value.store.scheduleSave({ tasks: [task.id] });
     expect(value.snapshot().systemStatus).toBe('draining');
   });
 

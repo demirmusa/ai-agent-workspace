@@ -8,6 +8,7 @@ import type { ControlState, Project, ProjectTerminal, Run, Task } from '../types
 import * as fixtures from './fixtures/db-records.js';
 import { storedEvents, storedMessages } from './helpers/journal.js';
 import { onMissedChange } from '../state-changes.js';
+import { everyRecord } from './helpers/work-records.js';
 
 const roots: string[] = []; const stores: ControlStore[] = [];
 const directory = () => { const root = mkdtempSync(join(tmpdir(), 'aiws-store-')); roots.push(root); return root; };
@@ -43,9 +44,9 @@ describe('SQLite control store', () => {
     expect(existsSync(join(root, 'state.json'))).toBe(false); expect(existsSync(join(root, 'state.json.pre-sqlite'))).toBe(true);
     expect(existsSync(join(root, 'runs', 'run_file', 'terminal.log'))).toBe(false);
     store = reopen(store);
-    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a', 'task_b']);
+    expect(store.records.tasks().map((item) => item.id)).toEqual(['task_a', 'task_b']);
     expect(storedEvents(store).map((item) => item.id)).toEqual(['event_keep']);
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe('inline replay'); expect(store.terminalOutput(store.state.runs[1]!)).toBe('file replay');
+    expect(store.terminalOutput(store.records.runs()[0]!)).toBe('inline replay'); expect(store.terminalOutput(store.records.runs()[1]!)).toBe('file replay');
     expect(store.readPersisted().runs.every((item) => !('terminalOutput' in item))).toBe(true);
   });
 
@@ -68,19 +69,19 @@ describe('SQLite control store', () => {
     store.journal.appendEvent({ id: 'event_b', runId: 'run_b', taskId: 'task_b', type: 'stdout', message: 'b', createdAt: at });
     store.appendTerminal(store.state.runs[0]!, 'hello '); store.appendTerminal(store.state.runs[0]!, 'world');
     store.save();
-    expect(store.state.runs[0]!.terminalOutput).toBeUndefined();
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe('hello world');
-    expect(store.state.runs[0]!.terminalOutput).toBeUndefined();
+    expect(store.records.run('run_b')!.terminalOutput).toBeUndefined();
+    expect(store.terminalOutput(store.records.run('run_b')!)).toBe('hello world');
+    expect(store.records.run('run_b')!.terminalOutput).toBeUndefined();
     // A task keeps the place it was stored at, whatever the order of the array; a new one is stored after the last.
-    store.state.tasks[0]!.title = 'renamed'; store.state.tasks.reverse(); store.save();
+    store.records.tasks()[0]!.title = 'renamed'; store.state.tasks.reverse(); store.save();
     store.records.addTasks(task('task_c')); store.save();
     store = reopen(store);
-    expect(store.state.tasks.map((item) => item.title)).toEqual(['renamed', 'task_b', 'task_c']);
-    expect(store.terminalOutput(store.state.runs[0]!)).toBe('hello world'); expect(store.state.runs[0]!.terminalLength).toBe(11);
+    expect(store.records.tasks().map((item) => item.title)).toEqual(['renamed', 'task_b', 'task_c']);
+    expect(store.terminalOutput(store.records.run('run_b')!)).toBe('hello world'); expect(store.records.run('run_b')!.terminalLength).toBe(11);
     store.records.removeTasks(new Set(['task_b'])); store.journal.deleteTasks(new Set(['task_b'])); store.save();
     store = reopen(store);
     const raw = store.persistedSnapshot();
-    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_a', 'task_c']); expect(raw).not.toContain('event_b'); expect(raw).not.toContain('hello');
+    expect(store.records.tasks().map((item) => item.id)).toEqual(['task_a', 'task_c']); expect(raw).not.toContain('event_b'); expect(raw).not.toContain('hello');
   });
 
   it('keeps settings in a readable settings.json and the journal on disk only, read a page at a time', () => {
@@ -171,8 +172,8 @@ describe('SQLite control store', () => {
     const root = directory(); let store = open(root);
     store.state.projects.push(project(root)); store.state.tasks.push(task('task_a')); store.state.runs.push(run('run_a', 'task_a'), run('run_b', 'task_a'));
     store.state.terminals.push({ ...run('terminal_a', ''), projectId: 'project_1', terminalKind: 'shell', title: 'Shell' } as unknown as ProjectTerminal);
-    store.appendTerminal(store.state.runs[0]!, 'héllo '); store.save(); store.appendTerminal(store.state.runs[0]!, 'world'); store.save();
-    store.appendTerminal(store.state.runs[1]!, 'b'); store.appendTerminal(store.state.terminals[0]!, 'shell'); store.save();
+    store.appendTerminal(store.records.run('run_a')!, 'héllo '); store.save(); store.appendTerminal(store.records.run('run_a')!, 'world'); store.save();
+    store.appendTerminal(store.records.run('run_b')!, 'b'); store.appendTerminal(store.state.terminals[0]!, 'shell'); store.save();
     store.close(); stores.splice(stores.indexOf(store), 1);
     // A replay whose run is gone, as an older version could leave behind.
     const raw = new DatabaseSync(join(root, 'control.db')); raw.prepare("INSERT INTO terminal_chunks (run_id, offset, data) VALUES ('run_gone', 0, 'orphan')").run(); raw.close();
@@ -211,7 +212,7 @@ describe('control store on the relational tables', () => {
       plannerMessages: copy(fixtures.plannerMessages), schedules: copy(fixtures.schedules),
     });
   };
-  const collections = (state: ControlState) => JSON.parse(JSON.stringify([state.projects, state.tasks, state.runs, state.terminals, state.questions, state.agents, state.skills, state.workflows, state.plannerMessages, state.schedules])) as unknown;
+  const collections = (store: ControlStore): unknown => { const { state } = store, work = everyRecord(store); return JSON.parse(JSON.stringify([state.projects, work.tasks, work.runs, state.terminals, work.questions, state.agents, state.skills, state.workflows, state.plannerMessages, state.schedules])) as unknown; };
   /** Rows the store's connection inserted, updated or deleted since it opened. */
   const changes = (store: ControlStore): number => Number(((store as unknown as { db: DatabaseSync }).db.prepare('SELECT total_changes() AS n').get() as { n: number }).n);
   /** Rows of any table that name `id` in a column `column` (task_id, run_id, project_id). */
@@ -226,32 +227,32 @@ describe('control store on the relational tables', () => {
   it('creates, updates, reorders and deletes records; their child rows go with them', () => {
     const root = directory(); let store = open(root);
     fill(store.state); store.save();
-    const written = collections(store.state);
+    const written = collections(store);
     store = reopen(store);
-    expect(collections(store.state)).toEqual(written);
-    expect(store.state.tasks[0]).toStrictEqual(fixtures.fullTask);
+    expect(collections(store)).toEqual(written);
+    expect(store.records.tasks()[0]).toStrictEqual(fixtures.fullTask);
 
-    const task = store.state.tasks[0]!;
+    const task = store.records.tasks()[0]!;
     task.title = 'Yeni başlık'; task.tags = ['ai']; task.sessions!.pop(); delete task.pullRequest; store.state.projects.reverse();
     store.scheduleSave({ tasks: [task] }); store.save();
-    const updated = collections(store.state);
+    const updated = collections(store);
     store = reopen(store);
-    expect(collections(store.state)).toEqual(updated);
+    expect(collections(store)).toEqual(updated);
 
     // The service removes a project with its tasks, runs, questions, terminals and schedules; the store deletes their
     // root rows and the foreign keys remove every child row (sessions, snapshots, steps, plugin data, …).
     expect(referencing(store.path, 'task_id', 'task_full').length).toBeGreaterThan(3);
     const state = store.state;
     state.projects = state.projects.filter((item) => item.id !== 'project_full');
-    store.records.removeTasks(new Set(state.tasks.filter((item) => item.projectId === 'project_full').map((item) => item.id)));
+    store.records.removeTasks(new Set(store.records.tasks({ projectId: 'project_full' }).map((item) => item.id)));
     state.terminals = []; state.workflows = state.workflows.filter((item) => item.projectId !== 'project_full');
     state.plannerMessages = []; state.schedules = [];
     store.save();
     for (const [column, id] of [['task_id', 'task_full'], ['task_id', 'task_empty'], ['run_id', 'run_full'], ['run_id', 'shell_1'], ['project_id', 'project_full']]) expect(referencing(store.path, column!, id!), `${column} ${id}`).toEqual([]);
-    const remaining = collections(store.state);
+    const remaining = collections(store);
     store = reopen(store);
-    expect(collections(store.state)).toEqual(remaining);
-    expect(store.state.tasks.map((item) => item.id)).toEqual(['task_min']);
+    expect(collections(store)).toEqual(remaining);
+    expect(store.records.tasks().map((item) => item.id)).toEqual(['task_min']);
   });
 
   it('writes only the changed parts of a changed record', () => {
@@ -265,13 +266,13 @@ describe('control store on the relational tables', () => {
     // Read back, every record has the digest of the rows it was read from: a save writes nothing.
     store = uncaptured(reopen(store));
     expect(written(() => undefined)).toBe(0);
-    const task = store.state.tasks[0]!;
+    const task = store.records.tasks()[0]!;
     // A field of the task's own row: that row only.
     expect(written(() => { task.title = 'Değişti'; })).toBe(1);
     // A list: its rows are replaced (two deleted, three inserted); the task's row and its other child tables stay.
     expect(written(() => { task.tags = ['hata', 'ai', 'yeni']; })).toBe(5);
     // A task that only moved in the array keeps its stored place: nothing is written. A project that moved: its position.
-    expect(written(() => { store.state.tasks.push(store.state.tasks.shift()!); })).toBe(0);
+    expect(written(() => { store.records.tasks(); store.state.tasks.push(store.state.tasks.shift()!); })).toBe(0);
     expect(written(() => { store.state.projects.push(store.state.projects.shift()!); })).toBeGreaterThan(0);
   });
 
@@ -279,7 +280,7 @@ describe('control store on the relational tables', () => {
     const store = open(directory()), warnings = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
     try {
       fill(store.state); store.save();
-      const task = store.state.tasks[1]!, other = store.state.tasks[2]!;
+      const [, task, other] = store.records.tasks() as [Task, Task, Task];
       other.title = 'Kaydedilecek';
       (task as unknown as { priority: unknown }).priority = 'high';
       store.journal.appendEvent({ id: 'event_new', runId: null, taskId: null, type: 'x', message: 'kept', createdAt: at });
@@ -312,7 +313,7 @@ describe('control store on the relational tables', () => {
     const store = open(directory()), warnings = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
     try {
       fill(store.state); store.save();
-      const task = store.state.tasks[1]!;
+      const task = store.records.tasks()[1]!;
       (task as unknown as { priority: unknown }).priority = 'high';
       const saves = vi.spyOn(store as unknown as { write: (marked: boolean) => void }, 'write');
       store.save();

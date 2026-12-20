@@ -52,7 +52,7 @@ describe('worktree dependency linking', () => {
       const worktree = service.task(task.id).worktree!.path;
       expect(readFileSync(join(worktree, 'result.txt'), 'utf8')).toBe('true');
       rmSync(join(worktree, 'result.txt'));
-      service.store.state.tasks.find(item => item.id === task.id)!.worktree!.mergedSha = git(repo, 'rev-parse', 'main');
+      service.store.records.tasks().find(item => item.id === task.id)!.worktree!.mergedSha = git(repo, 'rev-parse', 'main');
       cleanupTaskWorktree(service.task(task.id), worktreeFolders(join(root, 'data')));
       expect(existsSync(worktree)).toBe(false);
       expect(existsSync(join(repo, 'app', 'node_modules', 'pkg', 'index.js'))).toBe(true);

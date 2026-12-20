@@ -1,24 +1,24 @@
 /**
  * The one owner of how the service finds, adds and removes tasks, runs and questions. Every lookup names what it wants
- * (a task's runs, a project's tasks, the unfinished runs, …) instead of scanning the state arrays, so each query can be
- * answered by the database (db/record-pages.ts) once only the working set is kept in memory. Records come back as the
- * instances the service edits in place; mark an edit with `changed()` as before.
+ * (a task's runs, a project's tasks, the unfinished runs, …) instead of scanning the state arrays. Records come back as
+ * the instances the service edits in place; mark an edit with `changed()` as before.
  *
- * The database answers the queries (db/work-queries.ts); the ids it returns resolve to the in-memory instances. What the
- * tables do not hold yet is matched in memory instead: the records marked since the last save (a mark of everything
- * commits the pending save first: flush-before-read), the records the service took this turn (the identity map: every
- * record a lookup returned or that was added), which may carry an edit not marked yet, and the records the tables
- * refused. Outside the change check a record looked up by id is also marked, so an edit nobody marked is still saved. While the
- * database cannot be read or a save waits for its retry, the queries filter the state as before. Under the change check
- * (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) every answer is compared with the in-memory filter, and a record that differs is
- * reported as a missed mark.
+ * Memory holds the working set: the live records (service/state-view.ts liveRecords) and the records taken since the
+ * last eviction (the identity map). Every other record is only in the database. A lookup matches the records in memory
+ * in memory, and asks the database (db/work-queries.ts) for the others: those it finds are read into memory
+ * (`load`), as the same instance while anything still holds one that left (`held`). After each save, and shortly
+ * after records were read, `evict` drops what is no longer live and was not taken this turn; a record whose rows differ
+ * from it (an edit not stored yet) stays until a save stores it, and one changed without a mark is reported. A record
+ * that left memory and is marked again (`changed()` after an await) comes back into memory, so the save writes it.
  *
- * Today every record is still in `ControlState`; the next steps keep only the working set there.
+ * Under the change check (Vitest, `AIWS_DEBUG_STATE_DIFF=1`) the database also answers for the records in memory, and a
+ * record whose answer differs from the in-memory filter although nothing marked it is reported as a missed mark.
  */
 import type { ControlState, Question, Run, Task, TaskStatus } from './types.js';
 import { runEnded } from './service/common.js';
 import { checkingStateChanges, MissedChangeError, reportMissedChange, type DirtyRecords, type StateChange } from './state-changes.js';
 import type { WorkQueries } from './db/work-queries.js';
+import { latestRunIds, liveRecords, type UsageRun } from './service/state-view.js';
 
 /** Statuses of tasks that are not finished: their dependencies raise priorities (service/common.ts effectivePriorities). */
 export const OPEN_TASK_STATUSES: readonly TaskStatus[] = ['backlog', 'ready', 'running', 'waiting', 'paused', 'review', 'completing', 'failed'];
@@ -54,6 +54,7 @@ export interface RunQuery {
 export interface QuestionQuery {
   ids?: readonly string[] | undefined;
   taskId?: string | undefined;
+  taskIds?: readonly string[] | undefined;
   runId?: string | undefined;
   status?: Question['status'] | undefined;
 }
@@ -80,33 +81,50 @@ const matchesRun = (run: Run, query: RunQuery): boolean =>
 const matchesQuestion = (question: Question, query: QuestionQuery): boolean =>
   (query.ids === undefined || query.ids.includes(question.id))
   && (query.taskId === undefined || question.taskId === query.taskId)
+  && (query.taskIds === undefined || query.taskIds.includes(question.taskId))
   && (query.runId === undefined || question.runId === query.runId)
   && (query.status === undefined || question.status === query.status);
 
 type Collection = 'tasks' | 'runs' | 'questions';
-/** What the store gives the queries: the SQL, once the tables hold every marked change. */
+const COLLECTIONS: readonly Collection[] = ['tasks', 'runs', 'questions'];
+/** What the store gives the queries: the database, while it is open. */
 export interface WorkRecordsSource {
-  /**
-   * The queries, with the records marked since the last save (matched in memory); commits the pending save first when
-   * everything is marked. Undefined while the tables cannot answer for the state (a failed save waits).
-   */
-  flushed(name: Collection): { queries: WorkQueries; marked: DirtyRecords } | undefined;
+  /** The queries, with the records marked since the last save; undefined once the store is closed. */
+  flushed(): { queries: WorkQueries; marked: DirtyRecords } | undefined;
   /** Marks a record for the next save, without scheduling one. */
   mark(change: StateChange): void;
   /** Deletes records from the tables with the next save: a record missing from the state is not deleted. */
   remove(name: Collection, ids: readonly string[]): void;
   /** Records only in memory: the tables refused them, or their parent row is gone (`<collection> <id>`). */
   unstored(): ReadonlySet<string>;
+  /** Reads stored records that are not in memory (db/state-tables.ts load); one removed and not deleted yet is left out. */
+  load(name: Collection, ids: readonly string[]): Item[];
+  /** Where a record is stored; undefined for one not stored yet. */
+  position(name: Collection, id: string): number | undefined;
+  /** Whether a record in memory is what its rows hold (db/state-tables.ts compare). */
+  compare(name: Collection, item: Item): 'same' | 'changed' | 'unknown';
+  /** A record left memory. */
+  evicted(name: Collection, id: string): void;
+  /** Records were read into memory: an eviction follows soon. */
+  loaded(): void;
 }
 type Item = Task | Run | Question;
+const NO_HANDLES: ReadonlyMap<string, unknown> = new Map();
 
 export class WorkRecords {
   /** Each collection's ids by place, rebuilt when the array was replaced or changed length. */
   private readonly indexes = new Map<Collection, { items: readonly Item[]; length: number; places: Map<string, number> }>();
   /** The records the service took this turn; cleared on the next turn. */
   private readonly taken = new Set<Item>();
+  /** The ids of the tasks added this turn, in order (`addedSince`). */
+  private added: string[] = [];
   private clearing = false;
   private source: WorkRecordsSource | undefined;
+  /** Records that left memory, by `<collection> <id>`, while anything still holds them: read back as the same instance. */
+  private readonly held = new Map<string, WeakRef<Item>>();
+  private readonly finalizer = new FinalizationRegistry<string>((key) => { if (!this.held.get(key)?.deref()) this.held.delete(key); });
+  /** The runs with a process (service/context.ts handles): live whether or not they ended. */
+  liveHandles: () => ReadonlyMap<string, unknown> = () => NO_HANDLES;
   constructor(private readonly state: () => ControlState) {}
   /** Lets the database answer the queries (the store, once its tables are open); undefined filters the state again. */
   connect(source: WorkRecordsSource | undefined): void { this.source = source; this.taken.clear(); }
@@ -126,81 +144,161 @@ export class WorkRecords {
   latestRun(taskId: string): Run | undefined { return this.runs({ taskId }).at(-1); }
   /** The provider session ids of every run, lower case. */
   runSessionIds(): Set<string> {
-    const flushed = this.source?.flushed('runs'), sql = flushed?.queries, ids = new Set<string>(sql?.runSessionIds());
-    const memory = (run: Run): void => { if (run.sessionId) ids.add(run.sessionId.toLowerCase()); };
-    if (!sql) { for (const run of this.state().runs) memory(run); return ids; }
-    for (const item of this.loaded('runs', flushed!.marked)) memory(item as Run);
-    if (checkingStateChanges()) for (const run of this.state().runs) if (run.sessionId && !ids.has(run.sessionId.toLowerCase())) reportMissedChange(new MissedChangeError('query', 'runs', run.id));
+    const sql = this.source?.flushed()?.queries, ids = new Set<string>(sql?.runSessionIds());
+    for (const run of this.state().runs) if (run.sessionId) ids.add(run.sessionId.toLowerCase());
     return ids;
+  }
+  /**
+   * The usage of every run of these tasks, or of every task: the runs in memory and the stored usage of the others,
+   * without reading those runs (service/state-view.ts taskRunUsage sums it).
+   */
+  usageRuns(taskIds?: readonly string[]): UsageRun[] {
+    const wanted = taskIds && new Set(taskIds), memory = this.state().runs.filter((run) => !wanted || wanted.has(run.taskId));
+    const inMemory = new Set(this.state().runs.map((run) => run.id)), sql = this.source?.flushed()?.queries;
+    return [...memory, ...(sql?.usageRuns(taskIds).filter((run) => !inMemory.has(run.id)) ?? [])];
   }
   /** Whether the task is still stored: work that waited may find it deleted meanwhile. */
   has(task: Task): boolean { return this.byId('tasks', task.id) === task; }
 
   /** A record added is marked for the next save at once: until then only memory has it. */
-  addTasks(...tasks: Task[]): void { this.state().tasks.push(...tasks); for (const task of tasks) this.added('tasks', task); }
-  addRun(run: Run): void { this.state().runs.push(run); this.added('runs', run); }
-  addQuestion(question: Question): void { this.state().questions.push(question); this.added('questions', question); }
-  private added(name: Collection, item: Item): void { this.take(name, item); this.source?.mark({ [name]: [item] }); }
-  /** Removes tasks with their runs and questions; returns the runs removed. */
-  removeTasks(ids: ReadonlySet<string>): Run[] {
-    const state = this.state(), removed = state.runs.filter((run) => ids.has(run.taskId));
+  addTasks(...tasks: Task[]): void { this.state().tasks.push(...tasks); for (const task of tasks) { this.adding('tasks', task); this.added.push(task.id); } }
+  addRun(run: Run): void { this.state().runs.push(run); this.adding('runs', run); }
+  addQuestion(question: Question): void { this.state().questions.push(question); this.adding('questions', question); }
+  private adding(name: Collection, item: Item): void { this.take(name, item); this.source?.mark({ [name]: [item] }); }
+  /** How many tasks were added this turn: `addedSince` lists those added after. */
+  addedCount(): number { return this.added.length; }
+  addedSince(count: number): string[] { return this.added.slice(count); }
+  /** Removes tasks with their runs and questions, also those only stored: their rows and terminal replays go with the next save. */
+  removeTasks(ids: ReadonlySet<string>): void {
+    const state = this.state(), taskIds = [...ids], sql = this.source?.flushed()?.queries;
+    const runs = new Set([...state.runs.filter((run) => ids.has(run.taskId)).map((run) => run.id), ...sql?.runIds({ taskIds }) ?? []]);
+    const questions = new Set([...state.questions.filter((question) => ids.has(question.taskId)).map((question) => question.id), ...sql?.questionIds({ taskIds }) ?? []]);
     state.tasks = state.tasks.filter((task) => !ids.has(task.id));
-    state.runs = state.runs.filter((run) => !ids.has(run.taskId));
-    const questions = state.questions.filter((question) => ids.has(question.taskId));
-    state.questions = state.questions.filter((question) => !ids.has(question.taskId));
-    this.source?.remove('tasks', [...ids]);
-    this.source?.remove('runs', removed.map((run) => run.id));
-    this.source?.remove('questions', questions.map((question) => question.id));
-    return removed;
+    state.runs = state.runs.filter((run) => !runs.has(run.id));
+    state.questions = state.questions.filter((question) => !questions.has(question.id));
+    for (const [name, gone] of [['tasks', ids], ['runs', runs], ['questions', questions]] as const) {
+      for (const id of gone) this.held.delete(`${name} ${id}`);
+      this.source?.remove(name, [...gone]);
+    }
+  }
+  /**
+   * Records marked by a change: one that left memory comes back (the instance named, or the one still held for an id),
+   * so the save writes it. One removed, or no longer stored, does not. A change that names nothing may have changed any
+   * record anything holds: every held one comes back, and the save compares it with its rows.
+   */
+  adopt(change: StateChange | undefined): void {
+    if (!this.source) return;
+    if (!change || change.full) {
+      for (const name of COLLECTIONS) {
+        const ids = [...this.held].flatMap(([key, ref]) => key.startsWith(`${name} `) && ref.deref() ? [key.slice(name.length + 1)] : []);
+        this.readBack(name, ids.filter((id) => !this.inMemory(name, id)));
+      }
+      return;
+    }
+    for (const name of COLLECTIONS) for (const ref of change[name] ?? []) {
+      const id = typeof ref === 'string' ? ref : ref.id;
+      if (this.inMemory(name, id)) continue;
+      const item = typeof ref === 'string' ? this.held.get(`${name} ${id}`)?.deref() : ref as Item;
+      if (item) this.readBack(name, [id], item);
+    }
   }
 
   /**
-   * The records the database matched, with the records of this turn and the unstored ones matched in memory, in
-   * collection order. Without the database, the in-memory filter.
+   * Drops the records that are not live (liveRecords, with the latest runs of the live tasks read when memory lacks
+   * them) and were not taken this turn. A record not stored yet, refused, or whose rows differ from it stays; one that
+   * differs without a mark (`marks`) is reported and marked, so the next save stores it. Returns whether it marked any.
+   */
+  evict(marks: DirtyRecords): boolean {
+    const source = this.source, sql = source?.flushed()?.queries;
+    let marked = false;
+    if (!source || !sql) return marked;
+    const state = this.state(), handles = this.liveHandles();
+    let live = liveRecords(state, handles);
+    // The latest runs of the live tasks, from the stored runs and the ones in memory, which may be newer.
+    const taskIds = new Set(live.tasks.map((task) => task.id)), inMemory = new Set(state.runs.map((run) => run.id));
+    const starts = [...sql.runStarts([...taskIds]).filter((run) => !inMemory.has(run.id)), ...state.runs];
+    const missing = [...latestRunIds(starts, taskIds)].filter((id) => !inMemory.has(id));
+    if (missing.length) { this.readBack('runs', missing); live = liveRecords(state, handles, starts); }
+    const keep = { tasks: new Set(live.tasks), runs: new Set(live.runs), questions: new Set(live.questions) } as Record<Collection, Set<Item>>;
+    const unstored = source.unstored();
+    for (const name of COLLECTIONS) {
+      const items = state[name] as Item[], kept: Item[] = [];
+      for (const item of items) {
+        if (keep[name].has(item) || this.taken.has(item) || unstored.has(`${name} ${item.id}`) || source.position(name, item.id) === undefined) { kept.push(item); continue; }
+        const stored = source.compare(name, item);
+        if (stored !== 'same') {
+          kept.push(item);
+          if (stored === 'changed' && !marks.has(name, item.id, (item as Run).taskId)) { reportMissedChange(new MissedChangeError('save', name, item.id)); source.mark({ [name]: [item] }); marked = true; }
+          continue;
+        }
+        source.evicted(name, item.id);
+        const key = `${name} ${item.id}`;
+        this.held.set(key, new WeakRef(item)); this.finalizer.register(item, key);
+      }
+      if (kept.length !== items.length) (state as unknown as Record<Collection, Item[]>)[name] = kept;
+    }
+    return marked;
+  }
+
+  /**
+   * The records that match, in collection order: those in memory matched in memory, the others found by the database
+   * and read into memory. Without the database, the in-memory filter.
    */
   private query<T extends Item>(name: Collection, sql: (queries: WorkQueries) => string[], matches: (item: T) => boolean): T[] {
-    const items = this.state()[name] as T[], flushed = this.source?.flushed(name);
-    if (!flushed || flushed.marked.all) return items.filter(matches).map((item) => this.take(name, item));
-    const queries = flushed.queries, loaded = this.loaded(name, flushed.marked), found = new Map<number, T>(), { places } = this.index(name);
-    for (const id of sql(queries)) {
-      const place = places.get(id), item = place === undefined ? undefined : items[place];
-      // A record of this turn may have changed since the save; it is matched below.
-      if (item && !loaded.has(item)) found.set(place!, item);
+    const memory = this.state()[name] as T[], flushed = this.source?.flushed();
+    const found = new Set<Item>(memory.filter(matches));
+    if (flushed) {
+      const ids = sql(flushed.queries), present = this.index(name).places;
+      if (checkingStateChanges() && !flushed.marked.all) this.check(name, flushed.marked, new Set(ids), found);
+      const outside = ids.filter((id) => !present.has(id));
+      for (const item of this.readBack(name, outside)) {
+        if (checkingStateChanges() && !matches(item as T)) reportMissedChange(new MissedChangeError('query', name, item.id));
+        found.add(item);
+      }
     }
-    for (const item of loaded) { const place = places.get(item.id); if (place !== undefined && items[place] === item && matches(item as T)) found.set(place, item as T); }
-    const result = [...found.keys()].sort((a, b) => a - b).map((place) => this.take(name, found.get(place)!));
-    if (checkingStateChanges()) this.check(name, items.filter(matches), result);
-    return result;
+    return this.ordered(name, [...found]).map((item) => this.take(name, item as T));
   }
-  /** Under the change check: a record the database answered differently changed without a mark before the query. */
-  private check(name: Collection, expected: readonly Item[], actual: readonly Item[]): void {
-    const got = new Set(actual);
-    for (const item of expected) if (!got.has(item)) reportMissedChange(new MissedChangeError('query', name, item.id));
-    const wanted = new Set(expected);
-    for (const item of actual) if (!wanted.has(item)) reportMissedChange(new MissedChangeError('query', name, item.id));
+  /** Records in collection order: stored ones by their place, then the ones not stored yet as they were added. */
+  private ordered(name: Collection, items: Item[]): Item[] {
+    const places = this.index(name).places, at = (item: Item): number => this.source?.position(name, item.id) ?? Number.MAX_SAFE_INTEGER;
+    return items.sort((a, b) => at(a) - at(b) || (places.get(a.id) ?? 0) - (places.get(b.id) ?? 0));
   }
-  /** The records of this collection that only memory can match: taken this turn, marked since the save, or not stored. */
-  private loaded(name: Collection, marked: DirtyRecords): Set<Item> {
-    const items = this.state()[name] as readonly Item[], { places } = this.index(name), loaded = new Set<Item>();
-    for (const item of this.taken) if (items[places.get(item.id) ?? -1] === item) loaded.add(item);
-    for (const id of marked.marked(name)) { const item = this.byId(name, id); if (item) loaded.add(item); }
-    // A task's mark covers its runs and questions.
-    const tasks = marked.marked('tasks');
-    if (name !== 'tasks' && tasks.size) for (const item of items) if (tasks.has((item as Run | Question).taskId)) loaded.add(item);
-    for (const key of this.source?.unstored() ?? []) {
-      if (!key.startsWith(`${name} `)) continue;
-      const item = this.byId(name, key.slice(name.length + 1));
-      if (item) loaded.add(item);
+  /**
+   * Under the change check: for each record in memory that nothing marked, took this turn or left unstored, the
+   * database's answer must be the in-memory one; a record that differs changed without a mark.
+   */
+  private check(name: Collection, marked: DirtyRecords, stored: ReadonlySet<string>, matched: ReadonlySet<Item>): void {
+    const unstored = this.source?.unstored() ?? new Set<string>();
+    for (const item of this.state()[name] as Item[]) {
+      if (this.taken.has(item) || marked.has(name, item.id, (item as Run).taskId) || unstored.has(`${name} ${item.id}`) || this.source?.position(name, item.id) === undefined) continue;
+      if (stored.has(item.id) !== matched.has(item)) reportMissedChange(new MissedChangeError('query', name, item.id));
     }
-    return loaded;
   }
-  private byId(name: Collection, id: string): Item | undefined {
+  /**
+   * Reads stored records into memory: the instance still held for an id (or `instance`) when there is one, otherwise
+   * the one read. Returns what came into memory.
+   */
+  private readBack(name: Collection, ids: readonly string[], instance?: Item): Item[] {
+    if (!ids.length || !this.source) return [];
+    const items = this.state()[name] as Item[], read = this.source.load(name, ids).map((item) => instance && item.id === instance.id ? instance : this.held.get(`${name} ${item.id}`)?.deref() ?? item);
+    if (!read.length) return read;
+    for (const item of read) this.held.delete(`${name} ${item.id}`);
+    items.push(...read);
+    this.source.loaded();
+    return read;
+  }
+  private inMemory(name: Collection, id: string): boolean { return this.memoryById(name, id) !== undefined; }
+  /** A record in memory, without reading the database (store maintenance). */
+  peek(name: Collection, id: string): Item | undefined { return this.memoryById(name, id); }
+  private memoryById(name: Collection, id: string): Item | undefined {
     const items = this.state()[name] as readonly Item[];
     let place = this.index(name).places.get(id);
     // The array changed in place without changing length (a record replaced by another): read it again.
     if (place !== undefined && items[place]?.id !== id) { this.indexes.delete(name); place = this.index(name).places.get(id); }
     return place === undefined ? undefined : items[place];
   }
+  /** A record in memory, or read from the database. */
+  private byId(name: Collection, id: string): Item | undefined { return this.memoryById(name, id) ?? this.readBack(name, [id])[0]; }
   private index(name: Collection): { places: Map<string, number> } {
     const items = this.state()[name] as readonly Item[];
     let index = this.indexes.get(name);
@@ -212,16 +310,16 @@ export class WorkRecords {
     return index;
   }
   /**
-   * Notes a record the service took this turn: it may edit it before marking the edit. Outside the change check a record
-   * looked up by id (`mark`) is also marked for the next save, so an edit after an await that nobody marked is still
-   * written, and matched in memory until then; query results are not, which would rewrite them all at every save. Under
-   * the check nothing is marked, so that the check reports the missing mark.
+   * Notes a record the service took this turn: it may edit it before marking the edit, and it stays in memory until the
+   * turn ends. Outside the change check a record looked up by id (`mark`) is also marked for the next save, so an edit
+   * after an await that nobody marked is still written; query results are not, which would rewrite them all at every
+   * save. Under the check nothing is marked, so that the check reports the missing mark.
    */
   private take<T extends Item | undefined>(name: Collection, item: T, mark = false): T {
     if (!item || !this.source) return item;
     this.taken.add(item);
     if (mark && !checkingStateChanges()) this.source.mark({ [name]: [item] });
-    if (!this.clearing) { this.clearing = true; setImmediate(() => { this.clearing = false; this.taken.clear(); }); }
+    if (!this.clearing) { this.clearing = true; setImmediate(() => { this.clearing = false; this.taken.clear(); this.added = []; }); }
     return item;
   }
 }

@@ -24,6 +24,10 @@ export interface StateViewSources {
   journal: Pick<StoreJournal, 'newest' | 'summary'>;
   /** Task counts per project (db/project-stats.ts). */
   projectStats: () => NonNullable<ControlState['projectStats']>;
+  /** The usage of every run of these tasks, also of runs not in memory (work-records.ts usageRuns). */
+  usageRuns: (taskIds: readonly string[]) => Iterable<UsageRun>;
+  /** Every task, run and question, read from the database (`all`). */
+  allRecords: () => Pick<ControlState, 'tasks' | 'runs' | 'questions'>;
 }
 
 /** Whether each agent profile can take work now, and the run or planning request that holds it. */
@@ -49,26 +53,35 @@ export const liveTask = (task: Pick<Task, 'status' | 'archivedAt'>): boolean => 
 /** A backlog task waiting for its start time (the schedules tab lists them): part of the live state like active work. */
 const scheduledTask = (task: Pick<Task, 'status' | 'archivedAt' | 'scheduledAt'>): boolean => !task.archivedAt && task.status === 'backlog' && Boolean(task.scheduledAt);
 
+/** What the latest run of a task is chosen by: a run's start, its task and whether an agent ran it. */
+export type RunStart = Pick<Run, 'id' | 'taskId' | 'provider' | 'startedAt'>;
+/** The latest run and the latest agent run of each of these tasks (the first of runs that started at the same time). */
+export function latestRunIds(runs: Iterable<RunStart>, taskIds: ReadonlySet<string>): Set<string> {
+  const latest = new Map<string, RunStart>(), latestAgent = new Map<string, RunStart>();
+  for (const run of runs) {
+    if (!run.taskId || !taskIds.has(run.taskId)) continue;
+    const newer = (current: RunStart | undefined): boolean => !current || Date.parse(run.startedAt) > Date.parse(current.startedAt);
+    if (newer(latest.get(run.taskId))) latest.set(run.taskId, run);
+    if (run.provider !== 'command' && newer(latestAgent.get(run.taskId))) latestAgent.set(run.taskId, run);
+  }
+  return new Set([...latest.values(), ...latestAgent.values()].map((run) => run.id));
+}
+
 /**
  * The records of the live state: active tasks (LIVE_TASK_STATUSES, not archived), backlog tasks waiting for their start
  * time, the latest task of each schedule, runs that have not ended or still have a process, the latest run (and latest
  * agent run) of each of those tasks, pending questions, and the tasks and runs those questions and runs belong to.
- * Every other task, run and question is read a page at a time (GET /api/tasks, /api/runs, /api/questions).
+ * Every other task, run and question is read a page at a time (GET /api/tasks, /api/runs, /api/questions). It is also
+ * the working set: the store keeps these records in memory and reads every other one from the database when asked
+ * (work-records.ts). `runs` are where the latest runs are chosen from: by default the given ones.
  */
-export function liveRecords(state: Pick<ControlState, 'tasks' | 'runs' | 'questions'> & Partial<Pick<ControlState, 'schedules'>>, handles: ReadonlyMap<string, unknown>): Pick<ControlState, 'tasks' | 'runs' | 'questions'> {
+export function liveRecords(state: Pick<ControlState, 'tasks' | 'runs' | 'questions'> & Partial<Pick<ControlState, 'schedules'>>, handles: ReadonlyMap<string, unknown>, runs: Iterable<RunStart> = state.runs): Pick<ControlState, 'tasks' | 'runs' | 'questions'> {
   const questions = state.questions.filter((question) => question.status === 'pending');
   const taskIds = new Set(state.tasks.filter((task) => liveTask(task) || scheduledTask(task)).map((task) => task.id)), runIds = new Set<string>();
   for (const schedule of state.schedules ?? []) if (schedule.lastTaskId) taskIds.add(schedule.lastTaskId);
   for (const question of questions) { taskIds.add(question.taskId); runIds.add(question.runId); }
-  const latest = new Map<string, Run>(), latestAgent = new Map<string, Run>();
-  for (const run of state.runs) {
-    if (!runEnded(run) || handles.has(run.id)) { runIds.add(run.id); if (run.taskId) taskIds.add(run.taskId); }
-    if (!run.taskId) continue;
-    const newer = (current: Run | undefined): boolean => !current || Date.parse(run.startedAt) > Date.parse(current.startedAt);
-    if (newer(latest.get(run.taskId))) latest.set(run.taskId, run);
-    if (run.provider !== 'command' && newer(latestAgent.get(run.taskId))) latestAgent.set(run.taskId, run);
-  }
-  for (const id of taskIds) for (const run of [latest.get(id), latestAgent.get(id)]) if (run) runIds.add(run.id);
+  for (const run of state.runs) if (!runEnded(run) || handles.has(run.id)) { runIds.add(run.id); if (run.taskId) taskIds.add(run.taskId); }
+  for (const id of latestRunIds(runs, taskIds)) runIds.add(id);
   return { tasks: state.tasks.filter((task) => taskIds.has(task.id)), runs: state.runs.filter((run) => runIds.has(run.id)), questions };
 }
 
@@ -82,8 +95,10 @@ export function runView(run: Run, current = Date.now()): Run {
  * clients read the total here. `runs` counts the runs that reported usage; the cost is null when none reported one.
  */
 export interface TaskRunUsage extends TokenCounts { costUsd: number | null; costComplete: boolean; runs: number }
+/** What a task's run usage is summed from. */
+export type UsageRun = Pick<Run, 'taskId' | 'usage'>;
 /** The summed run usage of every task that has a run with usage, from one pass over the runs. */
-export function taskRunUsage(runs: readonly Run[], taskIds?: ReadonlySet<string>): ReadonlyMap<string, TaskRunUsage> {
+export function taskRunUsage(runs: Iterable<UsageRun>, taskIds?: ReadonlySet<string>): ReadonlyMap<string, TaskRunUsage> {
   const totals = new Map<string, TaskRunUsage>();
   for (const run of runs) {
     if (!run.usage || !run.taskId || (taskIds && !taskIds.has(run.taskId))) continue;
@@ -111,9 +126,9 @@ export interface RecordViews { tasks?: Task[]; runs?: Run[]; questions?: Questio
  * runs and questions are the live ones (liveRecords), or with `all` every one of them.
  */
 export function stateView(state: ControlState, sources: StateViewSources, includeJournal = true, all = false): ControlState {
-  const current = Date.now(), records = all ? state : liveRecords(state, sources.handles);
-  const runs = records.runs.map((run) => runView(run, current));
-  const usage = taskRunUsage(state.runs, new Set(records.tasks.map((task) => task.id))), tasks = records.tasks.map((task) => taskView(task, sources.journal, usage));
+  const current = Date.now(), records = all ? sources.allRecords() : liveRecords(state, sources.handles);
+  const runs = records.runs.map((run) => runView(run, current)), taskIds = records.tasks.map((task) => task.id);
+  const usage = taskRunUsage(sources.usageRuns(taskIds), new Set(taskIds)), tasks = records.tasks.map((task) => taskView(task, sources.journal, usage));
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
   const { terminals: _terminals, ...rest } = state, claims = sources.claims();
   return { ...rest, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
