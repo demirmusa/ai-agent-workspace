@@ -3897,11 +3897,14 @@ describe('control center renderer with the real local API', () => {
     await createProject();
     const source=server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Window base',status:'review'});
     await wait(()=>expect(element('.task-card').textContent).toContain('Window base'));
-    await wait(()=>expect(window.eval('typeof AIWSPlugins.list')).toBe('function'));
-    window.eval(`AIWSPlugins.activate({id:'acme.rows'},{activate(aiws){aiws.taskCard.addBadge({id:'row',label:'Row',render:item=>'Badge '+item.id});}});
-      const source=taskById(${JSON.stringify(source.id)});
-      state.tasks=Array.from({length:900},(_,i)=>({...source,id:'row'+i,title:'Example '+i,createdAt:new Date(1700000000000+i).toISOString(),updatedAt:new Date(1700000000000+i).toISOString()}));
-      stateVersion++;renderBoard();`);
+    // Drain the real project's state and page reads before switching to a synthetic live feed.
+    // The 900 review tasks must belong to the live set so view changes do not evict them as old pages.
+    await window.eval('streamController.abort();queuedRefresh||pendingRefresh');
+    await wait(()=>expect(pageIdle()).toBe(true));
+    await window.eval(`AIWSPlugins.activate({id:'acme.rows'},{activate(aiws){aiws.taskCard.addBadge({id:'row',label:'Row',render:item=>'Badge '+item.id});}})`);
+    window.eval(`const source=taskById(${JSON.stringify(source.id)});
+      const rows=Array.from({length:900},(_,i)=>({...source,id:'row'+i,title:'Example '+i,createdAt:new Date(1700000000000+i).toISOString(),updatedAt:new Date(1700000000000+i).toISOString()}));
+      handleStreamEvent({type:'state',patch:{collections:{tasks:{remove:[source.id],upsert:rows}}}});render();`);
     const mounted=()=>window.document.querySelectorAll('#board [data-open-task]').length;
     expect(mounted()).toBeLessThan(40);
     expect(window.eval('visibleBoardTaskIds().length')).toBe(900);
