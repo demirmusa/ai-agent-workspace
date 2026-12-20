@@ -46,7 +46,11 @@ export function taskPageQuery(c: RouteContext): TaskPageQuery {
 }
 export function runPageQuery(c: RouteContext): RunPageQuery {
   const query = c.query;
-  return { projectIds: projects(c), ids: list(query, 'id'), taskIds: list(query, 'taskId'), statuses: list(query, 'status'), finishedSince: time(query, 'finishedSince'), startedSince: time(query, 'startedSince'), cursor: text(query, 'cursor'), limit: limit(query) };
+  return {
+    projectIds: projects(c), ids: list(query, 'id'), taskIds: list(query, 'taskId'), statuses: list(query, 'status'), latest: flag(query, 'latest'),
+    finishedSince: time(query, 'finishedSince'), startedSince: time(query, 'startedSince'), startedThrough: time(query, 'startedThrough'),
+    cursor: text(query, 'cursor'), limit: limit(query),
+  };
 }
 export function questionPageQuery(c: RouteContext): QuestionPageQuery {
   const query = c.query;
