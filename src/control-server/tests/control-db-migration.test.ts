@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_PLUGINS } from '../../plugins/index.js';
+import { SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../../shared/core/control-endpoint.js';
 import { ControlStore, storageMaintenance } from '../store.js';
 import { RunScriptMemory, runScriptSealer } from '../run-script-memory.js';
 import { TaskDraftMemory } from '../task-draft.js';
@@ -11,6 +12,7 @@ import { CHANGE_FEED } from '../db/codecs/code-host.js';
 import { Records } from '../db/records.js';
 import { BATCH } from '../db/work-queries.js';
 import { SCHEMA_VERSION } from '../db/schema.js';
+import { SETTINGS_UPGRADE_META } from '../db/service-tables.js';
 import type { ControlState, Project, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
 import { V1_SCHEMA_SQL, writeV1Database, type V1Data } from './fixtures/db-v1.js';
@@ -171,16 +173,100 @@ describe('upgrade of a version 1 database', () => {
     data.records.tasks!.push(...tasks);
     const path = writeV1Database(root, data), before = dump(path);
     // Simulate a codec dropping a field in the last batch, after every row was written successfully.
-    const getMany = Records.prototype.getMany;
-    const read = vi.spyOn(Records.prototype, 'getMany').mockImplementation(function (this: Records<unknown>, keys) {
-      const items = getMany.call(this, keys);
-      if (keys.includes('task_0')) delete (items[keys.indexOf('task_0')] as Partial<Task>).title;
+    const query = Records.prototype.query, sizes: number[] = [];
+    const read = vi.spyOn(Records.prototype, 'query').mockImplementation(function (this: Records<unknown>, ...args) {
+      const items = query.call(this, ...args);
+      if (this.aggregate.name === 'tasks') sizes.push(items.length);
+      const last = items.find(({ key }) => key === 'task_0');
+      if (last) delete (last.value as Partial<Task>).title;
       return items;
     });
     try { expect(() => open(root)).toThrow(/tasks task_0 reads back differently at \.title/); }
     finally { read.mockRestore(); }
+    expect(sizes).toEqual([BATCH, data.records.tasks!.length - BATCH]);
     expect(dump(path)).toBe(before);
     expect(open(root).read((tables) => tables.tasks.keys()).slice(-tasks.length)).toEqual(tasks.map(({ id }) => id));
+  });
+
+  it('bounds the upgrade of oversized tasks and adopts labels from later batches in source order', () => {
+    const root = directory(), sizes: number[] = [];
+    const tasks = ['Z', 'z', 'A'].map((tag, index) => ({
+      ...fixtures.minimalTask, id: `task_${3 - index}`, tags: [tag], description: 'X'.repeat(3 * 1024 * 1024),
+    }));
+    writeV1Database(root, { records: { projects: [{ ...fixtures.minimalProject }], tasks } });
+    const store = new ControlStore(root, undefined, { upgrade: (state) => { if (state.tasks.length) sizes.push(state.tasks.length); } });
+    stores.push(store);
+    expect(sizes).toEqual([1, 1, 1]);
+    expect(store.state.projects[0]!.labels?.map((label) => label.name)).toEqual(['Z', 'A']);
+    expect(store.state.tasks).toHaveLength(0);
+    expect(store.read((tables) => tables.tasks.keys())).toEqual(tasks.map((task) => task.id));
+  });
+
+  it('keeps journal cursors through gaps, pruned tails and an empty table', () => {
+    const root = directory(), data = legacyData(root), db = new DatabaseSync(writeV1Database(root, data));
+    db.exec('DELETE FROM events WHERE seq <> 3; DELETE FROM messages');
+    db.close();
+    const store = open(root);
+    expect(store.journal.cursor()).toMatchObject({ events: data.events!.length, messages: data.messages!.length });
+    expect(store.read((tables) => tables.events.since(0, 20))).toEqual([{ seq: 3, entry: data.events![2] }]);
+    expect(store.journal.appendMessage(data.messages![0]!)).toBe(data.messages!.length + 1);
+  });
+
+  it('uses the same backup for old terminal chunks and resumes a settings upgrade interrupted after commit', () => {
+    const root = directory(), settings = join(root, 'settings.json');
+    const original = JSON.stringify({ githubTrigger: '/continue', maxConcurrent: 7 });
+    writeFileSync(settings, original);
+    writeV1Database(root, { records: {}, chunks: { old: 'terminal output' } });
+    const store = open(root);
+    expect(store.getMeta('replay-backup-file')).toBe('control.db.pre-v2');
+    expect(existsSync(join(root, 'control.db.pre-compaction'))).toBe(false);
+    // At that point the old file is still in place and the new database holds the pending marker.
+    store.setMeta(SETTINGS_UPGRADE_META, '1');
+    close(store);
+    writeFileSync(settings, original);
+    const recovered = open(root);
+    expect(recovered.getMeta(SETTINGS_UPGRADE_META)).toBeUndefined();
+    expect(recovered.state.settings).toMatchObject({ agentTrigger: '/continue', maxConcurrent: 7 });
+    expect(JSON.parse(readFileSync(settings, 'utf8'))).not.toHaveProperty('githubTrigger');
+    expect(readFileSync(`${settings}.pre-v2`, 'utf8')).toBe(original);
+  });
+
+  it('refuses to replace records that changed on another connection after the backup', () => {
+    const root = directory(), path = writeV1Database(root, { records: { projects: [{ ...fixtures.minimalProject }] } });
+    const before = dump(path);
+    expect(() => new ControlStore(root, undefined, { upgrade: () => {
+      const db = new DatabaseSync(path);
+      try { db.exec("UPDATE records SET data = json_set(data, '$.name', 'New')"); } finally { db.close(); }
+    } })).toThrow(/another connection changed the database/);
+    expect(version(path)).toBe(0);
+    expect(dump(join(root, 'control.db.pre-v2'))).toBe(before);
+    expect(open(root).state.projects[0]!.name).toBe('New');
+  });
+
+  it('protects a live startup through a synchronous upgrade longer than the heartbeat lease', () => {
+    const root = directory(), lock = join(root, SERVICE_LOCK_FILE);
+    writeV1Database(root, { records: {} });
+    const upgrade = vi.fn().mockImplementationOnce(() => {
+      const before = readFileSync(lock, 'utf8'), old = new Date(Date.now() - 2 * SERVICE_LOCK_STALE_MS);
+      utimesSync(lock, old, old);
+      expect(() => open(root)).toThrow(/already in use/);
+      expect(readFileSync(lock, 'utf8')).toBe(before);
+    });
+    const store = new ControlStore(root, undefined, { upgrade });
+    stores.push(store);
+    expect(upgrade).toHaveBeenCalled();
+    expect(version(store.path)).toBe(SCHEMA_VERSION);
+  });
+
+  it('rolls back if settings change while migrating and keeps the original backup', () => {
+    const root = directory(), settings = join(root, 'settings.json');
+    const path = writeV1Database(root, { records: {} }), before = dump(path);
+    const original = JSON.stringify({ maxConcurrent: 1 }), edit = JSON.stringify({ maxConcurrent: 2 });
+    writeFileSync(settings, original);
+    expect(() => new ControlStore(root, undefined, { upgrade: () => writeFileSync(settings, edit) })).toThrow(/settings.json changed/);
+    expect(dump(path)).toBe(before);
+    expect(readFileSync(settings, 'utf8')).toBe(edit);
+    expect(readFileSync(`${settings}.pre-v2`, 'utf8')).toBe(original);
   });
 
   it('leaves the version 1 database untouched when a record cannot be converted', () => {
@@ -203,6 +289,12 @@ describe('upgrade of a version 1 database', () => {
     ['a damaged journal row', "UPDATE events SET data = '{broken' WHERE id = 'event_2'", /event event_2 is damaged/],
     ['a journal entry the tables cannot hold', "UPDATE messages SET data = json_set(data, '$.text', 5) WHERE seq = 1", /message \S+: messages\.text: expected text/],
     ['a meta value no version wrote', "INSERT INTO meta (key, value) VALUES ('mystery', 'x')", /meta value mystery: no version of AIWS wrote this value/],
+    ['an unknown collection', "UPDATE records SET collection = 'future' WHERE id = 'task_min'", /unknown record collection future/],
+    ['an unknown state value', "INSERT INTO meta (key, value) VALUES ('state.future', 'true')", /unknown meta value state\.future/],
+    ['a stale state value hiding the work records', "INSERT INTO meta (key, value) VALUES ('state.tasks', '[]')", /unexpected meta value state\.tasks/],
+    ['an inconsistent id', "UPDATE records SET data = json_set(data, '$.id', 'task_gone') WHERE id = 'task_min'", /tasks task_min has a different id/],
+    ['an invalid pending project', "UPDATE meta SET value = json_set(value, '$.pending[0]', 5) WHERE key = 'code-host-changes'", /meta value code-host-changes/],
+    ['an invalid claim', "UPDATE meta SET value = '{\"bad\":{}}' WHERE key = 'code-host-claims'", /invalid repository claim/],
   ])('fails as a whole, and changes nothing, on %s', (_case, change, message) => {
     const root = directory(), v1 = writeV1Database(root, legacyData(root));
     const db = new DatabaseSync(v1); db.exec(change); db.close();

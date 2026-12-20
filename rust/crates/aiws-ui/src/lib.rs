@@ -3,8 +3,8 @@
 //! and tokens, cookies and streams work as with the combined service. It keeps no state and opens no data directory;
 //! it can be started, stopped and scaled while the controller keeps running.
 //!
-//! One thread runs everything (a tokio current-thread runtime with hyper): the server is I/O-bound, and an idle event
-//! stream or WebSocket costs a few kilobytes instead of a thread.
+//! One thread handles connections (a tokio current-thread runtime with hyper). A blocking task handles static files
+//! so a slow filesystem or first gzip can never hold up API, health, event or WebSocket traffic.
 
 mod assets;
 mod proxy;
@@ -142,7 +142,7 @@ impl Ui {
         let server = Arc::new(Server {
             guard: request::HostGuard::new(&host, &var(http::ALLOWED_HOSTS_ENV).unwrap_or_default()),
             trusted,
-            assets: assets::Assets::new(&package, bundle),
+            assets: Arc::new(tokio::sync::Mutex::new(assets::Assets::new(&package, bundle))),
             proxy,
             credential,
         });
@@ -213,7 +213,7 @@ impl CredentialCheck {
 struct Server {
     guard: request::HostGuard,
     trusted: request::TrustedProxies,
-    assets: assets::Assets,
+    assets: Arc<tokio::sync::Mutex<assets::Assets>>,
     proxy: proxy::Proxy,
     credential: Option<CredentialCheck>,
 }
@@ -302,9 +302,16 @@ impl Server {
                 .uri()
                 .query()
                 .is_some_and(|query| query.split('&').any(|pair| pair.split('=').next() == Some("v")));
-            match self.assets.serve(request.method(), request.headers(), &path, versioned) {
-                Ok(response) => response.map(full),
-                Err(failure) => json_error(&failure, &[]),
+            // Wait asynchronously for the one asset reader. A burst of cold requests shares its cache and
+            // cannot occupy the blocking pool (also needed by DNS) or inflate many large assets at once.
+            let (parts, _) = request.into_parts();
+            let assets = Arc::clone(&self.assets).lock_owned().await;
+            match tokio::task::spawn_blocking(move || assets.serve(&parts.method, &parts.headers, &path, versioned))
+                .await
+            {
+                Ok(Ok(response)) => response.map(full),
+                Ok(Err(failure)) => json_error(&failure, &[]),
+                Err(_) => return Err(Dropped),
             }
         };
         for (name, value) in http::SECURITY_HEADERS {

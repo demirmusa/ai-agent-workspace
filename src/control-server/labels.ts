@@ -32,11 +32,12 @@ export function validateLabels(input: unknown): ProjectLabel[] {
 }
 
 /** Adds `incoming` labels; existing ones keep their spelling and take the incoming color and description when `overwrite` is set. */
-export function mergeLabels(current: ProjectLabel[], incoming: ProjectLabel[], overwrite = false): { labels: ProjectLabel[]; added: string[]; updated: string[] } {
+export function mergeLabels(current: ProjectLabel[], incoming: Iterable<ProjectLabel>, overwrite = false): { labels: ProjectLabel[]; added: string[]; updated: string[] } {
   const labels = current.map((label) => ({ ...label })), added: string[] = [], updated: string[] = [];
+  const known = new Map(labels.map((label) => [labelKey(label.name), label]));
   for (const label of incoming) {
-    const existing = labels.find((entry) => labelKey(entry.name) === labelKey(label.name));
-    if (!existing) { if (labels.length >= LABEL_LIMIT) break; labels.push({ ...label }); added.push(label.name); continue; }
+    const key = labelKey(label.name), existing = known.get(key);
+    if (!existing) { if (labels.length >= LABEL_LIMIT) break; const copy = { ...label }; labels.push(copy); known.set(key, copy); added.push(label.name); continue; }
     if (overwrite && (existing.color !== label.color || existing.description !== label.description)) { existing.color = label.color; existing.description = label.description; updated.push(existing.name); }
   }
   return { labels, added, updated };

@@ -85,6 +85,8 @@
       ".bmp": "image/bmp",
       ".avif": "image/avif"
     },
+    "$gzipPattern": "One explicitly accepted gzip coding, case-insensitive. A qvalue, if present, must be positive.",
+    "gzipPattern": "(?:^|,)[ \\t]*gzip[ \\t]*(?:;[ \\t]*q[ \\t]*=[ \\t]*(?:1(?:\\.0{0,3})?|0\\.(?:[1-9][0-9]{0,2}|0[1-9][0-9]?|00[1-9]))[ \\t]*)?(?:,|$)",
     "compressible": [".html", ".js", ".mjs", ".css", ".json", ".map", ".md", ".txt", ".svg"],
     "cacheLimits": { "entries": 512, "bytes": 67108864, "fileBytes": 8388608, "compressMin": 1024 },
     "vendor": {
