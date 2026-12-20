@@ -297,9 +297,9 @@ export class ControlStore implements AuditStorage {
   private capture: ChangeCapture | undefined;
   private statsQuery: ProjectStatsQuery | undefined;
   private recordPages: RecordPages | undefined;
-  /** The project statistics as of the last commit that changed tasks or runs; read again after the next one. */
+  /** The first read enables tracking. After that, consume the temporary task deltas on every commit. */
   private stats: Record<string, ProjectStats> | undefined;
-  private refreshStats: 'tasks' | 'runs' | undefined;
+  private refreshRunning = false;
   private readonly commitListeners = new Set<(changes: CapturedChanges, terminal: boolean) => void>();
   private maintenanceTimer: NodeJS.Timeout | undefined;
   private evictionTimer: NodeJS.Timeout | undefined;
@@ -351,7 +351,7 @@ export class ControlStore implements AuditStorage {
       if (fresh) { this.save(); this.finishImport(); }
       this.prune();
       this.prepareStorage(fresh);
-      this.capture = new ChangeCapture(db); this.statsQuery = new ProjectStatsQuery(db);
+      this.capture = new ChangeCapture(db);
       this.recordPages = new RecordPages(db, this.tables);
       const queries = this.queries, stateTables = this.stateTables;
       this.records.connect({
@@ -613,9 +613,15 @@ export class ControlStore implements AuditStorage {
     for (const table of ['tasks', 'runs', 'questions'] as const) if (changes?.records.has(table)) this.queries.changed(table);
     if (changes?.records.has('tasks')) {
       this.records.tasksChanged();
-      if (changes.labelsChanged) this.stats = undefined;
-      this.refreshStats = 'tasks';
-    } else if (changes?.records.has('runs')) this.refreshStats ??= 'runs';
+      if (this.statsQuery) {
+        try { this.stats = this.statsQuery.read(this.stats); this.refreshRunning = false; }
+        catch (error) {
+          // The write was committed. A failed refresh must rebuild from SQL, never replay half a delta.
+          this.stats = undefined;
+          this.report([`AIWS could not refresh project statistics: ${(error as Error).message}`]);
+        }
+      }
+    } else if (changes?.records.has('runs')) this.refreshRunning = true;
     if (changes?.size) for (const listener of this.commitListeners) listener(changes, terminal);
   }
   /**
@@ -624,10 +630,11 @@ export class ControlStore implements AuditStorage {
    * middle of an operation whose changes are not marked yet.
    */
   projectStats(): Record<string, ProjectStats> {
-    if (this.closed || !this.db || !this.statsQuery) return this.stats ?? {};
-    if (!this.stats || this.refreshStats === 'tasks') this.stats = this.statsQuery.read(this.stats);
-    else if (this.refreshStats === 'runs') this.stats = this.statsQuery.withRunning(this.stats);
-    this.refreshStats = undefined;
+    if (this.closed || !this.db || this.db.isTransaction) return this.stats ?? {};
+    this.statsQuery ??= new ProjectStatsQuery(this.db);
+    if (!this.stats) this.stats = this.statsQuery.read();
+    else if (this.refreshRunning) this.stats = this.statsQuery.withRunning(this.stats);
+    this.refreshRunning = false;
     return this.stats;
   }
   /**
