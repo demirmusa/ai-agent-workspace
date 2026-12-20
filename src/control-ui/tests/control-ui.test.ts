@@ -3692,6 +3692,8 @@ describe('control center renderer with the real local API', () => {
     expect(runs.mock.calls.some(([query])=>query.startedSince)).toBe(false);
     window.eval("renderDashboard();renderDashboard();applyActivityUpdate({events:[],messages:[],runs:[]})");
     expect(window.eval('dashboardSummary.timer')).toBe(0);
+    window.eval("dashboardSummary.until=Date.now()-1;renderDashboard();renderDashboard()");
+    await wait(()=>expect(summaries).toHaveBeenCalledTimes(2));
     expect(element('.dashboard-now').textContent).toContain('Şu an çalışan agent yok');
     const reviewTask=server.service.snapshot().tasks.find(task=>task.title==='Needs review')!,at=new Date().toISOString(),usage={inputTokens:1000,outputTokens:500,cacheReadTokens:0,cacheWriteTokens:0,totalTokens:1500,costUsd:0.25,recordedAt:at};
     for(const [id,status] of [['run_dashboard_done','completed'],['run_dashboard_failed','failed']])server.service.store.state.runs.push({id,taskId:reviewTask.id,provider:'claude',status,startedAt:at,finishedAt:at,exitCode:status==='completed'?0:1,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream',usage} as never);

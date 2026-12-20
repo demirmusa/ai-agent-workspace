@@ -4,21 +4,29 @@
 let dashboardSummary=null;
 function releaseDashboard(){
   if(!dashboardSummary)return;
-  clearTimeout(dashboardSummary.timer);dashboardSummary.controller?.abort();dashboardSummary=null;
+  clearTimeout(dashboardSummary.timer);clearTimeout(dashboardSummary.expiryTimer);
+  dashboardSummary.controller?.abort();dashboardSummary=null;
 }
 function refreshDashboard(){
   const entry=dashboardSummary;if(!entry)return;
   entry.dirty=true;
-  if(!entry.timer&&!entry.controller)entry.timer=setTimeout(()=>readDashboard(entry),entry.failed?RECORD_RETRY_MS:500);
+  if(!entry.timer&&!entry.controller&&!document.hidden)entry.timer=setTimeout(()=>readDashboard(entry),entry.failed?RECORD_RETRY_MS:500);
 }
 async function readDashboard(entry){
   if(entry!==dashboardSummary)return;
+  clearTimeout(entry.expiryTimer);
   entry.timer=0;entry.dirty=false;entry.controller=new AbortController();
   try{
     const result=await api('/dashboard?'+entry.params,'GET',undefined,{signal:entry.controller.signal});
     if(entry!==dashboardSummary)return;
     result.providers.sort((a,b)=>b.total-a.total);
-    entry.metrics=result;entry.failed=false;scheduleRender();
+    entry.metrics=result;entry.failed=false;
+    // Wake once when a rolling total expires, batching closely spaced expiries. A hidden tab
+    // checks the same deadline on its next visible render. Midnight changes the calendar key.
+    const now=Date.now(),midnight=new Date(now).setHours(24,0,0,0);
+    entry.until=Math.min(midnight,Math.max(now+60000,result.nextExpiry??Infinity));
+    entry.expiryTimer=setTimeout(()=>{if(entry===dashboardSummary&&!document.hidden)scheduleRender();},entry.until-now);
+    scheduleRender();
   }catch(failure){
     if(entry!==dashboardSummary)return;
     entry.failed=true;entry.dirty=true;reportClientError(failure,'dashboard');scheduleRender();
@@ -34,6 +42,9 @@ function dashboardMetrics(projectIds){
     const params=new URLSearchParams({projectId:projectIds.join(','),days:String(dashboardDays),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone});
     dashboardSummary={key,params,metrics:null};
     void readDashboard(dashboardSummary);
+  }else if(!document.hidden&&!dashboardSummary.timer&&!dashboardSummary.controller){
+    if(dashboardSummary.dirty)refreshDashboard();
+    else if(Date.now()>=dashboardSummary.until)void readDashboard(dashboardSummary);
   }
   return dashboardSummary.metrics;
 }
