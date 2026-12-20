@@ -136,7 +136,7 @@ describe('relational records', () => {
 
   it('pages the journals by seq, deletes a task’s entries and keeps only the newest', () => {
     const { db, repos } = open();
-    transaction(db, () => { repos.events.append(fixtures.events); repos.messages.append(fixtures.messages); });
+    transaction(db, () => { for (const event of fixtures.events) repos.events.append(event); for (const message of fixtures.messages) repos.messages.append(message); });
     expect(repos.events.records.all()).toStrictEqual(fixtures.events);
     expect(repos.messages.records.all()).toStrictEqual(fixtures.messages);
     const first = repos.events.page({ limit: 3 });
@@ -153,7 +153,7 @@ describe('relational records', () => {
     expect(repos.events.keepNewest(2)).toBe(3);
     expect(repos.events.records.keys()).toEqual(['event_7', 'event_8']);
     // An entry written again keeps its place.
-    repos.messages.append([{ ...fixtures.messages[0]!, text: 'düzeltildi' }]);
+    repos.messages.append({ ...fixtures.messages[0]!, text: 'düzeltildi' });
     expect(repos.messages.records.all().map((message) => message.text)).toEqual(['düzeltildi', '', 'Başladı']);
   });
 
@@ -230,7 +230,7 @@ describe('relational records', () => {
 
     // Event data of any shape, a connection's host fields, audit details.
     const events = [{ ...fixtures.events[0]!, id: 'event_tree', data: { projectId: { not: 'text' }, url: 'u', nested: values.containers } }, ...['text', [1, { a: [2] }], 42, false].map((data, index) => ({ ...fixtures.events[0]!, id: `event_tree_${index}`, data }))];
-    repos.events.append(events);
+    for (const event of events) repos.events.append(event);
     // Known event data keys come first, in typed columns.
     for (const event of events) expect(repos.events.records.get(event.id)).toStrictEqual(event);
     const project = { ...fixtures.minimalProject, id: 'project_tree', connection: { host: 'acme', repository: 'a/b', board: { columns: [{ id: 1, done: [true] }] }, area: ['x', ['y']] } };
@@ -251,7 +251,7 @@ describe('relational records', () => {
   it('keeps text exactly, with control characters and Turkish letters', () => {
     const { repos } = open();
     const text = `a\u0000b\u0001\r\n\t${fixtures.TURKISH}\u{1F600}`;
-    repos.messages.append([{ ...fixtures.messages[0]!, text }]);
+    repos.messages.append({ ...fixtures.messages[0]!, text });
     expect(repos.messages.records.all()[0]!.text).toBe(text);
   });
 

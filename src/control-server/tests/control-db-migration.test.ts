@@ -12,6 +12,7 @@ import { SCHEMA_VERSION } from '../db/schema.js';
 import type { ControlState, Project, Task } from '../types.js';
 import * as fixtures from './fixtures/db-records.js';
 import { V1_SCHEMA_SQL, writeV1Database, type V1Data } from './fixtures/db-v1.js';
+import { storedEvents, storedMessages } from './helpers/journal.js';
 
 const roots: string[] = [], stores: ControlStore[] = [];
 const freeDiskBytes = storageMaintenance.freeDiskBytes;
@@ -127,8 +128,8 @@ describe('upgrade of a version 1 database', () => {
     expect(state.generalWorkspace).toEqual(fixtures.generalWorkspace);
     expect(state.workspaces).toEqual([fixtures.workspace]);
     expect(state.providerModels).toEqual(fixtures.providerModels);
-    expect(state.events).toStrictEqual([...fixtures.events, ...deepEvents]);
-    expect(state.messages).toEqual(fixtures.messages);
+    expect(storedEvents(store)).toStrictEqual([...fixtures.events, ...deepEvents]);
+    expect(storedMessages(store)).toEqual(fixtures.messages);
     expect(store.readAudit({}, 10)).toEqual([...fixtures.auditRecords, deepAudit].map((record, index) => ({ ...record, seq: 10 + index })).reverse());
     expect(JSON.stringify(store.readAudit({}, 1)[0]!.data)).toBe(JSON.stringify(deepAudit.data));
     expect(store.terminalOutput(state.runs[0]!)).toBe('replay of run_full');

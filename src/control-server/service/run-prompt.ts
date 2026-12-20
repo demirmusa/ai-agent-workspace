@@ -36,7 +36,7 @@ export class RunPromptBuilder {
     const globalPrompt = state.settings.systemPrompt?.trim();
     const preamble = `${globalPrompt ? `General system prompt:\n${globalPrompt}\n\n` : ''}${systemPrompt ? `Project system prompt:\n${systemPrompt}\n\n` : ''}${snapshot?.instructions ? `Agent instructions:\n${snapshot.instructions}\n\n` : ''}${snapshot?.context ? `Agent background context:\n${snapshot.context}\n\n` : ''}${skillInstructions ? `Assigned skills (apply these instructions; support files exist at the paths shown):\n${skillInstructions}\n\n` : ''}`;
     const replay = run.terminalMode === 'pty' ? terminalTranscript(this.ctx.store.terminalOutput(run), 30_000) : '';
-    const history = `${state.events.filter((event) => event.runId === run.id && TRANSCRIPT_EVENTS.has(event.type)).slice(-100).map((event) => `[${event.type}] ${event.message}`).join('\n')}${replay ? `\n[terminal] ${replay}` : ''}`.slice(-60_000).trim();
+    const history = `${this.ctx.store.journal.eventsOf({ runId: run.id }, [...TRANSCRIPT_EVENTS], 100).map((event) => `[${event.type}] ${event.message}`).join('\n')}${replay ? `\n[terminal] ${replay}` : ''}`.slice(-60_000).trim();
     const workflowDirectory = state.workflows.filter((workflow) => workflow.enabled && (!workflow.projectId || workflow.projectId === task.projectId)).map(({ id, name, description, trigger, steps }) => ({ id, name, description, trigger, steps: steps.map(({ name, agentId, condition }) => ({ name, agentId, condition })) }));
     const directory = snapshot?.directory ?? [];
     const deployable = workflowDirectory.some((workflow) => workflow.steps.some((step) => step.condition === 'deploy_requested'));

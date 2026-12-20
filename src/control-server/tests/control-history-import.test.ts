@@ -8,6 +8,7 @@ import { SessionHistory } from '../history.js';
 import { HistoryTaskImporter, historyTaskStatus } from '../history-import.js';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import type { AgentExecutionStatus, HistoricalSession, Project, Run, Task } from '../types.js';
+import { storedEvents, storedMessages } from './helpers/journal.js';
 
 const roots: string[] = [], stores: ControlStore[] = [], servers: RunningControlServer[] = [];
 const at = '2026-10-16T10:00:00.000Z';
@@ -93,7 +94,7 @@ describe('explicit provider history to task import', () => {
     history.detail.mockResolvedValue({ session: item, messages: [{ id: 'public-user', taskId: '', runId: item.id, agentId: null, authorType: 'user', authorName: 'User', text: 'The first real public user request.', createdAt: at }], events: [{ id: 'private-unused', message: 'SHOULD_NOT_COPY_TRANSCRIPT', data: { secret: 'PRIVATE_UNUSED_TOOL' } }] as any, nextCursor: null, warnings: [], truncated: false });
     const result = await new HistoryTaskImporter(history.value, store, changed).import(project);
     expect(result.imported).toBe(1); expect(store.state.tasks[0]!.description).toBe('The first real public user request.');
-    expect(store.persistedSnapshot()).not.toMatch(/SHOULD_NOT_COPY_TRANSCRIPT|PRIVATE_UNUSED_TOOL/); expect(store.state.events).toEqual([]); expect(store.state.messages).toEqual([]);
+    expect(store.persistedSnapshot()).not.toMatch(/SHOULD_NOT_COPY_TRANSCRIPT|PRIVATE_UNUSED_TOOL/); expect(storedEvents(store)).toEqual([]); expect(storedMessages(store)).toEqual([]);
   });
 
   it('reconciles linked source progress while preserving manually moved cards and ignoring disappearance', async () => {

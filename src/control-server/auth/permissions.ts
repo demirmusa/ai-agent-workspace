@@ -309,7 +309,7 @@ class ProjectScope implements VisibleScope {
     return { events: delta.events.filter(this.event), messages: delta.messages.filter(this.taskMessage) };
   }
   message(type: string, value: object): object | undefined {
-    const record = value as { runId?: unknown; projectId?: unknown; events?: ControlEvent[]; messages?: TaskMessage[]; runs?: { id: string }[] };
+    const record = value as { runId?: unknown; projectId?: unknown; events?: ControlEvent[]; messages?: TaskMessage[]; runs?: { id: string }[]; tasks?: { id: string }[] };
     switch (type) {
       case 'terminal': {
         // Agent run output goes to who sees the run; a project terminal's to who may use the project's terminals.
@@ -318,7 +318,7 @@ class ProjectScope implements VisibleScope {
       }
       case 'shells': return typeof record.projectId === 'string' && this.access.can('terminal', record.projectId) ? value : undefined;
       case 'files': case 'draft': case 'organize': return this.access.sees(record.projectId as string | undefined) ? value : undefined;
-      case 'update': return { ...value, ...this.journal({ events: record.events ?? [], messages: record.messages ?? [] }), runs: (record.runs ?? []).filter((run) => this.run(run.id)) };
+      case 'update': return { ...value, ...this.journal({ events: record.events ?? [], messages: record.messages ?? [] }), runs: (record.runs ?? []).filter((run) => this.run(run.id)), tasks: (record.tasks ?? []).filter((task) => this.task(task.id)) };
       case 'plugins': return value;
       default: return undefined;
     }

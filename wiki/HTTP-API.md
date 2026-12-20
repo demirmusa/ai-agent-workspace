@@ -108,8 +108,8 @@ System administrators only (single-user mode: the local user and the control tok
 
 | `type` | Content |
 |---|---|
-| `state` | First message: full state. Later messages: a `patch` with changed values and per-collection `upsert`, `remove` and `order` |
-| `update` | Batched run output, events and messages |
+| `state` | First message: full state. Later messages: a `patch` with changed values and per-collection `upsert`, `remove` and `order`, and the new journal entries as `delta: { events, messages }` |
+| `update` | Batched run output with its journal entries: `{ events, messages, runs, tasks }`; `tasks` holds the new `journal` summary of each task an entry belongs to |
 | `terminal` | `{ runId, offset, data }` PTY output |
 | `shells` | `{ projectId }`: the project terminal list changed |
 | `draft`, `organize` | Progress of AI drafting and the backlog organizer |
@@ -117,12 +117,14 @@ System administrators only (single-user mode: the local user and the control tok
 
 A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB behind is dropped and receives the full state again when it reconnects.
 
+The journal (events and task messages) is kept in the database, not in the state. A full state carries the newest 200 entries of each (`events`, `messages`, oldest first) and, on each task, `journal: { messages, events }`: the task's message count and its newest three events. Every message that carries journal entries has an SSE `id`, the journal cursor `<epoch>.<events>.<messages>` (`epoch` names the service process). A client that reconnects with the last `id` it received as `Last-Event-ID` gets a full state without `events` and `messages`, and as its `delta` the entries it missed; when more than 2000 of a kind followed, or the cursor is not one this service process gave (after a restart), it gets the newest entries as a new client does. An entry can arrive twice around a reconnect, so clients merge entries by `id`. Older entries are read page by page through the [journal endpoints](#journal).
+
 ## System
 
 | Path | Method | Purpose |
 |---|---|---|
 | `/api/health` | GET | Unauthenticated health check |
-| `/api/state` | GET | Full state; `?journal=0` leaves out the event log. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
+| `/api/state` | GET | Full state with the newest 200 events and messages (see [Live updates](#live-updates-sse)); `?journal=0` leaves them out. With sign-in, `projectTeams` holds each visible project's team: `{ [projectId]: { id, name, maxConcurrent? } }` |
 | `/api/system/metrics` | GET | Rolling one-minute service metrics: event-loop delay, broadcasts, saves, terminal output, live-session scans, their native discovery and helper starts, and running PTYs. See [Development](Development#service-metrics) |
 | `/api/system/vacuum` | POST | Return the database's free space to the file system now (`aiws control maintenance vacuum`); answers the mode (`incremental` or, the first time on an older database, `full`), the duration and the file and free bytes before and after. 409 when the disk lacks space for a full `VACUUM`. See [Configuration](Configuration#database-size) |
 | `/api/system/workers` | GET | The [workers](#workers) of the active execution mode, leftover Jobs included (system administrators; `aiws control workers`). 409 when the mode has no workers to show (`capabilities.workloads` of `executionBackends` in the state) |
@@ -199,15 +201,28 @@ A keepalive comment is sent every 15 seconds. A client that falls more than 4 MB
 | `/api/tasks/archive` | POST | `{ "taskIds": [...], "archived": true }` |
 | `/api/tasks/reorder` | POST | Ready column order: `{ "projectId": "...", "taskIds": [...] }` |
 | `/api/tasks/:id/run`, `/restart`, `/fork` | POST | Start a run, restart, fork |
-| `/api/tasks/:id/messages` | GET, POST | Task conversation; `continueSession: true` continues the verified session |
+| `/api/tasks/:id/messages` | GET, POST | Task conversation (GET: see [Journal](#journal)); POST `continueSession: true` continues the verified session |
+| `/api/tasks/:id/events` | GET | The task's events (see [Journal](#journal)) |
 | `/api/tasks/:id/handoff`, `/transfer-session` | POST | Hand the work to another agent; move the history to another provider |
 | `/api/tasks/:id/changes`, `/history` | GET | File changes; provider session history |
+
+## Journal
+
+The event journal and the task messages are read from the database, oldest first, through the `(task, seq)`, `(run, seq)` and `(project, type, seq)` indexes.
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/api/tasks/:id/events`, `/api/tasks/:id/messages` | GET | A task's events or messages |
+| `/api/runs/:id/events` | GET | A run's events |
+| `/api/projects/:id/events` | GET | A project's own events (those whose data names the project, such as code host syncs); `type` keeps only the given types (a comma-separated list, such as `github.sync,github.error`) |
+
+Without `limit` and `cursor` the answer is the list itself, at most the newest 20,000 events or 10,000 messages. With either, it is one page: `{ items, nextCursor? }`, the newest `limit` entries (1 to 1000, default 200) older than `cursor`, oldest first. `nextCursor` is there while older entries remain; pass it as `cursor` to read the page before. The CLI's `aiws control tasks events|messages <id>` and `aiws control runs events <id>` take `--limit` and `--cursor` the same way.
 
 ## Runs
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events, the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
+| `/api/runs/:id`, `/events`, `/prompt`, `/context` | GET | Run record, events (see [Journal](#journal)), the prompt given to the agent, context window usage. A run a code host request or new work item started has `triggeredBy` (`{ host, hostName, account, userId?, name? }`: the account that asked and the AIWS user it is linked to) |
 | `/api/runs/:id/agents[/:agentId/transcript]` | GET | Subagent tree and transcripts |
 | `/api/runs/:id/worker` | GET | The run's newest [worker](#workers): `{ runId, backend, namespace, generatedAt, worker, warnings }`, `worker` null when it has none (not created yet, or ended and removed). Needs the view right in the run's project. 409 when the run's execution mode has no workers (`aiws control runs worker <id>`) |
 | `/api/runs/:id/terminal`, `/input`, `/resize` | GET / POST | Real PTY screen, raw input `{ "data": "..." }`, size. A console sends its answers to the program's terminal questions as `{ "data", "reply": <offset> }`, where `reply` is the output offset after the output it answered; only the first answer for that output reaches the PTY. Project terminal `/input` takes the same body |

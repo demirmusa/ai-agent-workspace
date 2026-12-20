@@ -7,6 +7,7 @@ import { ControlService } from '../service.js';
 import type { CodeHostProvider } from '../code-hosts.js';
 import type { AuditRecord } from '../audit-log.js';
 import { removeTempRoot } from './helpers/temp-root.js';
+import { storedEvents } from './helpers/journal.js';
 
 const roots: string[] = [], services: ControlService[] = [];
 afterEach(async () => {
@@ -59,7 +60,7 @@ function setup(options: { mergeMode?: 'pull-request' | 'branch' } = {}) {
   const project = service.createProject({ name: 'Forge app', repositoryPath: repo, useWorktree: true, mainBranch: 'main', defaultBranch: 'main', ...(options.mergeMode === 'branch' ? {} : { connection: { host: 'forge', repository: 'acme/app' } }) });
   const task = (title: string, script = "require('fs').writeFileSync('result.txt','done')") => service.createTask({ projectId: project.id, title, provider: 'command', command: { executable: process.execPath, args: ['-e', script] } });
   const audit = (type: string): AuditRecord[] => service.auditLog.query({ type }, 500).items.filter((record) => record.type === type);
-  const events = (taskId: string, type: string) => service.store.state.events.filter((event) => event.taskId === taskId && event.type === type);
+  const events = (taskId: string, type: string) => storedEvents(service.store).filter((event) => event.taskId === taskId && event.type === type);
   return { root, origin, repo, service, project, task, audit, events, opened };
 }
 const serviceActor = { source: 'service', actor: { kind: 'service', name: 'AIWS' } };

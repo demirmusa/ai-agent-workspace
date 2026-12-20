@@ -8,7 +8,8 @@ const saved = process.env.GEMINI_API_KEY;
 afterEach(() => { if (saved === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = saved; });
 const journal = () => {
   const state = { events: [] as ControlEvent[], messages: [] as TaskMessage[] };
-  return { state, journal: new Journal({ state } as unknown as ControlStore, () => 'control-token-1234') };
+  const store = { journal: { appendEvent: (entry: ControlEvent) => state.events.push(entry), appendMessage: (entry: TaskMessage) => state.messages.push(entry) } };
+  return { state, journal: new Journal(store as unknown as ControlStore, () => 'control-token-1234') };
 };
 
 describe('control journal', () => {
@@ -28,10 +29,5 @@ describe('control journal', () => {
     expect(state.events[0]).toMatchObject({ message: 'AIWS_CONTROL_TOKEN=[redacted]\n', data: { env: { AIWS_CONTROL_TOKEN: '[redacted]' } } });
     expect(state.messages[0]!.text).toBe('my token is [redacted].');
     expect(log.redact('the aiws_run_ prefix alone')).toBe('the aiws_run_ prefix alone');
-  });
-  it('keeps the conversation log bounded in place', () => {
-    const { state, journal: log } = journal(); const messages = state.messages;
-    for (let index = 0; index < 10_005; index++) log.message('task_1', 'user', `message ${index}`);
-    expect(state.messages).toBe(messages); expect(messages).toHaveLength(10_000); expect(messages[0]!.text).toBe('message 5');
   });
 });

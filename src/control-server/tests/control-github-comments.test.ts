@@ -9,6 +9,7 @@ import { ControlGitHub, COMMENT_MARKER, type IssueComment } from '../../plugins/
 import { githubCodeHost } from '../../plugins/github/index.js';
 import { triggeredRequest } from '../code-hosts.js';
 import type { Project, Task } from '../types.js';
+import { storedEvents, storedMessages } from './helpers/journal.js';
 
 const roots: string[] = []; const services: ControlService[] = [];
 afterEach(async () => { await Promise.all(services.splice(0).map((service) => service.close())); vi.restoreAllMocks(); for (const root of roots.splice(0)) await removeTempRoot(root); });
@@ -80,7 +81,7 @@ describe('GitHub plugin switch', () => {
     const { service, project } = setup();
     vi.spyOn(ControlGitHub.prototype, 'sync').mockImplementation(async (value, tasks) => ({ project: value, tasks, labels: [], untrusted: [12, 15] }));
     await service.sync(project.id); await service.sync(project.id);
-    const events = service.store.state.events.filter((event) => event.type === 'github.issues.ignored');
+    const events = storedEvents(service.store).filter((event) => event.type === 'github.issues.ignored');
     expect(events).toHaveLength(1); expect(events[0]!.message).toContain('#12, #15');
   });
   it('keeps requests that came from GitHub away from a run while the plugin is off', async () => {
@@ -217,7 +218,7 @@ describe('GitHub issue conversation', () => {
     comments.mockResolvedValueOnce([remoteComment(1, 'Use Postgres', 'NONE'), remoteComment(2, 'Use Postgres'), remoteComment(2, 'duplicate'), remoteComment(3, `bot ${COMMENT_MARKER}`)]);
     await service.sync(project.id);
     expect(service.store.state.questions.find((item) => item.id === question.id)).toMatchObject({ status: 'answered', answer: 'Use Postgres' });
-    expect(service.store.state.events.some((event) => event.type === 'github.comment.ignored')).toBe(true);
+    expect(storedEvents(service.store).some((event) => event.type === 'github.comment.ignored')).toBe(true);
     expect(reactions).toEqual(['eyes']);
     expect(service.run(run.id).status).toBe('running');
     await service.stop(run.id);
@@ -232,7 +233,7 @@ describe('GitHub issue conversation', () => {
     service.complete(run.id, { summary: 'Checked.', reply: 'The cache was stale; cleared it.' });
     const reply = await waitFor(() => posted, (items) => items.length === 1);
     expect(reply[0]!.body).toContain('finished'); expect(reply[0]!.body).toContain('The cache was stale; cleared it.');
-    expect(service.store.state.messages.some((message) => message.authorType === 'agent' && message.text === 'The cache was stale; cleared it.')).toBe(true);
+    expect(storedMessages(service.store).some((message) => message.authorType === 'agent' && message.text === 'The cache was stale; cleared it.')).toBe(true);
 
     service.updateSettings({ systemEnabled: false });
     const fresh = service.createTask({ projectId: project.id, title: 'Unstarted', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
@@ -296,7 +297,7 @@ describe('GitHub issue conversation', () => {
     service.startTask(task.id);
     await waitFor(() => removed.mock.calls, (calls) => calls.length === 1);
     expect(removed.mock.calls[0]![1]).toBe('feature/phone');
-    await waitFor(() => service.store.state.events, (events) => events.some((event) => event.type === 'github.branch.deleted'));
+    await waitFor(() => storedEvents(service.store), (events) => events.some((event) => event.type === 'github.branch.deleted'));
     // The service's credential deleted it on GitHub: the audit log names the service, with the task and its run.
     expect(service.auditLog.query({ type: 'git.delete' }).items).toEqual([expect.objectContaining({ source: 'service', actor: { kind: 'service', name: 'AIWS' }, category: 'merge', projectId: project.id, taskId: task.id, message: 'AIWS deleted merged branch feature/phone of task PR task on GitHub.', data: { runId: service.task(task.id).currentRunId, branch: 'feature/phone', remote: 'GitHub' } })]);
   });

@@ -42,8 +42,6 @@ let stateVersion=0,journalVersion=0;
 const derivedCache=new Map();
 function derived(key,version,compute){const entry=derivedCache.get(key);if(entry&&entry.version===version)return entry.value;const value=compute();derivedCache.set(key,{version,value});return value;}
 function groupByTask(items){const groups=new Map();for(const item of items){if(!item.taskId)continue;let list=groups.get(item.taskId);if(!list)groups.set(item.taskId,list=[]);list.push(item);}return groups;}
-const taskEvents=taskId=>derived('events',journalVersion,()=>groupByTask(state.events)).get(taskId)||[];
-const taskMessages=taskId=>derived('messages',journalVersion,()=>groupByTask(state.messages||[])).get(taskId)||[];
 const runById=runId=>derived('runs',stateVersion,()=>new Map(state.runs.map(run=>[run.id,run]))).get(runId);
 const taskRuns=taskId=>derived('taskRuns',stateVersion,()=>groupByTask(state.runs)).get(taskId)||[];
 /** Pending questions and approvals of active runs, in state order. */

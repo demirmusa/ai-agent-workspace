@@ -538,11 +538,15 @@ class Encoder {
   }
 }
 
-/** The rows of one record. `key` is required for an aggregate keyed outside the record; `position` places it in its collection. */
+/**
+ * The rows of one record. `key` is required for an aggregate keyed outside the record; `position` places it in its
+ * collection, or is a journal entry's `seq` (without it, the entry gets the next one when it is inserted).
+ */
 export function encodeRecord<T>(aggregateOf: Aggregate<T>, value: T, options: { key?: string; position?: number } = {}): Encoded {
   const encoder = new Encoder(), row = blankRow(aggregateOf.root);
   if (!aggregateOf.keyField) row[aggregateOf.keyColumn] = options.key ?? null;
   if (aggregateOf.order === 'position') row.position = options.position ?? 0;
+  else if (options.position !== undefined) row.seq = options.position;
   encoder.push(aggregateOf.root, row);
   encoder.write(aggregateOf.node, value, row, aggregateOf.name);
   if (typeof row[aggregateOf.keyColumn] !== 'string') throw new UnstorableValueError(aggregateOf.name, 'record has no key');

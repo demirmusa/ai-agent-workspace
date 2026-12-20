@@ -49,6 +49,11 @@ export interface HistoryResume { sourceId: string; sessionId: string; provider: 
 export interface TaskSession { runId: string; provider: DefaultProvider; sessionId: string; agentId: string | null; agentName: string; model?: string; source: 'agent' | 'provider' | 'assigned'; recordedAt: string }
 export interface WorkflowStep { id: string; name: string; agentId: string; instructions: string; condition: 'always' | 'deploy_requested' }
 export interface WorkflowDefinition { id: string; name: string; description: string; projectId: string | null; enabled: boolean; trigger: 'always' | 'requested'; steps: WorkflowStep[]; revision: number; createdAt: string; updatedAt: string }
+/**
+ * A task's journal at a glance, which the state view adds to each task (`task.journal`) so a board card needs no page
+ * of the journal: how many messages the task has and its newest events (`TASK_JOURNAL_EVENTS`), oldest first.
+ */
+export interface TaskJournalSummary { messages: number; events: ControlEvent[] }
 export interface TaskMessage { id: string; taskId: string; runId: string | null; agentId: string | null; authorType: 'user' | 'agent' | 'system'; authorName: string; text: string; createdAt: string }
 export interface PlannerMessage { id: string; projectId: string; role: 'user' | 'assistant' | 'system'; text: string; createdAt: string; taskIds?: string[] }
 export interface SkillFile { path: string; content: string; encoding?: 'utf8' | 'base64'; executable?: boolean }
@@ -418,14 +423,19 @@ export interface ControlState {
   projectClaims?: Record<string, ProjectClaimStatus>;
   systemStatus?: 'running' | 'draining' | 'stopped';
   schemaVersion: 1; projects: Project[]; tasks: Task[]; runs: Run[];
-  questions: Question[]; events: ControlEvent[]; settings: ControlSettings;
+  questions: Question[]; settings: ControlSettings;
+  /**
+   * The journals live in the database (store.ts `events`, `messages`), never in the service's state. A state view
+   * (`GET /api/state`, the event stream's full state) carries their newest page, oldest first (`JOURNAL_PAGE`).
+   */
+  events?: ControlEvent[]; messages?: TaskMessage[];
   /** Open and exited project terminals; their replays are terminal chunks like a run's. */
   terminals: ProjectTerminal[];
   /** Work item numbers per project whose tasks were deleted here; sync never imports them again. */
   ignoredWorkItems?: Record<string, number[]>;
   codeHostWatch?: Record<string, CodeHostWatch>;
   agents: AgentDefinition[]; skills: SkillDefinition[];
-  workflows: WorkflowDefinition[]; messages: TaskMessage[]; plannerMessages: PlannerMessage[];
+  workflows: WorkflowDefinition[]; plannerMessages: PlannerMessage[];
   /** Scheduled and recurring task definitions of projects and the general workspace. */
   schedules: TaskSchedule[];
   /** The general workspace; kept apart from `projects` because it is no user project. */

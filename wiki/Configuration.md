@@ -365,7 +365,7 @@ Each project has its own settings tab: folder, default branch, Git worktree and 
 
 | Limit | Value |
 |---|---|
-| Event history kept in memory | 20,000 events, about 8 million characters; long provider output can be truncated |
+| Event history | The newest 200,000 events are stored in the database, none in memory; a task's or run's journal is read from it (at most the newest 20,000 events and 10,000 messages at once, or page by page). An event keeps 16,000 characters, so long provider output can be truncated |
 | Skill package | 64 files, 256 KiB per file, 1 MiB total |
 | Images prepared per run | 20 |
 | File editor | UTF-8 text files up to 2 MiB |

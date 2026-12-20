@@ -11,7 +11,7 @@ afterEach(() => { vi.useRealTimers(); });
 function relay() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'performance'] });
   const chunks: Chunk[] = [];
-  const store = { state: { events: [], messages: [], runs: [] }, changes: new StateChanges(), scheduleSave: () => {} } as unknown as ControlStore;
+  const store = { state: { runs: [] }, journal: { onAppend: () => () => {}, cursor: () => ({ events: 0, messages: 0 }) }, changes: new StateChanges(), scheduleSave: () => {} } as unknown as ControlStore;
   const broadcaster = new StateBroadcaster(store, (event, value) => { if (event === 'terminal') chunks.push(value as Chunk); }, () => ({}) as never);
   return { broadcaster, chunks };
 }

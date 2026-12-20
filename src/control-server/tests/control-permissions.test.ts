@@ -91,7 +91,7 @@ describe('visible state', () => {
     expect(scope.message('shells', { projectId: 'pa' })).toBeUndefined();
     expect(scope.message('files', { projectId: 'pa' })).toBeDefined(); expect(scope.message('files', { projectId: 'pb' })).toBeUndefined();
     expect(scope.message('organize', { projectId: 'pb' })).toBeUndefined();
-    expect(scope.message('update', { events: state.events, messages: state.messages, runs: [{ id: 'ra' }, { id: 'rb' }] })).toEqual({ events: [state.events[0]], messages: [state.messages[0]], runs: [{ id: 'ra' }] });
+    expect(scope.message('update', { events: state.events, messages: state.messages, runs: [{ id: 'ra' }, { id: 'rb' }], tasks: [{ id: 'ta', journal: { messages: 1, events: [] } }, { id: 'tb', journal: { messages: 1, events: [] } }] })).toEqual({ events: [state.events![0]], messages: [state.messages![0]], runs: [{ id: 'ra' }], tasks: [{ id: 'ta', journal: { messages: 1, events: [] } }] });
     expect(scope.message('plugins', { id: 'acme' })).toEqual({ id: 'acme' });
     expect(scope.message('unknown-type', {})).toBeUndefined();
     // A run created after the scope was made is found in the live state, so its first output is not lost.

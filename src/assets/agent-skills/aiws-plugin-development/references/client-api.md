@@ -182,6 +182,10 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 ### State and navigation
 `aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, agents, skills,
 workflows, schedules, settings, generalWorkspace, codeHosts`. Treat it as read-only and change data through the API.
+`events` and `messages` hold only the newest entries of the journal (200 when the page loaded, then every new one); each
+task's `journal` is `{ messages, events }`, its message count and newest three events. Read a task's, a run's or a
+project's whole journal page by page with `aiws.http.api('/tasks/<id>/events?limit=200')` and `nextCursor` (HTTP API,
+"Journal").
 A project's code host link is `project.connection` (`{ host, repository, ... }`), a task's is `task.workItem`
 (`{ number, url }`), a milestone's is `milestone.remote`.
 `aiws.project()`, `aiws.task()`, `aiws.screen()` return the current selection.

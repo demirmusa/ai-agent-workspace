@@ -162,7 +162,7 @@ export class RunCompletion {
       const started = Date.parse(run.startedAt); let answer = '';
       await readSessionPages(this.deps.history, pointer, (page) => { for (const event of page.events) if (Date.parse(event.createdAt) >= started) answer = providerAnswer(event.message) || answer; });
       answer = answer.trim();
-      if (!answer || !this.ctx.state.tasks.includes(task) || this.ctx.state.messages.some((message) => message.runId === run.id && message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
+      if (!answer || !this.ctx.state.tasks.includes(task) || this.ctx.store.journal.messagesOf({ runId: run.id }).some((message) => message.authorType === 'agent' && message.text.trim() === answer.slice(0, 30000).trim())) return;
       this.ctx.addMessage(task.id, 'agent', answer, run); this.ctx.changed({});
     } catch { /* The provider history is optional evidence; the terminal replay remains. */ }
   }

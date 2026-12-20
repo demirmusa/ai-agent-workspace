@@ -1,5 +1,5 @@
 /** The journals (events, task messages) and the audit log, read a page at a time by their `seq` cursor. */
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { AuditFilter, AuditRecord } from '../audit-log.js';
 import type { ControlEvent, TaskMessage } from '../types.js';
 import { AUDIT_ACTOR, audit, events, messages } from './codecs/journal.js';
@@ -10,24 +10,48 @@ import { MetaValues } from './service-tables.js';
 
 /** A page of a journal, oldest first; `nextCursor` is the `before` of the next (older) page, null when none is left. */
 export interface JournalPage<T> { items: T[]; nextCursor: number | null }
-/** Which entries a page holds: those of a task or a run (or all), older than `before`. */
-export interface JournalQuery { taskId?: string; runId?: string; before?: number; limit: number }
+/**
+ * Which entries a page holds: those of a task, a run or (events only) a project's events of some types, or all; older
+ * than `before`. A page is the newest `limit` of them.
+ */
+export interface JournalQuery { taskId?: string; runId?: string; projectId?: string; types?: readonly string[]; before?: number; limit: number }
+/** A task's message count and newest events (see `TaskJournalSummary`). */
+export interface TaskJournalCounts { messages: Map<string, number>; events: Map<string, ControlEvent[]> }
 
+/**
+ * One journal on disk: entries are appended with the `seq` the store gave them (store.ts keeps the counter, so an entry
+ * has its cursor before it is written) and read a page at a time by `seq`, through the `(task_id, seq)`,
+ * `(run_id, seq)` and `(project_id, type, seq)` indexes.
+ */
 export class Journal<T extends ControlEvent | TaskMessage> {
   readonly records: Records<T>;
-  constructor(db: DatabaseSync, aggregateOf: Aggregate<T>) { this.records = new Records(db, aggregateOf); }
-  /** Appends entries in order; an entry already stored (by id) is written again. */
-  append(entries: readonly T[]): void { for (const entry of entries) this.records.put(entry); }
+  private readonly lastSeq: StatementSync;
+  constructor(private readonly db: DatabaseSync, aggregateOf: Aggregate<T>) {
+    this.records = new Records(db, aggregateOf);
+    // AUTOINCREMENT keeps the highest seq ever given in sqlite_sequence, so a seq is never given twice, not even after the newest entries were deleted.
+    this.lastSeq = db.prepare(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = '${aggregateOf.root.name}'), 0), COALESCE((SELECT MAX(seq) FROM ${aggregateOf.root.name}), 0)) AS seq`);
+  }
+  /** The highest `seq` given so far. */
+  last(): number { return Number((this.lastSeq.get() as { seq: number }).seq); }
+  /** Writes one entry at its `seq`; an entry already stored (by id) is written again. */
+  append(entry: T, seq?: number): void { this.records.put(entry, seq === undefined ? {} : { position: seq }); }
   /** The newest entries that match, oldest first. */
   page(query: JournalQuery): JournalPage<T> {
     const where: string[] = [], params: SqlValue[] = [];
     if (query.taskId !== undefined) { where.push('task_id = ?'); params.push(query.taskId); }
     if (query.runId !== undefined) { where.push('run_id = ?'); params.push(query.runId); }
+    if (query.projectId !== undefined) { where.push('project_id = ?'); params.push(query.projectId); }
+    if (query.types?.length) { where.push(`type IN (${query.types.map(() => '?').join(', ')})`); params.push(...query.types); }
     if (query.before !== undefined) { where.push('seq < ?'); params.push(query.before); }
     const limit = Math.max(1, Math.trunc(query.limit));
     const rows = this.records.query({ ...(where.length ? { where: where.join(' AND '), params } : {}), descending: true, limit: limit + 1 });
     const items = rows.slice(0, limit).reverse();
     return { items: items.map((item) => item.value), nextCursor: rows.length > limit ? items[0]!.order : null };
+  }
+  /** The entries after `seq`, oldest first, with their `seq`; null when there are more than `limit`. */
+  since(seq: number, limit: number): Array<{ seq: number; entry: T }> | null {
+    const rows = this.records.query({ where: 'seq > ?', params: [seq], limit: limit + 1 });
+    return rows.length > limit ? null : rows.map((item) => ({ seq: item.order, entry: item.value }));
   }
   /** Deletes a task's entries, with the task. */
   deleteTask(taskId: string): number { return this.records.deleteWhere('task_id = ?', [taskId]); }
@@ -39,6 +63,15 @@ export class Journal<T extends ControlEvent | TaskMessage> {
 }
 export const openEvents = (db: DatabaseSync): Journal<ControlEvent> => new Journal(db, events);
 export const openMessages = (db: DatabaseSync): Journal<TaskMessage> => new Journal(db, messages);
+
+/** Each task's message count and its newest `count` events, oldest first: what the state view summarizes per task. */
+export function taskJournalCounts(db: DatabaseSync, events: Journal<ControlEvent>, count: number): TaskJournalCounts {
+  const messageCounts = new Map((db.prepare('SELECT task_id AS task, COUNT(*) AS n FROM messages GROUP BY task_id').all() as Array<{ task: string; n: number }>).map((row) => [row.task, Number(row.n)]));
+  const newest = new Map<string, ControlEvent[]>();
+  const rows = events.records.query({ where: 'seq IN (SELECT seq FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY seq DESC) AS n FROM events WHERE task_id IS NOT NULL) WHERE n <= ?)', params: [Math.max(1, Math.trunc(count))] });
+  for (const { value } of rows) { const list = newest.get(value.taskId!); if (list) list.push(value); else newest.set(value.taskId!, [value]); }
+  return { messages: messageCounts, events: newest };
+}
 
 
 /**

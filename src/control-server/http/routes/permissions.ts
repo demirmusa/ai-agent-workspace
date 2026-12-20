@@ -152,6 +152,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST projects': 'system',
   'POST projects/reorder': 'system',
   'GET projects/:project': 'view',
+  'GET projects/:project/events': 'view',
   'PATCH projects/:project': projectSettings,
   'DELETE projects/:project': 'system',
   // Workspaces group the projects of the whole service, so changing them is for system administrators like ordering projects.
@@ -247,6 +248,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET tasks/:task/changes': 'view',
   'POST tasks/:task/changes': 'merge',
   'GET tasks/:task/messages': 'view',
+  'GET tasks/:task/events': 'view',
   'POST tasks/:task/messages': 'run',
   'POST runs/:run/images': 'run',
   'GET runs/:run/agents': 'view',

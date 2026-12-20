@@ -27,6 +27,8 @@ This page is an overview. The full API reference is in the plugin development sk
 
 Everything a plugin registers belongs to it. Disable, reload or remove the plugin and its menus, pages, tabs, badges, styles, listeners, routes and code hosts are removed. A failing plugin does not break the app; the error is listed on its card.
 
+`aiws.state()` is the page's live state. Its `events` and `messages` are only the newest entries of the journal (200 when the page loaded, then every new one), and each task's `journal` is its message count and newest three events. A plugin that needs a task's, a run's or a project's whole journal reads it page by page through the [journal endpoints](HTTP-API#journal).
+
 ## Built-in plugins
 
 These plugins ship with AIWS. The technology plugins are on without installation and make the task chat understand the commands of a technology; the GitHub and Azure DevOps plugins are off until you turn them on, so AIWS works only locally by default.

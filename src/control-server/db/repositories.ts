@@ -35,6 +35,11 @@ export interface Repositories {
   meta: MetaValues; claims: Claims; runScriptHistory: RunScriptHistory;
   /** Whether `table` (one a foreign key references) has the row `key`. */
   exists(table: string, key: string): boolean;
+  /**
+   * Runs `work` on a savepoint inside the caller's transaction. When it throws, what it wrote is undone and the error is
+   * returned; the transaction goes on, so one record the tables refuse does not keep the others from being written.
+   */
+  isolated(work: () => void): Error | undefined;
 }
 
 export function openRepositories(db: DatabaseSync): Repositories {
@@ -52,6 +57,11 @@ export function openRepositories(db: DatabaseSync): Repositories {
       let lookup = lookups.get(table);
       if (!lookup) lookups.set(table, lookup = db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`));
       return lookup.get(key) !== undefined;
+    },
+    isolated(work) {
+      db.exec('SAVEPOINT isolated');
+      try { work(); db.exec('RELEASE isolated'); return undefined; }
+      catch (error) { db.exec('ROLLBACK TO isolated'); db.exec('RELEASE isolated'); return error instanceof Error ? error : new Error(String(error)); }
     },
   };
 }

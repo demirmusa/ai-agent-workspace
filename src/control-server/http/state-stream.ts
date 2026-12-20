@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ControlService } from '../service.js';
 import type { ServiceMetrics } from '../metrics.js';
-import type { ControlEvent, ControlState, TaskMessage } from '../types.js';
+import type { ControlState } from '../types.js';
+import { formatJournalCursor, JOURNAL_DELTA, parseJournalCursor, type JournalCursor, type JournalEntries } from '../store-journal.js';
 import type { DirtyRecords } from '../state-changes.js';
 import type { Authentication, Principal } from '../auth/authentication.js';
 import type { Permissions, VisibleScope } from '../auth/permissions.js';
@@ -28,11 +29,20 @@ export class StateStream {
 
   get size(): number { return this.streams.size; }
 
+  /**
+   * A new listener receives the full state. One that reconnects with the journal cursor of the last message it received
+   * (`Last-Event-ID`) receives, instead of the newest page of the journal, exactly the entries it missed as the state's
+   * `delta`; when they are too many, or the cursor is not one this journal gave, the newest page as for a new listener.
+   */
   open(request: IncomingMessage, response: ServerResponse, principal: Principal): void {
     const { service, permissions } = this.deps, access = permissions.access(principal), scope = permissions.scope(access);
     // The new listener's full state may be newer than its audience's baseline: the next broadcast to that audience goes out in full.
     this.baselines.get(access.key)?.reset();
-    this.streams.open(request, response, { type: 'state', state: scope.state(service.publicState()), revision: service.stateRevision() }, { principal, key: access.key });
+    const journal = service.store.journal, resume = parseJournalCursor(request.headers['last-event-id']);
+    const missed = resume && journal.since(resume, JOURNAL_DELTA.entries);
+    const initial = missed ? { type: 'state', state: scope.state(service.publicState(false)), revision: service.stateRevision(), delta: scope.journal(missed.entries) }
+      : { type: 'state', state: scope.state(service.publicState()), revision: service.stateRevision() };
+    this.streams.open(request, response, initial, { principal, key: access.key }, formatJournalCursor(missed ? missed.cursor : journal.cursor()));
     const audience = this.audiences.get(access.key);
     if (audience) audience.streams.push(response); else this.audiences.set(access.key, { scope, streams: [response] });
   }
@@ -42,22 +52,25 @@ export class StateStream {
    * `dirty` (the records marked since the previous broadcast) serves every audience: a filtered state holds the same
    * record objects, and a record that becomes visible is new to the audience's baseline, so it is sent in full.
    */
-  change(state: ControlState, delta?: { events: ControlEvent[]; messages: TaskMessage[] }, dirty?: DirtyRecords): void {
+  change(state: ControlState, delta?: JournalEntries, dirty?: DirtyRecords, cursor?: JournalCursor): void {
     this.regroup();
     for (const key of [...this.baselines.keys()]) if (!this.audiences.has(key)) this.baselines.delete(key);
     for (const [key, { scope, streams }] of this.audiences) {
       let baseline = this.baselines.get(key);
       if (!baseline) this.baselines.set(key, baseline = new StatePatches(this.deps.metrics));
-      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, dirty), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams);
+      this.streams.send('state', { ...baseline.next(scope.state(state) as unknown as Record<string, unknown>, dirty), revision: this.deps.service.stateRevision(), ...(delta ? { delta: scope.journal(delta) } : {}) }, streams, cursor && formatJournalCursor(cursor));
     }
   }
 
-  /** Any other event (terminal output, terminals, files, planning, plugins): each audience gets what it may see of it. */
-  send(type: string, value: object): void {
+  /**
+   * Any other event (terminal output, terminals, files, planning, plugins, run output with journal entries): each
+   * audience gets what it may see of it. `cursor` is the journal cursor a message with journal entries reaches.
+   */
+  send(type: string, value: object, cursor?: JournalCursor): void {
     if (!this.streams.size) return;
     for (const { scope, streams } of this.audiences.values()) {
       const visible = scope.message(type, value);
-      if (visible) this.streams.send(type, visible, streams);
+      if (visible) this.streams.send(type, visible, streams, cursor && formatJournalCursor(cursor));
     }
   }
 

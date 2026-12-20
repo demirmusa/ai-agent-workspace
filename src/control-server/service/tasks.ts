@@ -209,7 +209,7 @@ export class TaskManager {
       task.updatedAt = now();
     }
     state.runs = state.runs.filter(kept); state.questions = state.questions.filter(kept);
-    state.events = state.events.filter(kept); state.messages = state.messages.filter(kept);
+    this.ctx.store.journal.deleteTasks(ids);
     this.deps.forget(ids);
     this.ctx.changed({ full: true });
   }

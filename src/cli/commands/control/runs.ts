@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { print, request, segment } from './client.js';
+import { journalCommand, print, request, segment } from './client.js';
 
 /** Streams a PTY run to this terminal until Ctrl+] detaches or the run stops being interactive. */
 async function attachRun(command: Command, id: string): Promise<void> {
@@ -41,7 +41,7 @@ export function registerRunCommands(control: Command): void {
     .action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/worker`)));
   control.command('workers').description('List the workers (Kubernetes Jobs and pods) of the active execution mode, leftover Jobs included. System administrators only.')
     .action(async (_options, command) => print(await request(command, '/api/system/workers')));
-  runs.command('events <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/events`)));
+  journalCommand(runs.command('events <id>').description('The run\'s events, oldest first.'), (id) => `/api/runs/${segment(id)}/events`);
   runs.command('terminal <id>').action(async (id, _options, command) => print(await request(command, `/api/runs/${segment(id)}/terminal`)));
   runs.command('input <id> <data>').option('--enter', 'append carriage return', false).action(async (id, data, options, command) => print(await request(command, `/api/runs/${segment(id)}/input`, 'POST', { data: `${data}${options.enter ? '\r' : ''}` })));
   runs.command('resize <id> <cols> <rows>').action(async (id, cols, rows, _options, command) => print(await request(command, `/api/runs/${segment(id)}/resize`, 'POST', { cols: Number(cols), rows: Number(rows) })));

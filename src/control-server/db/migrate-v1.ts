@@ -111,6 +111,9 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     db.exec(`${schemaSql()}\n${V1_GUARD_SQL}`);
     const tables = openRepositories(db), writer = new StateTables(tables);
     writer.write(state, null);
+    // Every record is converted or the upgrade fails, naming the first one the tables refused.
+    const [refused] = writer.refused;
+    if (refused) throw new Error(`${refused[0]}: ${refused[1].message}`, { cause: refused[1] });
 
     const rows = <T>(table: string, order: string): Iterable<T> => present.includes(table as typeof V1_TABLES[number]) ? db.prepare(`SELECT * FROM ${aside(table)} ORDER BY ${order}`).iterate() as Iterable<T> : [];
     // Each row is copied or the upgrade stops, naming it.
@@ -132,7 +135,7 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     }
 
     // Everything reads back as the normalized v1 state, and as many journal entries as were copied are there.
-    verify(state, new StateTables(tables).read({ events: 0, eventCharacters: 0, messages: 0 }, false), new Set(writer.orphans));
+    verify(state, new StateTables(tables).read(false), new Set(writer.orphans));
     const counted = (table: string): number => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
     if (counted('events') !== events || counted('messages') !== messages || counted('audit') !== audit) throw new Error('the journal or the audit log was not copied completely');
     const violations = db.prepare('PRAGMA foreign_key_check').all();

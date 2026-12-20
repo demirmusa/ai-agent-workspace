@@ -20,13 +20,14 @@ import { transaction } from './db/records.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
 import { configureConnection, createSchema, SCHEMA_VERSION, TERMINAL_TABLES_SQL } from './db/schema.js';
 import { REPLAY_BACKUP_AT_META, REPLAY_BACKUP_FILE_META } from './db/service-tables.js';
-import { StateTables, type JournalWindow } from './db/state-tables.js';
+import { StateTables } from './db/state-tables.js';
+import { StoreJournal, type RefusedEntry } from './store-journal.js';
 import { backUpV1, isV1Database, migrateV1, readV1State } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
 import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
-  return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], events: [], agents: [], skills: [], workflows: [], messages: [], plannerMessages: [], schedules: [],
+  return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], agents: [], skills: [], workflows: [], plannerMessages: [], schedules: [],
     settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), addedProviders: ['codex'], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14, auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
@@ -55,9 +56,10 @@ export function appendReplay(run: Run, previous: string, data: string): number {
   run.terminalOutput = output;
   return offset;
 }
-/** Journal entries kept in memory (and sent to clients); the database keeps a longer history. */
-const JOURNAL_WINDOW: JournalWindow = { events: 20_000, eventCharacters: 8_000_000, messages: 10_000 };
+/** The event journal's retention: the newest events the database keeps. */
 const STORED_EVENTS = 200_000;
+/** A save that failed, or left a record the tables refused, is tried again after 1 s, then 2, 4, … up to a minute. */
+const SAVE_RETRY_MS = 1000, SAVE_RETRY_MAX_MS = 60_000;
 const lockHeartbeatMs = 10_000;
 
 /**
@@ -224,8 +226,10 @@ export interface ControlStoreOptions {
  * once, after a mandatory backup (db/migrate-v1.ts).
  *
  * The service keeps working on the in-memory state; a save writes only the rows of the records that changed since the
- * previous save, in one transaction (db/state-tables.ts). While the service is idle, maintain() compacts finished
- * replays, applies the replay retention and returns free pages to the file system, a little at a time.
+ * previous save, in one transaction (db/state-tables.ts). The event journal and task messages are not part of that
+ * state: `journal` (store-journal.ts) appends them to their tables and reads them a page at a time. While the service
+ * is idle, maintain() compacts finished replays, applies the replay retention and returns free pages to the file
+ * system, a little at a time.
  */
 export class ControlStore implements AuditStorage {
   readonly directory: string;
@@ -241,6 +245,8 @@ export class ControlStore implements AuditStorage {
   private db: DatabaseSync | undefined;
   private tables!: Repositories;
   private stateTables!: StateTables;
+  /** The event journal and task messages, on disk (store-journal.ts). */
+  journal!: StoreJournal;
   private lockPath: string;
   private lockId = randomUUID();
   private lockTimer: NodeJS.Timeout | undefined;
@@ -249,8 +255,11 @@ export class ControlStore implements AuditStorage {
   private dirty = false;
   private closed = false;
   private persistedSettings = '';
-  private lastEventId: string | undefined;
-  private lastMessageId: string | undefined;
+  /** Saves that failed in a row, and when the next attempt may run (see SAVE_RETRY_MS). */
+  private saveFailures = 0;
+  private retryAt = 0;
+  /** Save problems already reported, so a record or error that stays is reported once and not at every attempt. */
+  private reported = new Set<string>();
   private terminalPending = new Map<string, { offset: number; data: string }>();
   private terminalTrimmed = new Map<string, number>();
   private importedTerminalLogs: string[] = [];
@@ -289,6 +298,8 @@ export class ControlStore implements AuditStorage {
       else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
       this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables);
+      this.journal = new StoreJournal(db, this.tables, (entries) => this.refusedEntries(entries), () => Boolean(this.db) && !this.closed);
+      this.journal.onAppend((kind) => { if (kind === 'events') this.insertsSincePrune++; this.schedule(1000); });
       this.prepare();
       if (fresh && existsSync(this.legacyPath)) this.state = this.importLegacy();
       else { this.state = this.load(); this.normalize(); }
@@ -363,8 +374,7 @@ export class ControlStore implements AuditStorage {
   }
   /** Reads the stored state; with track, it also becomes what the next save compares with. */
   private load(track = true): ControlState {
-    const state = { ...emptyControlState(), ...(track ? this.stateTables : new StateTables(this.tables)).read(JOURNAL_WINDOW, track) } as ControlState;
-    if (track) { this.lastEventId = state.events.at(-1)?.id; this.lastMessageId = state.messages.at(-1)?.id; }
+    const state = { ...emptyControlState(), ...(track ? this.stateTables : new StateTables(this.tables)).read(track) } as ControlState;
     const settings = this.readSettings();
     if (settings) { state.settings = settings.value; if (track) this.persistedSettings = settings.raw; }
     return state;
@@ -372,12 +382,14 @@ export class ControlStore implements AuditStorage {
   /** One-time import of the JSON state used before SQLite, including its terminal replays. */
   private importLegacy(): ControlState {
     const state = JSON.parse(readFileSync(this.legacyPath, 'utf8')) as ControlState;
-    if (state.schemaVersion !== 1 || !['projects', 'tasks', 'runs', 'questions', 'events'].every((key) => Array.isArray((state as unknown as Record<string, unknown>)[key]))) {
+    if (state.schemaVersion !== 1 || !['projects', 'tasks', 'runs', 'questions'].every((key) => Array.isArray((state as unknown as Record<string, unknown>)[key]))) {
       throw new Error('Unsupported or damaged control state');
     }
     this.state = state; this.normalize(); this.options.upgrade?.(state);
     // Older versions duplicated every PTY chunk as an event.
-    state.events = state.events.filter((event) => event.type !== 'terminal.output');
+    for (const event of state.events ?? []) if (event.type !== 'terminal.output') this.journal.appendEvent(event);
+    for (const message of state.messages ?? []) this.journal.appendMessage(message);
+    delete state.events; delete state.messages;
     for (const run of state.runs) {
       let output = typeof run.terminalOutput === 'string' ? run.terminalOutput : undefined;
       const log = join(this.directory, 'runs', run.id, 'terminal.log');
@@ -405,7 +417,7 @@ export class ControlStore implements AuditStorage {
       // Projects from before labels existed adopt the tags their tasks already use.
       if (!project.labels) { const tags: ProjectLabel[] = []; for (const task of (state.tasks ?? []).filter((item) => item.projectId === project.id)) for (const tag of task.tags ?? []) { try { tags.push(validateLabel({ name: tag })); } catch { /* Not a valid label name. */ } } project.labels = mergeLabels([], tags).labels; }
     }
-    state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.messages ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
+    state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
     if (!Array.isArray(state.agents) || !Array.isArray(state.skills)) throw new Error('Damaged control agent or skill catalog');
   }
   /** Reads data kept beside the state (drafts, claims, the change feed, run script history); undefined once the store is closed. */
@@ -478,44 +490,59 @@ export class ControlStore implements AuditStorage {
     if (this.closed || !this.db) return;
     const started = performance.now();
     this.dirty = false;
-    const marks = this.saveMarks.take(), tables = this.tables;
+    const marks = this.saveMarks.take();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const removed = this.stateTables.write(this.state, marked && !marks.all ? marks : null);
-      // A deleted task takes its journal with it, and a deleted run or terminal its replay.
-      for (const taskId of removed.tasks) { tables.events.deleteTask(taskId); tables.messages.deleteTask(taskId); }
+      // A deleted run or terminal takes its replay with it.
+      this.journal.write(true);
       for (const runId of removed.runs) { this.statements.deleteChunks!.run(runId); this.statements.deleteReplay!.run(runId); this.terminalPending.delete(runId); this.terminalTrimmed.delete(runId); }
-      const events = this.unsaved(this.state.events, this.lastEventId);
-      this.stateTables.append(tables.events.records, events);
-      if (events.length) this.lastEventId = events.at(-1)!.id;
-      this.insertsSincePrune += events.length;
-      const messages = this.unsaved(this.state.messages, this.lastMessageId);
-      this.stateTables.append(tables.messages.records, messages);
-      if (messages.length) this.lastMessageId = messages.at(-1)!.id;
       this.writeTerminal();
       this.db.exec('COMMIT');
+      this.journal.committed();
     } catch (error) {
       this.rollback();
       throw error;
     }
     const settings = JSON.stringify(this.state.settings, null, 2);
     if (settings !== this.persistedSettings) { writeAtomically(this.settingsPath, settings); this.persistedSettings = settings; }
+    this.refusedRecords();
     if (this.insertsSincePrune > 5000) this.prune();
     this.metrics?.saves.record(performance.now() - started);
   }
   /** After a failed write: nothing of it was kept, so the next save writes everything again. */
   private rollback(): void {
     try { this.db!.exec('ROLLBACK'); } catch { /* The transaction already ended. */ }
-    this.stateTables.forget(); this.lastEventId = undefined; this.lastMessageId = undefined; this.dirty = true;
+    this.stateTables.forget(); this.journal.rolledBack(); this.dirty = true;
   }
-  private unsaved<T extends { id: string }>(entries: T[], last: string | undefined): T[] {
-    if (last) for (let index = entries.length - 1; index >= 0; index--) if (entries[index]!.id === last) return entries.slice(index + 1);
-    return entries;
-  }
-  /** The on-disk event history is bounded, though far beyond the in-memory journal. */
+  /** The event journal is bounded: the database keeps the newest STORED_EVENTS. */
   private prune(): void {
     this.insertsSincePrune = 0;
-    if (this.db && !this.closed) this.tables.events.keepNewest(STORED_EVENTS);
+    this.journal.keepNewestEvents(STORED_EVENTS);
+  }
+  /**
+   * After a save: records the tables refused (db/state-tables.ts) were left out of it and stay in memory, so the save
+   * is tried again with a growing pause while any is left. Each is reported once.
+   */
+  private refusedRecords(): void {
+    const refused = [...this.stateTables.refused].map(([what, error]) => ({ what, error }));
+    if (!refused.length && !this.journal.pending) { this.saveFailures = 0; this.retryAt = 0; this.reported.clear(); return; }
+    this.report(refused.map(({ what, error }) => `AIWS could not store ${what}, so it is kept in memory and stored again later: ${error.message}`));
+    this.retry();
+  }
+  /** Journal entries the tables refused stay waiting (store-journal.ts) and are written with a later save. */
+  private refusedEntries(entries: RefusedEntry[]): void {
+    this.report(entries.map(({ what, error }) => `AIWS could not store ${what}, so it is kept in memory and stored again later: ${error.message}`));
+  }
+  /** Warns about each problem once; one that is gone and comes back is reported again. */
+  private report(problems: string[]): void {
+    for (const problem of problems) if (!this.reported.has(problem)) { this.reported.add(problem); process.emitWarning(problem); }
+  }
+  /** Schedules the next attempt after a failed or incomplete save: 1 s, then twice as long each time, up to a minute. */
+  private retry(): void {
+    const delay = Math.min(SAVE_RETRY_MAX_MS, SAVE_RETRY_MS * 2 ** this.saveFailures++);
+    this.retryAt = Date.now() + delay; this.dirty = true;
+    this.schedule(delay);
   }
   /**
    * Records what changed (see `StateChange`; without it, anything may have) and coalesces bursts of mutations into one
@@ -526,11 +553,16 @@ export class ControlStore implements AuditStorage {
   }
   private schedule(delay: number): void {
     if (this.closed) return;
-    const due = Date.now() + delay;
+    // While a failed save waits for its retry, nothing is attempted sooner.
+    const due = Math.max(Date.now() + delay, this.retryAt);
     if (this.saveTimer && this.saveDue <= due) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveDue = due;
-    this.saveTimer = setTimeout(() => { this.saveTimer = undefined; try { if (!this.dirty && this.terminalPending.size) this.saveTerminal(); else this.write(true); } catch (error) { process.emitWarning(`AIWS control state could not be saved: ${(error as Error).message}`); this.schedule(1000); } }, delay);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      try { if (!this.dirty && !this.journal.deletesPending) this.saveLight(); else this.write(true); }
+      catch (error) { this.report([`AIWS control state could not be saved, so it is kept in memory and saved again later: ${(error as Error).message}`]); this.retry(); }
+    }, due - Date.now());
   }
   /**
    * Inside a save's transaction: appends the pending PTY chunks and returns the runs they belong to. A run keeps about
@@ -548,25 +580,32 @@ export class ControlStore implements AuditStorage {
     for (const run of [...this.state.runs, ...this.state.terminals]) if (run.terminalOutput !== undefined && replayFinished(run)) delete run.terminalOutput;
     return written;
   }
-  /** Writes pending terminal chunks and the rows of their runs (the stream length) without encoding unrelated records. */
-  private saveTerminal(): void {
-    if (this.closed || !this.db || !this.terminalPending.size) return;
-    const started = performance.now();
+  /**
+   * Writes waiting journal entries, pending terminal chunks and the rows of their runs (the stream length) without
+   * encoding unrelated records.
+   */
+  private saveLight(): void {
+    if (this.closed || !this.db || (!this.terminalPending.size && !this.journal.pending)) return;
+    const started = performance.now(), terminal = this.terminalPending.size > 0;
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      this.journal.write();
       // The chunk belongs to a task run or a project terminal; its row carries the new stream length.
       const runs = new Set(this.writeTerminal());
       for (const name of ['runs', 'terminals'] as const) this.stateTables.writeRecords(this.state, name, runs);
       this.db.exec('COMMIT');
+      this.journal.committed();
     } catch (error) {
       this.rollback();
       throw error;
     }
-    this.metrics?.terminalSaves.record(performance.now() - started);
+    this.refusedRecords();
+    if (this.insertsSincePrune > 5000) this.prune();
+    if (terminal) this.metrics?.terminalSaves.record(performance.now() - started);
   }
   /** Writes pending changes now. */
   flush(): Promise<void> {
-    if (this.saveTimer || this.dirty || this.terminalPending.size) this.save();
+    if (this.saveTimer || this.dirty || this.terminalPending.size || this.journal.pending || this.journal.deletesPending) this.save();
     return Promise.resolve();
   }
   /**

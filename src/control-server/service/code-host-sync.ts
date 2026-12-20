@@ -250,8 +250,7 @@ export class CodeHostSync {
   postRunReply(task: Task, run: Run, status: Run['status'], summary?: string): void {
     const project = this.ctx.state.projects.find((item) => item.id === task.projectId);
     if (!project || !this.workHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
-    const messages = this.ctx.state.messages; let last: string | undefined;
-    for (let index = messages.length - 1; index >= 0 && last === undefined; index--) if (messages[index]!.runId === run.id && messages[index]!.authorType === 'agent') last = messages[index]!.text;
+    const last = this.ctx.store.journal.messagesOf({ runId: run.id }).filter((message) => message.authorType === 'agent').at(-1)?.text;
     const body = run.reply?.trim() || last?.trim() || summary?.trim() || '';
     const agent = run.executionSnapshot?.agent?.name ?? run.provider;
     const heading = status === 'completed' ? `✅ **AIWS · ${agent}** finished${task.status === 'review' ? ' — ready for review' : ''}.` : `❌ **AIWS · ${agent}** failed.`;
