@@ -36,6 +36,8 @@ describe('control center language preference',()=>{
     // The edges of the terminal dock sides are labelled in the interface language too.
     expect(['left','right','bottom'].map(side=>window.document.querySelector(`#dock-${side} .dock-resizer`)?.getAttribute('aria-label'))).toEqual(['Width of the left terminal area','Width of the right terminal area','Height of the bottom terminal area']);
     expect(window.document.querySelector('#dock-right .dock-resizer')?.getAttribute('title')).toBe('Width of the right terminal area');
+    expect(window.document.querySelector('#sidebar-resizer')?.getAttribute('aria-label')).toBe('Sidebar width');
+    expect(window.document.querySelector('#sidebar-resizer')?.getAttribute('title')).toBe('Drag or use left/right arrow keys to resize');
     expect(window.document.querySelector('#search')?.getAttribute('placeholder')).toBe('Search tasks…');
     expect(window.document.querySelector('#create-project')?.getAttribute('aria-label')).toBe('New project');
     expect(i18n.locale).toBe('en-US');
