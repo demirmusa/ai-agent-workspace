@@ -15,6 +15,7 @@ export const DEPENDENCY_CANDIDATE = `${UNARCHIVED_TASK} AND status IN ('${OPEN_T
 const SCHEDULED_BACKLOG = "status = 'backlog' AND scheduled_at IS NOT NULL AND scheduled_at <> ''";
 export const LIVE_TASK = `${UNARCHIVED_TASK} AND (status IN ('${[...LIVE_TASK_STATUSES].join("', '")}') OR (${SCHEDULED_BACKLOG}))`;
 export const STATUS_GROUP = ['project_id', 'status'];
+export const TASKS_UPDATED_INDEX = 'tasks_updated';
 export const MILESTONE_TASK = 'milestone_id IS NOT NULL AND COALESCE(session_continuation, 0) = 0';
 
 export const tasks = aggregate<Task>({
@@ -78,7 +79,7 @@ export const tasks = aggregate<Task>({
     { name: 'tasks_handoff', columns: ['position'], where: 'ho_run_id IS NOT NULL' },
     { name: 'tasks_created', columns: ['created_at', 'id'] },
     { name: 'tasks_dependency', columns: ['project_id', 'created_at', 'id'], where: DEPENDENCY_CANDIDATE },
-    { name: 'tasks_updated', columns: ['updated_at', 'id'] },
+    { name: TASKS_UPDATED_INDEX, columns: ['updated_at', 'id'] },
     { name: 'tasks_work_item', columns: ['project_id', 'wi_number'], where: 'wi_number IS NOT NULL' },
     { name: 'tasks_schedule', columns: ['schedule_id'], where: 'schedule_id IS NOT NULL' },
     { name: 'tasks_external_session', columns: ['eh_provider', 'lower(eh_session_id)', 'project_id'], where: 'eh_session_id IS NOT NULL' },
