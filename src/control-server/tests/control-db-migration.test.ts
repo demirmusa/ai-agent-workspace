@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_PLUGINS } from '../../plugins/index.js';
+import { SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../../shared/core/control-endpoint.js';
 import { ControlStore, storageMaintenance } from '../store.js';
 import { RunScriptMemory, runScriptSealer } from '../run-script-memory.js';
 import { TaskDraftMemory } from '../task-draft.js';
@@ -240,6 +241,32 @@ describe('upgrade of a version 1 database', () => {
     expect(version(path)).toBe(0);
     expect(dump(join(root, 'control.db.pre-v2'))).toBe(before);
     expect(open(root).state.projects[0]!.name).toBe('New');
+  });
+
+  it('protects a live startup through a synchronous upgrade longer than the heartbeat lease', () => {
+    const root = directory(), lock = join(root, SERVICE_LOCK_FILE);
+    writeV1Database(root, { records: {} });
+    const upgrade = vi.fn().mockImplementationOnce(() => {
+      const before = readFileSync(lock, 'utf8'), old = new Date(Date.now() - 2 * SERVICE_LOCK_STALE_MS);
+      utimesSync(lock, old, old);
+      expect(() => open(root)).toThrow(/already in use/);
+      expect(readFileSync(lock, 'utf8')).toBe(before);
+    });
+    const store = new ControlStore(root, undefined, { upgrade });
+    stores.push(store);
+    expect(upgrade).toHaveBeenCalled();
+    expect(version(store.path)).toBe(SCHEMA_VERSION);
+  });
+
+  it('rolls back if settings change while migrating and keeps the original backup', () => {
+    const root = directory(), settings = join(root, 'settings.json');
+    const path = writeV1Database(root, { records: {} }), before = dump(path);
+    const original = JSON.stringify({ maxConcurrent: 1 }), edit = JSON.stringify({ maxConcurrent: 2 });
+    writeFileSync(settings, original);
+    expect(() => new ControlStore(root, undefined, { upgrade: () => writeFileSync(settings, edit) })).toThrow(/settings.json changed/);
+    expect(dump(path)).toBe(before);
+    expect(readFileSync(settings, 'utf8')).toBe(edit);
+    expect(readFileSync(`${settings}.pre-v2`, 'utf8')).toBe(original);
   });
 
   it('leaves the version 1 database untouched when a record cannot be converted', () => {

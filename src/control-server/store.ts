@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, fsyncSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync, statfsSync, utimesSync, readdirSync, chmodSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -18,7 +18,7 @@ import { defaultControlDataDir } from '../shared/core/paths.js';
 import { processAlive, SERVICE_LOCK_FILE, SERVICE_LOCK_STALE_MS } from '../shared/core/control-endpoint.js';
 import { DEFAULT_WORKER_IMAGE, DEFAULT_WORKER_RESOURCES } from './execution-backends/worker.js';
 import { transaction } from './db/records.js';
-import { backupDatabase, BACKUP_RESERVE, MB, megabytes } from './db/backup.js';
+import { backupDatabase, BACKUP_RESERVE, MB, megabytes, writeAtomically } from './db/backup.js';
 import { openRepositories, type Repositories } from './db/repositories.js';
 import { RecordPages } from './db/record-pages.js';
 import { ChangeCapture, type CapturedChanges } from './db/change-capture.js';
@@ -75,6 +75,8 @@ const EVICTION_MS = 1000;
 /** A save that failed, or left a record the tables refused, is tried again after 1 s, then 2, 4, … up to a minute. */
 const SAVE_RETRY_MS = 1000, SAVE_RETRY_MAX_MS = 60_000;
 const lockHeartbeatMs = 10_000;
+/** Distinguishes a live start from a lock left by an earlier process with this PID (common in containers). */
+const startupOwner = randomUUID();
 
 /**
  * Replays: a live run appends its PTY output as chunks (terminal_chunks). Once it has finished, the maintenance below
@@ -200,12 +202,6 @@ export function databaseStatistics(path: string): DatabaseStatistics {
     return { path, fileBytes: size(path), walBytes: size(`${path}-wal`), pageSize, pageCount, freelistCount, freeBytes: freelistCount * pageSize, autoVacuum, tables, collections, replays };
   } finally { db.close(); }
 }
-function writeAtomically(path: string, data: string): void {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  const fd = openSync(temporary, 'wx', 0o600);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(temporary, path);
-}
 function normalizeSettings(settings: Partial<ControlSettings> | undefined): ControlSettings {
   const normalized = { ...emptyControlState().settings, ...settings } as ControlSettings;
   // Legacy global worktree settings never enable isolation for every project.
@@ -314,21 +310,17 @@ export class ControlStore implements AuditStorage {
       // SQLite creates its files with the process umask; task text, prompts and terminal output stay private to the owner.
       for (const file of [this.path, `${this.path}-wal`, `${this.path}-shm`]) { try { chmodSync(file, 0o600); } catch { /* Not created yet, or a file system without POSIX modes. */ } }
       const version = scalar(db, 'PRAGMA user_version');
-      let upgraded: ControlSettings | undefined;
-      if (isV1Database(db)) upgraded = this.upgradeV1();
+      if (isV1Database(db)) this.upgradeV1();
       else if (version === 0) createSchema(db);
       // The replay tables keep the shape of version 1, which created them at every start: a database copied without them gets them back.
       else if (version === SCHEMA_VERSION) db.exec(TERMINAL_TABLES_SQL);
       else if (version !== SCHEMA_VERSION) throw new Error(`${CONTROL_DATABASE_FILE} was written by a newer AIWS version (schema ${version}); this version reads schema ${SCHEMA_VERSION}. Update AIWS.`);
       this.tables = openRepositories(db); this.stateTables = new StateTables(this.tables); this.queries = new WorkQueries(db);
       // A crash between committing the database and writing settings.json must not lose legacy settings.
-      if (upgraded || this.tables.meta.get(SETTINGS_UPGRADE_META)) {
-        if (!upgraded) {
-          const recovery = { ...emptyControlState(), settings: normalizeSettings(this.readSettings()?.value) };
-          this.options.upgrade?.(recovery);
-          upgraded = recovery.settings;
-        }
-        writeAtomically(this.settingsPath, JSON.stringify(upgraded, null, 2));
+      if (this.tables.meta.get(SETTINGS_UPGRADE_META)) {
+        const recovery = { ...emptyControlState(), settings: normalizeSettings(this.readSettings()?.value) };
+        this.options.upgrade?.(recovery);
+        writeAtomically(this.settingsPath, JSON.stringify(recovery.settings, null, 2));
         this.tables.meta.delete(SETTINGS_UPGRADE_META);
       }
       this.journal = new StoreJournal(db, this.tables, (entries) => this.refusedEntries(entries), () => Boolean(this.db) && !this.closed);
@@ -364,7 +356,7 @@ export class ControlStore implements AuditStorage {
    * Upgrades a database an older version wrote (db/migrate-v1.ts): backup first, then the records normalized as that
    * version loaded them, written in one transaction. Any failure leaves the database as it was and stops the start.
    */
-  private upgradeV1(): ControlSettings {
+  private upgradeV1(): void {
     const db = this.db!, log = (message: string): void => this.log(message);
     let backup: ReturnType<typeof backUpV1>;
     try { backup = backUpV1(db, this.path, this.settingsPath, () => storageMaintenance.freeDiskBytes(this.directory), log); }
@@ -375,25 +367,32 @@ export class ControlStore implements AuditStorage {
       migrateV1(db, this.state, runScriptSealer(this.directory), log, {
         backup, upgrade: (name, items) => this.options.upgrade?.({ ...emptyControlState(), [name]: items }),
         adoptLabels: () => this.adoptLabels(db),
+        checkSource: () => {
+          if (!this.ownsLock()) throw new Error('the service lost its data directory lock during upgrade');
+          if (this.readSettings()?.raw !== backup.settings) throw new Error('settings.json changed during backup or upgrade');
+        },
       });
     } catch (error) {
       const message = `Upgrading ${CONTROL_DATABASE_FILE} to the new storage failed, so it stays as it was (its backup ${backup.path} is kept): ${(error as Error).message}`;
       log(message);
       throw new Error(message, { cause: error });
     }
-    return this.state.settings;
   }
+  private ownsLock(): boolean { return (JSON.parse(readFileSync(this.lockPath, 'utf8')) as { id: string }).id === this.lockId; }
   private acquire(): void {
     try {
       const fd = openSync(this.lockPath, 'wx', 0o600);
-      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, id: this.lockId })); } finally { closeSync(fd); }
+      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, id: this.lockId, starting: startupOwner })); } finally { closeSync(fd); }
       this.lockTimer = setInterval(() => { try { const now = new Date(); utimesSync(this.lockPath, now, now); } catch { /* Lock gone; close() handles it. */ } }, lockHeartbeatMs);
       this.lockTimer.unref();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
-        const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { pid: number };
-        if (!processAlive(lock.pid) || Date.now() - statSync(this.lockPath).mtimeMs > SERVICE_LOCK_STALE_MS) { unlinkSync(this.lockPath); this.acquire(); return; }
+        const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { pid: number; starting?: string };
+        // Synchronous startup (VACUUM INTO and the schema upgrade) may outlast a heartbeat lease. The
+        // advertised lock no longer has this flag, so a reused PID still ages out as usual.
+        const starting = lock.starting && (lock.pid !== process.pid || lock.starting === startupOwner);
+        if (!processAlive(lock.pid) || (!starting && Date.now() - statSync(this.lockPath).mtimeMs > SERVICE_LOCK_STALE_MS)) { unlinkSync(this.lockPath); this.acquire(); return; }
       } catch { /* An unreadable lock must be inspected, never silently stolen. */ }
       throw new ControlError(`Control data directory is already in use: ${this.directory}`, 409);
     }
@@ -1043,8 +1042,7 @@ export class ControlStore implements AuditStorage {
     try { this.db?.close(); } catch { /* Already closed. */ }
     this.db = undefined;
     try {
-      const lock = JSON.parse(readFileSync(this.lockPath, 'utf8')) as { id: string };
-      if (lock.id === this.lockId) unlinkSync(this.lockPath);
+      if (this.ownsLock()) unlinkSync(this.lockPath);
     } catch { /* Already released. */ }
   }
 }

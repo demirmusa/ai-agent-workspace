@@ -16,7 +16,7 @@
  *    with a message naming the row. A crash or a failed check leaves the v1 database exactly as it was; a commit leaves
  *    a complete version 2 database.
  */
-import { copyFileSync, existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
@@ -27,7 +27,7 @@ import { isRunScriptEntry } from '../run-script-memory.js';
 import type { TaskDraft } from '../task-draft.js';
 import { isRecordCollection, RECORD_COLLECTIONS, type RecordCollection } from '../state-changes.js';
 import { CHANGE_FEED } from './codecs/code-host.js';
-import { backupDatabase, BACKUP_RESERVE, MB, megabytes } from './backup.js';
+import { backupDatabase, BACKUP_RESERVE, MB, megabytes, writeAtomically } from './backup.js';
 import { transaction, type Records } from './records.js';
 import { openRepositories, type Repositories } from './repositories.js';
 import { AUDIT_CUTOFF_META, SCHEMA_VERSION, schemaSql, V1_GUARD_SQL } from './schema.js';
@@ -81,8 +81,9 @@ const dataVersion = (db: DatabaseSync): number => Number(db.prepare('PRAGMA data
  * `settings.json` to `settings.json.pre-v2`. The upgrade needs room for the copy, for the new tables next to the old
  * ones until the commit, and 64 MB to spare. Throws, and changes nothing, when the space is missing or the copy fails.
  */
-export function backUpV1(db: DatabaseSync, path: string, settingsPath: string, freeDiskBytes: () => number, log: (message: string) => void): { path: string; version: number } {
+export function backUpV1(db: DatabaseSync, path: string, settingsPath: string, freeDiskBytes: () => number, log: (message: string) => void): { path: string; version: number; settings: string | undefined } {
   const version = dataVersion(db);
+  const settings = existsSync(settingsPath) ? readFileSync(settingsPath, 'utf8') : undefined;
   const page = (sql: string): number => Number(Object.values(db.prepare(sql).get() ?? {})[0] ?? 0);
   const live = (page('PRAGMA page_count') - page('PRAGMA freelist_count')) * page('PRAGMA page_size');
   const json = V1_TABLES.filter((table) => table !== 'meta' && tableExists(db, table)).reduce((sum, table) => sum + page(`SELECT COALESCE(SUM(length(CAST(data AS BLOB))), 0) FROM ${table}`), 0);
@@ -94,12 +95,12 @@ export function backUpV1(db: DatabaseSync, path: string, settingsPath: string, f
   const started = performance.now();
   try {
     backupDatabase(db, target);
-    if (existsSync(settingsPath)) copyFileSync(settingsPath, `${settingsPath}${V1_BACKUP_SUFFIX}`);
+    if (settings !== undefined) writeAtomically(`${settingsPath}${V1_BACKUP_SUFFIX}`, settings);
   } catch (error) {
     throw new Error(`Backing up ${basename(path)} before upgrading it to the new storage failed: ${(error as Error).message}. Nothing was changed.`);
   }
   log(`Backed up ${basename(path)} to ${target} (${megabytes(statSync(target).size)} in ${seconds(started)}) before upgrading it to the new storage. Older AIWS versions cannot open the upgraded database; to go back, restore this copy. Delete it once the app works as expected.`);
-  return { path: target, version };
+  return { path: target, version, settings };
 }
 
 /** A version 1 row's JSON; a damaged one stops the upgrade with its name. */
@@ -114,6 +115,7 @@ interface Upgrade {
   backup: ReturnType<typeof backUpV1>;
   upgrade(name: RecordCollection, items: Item[]): void;
   adoptLabels(): boolean;
+  checkSource(): void;
 }
 
 /**
@@ -202,9 +204,11 @@ export function migrateV1(db: DatabaseSync, state: ControlState, sealer: Sealer,
     }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     for (const what of writer.orphans) orphan(what);
+    options.checkSource();
     return { records, events, messages, audit, orphans, orphanNames };
   });
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); }
+  catch (error) { log(`The upgrade committed. SQLite will retry the WAL checkpoint later (${(error as Error).message}).`); }
   const { orphanNames, ...summary } = report;
   const result: MigrationReport = { ...summary, durationMs: Math.round(performance.now() - started) };
   const counts = Object.entries(result.records).filter(([, count]) => count).map(([name, count]) => `${count} ${name}`).join(', ');
