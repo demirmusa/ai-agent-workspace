@@ -10,7 +10,38 @@ const TASK_PAGE_LIMIT=50,RECORD_PAGE_MAX=200,RECORD_RETRY_MS=5000,TASK_PAGES_KEP
 /** The board columns whose statuses the live state leaves out, with those statuses; each column reads them a page at a time. */
 const PAGED_TASK_COLUMNS={backlog:['backlog'],needs:['failed'],done:['done','cancelled']};
 const taskPages=new Map(),taskRecordLoads=new Map();
-let recordCacheEpoch=0;
+const liveRecordIds=Object.fromEntries(RECORD_KINDS.map(kind=>[kind,new Set()]));
+let recordCacheEpoch=0,recordScope='';
+function resetRecordLoads(){
+  recordCacheEpoch++;
+  patchedRecordIds.clear();recheckRunning=false;
+  taskRecordLoads.clear();sessionTaskLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
+}
+/**
+ * Leave a small cache warm across navigation. When a larger view is left, release its pages together with
+ * their cursors and pending reads. The active view may expand freely (load more, dashboard or organizer).
+ * Server membership comes from snapshots and patch metadata, never a second list of live statuses.
+ */
+function trimLoadedRecords(){
+  const scope=JSON.stringify([openWorkspaceId,activeScreen,projectId,activeScreen==='board'?projectTab():activeScreen==='overview'?overviewTab():'',
+    archiveView,query,milestoneFilter]);
+  if(scope===recordScope)return;
+  recordScope=scope;
+  if(RECORD_KINDS.reduce((count,kind)=>count+state[kind].length-liveRecordIds[kind].size,0)<=RECORD_PAGE_MAX)return;
+  const pinned=new Set([selectedTaskId,...optimisticMoves.keys(),...pendingTaskEdits.keys(),...selectedBoardTasks].filter(Boolean));
+  const tiles=new Set();
+  for(const [key,view] of consoleViews)if(floatingConsoles.has(view.element)){
+    if(key.startsWith('task:'))pinned.add(key.slice(5));
+    if(key.startsWith('tile:'))tiles.add(key.slice(5));
+  }
+  for(const run of state.runs)if(tiles.has(run.id)&&run.taskId)pinned.add(run.taskId);
+  for(const kind of RECORD_KINDS)state[kind]=state[kind].filter(item=>liveRecordIds[kind].has(item.id)||
+    pinned.has(kind==='tasks'?item.id:item.taskId)||kind==='runs'&&tiles.has(item.id));
+  resetRecordLoads();taskPages.clear();
+  const runs=new Set(state.runs.map(run=>run.id));
+  for(const id of runClockReceivedAt.keys())if(!runs.has(id))runClockReceivedAt.delete(id);
+  stateVersion++;dropRemovedTaskConsoles();window.AIWSPlugins?.recordsLoaded?.();
+}
 /**
  * Ids the server removed (tombstones, the newest few thousand): a read that was on its way when the removal arrived
  * must not bring them back. And ids a broadcast changed since the last recheck began: the broadcast is newer than the
@@ -60,14 +91,13 @@ function keepLoadedRecords(data,recheck){
   for(const kind of RECORD_KINDS){
     if(!Array.isArray(data[kind]))continue;
     const ids=new Set(data[kind].map(item=>item.id)),loaded=(state[kind]||[]).filter(item=>!ids.has(item.id));
+    liveRecordIds[kind]=ids;
     held[kind]=loaded.map(item=>item.id);if(loaded.length)data[kind]=[...data[kind],...loaded];
   }
   if(!recheck)return;
-  recordCacheEpoch++;
+  resetRecordLoads();
   // Each entry reads its first page again; the deeper pages it held are rechecked by id, so "load more" continues after them.
   for(const entry of taskPages.values()){if(entry.loaded)entry.deepCursor=entry.nextCursor;entry.loaded=false;entry.failedAt=0;}
-  patchedRecordIds.clear();
-  taskRecordLoads.clear();sessionTaskLoads.clear();requestedTasks.clear();fullTaskLoads.clear();dashboardRecordsKey='';recentRunsKey='';
   void recheckRecords(held).catch(failure=>reportClientError(failure,'records'));
 }
 /** Reads held records again by id: a changed one is replaced and one the server no longer has is dropped. */
@@ -226,9 +256,10 @@ function loadTaskRecords(taskId){
 /** Reads tasks the page does not hold (a blocker, a link to a finished task) with their runs; returns the ones found. */
 async function loadTasksById(ids){
   const missing=[...new Set(ids)].filter(id=>id&&!taskById(id));if(!missing.length)return [];
-  const items=[];
+  const epoch=recordCacheEpoch,items=[];
   for(let start=0;start<missing.length;start+=RECORD_PAGE_MAX){const params=new URLSearchParams({id:missing.slice(start,start+RECORD_PAGE_MAX).join(','),archived:'all',limit:String(RECORD_PAGE_MAX)});items.push(...(await api(`/tasks?${params}`)).items);}
-  mergeLoadedRecords({tasks:items,runs:items.length?await loadRunsOf(items.map(item=>item.id)):[]});
+  const runs=items.length?await loadRunsOf(items.map(item=>item.id)):[];
+  if(epoch===recordCacheEpoch)mergeLoadedRecords({tasks:items,runs});
   return items;
 }
 /** Views name tasks the page may not hold (blocked-by chips, the AI workspace's mirrored tasks): each missing one is asked for once. */

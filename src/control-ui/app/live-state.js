@@ -53,11 +53,18 @@ function applyStatePatch(patch,delta){
 }
 function applyCollectionChange(key,change,allOutside){
     const records=new Map((state[key]||[]).map(item=>[item.id,item]));
-    for(const id of change.remove||[]){recordGone(id);if(records.delete(id))removedRecordIds.add(id);}
+    for(const id of change.remove||[]){liveRecordIds[key]?.delete(id);recordGone(id);if(records.delete(id))removedRecordIds.add(id);}
     for(const id of change.created||[])createdRecordIds[key]?.add(id);
     // A changed record the page does not hold joins it only when a view could show it (heldRecordWanted), so the
     // records of other projects do not pile up in the page.
-    for(const item of change.upsert||[]){if(recheckRunning)patchedRecordIds.add(item.id);goneRecordIds.delete(item.id);if(records.has(item.id)||!allOutside&&!change.outside?.includes(item.id)||heldRecordWanted(key,item,change.created))records.set(item.id,item);}
+    const outside=new Set(change.outside);
+    for(const item of change.upsert||[]){
+      if(recheckRunning)patchedRecordIds.add(item.id);
+      goneRecordIds.delete(item.id);
+      const live=!allOutside&&!outside.has(item.id);
+      if(live)liveRecordIds[key]?.add(item.id);else liveRecordIds[key]?.delete(item.id);
+      if(records.has(item.id)||live||heldRecordWanted(key,item,change.created))records.set(item.id,item);
+    }
     return change.order?change.order.map(id=>records.get(id)).filter(Boolean):[...records.values()];
 }
 // Live journal entries join the newest entries of the whole journal and the task journals the page keeps (app/task-journal.js).

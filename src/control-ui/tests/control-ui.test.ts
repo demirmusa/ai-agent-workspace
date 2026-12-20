@@ -2861,6 +2861,20 @@ describe('control center renderer with the real local API', () => {
     click(`[data-open-task="${tasks[11]!.id}"]`);assertScroll();
     click('#close-panel');assertScroll();
   });
+  it('releases large history pages on navigation, preserving live records and reloading the board', async () => {
+    await createProject();
+    const projectId=server.service.snapshot().projects[0]!.id;
+    const task=server.service.createTask({projectId,title:'Stored backlog'});
+    const live=server.service.createTask({projectId,title:'Ready task',status:'ready'});
+    await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));
+    window.eval(`mergeLoadedRecords({runs:Array.from({length:RECORD_PAGE_MAX},(_,i)=>({id:'old-'+i,taskId:'${task.id}',status:'completed'})),
+      questions:[{id:'answered',taskId:'${task.id}',status:'answered'}]})`);
+    click('#project-tab-settings');
+    expect(window.eval('state.tasks.map(task=>task.id)')).toEqual([live.id]);
+    expect(window.eval("state.runs.length+state.questions.length")).toBe(0);
+    click('#project-tab-board');
+    await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(2));
+  });
   it('updates held history on a full live broadcast without loading unrelated history', async () => {
     await createProject();
     const task=server.service.createTask({projectId:server.service.snapshot().projects[0]!.id,title:'Original'});
