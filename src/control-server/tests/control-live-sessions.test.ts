@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { startControlServer, type RunningControlServer } from '../server.js';
+import { fakeAgentCli } from './helpers/fake-agent-cli.js';
 import * as summaries from '../history-summary.js';
 import type { ProcessEvidence } from '../live-sessions.js';
 import type { ProjectTerminal, Run } from '../types.js';
@@ -58,6 +59,38 @@ describe('external live provider sessions', () => {
     expect((await request(`live-sessions/${unknown.id}`)).status).toBe(200); expect((await request('live-sessions', 'GET', undefined, false)).status).toBe(401);
     await server.service.store.flush(); expect(server.service.store.persistedSnapshot()).toBe(before); expect(readFileSync(current.path, 'utf8')).toBe(source);
     expect(server.service.snapshot().tasks).toHaveLength(0); expect(server.service.snapshot().runs).toHaveLength(0); expect(server.service.snapshot().projects).toHaveLength(1);
+  });
+
+  it('rechecks ownership when resuming from terminal history even within the live list cache lifetime', async () => {
+    const { server, project, root, request, codex, evidence } = await setup();
+    const source = codex();
+    fakeAgentCli(root, ['codex']);
+    await server.service.projectTerminals.agents(true);
+    const path = `projects/${project.id}/terminals`;
+    const historyId = (await request('live-sessions').then(r => r.json())).items[0].id;
+    const resume = () => request(path, 'POST', { kind: 'agent', provider: 'codex', historyId });
+    expect((await resume()).status).toBe(409);
+    evidence.owners[source.lock] = [];
+    const resumed = await resume();
+    expect(resumed.status).toBe(201);
+    const terminal = await resumed.json();
+    expect(terminal).toMatchObject({ sessionId: source.id });
+
+    // The pane is gone during PTY shutdown, but its CLI still holds the lock.
+    const terminals = server.service.projectTerminals, handle = terminals.get(project.id, terminal.id).handle!;
+    const stop = handle.stop.bind(handle), release = Promise.withResolvers<void>();
+    evidence.owners[source.lock] = [12345];
+    vi.spyOn(handle, 'stop').mockImplementationOnce(async () => {
+      await release.promise;
+      await stop();
+      evidence.owners[source.lock] = [];
+    });
+    const closing = terminals.remove(project.id, terminal.id);
+    const waiting = vi.spyOn(terminals, 'waitForSessionRelease');
+    const reopening = resume();
+    try { await waitFor(() => waiting.mock.calls.length > 0); } finally { release.resolve(); }
+    await closing;
+    expect((await reopening).status).toBe(201);
   });
 
   it('drops exited owners and rejects duplicate resume without treating recent files as running', async () => {

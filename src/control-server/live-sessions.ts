@@ -114,10 +114,12 @@ export class LiveSessions {
       runs.filter((entry) => !runEnded(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.historyResume?.sessionId, entry.status, entry.pid, entry.executionMode, tasks.find((task) => task.id === entry.taskId)?.projectId]),
       terminals.filter((entry) => entry.terminalKind === 'agent' && !runEnded(entry)).map((entry) => [entry.id, entry.provider, entry.sessionId, entry.status, entry.pid])]);
   }
-  private async load(external = true): Promise<LiveCache> {
+  private async load(external = true, fresh = false): Promise<LiveCache> {
+    // A resume must observe ownership after the request, even if a background scan was already in flight.
+    if (fresh && this.pending) await this.pending;
     const context = this.context(), key = this.key(context), covers = (scope: boolean): boolean => scope || !external;
-    if (this.cache && this.cacheKey === key && this.cache.expires > Date.now() && covers(this.cache.external)) return this.cache;
-    if (this.pending) { if (this.pendingKey === key && covers(this.pendingExternal)) return this.pending; await this.pending; return this.load(external); }
+    if (!fresh && this.cache && this.cacheKey === key && this.cache.expires > Date.now() && covers(this.cache.external)) return this.cache;
+    if (this.pending) { if (this.pendingKey === key && covers(this.pendingExternal)) return this.pending; await this.pending; return this.load(external, fresh); }
     this.pendingKey = key; this.pendingExternal = external;
     const started = performance.now();
     this.pending = this.scan(context, external).then((value) => { if (external) this.metrics?.liveSessionScans.record(performance.now() - started); this.cacheKey = key; this.cache = value; return value; }).finally(() => { this.pending = undefined; }); return this.pending;
@@ -127,8 +129,8 @@ export class LiveSessions {
     const found = (await this.load()).scoped.get(id);
     if (!found) throw new ControlError('This external session is no longer active. Its saved transcript remains in project Sessions.', 409); return found;
   }
-  async activity(project: Project, provider: HistoryProvider, sessionId: string): Promise<SessionActivity | null> {
-    const state = await this.load(); let cwd: string; try { cwd = await realpath(project.repositoryPath); } catch { return null; } return state.activities.get(`${provider}:${sessionId}:${pathKey(cwd)}`) ?? null;
+  async activity(project: Project, provider: HistoryProvider, sessionId: string, { fresh = false } = {}): Promise<SessionActivity | null> {
+    const state = await this.load(true, fresh); let cwd: string; try { cwd = await realpath(project.repositoryPath); } catch { return null; } return state.activities.get(`${provider}:${sessionId}:${pathKey(cwd)}`) ?? null;
   }
   private evidence(paths: string[]): Promise<ProcessEvidence> {
     if (this.options.evidence) return this.options.evidence(paths);
