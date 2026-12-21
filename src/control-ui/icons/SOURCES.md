@@ -1,4 +1,4 @@
-# Provider icons
+# Icons
 
 ## AIWS — `aiws.svg`
 
@@ -15,6 +15,17 @@ regenerate and commit both PNGs by running from `src`:
 ```powershell
 .\node_modules\electron\dist\electron.exe scripts/render-app-icon.cjs
 ```
+
+## File icons — `seti.woff`
+
+- Project: [Seti UI](https://github.com/jesseweed/seti-ui) by Jesse Weed, in the font Visual Studio Code ships as its default
+  file icons ([microsoft/vscode, extensions/theme-seti](https://github.com/microsoft/vscode/tree/main/extensions/theme-seti)).
+- Copied unchanged from Visual Studio Code on 2026-12-21; 37,284 bytes.
+- SHA-256: `b127762058f89b37b08d76185e3b0558f5c28859e39a3840a27cb28b9739d6e2`.
+- License: MIT, Copyright (c) 2014 Jesse Weed; full notice in [LICENSE.seti-ui](LICENSE.seti-ui).
+
+`files/file-icons.js` maps file names to its glyphs, taken from the theme's `vs-seti-icon-theme.json`; the icon colors are the
+`--file-*` tokens of `styles.css`.
 
 ## GitHub Copilot — `copilot.svg`
 

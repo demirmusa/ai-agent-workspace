@@ -6,7 +6,7 @@
   'use strict';
   const t = value => globalThis.AIWSI18n.text(value);
   const { esc, icon, tabStep, copyText, splitLayout } = window.AIWSUI;
-  const { showMenu, revealLabel, isMarkdown, markdownView } = window.AIWSFiles;
+  const { showMenu, revealLabel, fileIcon, isMarkdown, markdownView } = window.AIWSFiles;
   const monacoBase = '/vendor/monaco/vs';
   // Monaco colour → the AIWS token it takes its value from (styles.css).
   const themeTokens = {
@@ -281,8 +281,9 @@
     function createGroup(id = `g${++groupCount}`) {
       const box = document.createElement('section');
       box.className = 'file-editor-group'; box.dataset.editorGroup = id; box.setAttribute('role', 'group');
-      box.innerHTML = `<header class="file-editor-bar"><div class="file-editor-tabs" role="tablist" aria-label="${esc(t('Açık dosyalar'))}"></div><button type="button" class="button small" data-editor-view title="Ctrl+Shift+V" hidden></button><button type="button" class="button small primary" data-editor-save title="Ctrl+S" disabled>${esc(t('Kaydet'))}</button></header><div class="file-editor-body"><div class="file-editor-host" hidden></div><div class="file-editor-message" hidden></div><div class="file-editor-preview" hidden></div><div class="markdown-preview" tabindex="0" role="document" aria-label="${esc(t('Önizleme'))}" hidden></div></div>`;
-      const group = { id, element: box, tabs: box.querySelector('.file-editor-tabs'), viewButton: box.querySelector('[data-editor-view]'), saveButton: box.querySelector('[data-editor-save]'), body: box.querySelector('.file-editor-body'), host: box.querySelector('.file-editor-host'), message: box.querySelector('.file-editor-message'), preview: box.querySelector('.file-editor-preview'), article: box.querySelector('.markdown-preview'), editor: null, paths: [], active: '', views: new Map(), rendered: new Set() };
+      // Monaco sets its theme colours on `monaco-component` elements; its context menu opens in the host, beside the editor, and takes them from there.
+      box.innerHTML = `<header class="file-editor-bar"><div class="file-editor-tabs" role="tablist" aria-label="${esc(t('Açık dosyalar'))}"></div><button type="button" class="button small" data-editor-view title="Ctrl+Shift+V" hidden></button><button type="button" class="button small primary" data-editor-save title="Ctrl+S" disabled>${esc(t('Kaydet'))}</button></header><div class="file-editor-path" hidden></div><div class="file-editor-body"><div class="file-editor-host monaco-component" hidden></div><div class="file-editor-message" hidden></div><div class="file-editor-preview" hidden></div><div class="markdown-preview" tabindex="0" role="document" aria-label="${esc(t('Önizleme'))}" hidden></div></div>`;
+      const group = { id, element: box, tabs: box.querySelector('.file-editor-tabs'), path: box.querySelector('.file-editor-path'), viewButton: box.querySelector('[data-editor-view]'), saveButton: box.querySelector('[data-editor-save]'), body: box.querySelector('.file-editor-body'), host: box.querySelector('.file-editor-host'), message: box.querySelector('.file-editor-message'), preview: box.querySelector('.file-editor-preview'), article: box.querySelector('.markdown-preview'), editor: null, paths: [], active: '', views: new Map(), rendered: new Set() };
       group.markdown = markdownView(group.article, { read, open: path => void open(path, group) });
       groups.set(id, group); return group;
     }
@@ -306,12 +307,14 @@
       const focused = group.tabs.contains(document.activeElement);
       group.tabs.innerHTML = ordered(group).map(file => {
         const on = file.path === group.active, unsaved = dirty(file); file.shownDirty = unsaved;
-        return `<div class="file-editor-tab${on ? ' active' : ''}${file.pinned ? ' pinned' : ''}"><button type="button" class="file-editor-tab-name" role="tab" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-editor-file="${esc(file.path)}" title="${esc(file.path)}"><span>${esc(file.name)}</span>${unsaved ? `<span class="ui-dot" data-tone="needs" role="img" aria-label="${esc(t('Kaydedilmemiş değişiklikler'))}"></span>` : ''}</button>${file.pinned
+        return `<div class="file-editor-tab${on ? ' active' : ''}${file.pinned ? ' pinned' : ''}"><button type="button" class="file-editor-tab-name" role="tab" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-editor-file="${esc(file.path)}" title="${esc(file.path)}"><span class="file-icon file">${fileIcon(file.name)}</span><span class="file-editor-tab-label">${esc(file.name)}</span>${unsaved ? `<span class="ui-dot" data-tone="needs" role="img" aria-label="${esc(t('Kaydedilmemiş değişiklikler'))}"></span>` : ''}</button>${file.pinned
           ? `<button type="button" class="icon-button" data-editor-unpin="${esc(file.path)}" title="${esc(t('Sabitlemeyi kaldır'))}" aria-label="${esc(t('Sabitlemeyi kaldır'))}: ${esc(file.name)}">${icon('pin')}</button>`
           : `<button type="button" class="icon-button" data-editor-close="${esc(file.path)}" title="${esc(t('Dosyayı kapat'))}" aria-label="${esc(t('Dosyayı kapat'))}: ${esc(file.name)}">${icon('x')}</button>`}</div>`;
       }).join('');
       if (focused) group.tabs.querySelector('[aria-selected=true]')?.focus();
       const current = files.get(group.active);
+      // The shown file's place in the project, folder by folder, as in VS Code.
+      group.path.hidden = !current; group.path.innerHTML = current ? current.path.split('/').map((part, index, parts) => `<span>${index === parts.length - 1 ? `<span class="file-icon file">${fileIcon(part)}</span>` : ''}${esc(part)}</span>`).join('') : '';
       group.saveButton.disabled = !current || !dirty(current) || Boolean(current.saving); group.saveButton.classList.toggle('is-busy', Boolean(current?.saving));
       group.viewButton.hidden = !current?.model || !isMarkdown(current.path); group.viewButton.textContent = group.rendered.has(group.active) ? t('Düzenle') : t('Önizle');
       changed();
@@ -347,10 +350,12 @@
       try { localStorage.setItem(markdownViewKey, rendered ? 'rendered' : 'text'); } catch { /* Storage may be disabled; the choice then lasts for this tab. */ }
       drawTabs(group); showActive(group); persist(); focusFile(group);
     }
+    /** Scrolls a crowded tab strip to the shown file's tab. */
+    const revealTab = group => group.tabs.querySelector('.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     function select(group, path, focus = false) {
       const previous = files.get(group.active);
       if (previous?.model && group.editor?.getModel() === previous.model) group.views.set(previous.path, group.editor.saveViewState());
-      group.active = path; activeGroup = group.id; drawTabs(group); showActive(group); drawLayout(); persist();
+      group.active = path; activeGroup = group.id; drawTabs(group); showActive(group); drawLayout(); revealTab(group); persist();
       const file = files.get(path);
       if (file) void revalidate(file);
       if (focus) focusFile(group);
@@ -469,7 +474,7 @@
       const group = createGroup(); group.paths = [path]; if (source.rendered.has(path)) group.rendered.add(path);
       layout = splitLayout.insert(layout, group.id, target.id, side);
       if (move) detach(source, path);
-      select(group, path, true);
+      select(group, path, true); revealTab(target);
     }
     /** Moves a tab of source into target, after target's own tabs. */
     function moveTab(source, path, target) {
@@ -480,7 +485,7 @@
     function tabDrop(source, path, x, y) {
       const hit = document.elementFromPoint(x, y), group = element.contains(hit) ? groupOf(hit) : null; if (!group) return null;
       const box = group.body.getBoundingClientRect();
-      if (group.element.querySelector('.file-editor-bar').contains(hit)) return group === source ? null : { group, side: 'center', rect: box };
+      if (!group.body.contains(hit)) return group === source ? null : { group, side: 'center', rect: box };
       const drop = splitLayout.paneDrop(box, x, y);
       // A tab dropped on its own group goes nowhere, and the only tab of a group cannot split away from it.
       if (group === source && (drop.side === 'center' || source.paths.length === 1)) return null;

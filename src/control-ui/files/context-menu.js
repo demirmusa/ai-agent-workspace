@@ -43,10 +43,9 @@
   }
   // Drag data type of an absolute path dragged from the files panel; terminals type it at the cursor.
   const absolutePathType = 'application/x-aiws-absolute-path';
-  // File and folder glyphs on a 16-unit grid, shared by the explorer and the changes list.
+  // The folder glyph of the explorer on a 16-unit grid; files take theirs from files/file-icons.js.
   const folderIcon = open => `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="${open ? 'M1.5 4.5v8h11l2-5.5H4.5l-2 5.5' : 'M1.5 3.5h4.5l1.5 1.5h7v7.5h-13z'}" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>${open ? '<path d="M1.5 4.5v-1h4.5l1.5 1.5h5v2" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>' : ''}</svg>`;
-  const fileIcon = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
   /** The platform's name for showing a path in its file manager. */
   const revealLabel = () => globalThis.AIWSI18n.text(/Mac/i.test(navigator.platform || '') ? 'Finder\'da göster' : 'Dosya Gezgini\'nde göster');
-  window.AIWSFiles = { showMenu, closeMenu, revealLabel, absolutePathType, folderIcon, fileIcon };
+  window.AIWSFiles = { showMenu, closeMenu, revealLabel, absolutePathType, folderIcon };
 })();

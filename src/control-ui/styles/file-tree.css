@@ -21,6 +21,9 @@
 @keyframes file-twisty-open{from{transform:none}to{transform:rotate(90deg)}}
 @keyframes file-twisty-close{from{transform:rotate(90deg)}to{transform:none}}
 .file-icon{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--faint)}
+@font-face{font-family:"seti";src:url("/icons/seti.woff") format("woff");font-display:block}
+.file-glyph{font:18px/16px "seti"}
+.file-glyph::before{content:attr(data-glyph)}
 .file-icon.folder{color:var(--muted)}
 .file-row.selected .file-icon{color:var(--ink)}
 .file-name{overflow:hidden;text-overflow:ellipsis}

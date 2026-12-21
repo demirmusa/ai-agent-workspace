@@ -85,7 +85,7 @@ The panel stays usable while the **New task** window is open.
 
 ### File editor
 
-Clicking a file opens it in the built-in editor (Monaco, the editor behind VS Code). Files open as tabs. An edited tab shows an unsaved marker; **Save** writes the change to disk and confirms with "File saved". Closing a tab with edits asks before discarding them.
+Clicking a file opens it in the built-in editor (Monaco, the editor behind VS Code). Files open as tabs. Each tab carries the icon of its file type, as in the Files panel, and the shown file's path stands under the tabs. An edited tab shows an unsaved marker; **Save** writes the change to disk and confirms with "File saved". Closing a tab with edits asks before discarding them.
 
 Markdown files open rendered: tables, task lists, code blocks and front matter are drawn, links to other project files open them in the editor, and pictures of the project are shown. Pictures from other sites appear as links, because AIWS loads nothing from them. **Edit** and **Preview** in the tab bar, or **Ctrl+Shift+V**, switch between the rendered view and the text, and files opened later follow your last choice. For a live preview beside the text, split the file to the right and switch one side.
 
