@@ -68,6 +68,8 @@ describe('control HTTP server', () => {
     expect(gunzipSync(edited.body).toString()).toContain('edited');
     const page = await fetch(`${server.url}/`);
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    // Rendered Markdown files show pictures and videos of other sites; scripts and requests stay with this server.
+    expect(page.headers.get('content-security-policy')).toMatch(/script-src 'self'; connect-src 'self'; img-src 'self' data: blob: https:; media-src 'self' https:;/);
     expect(page.headers.get('x-content-type-options')).toBe('nosniff');
     expect(page.headers.get('cross-origin-resource-policy')).toBe('same-origin');
     expect((await fetch(`${server.url}/..%2f..%2fdata%2fcontrol.json`)).status).toBe(403);
@@ -90,7 +92,7 @@ describe('control HTTP server', () => {
     const { server } = await boot();
     const page = readFileSync(new URL('../../control-ui/index.html', import.meta.url), 'utf8');
     const assets = [...page.matchAll(/(?:src|href)="(\/vendor\/[^"]+)"/g)].map((match) => match[1]!);
-    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js']));
+    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js', '/vendor/marked.js']));
     for (const asset of assets) { const response = await fetch(server.url + asset); expect(response.status, asset).toBe(200); await response.arrayBuffer(); }
     expect(await (await fetch(`${server.url}/vendor/addon-webgl.js`)).text()).toContain('WebglAddon');
   });

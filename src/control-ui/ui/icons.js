@@ -31,6 +31,8 @@
     'eye-off': '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 13.5l11-11"/>',
     dot: '<circle cx="8" cy="8" r="3.25" fill="currentColor" stroke="none"/>',
     archive: '<rect x="2" y="3" width="12" height="3.5" rx="1"/><path d="M3.25 6.5v6.25a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V6.5M6.5 9.25h3"/>',
+    pencil: '<path d="M10.75 2.75l2.5 2.5L5.5 13H3v-2.5zM9 4.5L11.5 7"/>',
+    columns: '<rect x="2" y="2.75" width="12" height="10.5" rx="1.5"/><path d="M8 2.75v10.5"/>',
     plug: '<path d="M6 1.75v3M10 1.75v3M4.25 4.75h7.5v2.5a3.75 3.75 0 0 1-7.5 0zM8 11v3.25"/>'
   };
   /** Inline SVG for a named icon: 1em square, currentColor, hidden from assistive technology; unknown names give ''. */
