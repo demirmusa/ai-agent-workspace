@@ -19,7 +19,7 @@ function shellEntry(id){
   if(!projectShells.has(id)){
     const element=document.createElement('section');element.className='project-terminal';
     element.innerHTML=terminalShellHtml();
-    const entry=Object.assign(terminalWorkspace(element,{storageKey:terminalLayoutKey(id),dockKey:terminalDockKey(id),update:()=>updateShell(id),titles:items=>new Map([...terminalTitles(items.filter(item=>!item.taskId)),...items.filter(item=>item.taskId).map(run=>[run.id,consoleTitle(run)])]),status:item=>item.taskId?sessionStatus(item):terminalStatus(item),content:(item,host)=>{
+    const entry=Object.assign(terminalWorkspace(element,{projectId:id,storageKey:terminalLayoutKey(id),dockKey:terminalDockKey(id),update:()=>updateShell(id),titles:items=>new Map([...terminalTitles(items.filter(item=>!item.taskId)),...items.filter(item=>item.taskId).map(run=>[run.id,consoleTitle(run)])]),status:item=>item.taskId?sessionStatus(item):terminalStatus(item),content:(item,host)=>{
         if(!item.taskId)return false;
         const note=host.querySelector(':scope > .session-elsewhere');
         if(projectShells.get(id)?.detailHeld.has(item.id)){if(!note){const t=globalThis.AIWSI18n.text;host.replaceChildren(sessionElsewhereCard(item.id,t('Bu terminal görev detayında açık'),t('Oturum şu an görev detayında gösteriliyor. Buraya almak ister misin?'),`<button type="button" class="button primary" data-session-to-terminal="${esc(item.id)}">${esc(t('Buraya al'))}</button>`));}return true;}

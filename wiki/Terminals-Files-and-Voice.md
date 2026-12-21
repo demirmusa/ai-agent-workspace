@@ -6,6 +6,8 @@ Open a project and choose the **Terminal** tab, then **Open terminal**. A normal
 
 ![Project terminals side by side](https://raw.githubusercontent.com/demirmusa/ai-agent-workspace/main/media/screenshots/terminals.jpg)
 
+Right-click a Codex, Claude Code, Antigravity or Copilot icon beside **+** to see recent conversations for this project folder. Select one to resume it directly in a terminal. AIWS focuses an already open conversation and leaves the task board unchanged. Right-click the shell icon to switch between retained shell panes. With an icon focused, **Shift+F10** opens the same menu.
+
 The **+** menu opens other kinds of terminals:
 
 | Kind | What it runs |

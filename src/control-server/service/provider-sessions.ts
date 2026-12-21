@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { titleText } from '../history-records.js';
 import { compactedContext } from '../agent-handoff.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
@@ -52,6 +54,41 @@ export class ProviderSessions {
     }
     return page;
   }
+  async terminalHistory(projectId: string, provider: unknown, { sourceId, cursor }: { sourceId?: string; cursor?: string | null } = {}) {
+    const project = this.ctx.project(projectId);
+    if (!aiProviders.has(provider)) throw new ControlError('Unknown terminal provider.');
+    const agent = aiProviders.require(provider);
+    if (aiProviders.isHistoryProvider(provider)) {
+      const history = this.deps.history;
+      const page = sourceId ? { items: [(await history.resolve(project, sourceId)).session], nextCursor: null } : await history.list(project, { provider, cursor, refresh: !cursor });
+      return { items: page.items.filter(item => item.canResume && item.provider === provider), nextCursor: page.nextCursor };
+    }
+    const items = await agent.terminalHistory?.(agent.homeDirectory(process.env, homedir()), project.repositoryPath, sourceId) ?? [];
+    return { nextCursor: null, items: items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(item => ({
+      ...item, id: item.sessionId, cwd: project.repositoryPath, title: titleText(item.title) || `${agent.name} · ${item.sessionId.slice(0, 8)}`,
+    })) };
+  }
+  async createTerminal(projectId: string, input: unknown): Promise<ProjectTerminal> {
+    const { ctx, deps } = this, project = ctx.project(projectId), value = jsonObject(input);
+    if (value.historyId === undefined) return deps.projectTerminals.create(project, value);
+    const provider = value.provider;
+    if (value.kind !== 'agent' || !aiProviders.has(provider) || typeof value.historyId !== 'string' || !value.historyId) throw new ControlError('Invalid terminal history selection.');
+    const { items: [session] } = await this.terminalHistory(projectId, provider, { sourceId: value.historyId });
+    if (!session) throw new ControlError('Session not found in this project.', 404);
+    const { sessionId, cwd, title } = session;
+    const open = deps.projectTerminals.list(projectId).find(run => run.provider === provider && run.sessionId === sessionId && run.status === 'running');
+    if (open) return open;
+    if (aiProviders.isHistoryProvider(provider)) await this.checkSessionAvailable(project, provider, sessionId);
+    return deps.projectTerminals.create(project, { kind: 'agent', provider, title }, { sessionId, workspacePath: cwd });
+  }
+  private async checkSessionAvailable(project: Project, provider: HistoryProvider, sessionId: string) {
+    const { ctx, deps } = this;
+    if (await deps.liveSessions.activity(project, provider, sessionId) !== null) throw new ControlError('This provider session is open in another native terminal. Watch it in Live Sessions and continue there until that terminal closes.', 409);
+    const matching = ctx.records.tasks({ resumedSession: { provider, sessionId } });
+    const duplicate = matching.find((task) => ctx.project(task.projectId).repositoryPath === project.repositoryPath && (task.status === 'ready' || Boolean(task.currentRunId && ctx.busy(ctx.run(task.currentRunId)))));
+    if (duplicate) throw new ControlError(`This session is already queued or open in task ${duplicate.id}${duplicate.currentRunId ? `, run ${duplicate.currentRunId}` : ''}. Open that task instead.`, 409);
+    return matching;
+  }
   async resumeSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> {
     const { ctx, deps } = this, state = ctx.state;
     const value = jsonObject(input); const project = ctx.project(projectId); const pointer = await deps.history.resolve(project, sourceId);
@@ -61,10 +98,7 @@ export class ProviderSessions {
     if (!['pty', 'stream'].includes(String(terminalMode))) throw new ControlError('terminalMode must be stream or pty.');
     if (terminalMode === 'stream' && !message) throw new ControlError('A new message is required to continue a session in stream mode. Use native terminal mode to open it without starting a new turn.');
     const { provider, sessionId } = pointer.session;
-    if (await deps.liveSessions.activity(project, provider, sessionId) !== null) throw new ControlError('This provider session is open in another native terminal. Watch it in Live Sessions and continue there until that terminal closes.', 409);
-    const matching = ctx.records.tasks({ resumedSession: pointer.session });
-    const duplicate = matching.find((task) => ctx.project(task.projectId).repositoryPath === project.repositoryPath && (task.status === 'ready' || Boolean(task.currentRunId && ctx.busy(ctx.run(task.currentRunId)))));
-    if (duplicate) throw new ControlError(`This session is already queued or open in task ${duplicate.id}${duplicate.currentRunId ? `, run ${duplicate.currentRunId}` : ''}. Open that task instead.`, 409);
+    const matching = await this.checkSessionAvailable(project, provider, sessionId);
     // Continuing the same session again reuses its record, so its runs stay together.
     const previous = matching.find((task) => task.projectId === projectId && !task.archivedAt && task.sessionContinuation);
     // A terminal opened as one of the provider's accounts continues as that account.

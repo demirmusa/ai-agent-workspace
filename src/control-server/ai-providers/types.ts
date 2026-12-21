@@ -5,6 +5,7 @@ import type { ProviderUsage, UsageContext, UsageWindow } from './usage.js';
 import type { VoiceSource } from './voice.js';
 import type { AgentPaths } from '../execution-backends/types.js';
 
+export interface TerminalHistoryItem { sessionId: string; title: string; updatedAt: string }
 export interface ProviderInvocation { executable: string; args: string[]; input: string }
 
 /** Everything a provider needs to build the command line of one run. */
@@ -134,6 +135,8 @@ export interface IAIProvider {
   readonly nativeTerminal: boolean;
   /** Its local session history can be browsed, imported and resumed (see HistoryProvider). */
   readonly history: boolean;
+  /** Project-scoped CLI history for providers without a transcript index. */
+  terminalHistory?(home: string, workspace: string, onlyId?: string): Promise<TerminalHistoryItem[]>;
   /** Session folders under the provider's own home, and where its titles live. */
   readonly historyLayout: { folders: readonly string[]; indexedTitles: boolean } | null;
   /** Not a history provider, but readSessionConversation can read a run's conversation from its own session storage. */

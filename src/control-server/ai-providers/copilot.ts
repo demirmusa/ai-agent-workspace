@@ -1,10 +1,14 @@
+import { readdir, stat } from 'node:fs/promises';
+import { mapLimit } from '../../shared/core/concurrency.js';
+import { isUnlinkedFile, readJsonWindow, UUID } from '../source-files.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Task } from '../types.js';
 import { AIProvider } from './base.js';
 import { MODEL_FAMILIES } from './model-profiles.js';
-import { countFiles, DIRECT_PROMPT_LIMIT, hasOption, uniqueModels } from './support.js';
-import type { LaunchContext, ModelContext, ModelListing, ProviderInvocation, StreamEventInfo } from './types.js';
+import { countFiles, SESSION_CAP, DIRECT_PROMPT_LIMIT, hasOption, uniqueModels } from './support.js';
+import { pathKey } from '../../shared/core/paths.js';
+import type { TerminalHistoryItem, LaunchContext, ModelContext, ModelListing, ProviderInvocation, StreamEventInfo } from './types.js';
 import { requestUsage, savedBuckets, usageWindow, type RecordData, type UsageBucket, type UsageSource, type UsageWindows } from './usage.js';
 
 /** Copilot quotas reset monthly. */
@@ -70,6 +74,21 @@ export class CopilotProvider extends AIProvider {
   protected override readonly usage = usage;
 
   homeDirectory(env: NodeJS.ProcessEnv, home: string): string { return env.COPILOT_HOME ?? join(home, '.copilot'); }
+  async terminalHistory(home: string, workspace: string, onlyId?: string): Promise<TerminalHistoryItem[]> {
+    const root = join(home, 'session-state');
+    const ids = onlyId ? [onlyId] : await readdir(root).catch(() => []);
+    const items = await mapLimit(ids.filter(id => UUID.test(id)).slice(0, SESSION_CAP), 8, async sessionId => {
+      const file = join(root, sessionId, 'events.jsonl');
+      if (!await isUnlinkedFile(file, home)) return null;
+      try {
+        const rows = await readJsonWindow(file, 64 * 1024, 'head'), start = rows[0]?.data;
+        if (start?.sessionId !== sessionId || typeof start.context?.cwd !== 'string' || pathKey(start.context.cwd) !== pathKey(workspace)) return null;
+        const message = rows.find(row => row.type === 'user.message')?.data?.content;
+        return { sessionId, title: typeof message === 'string' ? message : '', updatedAt: (await stat(file)).mtime.toISOString() };
+      } catch { return null; }
+    });
+    return items.filter(item => item !== null);
+  }
   override countSessions(home: string): Promise<number | null> { return countFiles(join(home, 'session-state'), (name) => name === 'events.jsonl', 1); }
 
   async getModels(context: ModelContext): Promise<ModelListing> {

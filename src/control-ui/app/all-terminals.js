@@ -75,8 +75,8 @@ function hideAllProjectTerminal(runId){
   entry.shown=entry.shown.filter(id=>id!==runId);saveShownTerminals(entry);forgetTerminalPane(entry,runId);updateSessionTerminals();
   const next=entry.selected;if(next)requestAnimationFrame(()=>{if(entry.selected===next)entry.views.get(next)?.view?.terminal?.focus?.();});
 }
-async function openAllProjectTerminal(spec,placement=null){
-  const entry=sessionTerminals(),target=allTerminalTarget();if(!target)return;
+async function openAllProjectTerminal(spec,placement=null,target=allTerminalTarget()){
+  const entry=sessionTerminals();if(!target)return;
   const run=await openProjectTerminal(target,spec);if(!run)return;
   if(!entry.shown.includes(run.id)){entry.shown.push(run.id);saveShownTerminals(entry);}
   if(placement)insertTerminalPane(entry,run.id,placement);

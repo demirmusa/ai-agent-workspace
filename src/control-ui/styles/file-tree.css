@@ -40,8 +40,8 @@
 .file-new-error{position:absolute;z-index:1;top:calc(100% - 2px);left:calc(24px + var(--indent));right:8px;padding:4px 6px;border:1px solid var(--danger);border-radius:0 0 3px 3px;background:var(--popover);color:var(--ink);font-size:12px;white-space:normal}
 .file-message{padding-left:calc(28px + var(--indent));font-style:italic;color:var(--muted)}
 .file-message.error{font-style:normal;color:var(--danger)}
-.file-context-menu{position:fixed;z-index:1000;min-width:220px;display:flex;flex-direction:column}
-.file-context-menu button{display:flex;align-items:center;gap:16px;border:0;background:none;text-align:left;padding:5px 12px;border-radius:4px;font-size:13px;color:var(--ink)}
+.file-context-menu{position:fixed;z-index:1000;min-width:220px;max-width:min(520px,calc(100vw - 8px));max-height:min(440px,calc(100vh - 8px));overflow-y:auto;display:flex;flex-direction:column}
+.file-context-menu button{flex:none;display:flex;align-items:center;gap:16px;border:0;background:none;text-align:left;padding:5px 12px;border-radius:4px;font-size:13px;color:var(--ink)}
 .file-context-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-context-menu-hint{flex:none;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--faint)}
 .file-context-menu [role=menuitemradio]{position:relative;padding-left:28px}

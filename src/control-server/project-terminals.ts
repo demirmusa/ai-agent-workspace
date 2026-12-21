@@ -18,6 +18,7 @@ import { resolveScriptPath, scriptLine } from './run-scripts.js';
 type TerminalPublisher = (runId: string, offset: number, data: string) => void;
 type ShellChange = (projectId: string) => void;
 export type TerminalAgentProvider = keyof ProviderArgs;
+const TERMINAL_TITLE_LIMIT = 80;
 export interface TerminalAgent { provider: TerminalAgentProvider; label: string; available: boolean; path?: string; reason?: string }
 /** Where terminals and their replays are kept: the control store, or memory alone when there is none. */
 export interface TerminalStore { terminals: ProjectTerminal[]; appendTerminal(run: Run, data: string): number; terminalOutput(run: Run): string; scheduleSave(change: StateChange): void }
@@ -174,11 +175,11 @@ export class ProjectTerminals {
     if (input.account !== undefined && (kind !== 'agent' || !isAccountId(input.account))) throw new ControlError('A terminal account must be an account ID of an agent terminal.');
     const account = input.account as string | undefined, accounts = account ? providerAccounts(input.provider as TerminalAgentProvider) : undefined;
     const accountLabel = account ? (await accounts!.status().catch(() => undefined))?.accounts.find((item) => item.id === account)?.label ?? account : undefined;
-    if (input.title !== undefined && (typeof input.title !== 'string' || input.title.length > 80)) throw new ControlError('Terminal title must be text (maximum 80 characters).');
+    if (input.title !== undefined && (typeof input.title !== 'string' || (!resume && input.title.length > TERMINAL_TITLE_LIMIT))) throw new ControlError(`Terminal title must be text (maximum ${TERMINAL_TITLE_LIMIT} characters).`);
     if (this.list(project.id).length >= 8) throw new ControlError('Close a terminal before opening another (maximum 8 per project).', 409);
     const provider = kind === 'agent' || kind === 'login' ? input.provider as TerminalAgentProvider : 'command';
     const defaultTitle = kind === 'login' ? `${agentLabel(provider as TerminalAgentProvider)} sign-in` : kind === 'agent' ? [agentLabel(provider as TerminalAgentProvider), accountLabel].filter(Boolean).join(' · ') : 'Terminal';
-    const run: ProjectTerminal = { id: `shell_${randomUUID()}`, projectId: project.id, taskId: '', provider, terminalKind: kind, title: ((input.title as string | undefined)?.trim() || script?.name || defaultTitle).slice(0, 80), ...(script ? { scriptId: script.id } : {}), ...(account ? { account } : {}), ...(script && typeof input.args === 'string' ? { scriptArgs: input.args.trim() } : {}), ...(resume ? { resumeSessionId: resume.sessionId } : {}),
+    const run: ProjectTerminal = { id: `shell_${randomUUID()}`, projectId: project.id, taskId: '', provider, terminalKind: kind, title: ((input.title as string | undefined)?.trim() || script?.name || defaultTitle).slice(0, TERMINAL_TITLE_LIMIT), ...(script ? { scriptId: script.id } : {}), ...(account ? { account } : {}), ...(script && typeof input.args === 'string' ? { scriptArgs: input.args.trim() } : {}), ...(resume ? { resumeSessionId: resume.sessionId } : {}),
       status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'native', terminalMode: 'pty', workspacePath: resume?.workspacePath ?? project.repositoryPath, pendingCommands: [], continuation: 0, terminalOutput: '', terminalLength: 0, cols: 100, rows: 30 };
     const command = await this.command(run, project), line = kind === 'script' ? await this.scriptInput(run, project) : undefined;
     if (this.list(project.id).length >= 8) throw new ControlError('Close a terminal before opening another (maximum 8 per project).', 409);
@@ -229,7 +230,7 @@ export class ProjectTerminals {
     const old = entry.handle; entry.handle = undefined; clearInterval(entry.watch);
     await old?.stop().catch(() => {});
     const defaultTitle = (item?: string) => [agentLabel(provider), label(item)].filter(Boolean).join(' · ');
-    if (run.title === defaultTitle(previous)) run.title = defaultTitle(account).slice(0, 80);
+    if (run.title === defaultTitle(previous)) run.title = defaultTitle(account).slice(0, TERMINAL_TITLE_LIMIT);
     this.append(run, `\r\n---AIWS: continuing this session as ${label(account)}---\r\n`);
     this.relaunch(entry, command, undefined);
     return this.summary(run);
@@ -308,7 +309,7 @@ export class ProjectTerminals {
   }
   rename(projectId: string, id: string, value: unknown): ProjectTerminal {
     const title = (value as { title?: unknown } | null)?.title;
-    if (typeof title !== 'string' || !title.trim() || title.length > 80) throw new ControlError('Terminal title must be 1-80 characters.');
+    if (typeof title !== 'string' || !title.trim() || title.length > TERMINAL_TITLE_LIMIT) throw new ControlError(`Terminal title must be 1-${TERMINAL_TITLE_LIMIT} characters.`);
     const { run } = this.get(projectId, id); run.title = title.trim();
     this.update(projectId);
     return this.summary(run);

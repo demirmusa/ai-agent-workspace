@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { historyJsonl } from './helpers/agent-history-fixture.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startControlServer, type RunningControlServer } from '../server.js';
@@ -26,6 +28,36 @@ afterEach(async () => {
 });
 
 describe('project agent terminals', () => {
+  it('scopes CLI conversation history and resume to the selected workspace', async () => {
+    const root = temp(), workspace = join(root, 'workspace'), sessionId = randomUUID(), other = randomUUID();
+    mkdirSync(workspace);
+    const agents = ['agy', 'copilot'], { proof } = fixture(root, agents), title = 'First question'.repeat(8);
+    vi.stubEnv('AGY_HOME', root); vi.stubEnv('COPILOT_HOME', root);
+    const agy = join(root, 'antigravity-cli'), sessions = join(agy, 'conversations');
+    mkdirSync(sessions, { recursive: true });
+    const rows = [sessionId, other].map((id, index) => {
+      const cwd = index ? root : workspace, folder = join(root, 'session-state', id);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'events.jsonl'), historyJsonl([
+        { type: 'session.start', data: { sessionId: id, context: { cwd } } },
+        { type: 'user.message', data: { content: title } },
+      ]));
+      writeFileSync(join(sessions, id + '.db'), '');
+      return { conversationId: id, workspace: cwd, timestamp: Date.now(), display: title };
+    });
+    writeFileSync(join(agy, 'history.jsonl'), historyJsonl([...rows, { ...rows[0], display: 'Follow-up' }]));
+    const server = await startControlServer({ port: 0, dataDir: everyProvider(join(root, 'data')) }); servers.push(server);
+    const project = server.service.createProject({ name: 'Terminal history', repositoryPath: workspace });
+    for (const provider of agents) {
+      expect((await server.service.terminalHistory(project.id, provider)).items).toMatchObject([{ sessionId, title }]);
+      await expect(server.service.createTerminal(project.id, { kind: 'agent', provider, historyId: other })).rejects.toThrow('Session not found');
+      const terminal = await server.service.createTerminal(project.id, { kind: 'agent', provider, historyId: sessionId });
+      expect(terminal.title).toBe(title.slice(0, 80));
+      const launch = JSON.parse(readFileSync(await waitFor(() => proof(provider), Boolean), 'utf8'));
+      expect(launch.args).toEqual(expect.arrayContaining(aiProviders.require(provider).terminalResumeArgs(sessionId)));
+    }
+  });
+
   it('finds commands on PATH without spawning a process', async () => {
     const root = temp(); fixture(root, ['codex']);
     expect(await findExecutable('codex')).toBe(join(root, 'bin', process.platform === 'win32' ? 'codex.cmd' : 'codex'));
