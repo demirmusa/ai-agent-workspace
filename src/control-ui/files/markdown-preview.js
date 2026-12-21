@@ -1,6 +1,6 @@
 /* The rendered view of a Markdown file in the file editor (files/editor.js): GitHub-flavoured Markdown parsed by marked, cleaned by
  * DOMPurify and drawn in the shared .cv-markdown look. Relative links open the file in the editor and relative pictures are read through the
- * project files API. The text comes from any repository, so nothing of its own HTML that the app reads (ids, classes, data attributes,
+ * project files API; pictures and videos of https sites load from there, as the page's Content-Security-Policy allows. The text comes from any repository, so nothing of its own HTML that the app reads (ids, classes, data attributes,
  * styles, form controls) reaches the page. */
 (function () {
   'use strict';
@@ -10,6 +10,10 @@
   // Data about the document (as in skills and agents) in front of its text; a first line of dashes alone is a rule.
   const frontMatter = /^\uFEFF?---[ \t]*\r?\n(?=[\w-]+[ \t]*:)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
   const external = /^(?:https?:|mailto:|\/\/)/i;
+  // GitHub shows the address of an uploaded video as a player when it stands alone in a paragraph; the address names no file type.
+  const videoAddress = /^https:\/\/(?:github\.com\/user-attachments\/assets\/[\w-]+$|[^?#]+\.(?:mp4|m4v|webm|mov|ogv)(?:[?#]|$))/i;
+  /** The https address of a picture or video of another site; '' for any other source, which the page does not load. */
+  const remoteAddress = source => { const address = source.startsWith('//') ? `https:${source}` : source; return /^https:\/\//i.test(address) ? address : ''; };
   /** The project path a link or picture of the file at `from` names; null when it names no file of the project. */
   function projectPath(from, reference) {
     let target = reference.replace(/[?#].*$/, '').replace(/\\/g, '/');
@@ -28,13 +32,25 @@
     for (let number = 1; taken.has(name); number++) name = `${base}-${number}`;
     return name;
   }
+  /** What stands for a picture or video that is not shown: a link to it, or its name alone inside another link. */
+  function mediaLink(media, address, label) {
+    const link = document.createElement(external.test(address) && !media.closest('a') ? 'a' : 'span');
+    if (link.localName === 'a') { link.href = address; link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+    link.textContent = label; return link;
+  }
+  /** A player for a video of another site; one that cannot be played becomes a link. It loads once it is in the page (markdownView). */
+  function player(address) {
+    const video = document.createElement('video'); video.controls = true; video.preload = 'none'; video.src = address;
+    video.addEventListener('error', () => video.replaceWith(mediaLink(video, address, address)), { once: true });
+    return video;
+  }
   /** A text's rendered nodes and the elements its `#` links lead to. */
   function render(text, path) {
     const front = frontMatter.exec(text), anchors = new Map();
     const html = window.marked.parse(front ? text.slice(front[0].length) : text, { gfm: true, breaks: false, headerIds: false, mangle: false });
     const body = window.DOMPurify.sanitize(`${front ? `<pre><code class="language-yaml">${esc(front[1])}</code></pre>` : ''}${html}`, {
       USE_PROFILES: { html: true }, RETURN_DOM_FRAGMENT: true, ALLOW_DATA_ATTR: false,
-      FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option', 'dialog', 'audio', 'video', 'source'], FORBID_ATTR: ['style', 'srcset', 'popover'],
+      FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option', 'dialog', 'audio'], FORBID_ATTR: ['style', 'srcset', 'popover', 'autoplay'],
     });
     const all = selector => [...body.querySelectorAll(selector)];
     for (const code of all('pre>code')) { const language = /(?:^|\s)language-(\S+)/.exec(code.className)?.[1]; if (language) code.parentElement.dataset.language = language; }
@@ -64,6 +80,17 @@
       const wrap = document.createElement('div'); wrap.className = 'cv-table-wrap'; table.className = 'cv-table'; table.replaceWith(wrap); wrap.append(table);
       for (const cell of table.querySelectorAll('[align]')) cell.style.textAlign = cell.getAttribute('align');
     }
+    for (const video of all('video')) {
+      const source = video.getAttribute('src') || video.querySelector('source[src]')?.getAttribute('src') || '', address = remoteAddress(source), file = !external.test(source) && projectPath(path, source);
+      if (address) { video.replaceWith(player(address)); continue; }
+      // The files API reads no videos, so one of the project is a link that opens the file.
+      const link = document.createElement('a'); link.href = file ? source : '#'; link.textContent = file || t('Video'); video.replaceWith(link);
+    }
+    for (const source of all('source')) source.remove();
+    for (const link of all('p>a[href]:only-child')) {
+      const address = link.getAttribute('href');
+      if (videoAddress.test(address) && link.parentElement.textContent.trim() === address) link.replaceWith(player(address));
+    }
     for (const link of all('a[href]')) {
       const href = link.getAttribute('href'), file = !external.test(href) && !href.startsWith('#') && projectPath(path, href);
       if (external.test(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; continue; }
@@ -75,10 +102,8 @@
       if (/^data:image\//i.test(source)) continue;
       picture.removeAttribute('src');
       if (file) { picture.dataset.previewImage = file; continue; }
-      // The page loads nothing from other sites, so a remote picture is a link to it, as in the console.
-      const label = picture.alt || t('Görsel'), link = external.test(source) && !picture.closest('a') ? document.createElement('a') : document.createElement('span');
-      if (link.localName === 'a') { link.href = source; link.target = '_blank'; link.rel = 'noopener noreferrer'; }
-      link.textContent = label; picture.replaceWith(link);
+      const address = remoteAddress(source), replace = () => picture.replaceWith(mediaLink(picture, source, picture.alt || t('Görsel')));
+      if (address) { picture.addEventListener('error', replace, { once: true }); picture.src = address; } else replace();
     }
     return { body, anchors };
   }
@@ -106,6 +131,9 @@
       if (window.marked && window.DOMPurify) { const drawn = render(text, path); anchors = drawn.anchors; article.append(drawn.body); shown = wanted; }
       else { article.textContent = t('Önizleme yüklenemedi.'); wanted = shown; }
       for (const image of article.querySelectorAll('[data-preview-image]')) void picture(image.dataset.previewImage).then(source => { if (source) image.src = source; else image.alt ||= t('Görsel açılamadı'); });
+      // A video that is still in the text keeps its player, so an edit neither stops nor loads it again.
+      const players = new Map([...element.querySelectorAll('video')].map(video => [video.src, video]));
+      for (const video of article.querySelectorAll('video')) { const kept = players.get(video.src); if (kept) { players.delete(video.src); video.replaceWith(kept); } else video.preload = 'metadata'; }
       element.replaceChildren(article); element.scrollTop = positions.get(path) || 0;
     }
     element.addEventListener('scroll', () => { if (shown.path && !element.hidden) positions.set(shown.path, element.scrollTop); });

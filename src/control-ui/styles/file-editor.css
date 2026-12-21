@@ -7,9 +7,9 @@
 .file-editor{--split-resizer-color:var(--line)}
 .file-editor-group{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 /* The tab strip, as in VS Code: a tone apart from the text, with the shown file's tab opening into the editor below it. */
-.file-editor-bar{display:flex;flex:none;align-items:center;gap:8px;height:37px;padding-right:10px;background:var(--surface-hover)}
-.file-editor-tabs{display:flex;flex:1 1 auto;min-width:0;align-self:stretch;padding:3px var(--radius) 0;overflow-x:auto;scrollbar-width:none}
-.file-editor-tab{position:relative;display:flex;flex:none;align-items:center;max-width:240px;padding-right:6px;border-radius:var(--radius) var(--radius) 0 0;color:var(--muted);transition:color var(--dur-fast) var(--ease-out)}
+.file-editor-bar{display:flex;flex:none;align-items:center;gap:6px;height:28px;padding-right:6px;background:var(--surface-hover)}
+.file-editor-tabs{display:flex;flex:1 1 auto;min-width:0;align-self:stretch;padding:2px var(--radius) 0;overflow-x:auto;scrollbar-width:none}
+.file-editor-tab{position:relative;display:flex;flex:none;align-items:center;max-width:240px;padding-right:4px;border-radius:var(--radius) var(--radius) 0 0;color:var(--muted);transition:color var(--dur-fast) var(--ease-out)}
 .file-editor-tab:hover{color:var(--ink)}
 .file-editor-tab.active{background:var(--ground);color:var(--ink-strong)}
 .split .file-editor-group:not(.focused) .file-editor-tab.active{color:var(--muted)}
@@ -17,22 +17,25 @@
 .file-editor-tab.active::before,.file-editor-tab.active::after{content:"";position:absolute;bottom:0;width:var(--radius);height:var(--radius);background:radial-gradient(circle at 0 0,transparent var(--radius),var(--ground) calc(var(--radius) + .5px));pointer-events:none}
 .file-editor-tab.active::before{right:100%}
 .file-editor-tab.active::after{left:100%;transform:scaleX(-1)}
-.file-editor-tab:not(.active):has(+.file-editor-tab:not(.active))::after{content:"";position:absolute;top:50%;right:0;width:1px;height:16px;margin-top:-8px;background:var(--line-strong)}
+.file-editor-tab:not(.active):has(+.file-editor-tab:not(.active))::after{content:"";position:absolute;top:50%;right:0;width:1px;height:14px;margin-top:-7px;background:var(--line-strong)}
 .file-editor-tab.drag-source{opacity:.45}
-.file-editor-tab-name{display:flex;align-items:center;gap:6px;min-width:0;height:100%;padding:0 6px 0 12px;border:0;background:none;color:inherit;font:inherit;font-size:13px;cursor:pointer}
+.file-editor-tab-name{display:flex;align-items:center;gap:6px;min-width:0;height:100%;padding:0 4px 0 10px;border:0;background:none;color:inherit;font:inherit;font-size:12.5px;cursor:pointer}
 .file-editor-tab-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* The shown file's path under the tabs, on the editor's ground. */
-.file-editor-path{display:flex;flex:none;align-items:center;height:24px;padding:0 20px;overflow:hidden;white-space:nowrap;font-size:12.5px;color:var(--muted)}
-.file-editor-path[hidden]{display:none}
-.file-editor-path>span{display:inline-flex;align-items:center;gap:4px}
-.file-editor-path>span+span::before{content:"›";margin:0 2px 0 6px;color:var(--faint)}
-.file-editor-tab .icon-button{flex:none;width:22px;height:22px;font-size:12px;opacity:0;transition:opacity var(--dur-fast) var(--ease-out)}
+.file-editor-tab .icon-button{flex:none;width:20px;height:20px;font-size:11px;opacity:0;transition:opacity var(--dur-fast) var(--ease-out)}
 .file-editor-tab:is(:hover,.active,:focus-within) .icon-button{opacity:1}
+/* The view switch of a Markdown file; a narrow group shows its icons alone. */
+.file-editor-bar{container:file-editor-bar/inline-size}
+.file-editor-bar>.button.small{min-height:22px;padding:1px 9px}
+.file-editor-modes{flex:none;padding:1px}
+.file-editor-modes[hidden]{display:none}
+.file-editor-modes>.view-tab{min-height:20px;padding:0 8px;font-size:12px}
+@container file-editor-bar (width<680px){.file-editor-modes>.view-tab>span{display:none}}
 .file-editor-body{position:relative;flex:1 1 auto;min-height:0}
-.file-editor-host{position:absolute;inset:0}
+.file-editor-panes{position:absolute;inset:0}
+.file-editor-host{flex:1 1 0;min-width:0}
 .file-editor-message{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;height:100%;padding:24px;text-align:center;font-size:13px;color:var(--muted)}
 .file-editor-message p{max-width:520px;margin:0}
-.file-editor-message[hidden],.file-editor-host[hidden],.file-editor-preview[hidden]{display:none}
+.file-editor-message[hidden],.file-editor-panes[hidden],.file-editor-host[hidden],.file-editor-preview[hidden]{display:none}
 /* A picture opened from the explorer: fitted into the body, never upscaled, on a checkerboard so transparent areas show. */
 .file-editor-preview{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100%;padding:24px;overflow:auto}
 .file-editor-preview img{max-width:100%;max-height:calc(100% - 28px);object-fit:contain;border:1px solid var(--line);background:repeating-conic-gradient(var(--surface) 0 25%,var(--ground) 0 50%) 0 0/16px 16px}
