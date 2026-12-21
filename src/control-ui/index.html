@@ -128,6 +128,7 @@
   <link rel="stylesheet" href="/styles/conversation/run-timeline.css">
   <link rel="stylesheet" href="/styles/conversation/messages.css">
   <link rel="stylesheet" href="/styles/conversation/markdown.css">
+  <link rel="stylesheet" href="/styles/markdown-preview.css">
   <link rel="stylesheet" href="/styles/conversation/tool-cards.css">
   <link rel="stylesheet" href="/styles/conversation/tool-views.css">
   <link rel="stylesheet" href="/styles/conversation/live-activity.css">
@@ -144,6 +145,10 @@
   <template id="markdown-assets">
     <link rel="stylesheet" href="/vendor/easymde.css">
     <script src="/vendor/easymde.js" data-export="EasyMDE"></script>
+    <script src="/vendor/purify.js" data-export="DOMPurify"></script>
+  </template>
+  <template id="markdown-preview-assets">
+    <script src="/vendor/marked.js" data-export="marked"></script>
     <script src="/vendor/purify.js" data-export="DOMPurify"></script>
   </template>
   <script src="/translations-en.js" defer></script>
@@ -166,6 +171,7 @@
   <script src="/files/context-menu.js" defer></script>
   <script src="/files/changes.js" defer></script>
   <script src="/files/explorer.js" defer></script>
+  <script src="/files/markdown-preview.js" defer></script>
   <script src="/files/editor.js" defer></script>
   <script src="/context.js" defer></script>
   <script src="/conversation/helpers.js" defer></script>

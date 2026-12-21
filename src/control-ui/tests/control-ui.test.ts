@@ -190,10 +190,31 @@ describe('control center renderer with the real local API', () => {
       class Model{constructor(value,language,uri){this.value=value;this.language=language;this.uri=uri;this.id=1;this.listeners=[];}getValue(){return this.value;}setValue(value){this.value=value;this.id++;for(const listener of this.listeners)listener();}getAlternativeVersionId(){return this.id;}onDidChangeContent(listener){this.listeners.push(listener);}dispose(){models.delete(this.uri);}}
       window.monaco={Uri:{file:path=>path},languages:{getLanguages:()=>registered,register:lang=>registered.push(lang),setMonarchTokensProvider:(id,provider)=>{tokenizers[id]=provider;}},editor:{defineTheme:(name,data)=>stub.themes.push({name,...data}),setTheme(){},getModel:uri=>models.get(uri),createModel(value,language,uri){const model=new Model(value,language,uri);models.set(uri,model);return model;},
         create(host,options){stub.options=options;stub.editor={host,model:null,setModel(model){this.model=model;},getModel(){return this.model;},saveViewState(){return {};},restoreViewState(){},focus(){},dispose(){this.disposed=true;}};stub.editors.push(stub.editor);return stub.editor;}}};})()`);};
+  it('opens Markdown files rendered, follows edits and links, and switches to the text', async () => {
+    await mkdir(join(directory,'docs'));await writeFile(join(directory,'docs','guide.md'),'# Guide\n');await writeFile(join(directory,'docs','next.md'),'# Next page\n');
+    await createProject();installMonacoStub();
+    for(const path of ['../../node_modules/marked/marked.min.js','../../node_modules/dompurify/dist/purify.min.js'])window.eval(await readFile(new URL(path,import.meta.url),'utf8'));
+    const openTabs=()=>[...window.document.querySelectorAll('.file-editor [data-editor-file]')].map(tab=>tab.getAttribute('data-editor-file'));
+    const saved=()=>JSON.parse(String(window.eval('localStorage.getItem(`aiws.editor-layout.${project().id}`)'))).groups.g1.rendered;
+    window.eval('openProjectFile("docs/guide.md")');await wait(()=>expect(element('.markdown-preview').textContent).toContain('Guide'));
+    const view=element('.markdown-preview'),host=element('.file-editor-host');
+    expect(view.hidden).toBe(false);expect(host.hidden).toBe(true);expect(element('[data-editor-view]').textContent).toBe('Düzenle');
+    // An edit (also one an agent writes to disk) shows in the view.
+    window.eval('monacoStub.editor.model.setValue("[next](next.md)")');await wait(()=>expect(view.querySelector('[data-preview-file]')).not.toBeNull());
+    // The button and Ctrl+Shift+V switch between view and text; the choice is saved for the tab.
+    click('[data-editor-view]');expect(view.hidden).toBe(true);expect(host.hidden).toBe(false);expect(element('[data-editor-view]').textContent).toBe('Önizle');expect(saved()).toEqual([]);
+    host.dispatchEvent(new window.KeyboardEvent('keydown',{key:'V',ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);expect(view.hidden).toBe(false);
+    (view.querySelector('[data-preview-file]') as unknown as HTMLElement).click();await wait(()=>expect(view.textContent).toContain('Next page'));
+    expect(openTabs()).toEqual(['docs/guide.md','docs/next.md']);expect(saved()).toEqual(['docs/guide.md','docs/next.md']);
+    // Files opened after choosing the text open as text; other files have no view to switch to.
+    click('[data-editor-view]');await writeFile(join(directory,'docs','last.md'),'# Last\n');window.eval('openProjectFile("docs/last.md")');
+    await wait(()=>expect(window.eval('monacoStub.editor.model.getValue()')).toBe('# Last\n'));expect(view.hidden).toBe(true);
+    await writeFile(join(directory,'plain.txt'),'plain');window.eval('openProjectFile("plain.txt")');await wait(()=>expect(window.eval('monacoStub.editor.model.getValue()')).toBe('plain'));expect(element('[data-editor-view]').hidden).toBe(true);
+  });
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
     await writeFile(notes,'first\n');await writeFile(join(directory,'other.txt'),'other');await writeFile(join(directory,'image.bin'),Buffer.from([0,1,2,3]));await mkdir(join(directory,'docs'));await writeFile(join(directory,'photo.png'),Buffer.from([0x89,0x50,0x4e,0x47]));
-    await createProject();installMonacoStub();
+    await createProject();installMonacoStub();window.eval('localStorage.setItem("aiws.markdown-view","text")');
     const shown=():string|undefined=>window.eval('monacoStub.editor?.model?.getValue()') as string|undefined;
     const type=(value:string):void=>{window.eval(`monacoStub.editor.model.setValue(${JSON.stringify(value)})`);};
     const openTabs=()=>[...window.document.querySelectorAll('.file-editor [data-editor-file]')].map(tab=>tab.getAttribute('data-editor-file'));

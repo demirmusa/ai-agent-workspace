@@ -6,7 +6,7 @@
   'use strict';
   const t = value => globalThis.AIWSI18n.text(value);
   const { esc, icon, tabStep, copyText, splitLayout } = window.AIWSUI;
-  const { showMenu, revealLabel } = window.AIWSFiles;
+  const { showMenu, revealLabel, isMarkdown, markdownView } = window.AIWSFiles;
   const monacoBase = '/vendor/monaco/vs';
   // Monaco colour → the AIWS token it takes its value from (styles.css).
   const themeTokens = {
@@ -229,8 +229,12 @@
   }
   const megabytes = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
 
+  // Markdown files open rendered until the user chooses the text; the last choice applies to files opened later.
+  const markdownViewKey = 'aiws.markdown-view';
+  const opensRendered = path => { try { return isMarkdown(path) && localStorage.getItem(markdownViewKey) !== 'text'; } catch { return isMarkdown(path); } };
+
   const layoutKey = projectId => `aiws.editor-layout.${projectId}`;
-  /** The editor a project left open: its group tree, each group's files and shown file, the focused group and the pinned files. */
+  /** The editor a project left open: its group tree, each group's files, shown file and rendered Markdown files, the focused group and the pinned files. */
   function savedLayout(projectId) {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(layoutKey(projectId)) || 'null'); } catch { saved = null; }
@@ -240,7 +244,7 @@
     // A group without files is left out of the tree.
     for (const id of splitLayout.ids(layout)) {
       const record = saved.groups?.[id], paths = [...new Set(Array.isArray(record?.files) ? record.files.filter(path => typeof path === 'string' && path) : [])];
-      if (paths.length) groups.push({ id, paths, active: paths.includes(record.active) ? record.active : paths[0] }); else layout = splitLayout.remove(layout, id);
+      if (paths.length) groups.push({ id, paths, active: paths.includes(record.active) ? record.active : paths[0], rendered: paths.filter(path => Array.isArray(record.rendered) ? isMarkdown(path) && record.rendered.includes(path) : opensRendered(path)) }); else layout = splitLayout.remove(layout, id);
     }
     if (!groups.length) return null;
     return { layout, groups, active: groups.some(group => group.id === saved.active) ? saved.active : groups[0].id, pinned: Array.isArray(saved.pinned) ? saved.pinned.filter(path => typeof path === 'string') : [] };
@@ -277,13 +281,14 @@
     function createGroup(id = `g${++groupCount}`) {
       const box = document.createElement('section');
       box.className = 'file-editor-group'; box.dataset.editorGroup = id; box.setAttribute('role', 'group');
-      box.innerHTML = `<header class="file-editor-bar"><div class="file-editor-tabs" role="tablist" aria-label="${esc(t('Açık dosyalar'))}"></div><button type="button" class="button small primary" data-editor-save title="Ctrl+S" disabled>${esc(t('Kaydet'))}</button></header><div class="file-editor-body"><div class="file-editor-host" hidden></div><div class="file-editor-message" hidden></div><div class="file-editor-preview" hidden></div></div>`;
-      const group = { id, element: box, tabs: box.querySelector('.file-editor-tabs'), saveButton: box.querySelector('[data-editor-save]'), body: box.querySelector('.file-editor-body'), host: box.querySelector('.file-editor-host'), message: box.querySelector('.file-editor-message'), preview: box.querySelector('.file-editor-preview'), editor: null, paths: [], active: '', views: new Map() };
+      box.innerHTML = `<header class="file-editor-bar"><div class="file-editor-tabs" role="tablist" aria-label="${esc(t('Açık dosyalar'))}"></div><button type="button" class="button small" data-editor-view title="Ctrl+Shift+V" hidden></button><button type="button" class="button small primary" data-editor-save title="Ctrl+S" disabled>${esc(t('Kaydet'))}</button></header><div class="file-editor-body"><div class="file-editor-host" hidden></div><div class="file-editor-message" hidden></div><div class="file-editor-preview" hidden></div><div class="markdown-preview" tabindex="0" role="document" aria-label="${esc(t('Önizleme'))}" hidden></div></div>`;
+      const group = { id, element: box, tabs: box.querySelector('.file-editor-tabs'), viewButton: box.querySelector('[data-editor-view]'), saveButton: box.querySelector('[data-editor-save]'), body: box.querySelector('.file-editor-body'), host: box.querySelector('.file-editor-host'), message: box.querySelector('.file-editor-message'), preview: box.querySelector('.file-editor-preview'), article: box.querySelector('.markdown-preview'), editor: null, paths: [], active: '', views: new Map(), rendered: new Set() };
+      group.markdown = markdownView(group.article, { read, open: path => void open(path, group) });
       groups.set(id, group); return group;
     }
     /** Saves the groups and their files for the next page load; an editor without files forgets its layout. */
     function persist() {
-      const value = files.size ? JSON.stringify({ layout, groups: Object.fromEntries(groupOrder().map(group => [group.id, { files: group.paths, active: group.active }])), active: activeGroup, pinned: [...files.values()].filter(file => file.pinned).map(file => file.path) }) : null;
+      const value = files.size ? JSON.stringify({ layout, groups: Object.fromEntries(groupOrder().map(group => [group.id, { files: group.paths, active: group.active, rendered: [...group.rendered] }])), active: activeGroup, pinned: [...files.values()].filter(file => file.pinned).map(file => file.path) }) : null;
       if (value === stored) return; stored = value;
       try { if (value) localStorage.setItem(layoutKey(projectId), value); else localStorage.removeItem(layoutKey(projectId)); } catch { /* Storage may be disabled; the editor then lasts for this page. */ }
     }
@@ -308,6 +313,7 @@
       if (focused) group.tabs.querySelector('[aria-selected=true]')?.focus();
       const current = files.get(group.active);
       group.saveButton.disabled = !current || !dirty(current) || Boolean(current.saving); group.saveButton.classList.toggle('is-busy', Boolean(current?.saving));
+      group.viewButton.hidden = !current?.model || !isMarkdown(current.path); group.viewButton.textContent = group.rendered.has(group.active) ? t('Düzenle') : t('Önizle');
       changed();
     }
     /** Redraws every group that shows a file. */
@@ -318,8 +324,9 @@
       const text = !file ? '' : file.status === 'loading' ? t('Yükleniyor…') : file.status === 'error' ? file.message
         : file.status === 'large' ? `${t('Bu dosya editörde açılamayacak kadar büyük.')} ${megabytes(file.size)} / ${megabytes(file.limit)}`
         : file.status === 'binary' ? t('Bu dosya metin değil; editörde açılamaz.') : '';
-      const image = file?.status === 'image';
-      message.hidden = !text; host.hidden = !file || Boolean(text) || image; preview.hidden = !image;
+      const image = file?.status === 'image', rendered = Boolean(file?.model) && !text && group.rendered.has(file.path);
+      message.hidden = !text; host.hidden = !file || Boolean(text) || image || rendered; preview.hidden = !image; group.article.hidden = !rendered;
+      if (rendered) group.markdown.show(file.path, file.model.getValue());
       message.innerHTML = text ? `<p>${esc(text)}</p>${['large', 'binary'].includes(file.status) ? `<button type="button" class="button small" data-editor-launch>${esc(t('Varsayılan programla aç'))}</button>` : ''}` : '';
       if (image && preview.dataset.version !== `${file.path}|${file.version}`) {
         preview.dataset.version = `${file.path}|${file.version}`;
@@ -331,13 +338,22 @@
         if (group.editor.getModel() !== file.model) { group.editor.setModel(file.model); const view = group.views.get(file.path); if (view) group.editor.restoreViewState(view); }
       } else if (group.editor?.getModel()) group.editor.setModel(null);
     }
+    /** Gives the keyboard to the shown file: its text or its rendered view. */
+    function focusFile(group) { if (!group.article.hidden) group.article.focus({ preventScroll: true }); else if (files.get(group.active)?.model) group.editor?.focus(); }
+    /** Switches a group's Markdown file between its text and its rendered view; files opened later follow the choice. */
+    function toggleView(group) {
+      const path = group.active, rendered = !group.rendered.has(path); if (!isMarkdown(path) || !files.get(path)?.model) return;
+      if (rendered) group.rendered.add(path); else group.rendered.delete(path);
+      try { localStorage.setItem(markdownViewKey, rendered ? 'rendered' : 'text'); } catch { /* Storage may be disabled; the choice then lasts for this tab. */ }
+      drawTabs(group); showActive(group); persist(); focusFile(group);
+    }
     function select(group, path, focus = false) {
       const previous = files.get(group.active);
       if (previous?.model && group.editor?.getModel() === previous.model) group.views.set(previous.path, group.editor.saveViewState());
       group.active = path; activeGroup = group.id; drawTabs(group); showActive(group); drawLayout(); persist();
       const file = files.get(path);
       if (file) void revalidate(file);
-      if (focus && file?.model) group.editor?.focus();
+      if (focus) focusFile(group);
     }
     /** Puts what was read from disk into the file: a model on first load, new text afterwards. */
     function accept(file, result) {
@@ -350,7 +366,10 @@
         const uri = monaco.Uri.file(result.absolutePath || file.path);
         monaco.editor.getModel(uri)?.dispose();
         file.model = monaco.editor.createModel(result.content, languageFor(monaco, file.path, result.content), uri);
-        file.model.onDidChangeContent(() => { if (dirty(file) !== file.shownDirty) refresh(file.path); });
+        file.model.onDidChangeContent(() => {
+          if (dirty(file) !== file.shownDirty) refresh(file.path);
+          else for (const group of holders(file.path)) if (group.active === file.path && group.rendered.has(file.path)) showActive(group);
+        });
       }
       Object.assign(file, { status: 'ready', version: result.version, savedId: file.model.getAlternativeVersionId() });
     }
@@ -381,12 +400,12 @@
     }
     /** Opens a project-relative file path as a tab of a group (the focused one by default); a tab already there is only selected. */
     async function open(path, group = focusedGroup()) {
-      if (!group.paths.includes(path)) group.paths.push(path);
+      if (!group.paths.includes(path)) { group.paths.push(path); if (opensRendered(path)) group.rendered.add(path); }
       if (files.has(path)) { select(group, path, true); return; }
       const file = { path, name: path.split('/').pop(), status: 'loading', model: null };
       files.set(path, file); select(group, path);
       await load(file);
-      if (group.active === path && file.model) group.editor?.focus();
+      if (group.active === path) focusFile(group);
     }
     /** Saves a file; resolves whether its text is on disk afterwards. */
     async function save(path = focusedGroup().active, overwrite = false) {
@@ -418,7 +437,7 @@
     /** Takes a tab out of a group: the next tab takes its place, and a group left empty closes unless it is the last one. */
     function detach(group, path) {
       const order = ordered(group).map(file => file.path), index = order.indexOf(path), file = files.get(path);
-      group.paths = group.paths.filter(item => item !== path); group.views.delete(path);
+      group.paths = group.paths.filter(item => item !== path); group.views.delete(path); group.rendered.delete(path); group.markdown.forget(path);
       if (file?.model && group.editor?.getModel() === file.model) group.editor.setModel(null);
       if (!group.paths.length && groups.size > 1) {
         layout = splitLayout.remove(layout, group.id); groups.delete(group.id); group.editor?.dispose(); group.element.remove();
@@ -447,14 +466,14 @@
      * dragged tab does; otherwise the file stays open in both, as Split does.
      */
     function split(source, path, side, { move = false, target = source } = {}) {
-      const group = createGroup(); group.paths = [path];
+      const group = createGroup(); group.paths = [path]; if (source.rendered.has(path)) group.rendered.add(path);
       layout = splitLayout.insert(layout, group.id, target.id, side);
       if (move) detach(source, path);
       select(group, path, true);
     }
     /** Moves a tab of source into target, after target's own tabs. */
     function moveTab(source, path, target) {
-      if (!target.paths.includes(path)) target.paths.push(path);
+      if (!target.paths.includes(path)) { target.paths.push(path); if (source.rendered.has(path)) target.rendered.add(path); }
       detach(source, path); select(target, path, true);
     }
     /** Where a dragged tab lands: a group's tab strip or middle takes it in, a side of a group splits it there. */
@@ -500,6 +519,7 @@
       const group = groupOf(event.target); if (!group) return;
       const closing = event.target.closest('[data-editor-close]'), unpin = event.target.closest('[data-editor-unpin]'), tab = event.target.closest('[data-editor-file]');
       if (closing) void close(closing.dataset.editorClose, group); else if (unpin) setPinned(unpin.dataset.editorUnpin, false); else if (tab) select(group, tab.dataset.editorFile, true);
+      else if (event.target.closest('[data-editor-view]')) toggleView(group);
       else if (event.target.closest('[data-editor-save]')) void save(group.active);
       else if (event.target.closest('[data-editor-launch]') && files.has(group.active)) launch(group.active, 'open');
     });
@@ -530,7 +550,9 @@
         event.preventDefault(); const box = tab.getBoundingClientRect(); openTabMenu(group, tab.dataset.editorFile, box.left + 12, box.bottom, tab); return;
       }
       if (tab) { const next = tabStep(event, ordered(group).map(file => file.path), group.active); if (next) { select(group, next); group.tabs.querySelector('[aria-selected=true]')?.focus(); return; } }
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      // Ctrl+Shift+V (⌘⇧V) switches a Markdown file between text and rendered view, as in VS Code.
+      if (event.shiftKey) { if (event.key.toLowerCase() === 'v' && isMarkdown(group.active)) { event.preventDefault(); event.stopPropagation(); toggleView(group); } return; }
       // Ctrl+S (⌘S) saves and Ctrl+\ (⌘\) splits the file to the right, as in VS Code; Monaco leaves both keys alone.
       if (event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(group.active); }
       else if (event.key === '\\' && files.has(group.active)) { event.preventDefault(); event.stopPropagation(); split(group, group.active, 'right'); }
@@ -541,7 +563,7 @@
     if (restored) {
       layout = restored.layout; groupCount = Math.max(0, ...restored.groups.map(item => Number(/^g(\d+)$/.exec(item.id)?.[1]) || 0));
       for (const item of restored.groups) {
-        const group = createGroup(item.id); group.paths = item.paths; group.active = item.active;
+        const group = createGroup(item.id); group.paths = item.paths; group.active = item.active; group.rendered = new Set(item.rendered);
         for (const path of item.paths) if (!files.has(path)) files.set(path, { path, name: path.split('/').pop(), status: 'loading', model: null, restored: true, pinned: restored.pinned.includes(path) });
       }
       activeGroup = restored.active;

@@ -98,6 +98,7 @@
       "/vendor/easymde.js": "easymde/dist/easymde.min.js",
       "/vendor/easymde.css": "easymde/dist/easymde.min.css",
       "/vendor/purify.js": "dompurify/dist/purify.min.js",
+      "/vendor/marked.js": "marked/marked.min.js",
       "/vendor/xterm.js": "@xterm/xterm/lib/xterm.js",
       "/vendor/xterm.css": "@xterm/xterm/css/xterm.css",
       "/vendor/addon-fit.js": "@xterm/addon-fit/lib/addon-fit.js",

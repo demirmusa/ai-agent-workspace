@@ -90,7 +90,7 @@ describe('control HTTP server', () => {
     const { server } = await boot();
     const page = readFileSync(new URL('../../control-ui/index.html', import.meta.url), 'utf8');
     const assets = [...page.matchAll(/(?:src|href)="(\/vendor\/[^"]+)"/g)].map((match) => match[1]!);
-    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js']));
+    expect(assets).toEqual(expect.arrayContaining(['/vendor/xterm.js', '/vendor/addon-fit.js', '/vendor/addon-webgl.js', '/vendor/marked.js']));
     for (const asset of assets) { const response = await fetch(server.url + asset); expect(response.status, asset).toBe(200); await response.arrayBuffer(); }
     expect(await (await fetch(`${server.url}/vendor/addon-webgl.js`)).text()).toContain('WebglAddon');
   });

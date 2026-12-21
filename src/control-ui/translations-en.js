@@ -2194,6 +2194,8 @@ window.AIWSTranslationsEn = {
   "Ctrl+Enter ile commitle": "Ctrl+Enter to commit",
   "Commitleniyor…": "Committing…",
   "Editör yüklenemedi.": "The editor could not be loaded.",
+  "Önizleme yüklenemedi.": "The preview could not be loaded.",
+  "Görsel açılamadı": "Could not open image",
   "Dosya editörü": "File editor",
   "Editör": "Editor",
   "Açık dosyalar": "Open files",
