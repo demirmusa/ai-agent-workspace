@@ -49,6 +49,7 @@ function providerAccounts(provider: TerminalAgentProvider) {
  */
 export class ProjectTerminals {
   private entries = new Map<string, Entry>();
+  private stopping = new Map<ProjectTerminal, Promise<void>>();
   private agentCache: { at: number; value: Promise<TerminalAgent[]> } | undefined;
   private closing = false;
   constructor(private publish: TerminalPublisher = () => {}, private changed: ShellChange = () => {}, private settings: () => Pick<ControlSettings, 'providerArgs' | 'autoModeProviders'> = () => ({ providerArgs: emptyProviderArgs(), autoModeProviders: [] }), private store: TerminalStore = memoryStore(), private connection: () => { url: string; token?: string | undefined } | undefined = () => undefined) {}
@@ -342,11 +343,20 @@ export class ProjectTerminals {
     if (entry.run.status === 'running') entry.handle?.resize?.(cols!, rows!);
     entry.run.cols = cols!; entry.run.rows = rows!; this.store.scheduleSave({ terminals: [entry.run] });
   }
+  /** The pane disappears before the PTY has released its session. A new CLI may not yet have reported its ID. */
+  async waitForSessionRelease(projectId: string, provider: TerminalAgentProvider, sessionId: string): Promise<void> {
+    for (const [run, stopped] of this.stopping) {
+      if (run.projectId === projectId && run.provider === provider && (!run.sessionId || run.sessionId === sessionId)) await stopped;
+    }
+  }
   /** Closing a terminal ends its whole process tree (the shell or agent CLI and anything it started). */
   async remove(projectId: string, id: string): Promise<void> {
     const entry = this.get(projectId, id);
     this.entries.delete(id); this.forget(id); this.changed(projectId); clearInterval(entry.watch);
-    await entry.handle?.stop();
+    if (!entry.handle) return;
+    const stopped = entry.handle.stop();
+    if (entry.run.terminalKind === 'agent') this.stopping.set(entry.run, stopped);
+    try { await stopped; } finally { this.stopping.delete(entry.run); }
   }
   /** Stops every terminal process; the terminals stay stored as interrupted so the next service start opens them again. */
   async close(): Promise<void> {

@@ -50,6 +50,8 @@ async function terminalQuickHistory(entry,button,id=entry.projectId||allTerminal
     try{
       const history=await api(`/projects/${id}/terminals?${new URLSearchParams({history:provider,...(cursor?{cursor}:{})})}`);
       items=history.items.map(session=>({label:session.title||session.sessionId,hint:scheduleTime(session.updatedAt),run:()=>{
+        const taskRun=projectSessionRuns(id).find(run=>run.provider===provider&&(run.sessionId||run.historyResume?.sessionId)===session.sessionId);
+        if(taskRun)return entry.projectId?openProjectSession(id,taskRun.id):openSessionTerminal(taskRun.id);
         const open=terminals().find(run=>run.provider===provider&&run.sessionId===session.sessionId&&run.status==='running');
         if(open)return focus(open);
         const spec={kind:'agent',provider,historyId:session.id};

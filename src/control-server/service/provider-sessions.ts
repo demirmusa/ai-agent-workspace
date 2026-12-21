@@ -76,6 +76,7 @@ export class ProviderSessions {
     const { items: [session] } = await this.terminalHistory(projectId, provider, { sourceId: value.historyId });
     if (!session) throw new ControlError('Session not found in this project.', 404);
     const { sessionId, cwd, title } = session;
+    await deps.projectTerminals.waitForSessionRelease(projectId, provider, sessionId);
     const open = deps.projectTerminals.list(projectId).find(run => run.provider === provider && run.sessionId === sessionId && run.status === 'running');
     if (open) return open;
     if (aiProviders.isHistoryProvider(provider)) await this.checkSessionAvailable(project, provider, sessionId);
@@ -83,7 +84,7 @@ export class ProviderSessions {
   }
   private async checkSessionAvailable(project: Project, provider: HistoryProvider, sessionId: string) {
     const { ctx, deps } = this;
-    if (await deps.liveSessions.activity(project, provider, sessionId) !== null) throw new ControlError('This provider session is open in another native terminal. Watch it in Live Sessions and continue there until that terminal closes.', 409);
+    if (await deps.liveSessions.activity(project, provider, sessionId, { fresh: true }) !== null) throw new ControlError('This provider session is open in another native terminal. Watch it in Live Sessions and continue there until that terminal closes.', 409);
     const matching = ctx.records.tasks({ resumedSession: { provider, sessionId } });
     const duplicate = matching.find((task) => ctx.project(task.projectId).repositoryPath === project.repositoryPath && (task.status === 'ready' || Boolean(task.currentRunId && ctx.busy(ctx.run(task.currentRunId)))));
     if (duplicate) throw new ControlError(`This session is already queued or open in task ${duplicate.id}${duplicate.currentRunId ? `, run ${duplicate.currentRunId}` : ''}. Open that task instead.`, 409);
