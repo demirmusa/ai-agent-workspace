@@ -85,7 +85,7 @@ describe('project agent terminals', () => {
     await waitFor(() => server.service.projectTerminals.terminal(project.id, run.id).output, (output) => output.includes('CODEX-TUI-READY'));
     const started = JSON.parse(readFileSync(await waitFor(() => proof('codex'), Boolean), 'utf8'));
     // Interactive mode: no exec/print subcommand or prompt, only the configured CLI arguments.
-    expect(started.args).toEqual(['--model', 'gpt-test']); expect(started.cwd).toBe(workspace); expect(started.tty).toBe(true);
+    expect(started.args).toEqual(['-c', 'tui.alternate_screen=never', '--model', 'gpt-test']); expect(started.cwd).toBe(workspace); expect(started.tty).toBe(true);
     expect(started.aiws.filter((key: string) => !['AIWS_EXECUTABLE', 'AIWS_EXEC_ARGS'].includes(key))).toEqual(['AIWS_CONTROL_URL']); // The service's address, besides the Windows launcher's own variables.
     expect(server.service.snapshot().tasks).toHaveLength(0); expect(server.service.snapshot().runs).toHaveLength(0);
 

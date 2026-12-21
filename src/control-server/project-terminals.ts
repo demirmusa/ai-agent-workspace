@@ -107,7 +107,7 @@ export class ProjectTerminals {
     // A known session ID lets the conversation continue later as a task (see convertToTask in service.ts); a resumed session keeps its own.
     const resumed = run.resumeSessionId, sessionId = resumed ?? randomUUID(), sessionArgs = resumed ? [] : aiProviders.require(provider).terminalSessionArgs(sessionId);
     if (resumed || sessionArgs.length) run.sessionId = sessionId; else delete run.sessionId;
-    return { executable: path, args: [...resumed ? aiProviders.require(provider).terminalResumeArgs(resumed) : [], ...effectiveProviderArgs(provider, withAutoMode(providerArgs, autoModeProviders), undefined), ...sessionArgs], ...(Object.keys(env).length ? { env } : {}), ...(accounts ? { unset: accounts.overrideEnv } : {}) };
+    return { executable: path, args: [...resumed ? aiProviders.require(provider).terminalResumeArgs(resumed) : [], ...aiProviders.require(provider).terminalArgs(), ...effectiveProviderArgs(provider, withAutoMode(providerArgs, autoModeProviders), undefined), ...sessionArgs], ...(Object.keys(env).length ? { env } : {}), ...(accounts ? { unset: accounts.overrideEnv } : {}) };
   }
   /** The line a script terminal types into its shell, as if the user had entered it. */
   private async scriptInput(run: ProjectTerminal, project: Project): Promise<string> {

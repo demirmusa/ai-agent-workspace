@@ -73,6 +73,7 @@ export abstract class AIProvider implements IAIProvider {
   contextWindow(_model: string | undefined, _used: number): number | null { return null; }
   runEnv(_readOnly: boolean): Record<string, string> { return {}; }
   terminalEnv(_autoMode: boolean): Record<string, string> { return {}; }
+  terminalArgs(): string[] { return []; }
   terminalSessionArgs(_sessionId: string): string[] { return []; }
   abstract terminalResumeArgs(sessionId: string): string[];
 

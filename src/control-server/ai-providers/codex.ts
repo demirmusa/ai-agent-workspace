@@ -16,6 +16,8 @@ import { VOICE_SAMPLE_RATE, type VoiceSource } from './voice.js';
 const permissionConfig = /^(?:sandbox_mode|sandbox_workspace_write(?:\.|=)|approval_policy|approvals_reviewer)\b/;
 const sandboxConfig = /^(?:sandbox_mode|sandbox_workspace_write\.network_access)=/;
 const shellConfig = ['-c', 'sandbox_workspace_write.network_access=true', '-c', 'shell_environment_policy.inherit=all'];
+/** The alternate screen has no scrollback, so the TUI draws inline. A config value rather than `--no-alt-screen`: the user's own arguments come later and can set it again. */
+const inlineConfig = ['-c', 'tui.alternate_screen=never'];
 
 /** The newest rate-limit event of each rollout file; in memory only. Exported for tests and measurements. */
 export const codexRolloutLimits = new JsonlTails<{ value: RecordData; timestamp: number }>((line) => {
@@ -193,13 +195,14 @@ export class CodexProvider extends AIProvider {
     return { executable: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', readOnly ? 'read-only' : 'workspace-write', ...(readOnly ? [] : ['-c', 'sandbox_workspace_write.network_access=true']), '-c', 'shell_environment_policy.inherit=all', ...(task.model ? ['--model', task.model] : []), '-'], input: prompt };
   }
   terminalInvocation(model: string | undefined, nativePrompt: string): ProviderInvocation {
-    return { executable: 'codex', args: ['--sandbox', 'workspace-write', ...shellConfig, ...(model ? ['--model', model] : []), nativePrompt], input: '' };
+    return { executable: 'codex', args: ['--sandbox', 'workspace-write', ...shellConfig, ...inlineConfig, ...(model ? ['--model', model] : []), nativePrompt], input: '' };
   }
+  override terminalArgs(): string[] { return [...inlineConfig]; }
   /** The resume subcommand comes first; the configured options follow it. */
   terminalResumeArgs(sessionId: string): string[] { return ['resume', sessionId]; }
   resumeInvocation(sessionId: string, message: string[], context: LaunchContext): ProviderInvocation {
     return context.run.terminalMode === 'pty'
-      ? { executable: 'codex', args: ['resume', sessionId, '--cd', context.project.repositoryPath, '--sandbox', 'workspace-write', ...shellConfig, ...message], input: '' }
+      ? { executable: 'codex', args: ['resume', sessionId, '--cd', context.project.repositoryPath, '--sandbox', 'workspace-write', ...shellConfig, ...inlineConfig, ...message], input: '' }
       : { executable: 'codex', args: ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode=workspace-write', ...shellConfig, sessionId, '-'], input: context.prompt };
   }
   override mergeArgs(args: string[], extraArgs: string[], context: LaunchContext): string[] {

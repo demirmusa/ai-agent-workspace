@@ -94,6 +94,10 @@ describe('provider CLI argument execution', () => {
     expect(docker.executable).toBe('docker'); expect(docker.args.slice(boundary + 1, boundary + 3)).toEqual(['codex', 'exec']); expect(docker.args.slice(0, boundary)).not.toContain('--yolo'); expect(docker.args.slice(boundary + 1)).toContain('--yolo'); expect(docker.args).not.toContain('--verbose');
     const resumed = prepareRuntime(project, task, { ...run, executionMode: 'native', terminalMode: 'pty', historyResume: { provider: 'codex', sessionId: id, sourceId: 'source', initialMessage: '' } }, '', options);
     expect(resumed.args.slice(0, 2)).toEqual(['resume', id]); expect(resumed.args).toContain('--yolo'); expect(resumed.args).not.toContain('--sandbox'); expect(resumed.args.slice(resumed.args.indexOf('--cd'), resumed.args.indexOf('--cd') + 2)).toEqual(['--cd', workspace]);
+    // The TUI draws inline so its terminal keeps scrollback, unless the user's own arguments, which come later, say otherwise.
+    const terminal = prepareRuntime(project, task, { ...run, executionMode: 'native', terminalMode: 'pty' }, 'prompt', { ...options, providerArgs: { ...options.providerArgs, codex: ['-c', 'tui.alternate_screen=always'] } });
+    expect(resumed.args).toContain('tui.alternate_screen=never'); expect(docker.args).not.toContain('tui.alternate_screen=never');
+    expect(terminal.args.filter((value) => value.startsWith('tui.'))).toEqual(['tui.alternate_screen=never', 'tui.alternate_screen=always']);
     const command = prepareRuntime(project, { ...task, provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } }, { ...run, provider: 'command', executionMode: 'native' }, '', options);
     expect(command.args).toEqual(['-e', 'process.exit(0)']);
   });
