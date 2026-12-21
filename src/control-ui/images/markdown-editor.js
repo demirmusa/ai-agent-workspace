@@ -71,10 +71,11 @@
         });
       },
       previewRender(markdown, preview) {
-        // No raw HTML or event handlers from task / issue descriptions reach the DOM.
+        // No event handlers from task / issue descriptions reach the DOM, and nothing in them loads from another site: the
+        // page's policy allows https pictures (files/markdown-preview.js), so only uploaded images get their source back.
         for (const url of blobs) URL.revokeObjectURL(url); blobs.clear();
-        preview.innerHTML = window.DOMPurify.sanitize(instance.markdown(markdown));
-        for (const img of preview.querySelectorAll('img')) {
+        preview.innerHTML = window.DOMPurify.sanitize(instance.markdown(markdown), { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'audio', 'video', 'source'], FORBID_ATTR: ['style', 'srcset', 'background'] });
+        for (const img of preview.querySelectorAll('[src]')) {
           const source = img.getAttribute('src'); img.removeAttribute('src');
           if (!/^\/api\/attachments\/[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(source || '')) continue;
           fetch(source, { headers: authHeaders() }).then(response => {

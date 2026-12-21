@@ -52,13 +52,28 @@ describe('Markdown view of the file editor', () => {
     link('top').click(); expect(jumped).toHaveBeenCalledWith(one('.cv-h1'));
   });
 
-  it('reads pictures through the files API and links remote ones', async () => {
+  it('reads pictures of the project through the files API', async () => {
     const read = vi.fn(async (path: string) => path.endsWith('.svg') ? { content: '<svg/>' } : { image: 'data:image/png;base64,AA==' });
-    const { element, link, drawn } = open('docs/guide.md', '![a](logo.png) ![b](../b.svg) ![badge](https://example.com/b.svg)', read);
+    const { element, drawn } = open('docs/guide.md', '![a](logo.png) ![b](../b.svg)', read);
     await drawn();
     await vi.waitFor(() => expect([...element.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['data:image/png;base64,AA==', 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E']));
     expect(read.mock.calls.map(([path]) => path)).toEqual(['docs/logo.png', 'b.svg']);
-    expect(link('badge').getAttribute('href')).toBe('https://example.com/b.svg');
+  });
+
+  it('shows pictures and videos of https sites, and links the ones it cannot show', async () => {
+    const asset = 'https://github.com/user-attachments/assets/0192f416-2aa2', film = 'https://example.com/film.mp4';
+    const { window, element, view, opened, link, drawn } = open('docs/guide.md', `![badge](https://example.com/b.svg) ![plain](http://example.com/c.png) [![inner](//example.com/d.png)](https://example.com/)\n\n${asset}\n\nsee ${film} here\n\n<video autoplay><source src="${film}"></video>\n\n<video src="demo.mp4"></video>`);
+    await drawn();
+    const sources = (selector: string) => [...element.querySelectorAll(selector)].map((item) => item.getAttribute('src'));
+    expect(sources('img')).toEqual(['https://example.com/b.svg', 'https://example.com/d.png']); expect(link('plain').getAttribute('href')).toBe('http://example.com/c.png');
+    expect(sources('video')).toEqual([asset, film]); expect(element.querySelector('source,[autoplay]')).toBeNull(); expect(link(film).target).toBe('_blank');
+    link('docs/demo.mp4').click(); expect(opened).toEqual(['docs/demo.mp4']);
+    // An edit keeps the players; what fails to load becomes a link, or its name alone inside another link.
+    const [player] = element.querySelectorAll('video'); view.show('docs/guide.md', `${asset}\n\nedited ![badge](https://example.com/b.svg) [![inner](https://example.com/d.png)](https://example.com/)`);
+    await vi.waitFor(() => expect(element.textContent).toContain('edited')); expect(element.querySelector('video')).toBe(player);
+    for (const media of element.querySelectorAll('img,video')) media.dispatchEvent(new window.Event('error'));
+    expect(element.querySelector('img,video')).toBeNull(); expect(link(asset).getAttribute('href')).toBe(asset); expect(link('badge').getAttribute('href')).toBe('https://example.com/b.svg');
+    expect(element.querySelector('a[href="https://example.com/"]')!.innerHTML).toBe('<span>inner</span>');
   });
 
   it('follows edits and keeps the reading position of each file', async () => {

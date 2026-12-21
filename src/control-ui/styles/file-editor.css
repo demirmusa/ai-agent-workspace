@@ -17,11 +17,18 @@
 .file-editor-tab-name>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-editor-tab .icon-button{flex:none;width:22px;height:22px;font-size:12px;opacity:0;transition:opacity var(--dur-fast) var(--ease-out)}
 .file-editor-tab:is(:hover,.active,:focus-within) .icon-button{opacity:1}
+/* The view switch of a Markdown file; a narrow group shows its icons alone. */
+.file-editor-bar{container:file-editor-bar/inline-size}
+.file-editor-modes{flex:none}
+.file-editor-modes[hidden]{display:none}
+.file-editor-modes>.view-tab{min-height:22px;padding:2px 9px}
+@container file-editor-bar (width<680px){.file-editor-modes>.view-tab>span{display:none}}
 .file-editor-body{position:relative;flex:1 1 auto;min-height:0}
-.file-editor-host{position:absolute;inset:0}
+.file-editor-panes{position:absolute;inset:0}
+.file-editor-host{flex:1 1 0;min-width:0}
 .file-editor-message{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;height:100%;padding:24px;text-align:center;font-size:13px;color:var(--muted)}
 .file-editor-message p{max-width:520px;margin:0}
-.file-editor-message[hidden],.file-editor-host[hidden],.file-editor-preview[hidden]{display:none}
+.file-editor-message[hidden],.file-editor-panes[hidden],.file-editor-host[hidden],.file-editor-preview[hidden]{display:none}
 /* A picture opened from the explorer: fitted into the body, never upscaled, on a checkerboard so transparent areas show. */
 .file-editor-preview{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100%;padding:24px;overflow:auto}
 .file-editor-preview img{max-width:100%;max-height:calc(100% - 28px);object-fit:contain;border:1px solid var(--line);background:repeating-conic-gradient(var(--surface) 0 25%,var(--ground) 0 50%) 0 0/16px 16px}

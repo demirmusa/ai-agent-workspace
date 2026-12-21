@@ -87,6 +87,9 @@ describe('image description editor', () => {
       expect(preview.querySelector('script')).toBeNull();
       expect(preview.querySelector('[onerror]')).toBeNull();
       expect(preview.querySelector('strong')?.textContent).toBe('Safe');
+      // Nothing in a description loads from another site.
+      editor.options.previewRender('![x](https://evil.test/x.png) <img srcset="https://evil.test/x.png 2x"> <p style="background:url(https://evil.test/x.png)">text</p><video src="https://evil.test/x.mp4"></video>\n\n- [x] done', preview);
+      expect(preview.innerHTML).not.toContain('evil.test'); expect(preview.querySelector('input')?.checked).toBe(true);
       window.document.body.append(preview);
       window.sessionStorage.setItem('aiws.token', 'preview-token');
       const fetchImage = vi.fn(async () => new Response('image'));
