@@ -85,7 +85,7 @@ The panel stays usable while the **New task** window is open.
 
 ### File editor
 
-Clicking a file opens it in the built-in editor (Monaco, the editor behind VS Code). Files open as tabs. An edited tab shows an unsaved marker; **Save** writes the change to disk and confirms with "File saved". Closing a tab with edits asks before discarding them.
+Clicking a file opens it in the built-in editor (Monaco, the editor behind VS Code). Files open as tabs. Each tab carries the icon of its file type, as in the Files panel; its tooltip is the file's path. An edited tab shows an unsaved marker; **Save** writes the change to disk and confirms with "File saved". Closing a tab with edits asks before discarding them.
 
 Markdown files open as text and can be shown rendered: tables, task lists, code blocks and front matter are drawn, links to other project files open them in the editor, and pictures are shown, as are videos from other sites, including the ones GitHub embeds by their address. Only `https` pictures and videos load from other sites, and only while a file is shown rendered; the site then sees your IP address, as with any page. A video of the project is a link to its file. The switch at the right of the tab bar shows the text (**Edit**), the text with a live preview beside it (**Side by side**) or the rendered page (**Preview**); **Ctrl+Shift+V** switches between the page and the text. Side by side, the preview follows your edits and your scrolling, and the divider between the two can be dragged.
 

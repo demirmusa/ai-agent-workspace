@@ -216,6 +216,21 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.eval('monacoStub.editor.model.getValue()')).toBe('# Last\n'));expect(shows().mode).toBe('text');expect(view.hidden).toBe(true);
     await writeFile(join(directory,'plain.txt'),'plain');window.eval('openProjectFile("plain.txt")');await wait(()=>expect(window.eval('monacoStub.editor.model.getValue()')).toBe('plain'));expect(element('.file-editor-modes').hidden).toBe(true);
   });
+  it('names an open file by its type icon, as the files panel does', async () => {
+    await mkdir(join(directory,'src'));await writeFile(join(directory,'src','app.test.ts'),'let a');await writeFile(join(directory,'.dockerignore'),'x');
+    await createProject();installMonacoStub();
+    const glyph=(root:string)=>element(`${root} .file-glyph`).getAttribute('data-glyph');
+    const icon=(name:string)=>window.eval(`(()=>{const box=document.createElement('div');box.innerHTML=AIWSFiles.fileIcon(${JSON.stringify(name)});return [box.firstChild.dataset.glyph,/--file-([a-z]+)/.exec(box.innerHTML)[1]];})()`) as [string,string];
+    // The whole name decides first, then the longest known ending; an unknown one is a plain file.
+    expect(icon('docs/README.md')).not.toEqual(icon('docs/guide.md'));expect(icon('GUIDE.MD')).toEqual(icon('guide.md'));expect(icon('tsconfig.json')).not.toEqual(icon('a.json'));
+    expect(icon('.env.local')).toEqual(icon('.env'));expect(icon('.coveragerc')).toEqual(icon('unknown'));expect(icon('.dockerignore')).not.toEqual(icon('.gitignore'));
+    click('#files-toggle');await wait(()=>expect(element('[data-file-path=".dockerignore"]')).toBeTruthy());expect(glyph('[data-file-path=".dockerignore"]')).toBe(icon('.dockerignore')[0]);
+    window.eval('openProjectFile("src/app.test.ts")');await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe('let a'));
+    expect(glyph('[data-editor-file="src/app.test.ts"]')).toBe(icon('a.test.ts')[0]);expect(element('.file-editor-tab-label').textContent).toBe('app.test.ts');
+    expect(element('[data-editor-file="src/app.test.ts"]').title).toBe('src/app.test.ts');
+    // Monaco's context menu opens in the host and takes Monaco's theme colours from this class.
+    expect(element('.file-editor-host').classList.contains('monaco-component')).toBe(true);
+  });
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
     await writeFile(notes,'first\n');await writeFile(join(directory,'other.txt'),'other');await writeFile(join(directory,'image.bin'),Buffer.from([0,1,2,3]));await mkdir(join(directory,'docs'));await writeFile(join(directory,'photo.png'),Buffer.from([0x89,0x50,0x4e,0x47]));
