@@ -4,14 +4,14 @@ dialog{width:570px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 40px);p
 dialog::backdrop{background:var(--overlay)}
 /* Dialogs rise in over a dimming backdrop and sink back out when they close. The backdrop only fades: a backdrop blur would re-blur the
    whole live window under it on every frame. The exit is a discrete display/overlay transition, so close() and the close event keep
-   their timing while the box fades out. A floating files panel inside the dialog is position:fixed
+   their timing while the box fades out. A floating files panel inside the task editor is position:fixed
    and a transform would re-anchor it to the dialog, so that case only fades. */
 dialog{opacity:0;transform:translateY(14px) scale(.96);transition:opacity var(--dur) var(--ease-out),transform var(--dur) var(--ease-out),overlay var(--dur) allow-discrete,display var(--dur) allow-discrete}
 dialog[open]{opacity:1;transform:none;transition-duration:var(--dur-enter);transition-timing-function:var(--ease-spring)}
 dialog::backdrop{opacity:0;transition:opacity var(--dur) var(--ease-out),overlay var(--dur) allow-discrete,display var(--dur) allow-discrete}
 dialog[open]::backdrop{opacity:1;transition-duration:var(--dur-slow)}
 @starting-style{dialog[open]{opacity:0;transform:translateY(14px) scale(.96)}dialog[open]::backdrop{opacity:0}}
-.app-shell.files-open~dialog#modal{transform:none}
+.app-shell.files-open~dialog#modal.task-editor-modal{transform:none}
 /* All application dialogs share one fixed header/body/footer frame. */
 .app-modal{width:min(720px,calc(100vw - 48px));max-width:900px;max-height:calc(100dvh - 56px);padding:0;overflow:hidden}
 .app-modal[data-size=wide]{width:min(900px,calc(100vw - 48px))}

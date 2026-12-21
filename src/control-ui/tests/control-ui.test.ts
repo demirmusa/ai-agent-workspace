@@ -470,7 +470,12 @@ describe('control center renderer with the real local API', () => {
     click('[data-files-collapse]');expect(window.document.querySelector('[data-file-path="src/nested"]')).toBeNull();
     click('#create-task');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(true));
     await wait(()=>expect(element('#files-panel').parentElement?.id).toBe('modal'));expect(element('#files-panel').classList.contains('floating')).toBe(true);
-    const css=await uiStyleSource();expect(css).toContain('.app-shell.files-open~#modal{inset:0 var(--files-panel-width) 0 0;margin:auto;');expect(css).not.toContain('margin-right:calc(var(--files-panel-width) + 24px)');
+    const css=await uiStyleSource();expect(css).toContain('.app-shell.files-open~#modal.task-editor-modal{inset:0 var(--files-panel-width) 0 0;margin:auto;');expect(css).not.toContain('margin-right:calc(var(--files-panel-width) + 24px)');
+    // A question asked over the task form covers the panel; the form gets it back afterwards.
+    const answer=window.eval("confirmModal('Soru','Mesaj')") as unknown as Promise<unknown>;
+    await wait(()=>expect(element('#files-panel').parentElement?.classList.contains('app-shell')).toBe(true));expect(element('#modal').hasAttribute('open')).toBe(true);
+    click('#modal [data-action="close-modal"]');expect(await answer).toBe(false);
+    await wait(()=>expect(element('#files-panel').parentElement?.id).toBe('modal'));
     element<HTMLButtonElement>('#close-modal').click();
     await wait(()=>expect(element('#files-panel').parentElement?.classList.contains('app-shell')).toBe(true));
     click('[data-files-close]');expect(element('#files-panel').hidden).toBe(true);expect(element('.app-shell').classList.contains('files-open')).toBe(false);

@@ -875,7 +875,7 @@ window.AIWSTranslationsEn = {
   "Sağa yeni terminal aç": "Open new terminal to the right",
   "Terminali yeniden adlandır": "Rename terminal",
   "Tüm terminaller kapatılsın mı? Çalışan işlemler sonlandırılır.": "Close all terminals? Running processes will be terminated.",
-  "Terminal kapatılsın mı? Çalışan işlemler sonlandırılır.": "Close this terminal? Running processes will be terminated.",
+  "Terminal kapatılsın mı?": "Close this terminal?",
   "Açık terminal": "Active terminal",
   "· Kapandı": "· Closed",
   "Bu projenin klasöründe komut çalıştırmak için Terminal aç düğmesine bas.": "Click Open terminal to run commands in this project folder.",
