@@ -194,6 +194,8 @@ export interface IAIProvider {
   runEnv(readOnly: boolean): Record<string, string>;
   /** Environment of the provider's own terminal tab. */
   terminalEnv(autoMode: boolean): Record<string, string>;
+  /** Options the provider's own terminal tab always starts with; the user's work-setting options follow them. */
+  terminalArgs(): string[];
   /** Options that give the provider's own terminal tab a known session ID, so it can later continue as a task; empty when the CLI cannot be told one. */
   terminalSessionArgs(sessionId: string): string[];
   /** Options that reopen an existing session in the provider's own terminal tab, so the user can talk to it directly. */

@@ -23,6 +23,8 @@ A task runs in one of two modes:
 - **Terminal (PTY)**: the real Codex, Claude Code or OpenCode TUI in a pseudo-terminal (ConPTY on Windows). Your keystrokes go to the CLI. This is what new Codex and Claude tasks use from the UI.
 - **Stream**: the provider's non-interactive JSON output, rendered as chat. The run completes on its own.
 
+Codex terminals start with `-c tui.alternate_screen=never`, so the conversation stays in the terminal's scrollback and the scrollbar works. To get the full-screen view back, add `-c` and `tui.alternate_screen=always` to the Codex provider arguments.
+
 The mode of a running task cannot be changed. A PTY run ends when the agent calls `aiws control complete`, or when you complete it from the UI.
 
 ## Controlling a run
