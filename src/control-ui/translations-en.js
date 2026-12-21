@@ -2210,6 +2210,7 @@ window.AIWSTranslationsEn = {
   "Sabitle": "Pin",
   "Sabitlemeyi kaldır": "Unpin",
   "Bu dosya editörde açılamayacak kadar büyük.": "This file is too large to open in the editor.",
+  "Bu dosya burada oynatılamıyor.": "This file cannot be played here.",
   "Bu dosya metin değil; editörde açılamaz.": "This file is not text; it cannot be opened in the editor.",
   "Dosya kaydedildi": "File saved",
   "Dosya diskte değişti": "File changed on disk",

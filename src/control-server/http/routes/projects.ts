@@ -2,7 +2,9 @@ import { resolve } from 'node:path';
 import { ControlError } from '../../types.js';
 import { jsonObject } from '../../validation.js';
 import { findScriptCandidates, powerShellScriptParameters } from '../../run-scripts.js';
-import { EDITABLE_FILE_BYTES, createProjectFile, listProjectFiles, openProjectPath, readProjectFile, searchProjectFiles, writeProjectFile } from '../../project-files.js';
+import { sendFilePart } from '../request.js';
+import { mediaLink, verifyMediaLink } from '../media-links.js';
+import { EDITABLE_FILE_BYTES, createProjectFile, listProjectFiles, openProjectPath, projectFile, readProjectFile, searchProjectFiles, writeProjectFile } from '../../project-files.js';
 import { MAX_ATTACHMENT_BODY, PROJECT_ATTACHMENTS } from '../../attachments.js';
 import { route, type Route, type RouteContext } from './context.js';
 
@@ -56,10 +58,22 @@ function filesRoot(c: RouteContext): string {
   if (task.projectId !== folder.id || !task.worktree?.path || task.worktree.cleanedAt) throw new ControlError('This task has no worktree.', 404);
   return task.worktree.path;
 }
+/** A reply that takes longer is cut; the player asks for the rest again. */
+const MEDIA_TIMEOUT_MS = 10 * 60_000;
 const fileRoutes: Route[] = [
   // An open files panel renews this lease; changes arrive as `files` events on the event stream.
   route('POST', 'projects/:project/files/watch', async (c) => { const root = filesRoot(c); return c.send(200, await c.service.fileWatches.lease(project(c), root)); }),
-  route('GET', 'projects/:project/files/content', async (c) => { const root = filesRoot(c); return c.send(200, await readProjectFile(root, c.query.get('path') ?? '')); }),
+  route('GET', 'projects/:project/files/content', async (c) => {
+    const root = filesRoot(c), file = await readProjectFile(root, c.query.get('path') ?? '');
+    return c.send(200, file.player ? { ...file, url: mediaLink({ project: project(c), task: c.query.get('task') ?? '', path: file.path }) } : file);
+  }),
+  /** The bytes of a video or sound for its player, at the signed address `files/content` answers with. */
+  route('GET', 'projects/:project/files/media', async (c) => {
+    verifyMediaLink(project(c), c.query);
+    const root = filesRoot(c), path = c.query.get('path') ?? '', { size, player } = await readProjectFile(root, path);
+    if (!player) throw new ControlError('This file is not a video or sound.', 415);
+    return sendFilePart(c.request, c.response, (await projectFile(root, path)).real, size, { 'Content-Type': player }, MEDIA_TIMEOUT_MS);
+  }),
   // JSON escaping makes the body larger than the file it carries.
   route('PUT', 'projects/:project/files/content', async (c) => { const root = filesRoot(c); return c.send(200, await writeProjectFile(root, await c.body(EDITABLE_FILE_BYTES * 3))); }),
   route('GET', 'projects/:project/files', async (c) => { const root = filesRoot(c); return c.send(200, await listProjectFiles(root, c.query.get('path') ?? '')); }),

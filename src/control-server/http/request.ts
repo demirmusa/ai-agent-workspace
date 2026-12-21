@@ -237,6 +237,29 @@ export async function sendFile(response: ServerResponse, path: string, size: num
   return sendStream(response, createReadStream(path), timeoutMs);
 }
 
+/** The most a player gets in one reply. It asks for the next part when it needs it, so a paused one keeps no connection open. */
+const PLAYER_PART_BYTES = 4 * 1024 * 1024;
+/**
+ * The bytes of a file a `Range` header asks for: 'none' when they lie outside the file, undefined without a header and for a
+ * form not served in parts (several ranges), which gets the whole file.
+ */
+export function byteRange(header: string | undefined, size: number): { start: number; end: number } | 'none' | undefined {
+  const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '') ?? [];
+  if (!first && !last) return undefined;
+  const start = first ? Number(first) : Math.max(0, size - Number(last)), end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  if (first && last && Number(last) < Number(first)) return undefined;
+  return start > end ? 'none' : { start, end };
+}
+/** Sends the part of a video or sound its player asks for, at most PLAYER_PART_BYTES of it; without a range the whole file. */
+export async function sendFilePart(request: IncomingMessage, response: ServerResponse, path: string, size: number, headers: Record<string, string>, timeoutMs: number): Promise<void> {
+  const range = byteRange(request.headers.range, size), shared = { 'Accept-Ranges': 'bytes', ...headers };
+  if (!range) return sendFile(response, path, size, shared, timeoutMs);
+  if (range === 'none') { response.writeHead(416, { ...shared, 'Content-Range': `bytes */${size}` }); response.end(); return; }
+  const { start } = range, end = Math.min(range.end, start + PLAYER_PART_BYTES - 1);
+  response.writeHead(206, { 'Cache-Control': 'no-store', ...shared, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) });
+  return sendStream(response, createReadStream(path, { start, end }), timeoutMs);
+}
+
 /** Bound the lifetime of streamed files and SQLite read snapshots, including on a stalled socket. */
 export async function sendStream(response: ServerResponse, source: AsyncIterable<string | Buffer>, timeoutMs: number): Promise<void> {
   let expired = false;

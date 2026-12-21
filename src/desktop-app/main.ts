@@ -54,10 +54,11 @@ function secureSession(session: Session, target: ConnectionTarget): void {
   applyConnection(session, target);
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = permission === 'media' && (details as { mediaTypes?: string[] } | undefined)?.mediaTypes?.every(type => type === 'audio') === true;
-    callback(sameOrigin(details?.requestingUrl) && (permission === 'clipboard-sanitized-write' || audioOnly));
+    // Full screen is what a video's own button asks for.
+    callback(sameOrigin(details?.requestingUrl) && (permission === 'clipboard-sanitized-write' || permission === 'fullscreen' || audioOnly));
   });
   session.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
-    sameOrigin(requestingOrigin) && (permission === 'clipboard-sanitized-write' || permission === 'media'));
+    sameOrigin(requestingOrigin) && (permission === 'clipboard-sanitized-write' || permission === 'fullscreen' || permission === 'media'));
 }
 
 /**

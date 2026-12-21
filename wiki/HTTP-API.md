@@ -204,6 +204,7 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 | `/api/projects/:id/git` | GET | Git panel: current branch, upstream state, branches, worktrees |
 | `/api/projects/:id/git/fetch`, `/pull`, `/push`, `/commit`, `/merge` | POST | Git actions |
 | `/api/projects/:id/files`, `/files/search`, `/files/content`, `/files/open` | GET / GET, PUT / POST | File tree, search, editor read/save, open in the OS |
+| `/api/projects/:id/files/media` | GET | The bytes of a video or sound, with `Range` support, at the signed `url` that `/files/content` answers with for such a file. The address needs no credential, opens that file only and expires after about 12 hours |
 | `/api/projects/:id/terminals[/:terminalId]` | GET, POST, PATCH, DELETE | Project terminals, plus `/input`, `/resize`, `/restart`, `/account` (continue an agent terminal's session as `{ account }`) |
 | `/api/projects/:id/sessions[/:sessionId]` | GET | Provider session history of the project folder. The list accepts `links=1` to include a matching `linkedTask` summary (`id`, `title`, optional `sessionContinuation`) on each item of this page. Each item carries the provider's current title (a native `/rename` first, then the provider's own generated title, then the first message) and `subagentCount` when the session spawned subagents |
 | `/api/projects/:id/sessions/:sessionId/agents` | GET | The session's subagent tree (`agentTree.agents` with `parentId`) |

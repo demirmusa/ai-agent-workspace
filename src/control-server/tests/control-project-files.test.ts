@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -161,5 +161,24 @@ describe('project file editor', () => {
     expect((await call(`projects/${other.id}/files/content?path=README.md&task=${task.id}`)).status).toBe(404);
     expect((await call(`projects/${project.id}/files/content?path=README.md&task=${plain.id}`)).status).toBe(404);
     expect((await call(`projects/${project.id}/files/content?path=..%2Fx`)).status).toBe(403);
+  });
+  it('sends a video in the parts its player asks for, at a signed address of that file only', async () => {
+    const path = setup(), data = mkdtempSync(join(tmpdir(), 'aiws-project-files-data-')); roots.push(data);
+    const bytes = Buffer.alloc(5 * 1024 * 1024, 7); bytes.write('start'); bytes.write('end', bytes.length - 3); writeFileSync(join(path, 'film.mp4'), bytes); writeFileSync(join(path, 'other.mp4'), 'other');
+    const server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: data, token: 'media-test-token' }); servers.push(server);
+    const project = server.service.createProject({ name: 'Files', repositoryPath: path }), headers = { Authorization: 'Bearer media-test-token' };
+    const read = async (file: string) => await (await fetch(`${server.url}/api/projects/${project.id}/files/content?path=${file}`, { headers })).json() as { url?: string; player?: string; content?: string; size: number };
+    const film = await read('film.mp4'); expect(film).toMatchObject({ player: 'video/mp4', size: bytes.length }); expect(film.content).toBeUndefined(); expect(film.url).not.toContain('media-test-token');
+    // The player sends no credential; the address is enough.
+    const part = async (range?: string, url = film.url!) => { const response = await fetch(server.url + url, range ? { headers: { Range: range } } : {}); return { status: response.status, range: response.headers.get('content-range'), type: response.headers.get('content-type'), body: Buffer.from(await response.arrayBuffer()) }; };
+    const first = await part('bytes=0-'); expect(first).toMatchObject({ status: 206, range: `bytes 0-${4 * 1024 * 1024 - 1}/${bytes.length}`, type: 'video/mp4' }); expect(first.body.equals(bytes.subarray(0, 4 * 1024 * 1024))).toBe(true);
+    expect((await part('bytes=0-4')).body.toString()).toBe('start'); expect((await part('bytes=-3')).body.toString()).toBe('end');
+    expect(await part(`bytes=${bytes.length}-`)).toMatchObject({ status: 416, range: `bytes */${bytes.length}` });
+    for (const whole of [undefined, 'bytes=0-1,4-5', 'bytes=9-2', 'lines=1-2']) expect(await part(whole)).toMatchObject({ status: 200, range: null, body: { length: bytes.length } });
+    // Another file, a later expiry or no signature at all is refused, and so is a signed address of a file that is no video any more.
+    const changed = (name: string, value: string) => { const url = new URL(film.url!, server.url); url.searchParams.set(name, value); return url.pathname + url.search; };
+    for (const url of [changed('path', 'other.mp4'), changed('expires', String(Date.now() * 2)), changed('token', ''), `/api/projects/${project.id}/files/media?path=film.mp4`]) expect((await part(undefined, url)).status).toBe(403);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 14 * 60 * 60_000); try { expect((await part(undefined)).status).toBe(403); } finally { now.mockRestore(); }
+    expect((await read('README.md')).url).toBeUndefined();
   });
 });

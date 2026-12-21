@@ -348,17 +348,21 @@
     /** Shows a group's active file: its model in the group's editor, or why there is nothing to edit. */
     function showActive(group) {
       const file = files.get(group.active), { host, message, preview } = group;
-      const text = !file ? '' : file.status === 'loading' ? t('Yükleniyor…') : file.status === 'error' ? file.message
+      const unplayable = file?.status === 'player' && file.failed;
+      const text = !file ? '' : unplayable ? t('Bu dosya burada oynatılamıyor.') : file.status === 'loading' ? t('Yükleniyor…') : file.status === 'error' ? file.message
         : file.status === 'large' ? `${t('Bu dosya editörde açılamayacak kadar büyük.')} ${megabytes(file.size)} / ${megabytes(file.limit)}`
         : file.status === 'binary' ? t('Bu dosya metin değil; editörde açılamaz.') : '';
-      const image = file?.status === 'image', mode = modeOf(group, file);
+      const image = file?.status === 'image' || file?.status === 'player' && !unplayable, mode = modeOf(group, file);
       message.hidden = !text; host.hidden = !file || Boolean(text) || image || mode === 'preview'; preview.hidden = !image;
       group.article.hidden = Boolean(text) || mode === 'text'; group.divider.hidden = host.hidden || group.article.hidden; group.panes.hidden = host.hidden && group.article.hidden;
       if (!group.article.hidden) group.markdown.show(file.path, file.model.getValue());
-      message.innerHTML = text ? `<p>${esc(text)}</p>${['large', 'binary'].includes(file.status) ? `<button type="button" class="button small" data-editor-launch>${esc(t('Varsayılan programla aç'))}</button>` : ''}` : '';
+      message.innerHTML = text ? `<p>${esc(text)}</p>${unplayable || ['large', 'binary'].includes(file.status) ? `<button type="button" class="button small" data-editor-launch>${esc(t('Varsayılan programla aç'))}</button>` : ''}` : '';
       if (image && preview.dataset.version !== `${file.path}|${file.version}`) {
         preview.dataset.version = `${file.path}|${file.version}`;
-        preview.innerHTML = `<img src="${esc(file.image)}" alt="${esc(file.name)}"><span class="file-editor-preview-size">${esc(megabytes(file.size))}</span>`;
+        const view = file.status === 'image' ? `<img src="${esc(file.image)}" alt="${esc(file.name)}">` : `<${file.player} controls preload="metadata" src="${esc(file.url)}" aria-label="${esc(file.name)}"></${file.player}>`;
+        preview.innerHTML = `${view}<span class="file-editor-preview-size">${esc(megabytes(file.size))}</span>`;
+        // The browser decides by the codecs inside the file whether it can play it.
+        if (file.status === 'player') preview.firstElementChild.addEventListener('error', () => { if (file.status === 'player') { file.failed = true; refresh(file.path); } });
       } else if (!image && preview.innerHTML) { preview.replaceChildren(); delete preview.dataset.version; }
       if (file?.model) {
         group.editor ??= monaco.editor.create(host, { model: null, theme: 'aiws', automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false, fixedOverflowWidgets: true, fontSize: 13,
@@ -399,6 +403,8 @@
       if (result.unavailable) { file.model?.dispose(); Object.assign(file, { status: result.unavailable, size: result.size, limit: result.limit, model: null }); return; }
       // A picture is shown, not edited; its version lets revalidate pick up a new picture on disk.
       if (result.image) { file.model?.dispose(); Object.assign(file, { status: 'image', image: result.image, size: result.size, version: result.version, model: null }); return; }
+      // A video or sound is played from its own address, in parts, so its size does not matter.
+      if (result.player) { file.model?.dispose(); Object.assign(file, { status: 'player', player: result.player.split('/')[0], url: result.url, failed: false, size: result.size, version: result.version, model: null }); return; }
       file.absolutePath = result.absolutePath;
       if (file.model) file.model.setValue(result.content);
       else {
@@ -415,7 +421,7 @@
     async function load(file) {
       try {
         const result = await read(file.path);
-        if (!result.image) monaco ??= await loadMonaco();
+        if (!result.image && !result.player) monaco ??= await loadMonaco();
         if (files.get(file.path) !== file) return;
         accept(file, result); file.restored = false;
       } catch (problem) {
@@ -429,11 +435,11 @@
     }
     /** A file without unsaved changes follows the disk: it is read again when it is shown. */
     async function revalidate(file) {
-      if (!['ready', 'image'].includes(file.status) || file.saving || file.checking || dirty(file)) return;
+      if (!['ready', 'image', 'player'].includes(file.status) || file.saving || file.checking || dirty(file)) return;
       file.checking = true;
       try {
         const result = await read(file.path);
-        if (files.get(file.path) === file && !dirty(file) && !file.saving && result.version !== file.version) { accept(file, result); refresh(file.path); }
+        if (files.get(file.path) === file && !dirty(file) && !file.saving && (result.version !== file.version || file.failed)) { accept(file, result); refresh(file.path); }
       } catch { /* A file that is gone or unreadable keeps its text; saving reports the problem. */ }
       finally { file.checking = false; }
     }
