@@ -62,12 +62,13 @@ describe('Markdown view of the file editor', () => {
 
   it('shows pictures and videos of https sites, and links the ones it cannot show', async () => {
     const asset = 'https://github.com/user-attachments/assets/0192f416-2aa2', film = 'https://example.com/film.mp4';
-    const { window, element, view, opened, link, drawn } = open('docs/guide.md', `![badge](https://example.com/b.svg) ![plain](http://example.com/c.png) [![inner](//example.com/d.png)](https://example.com/)\n\n${asset}\n\nsee ${film} here\n\n<video autoplay><source src="${film}"></video>\n\n<video src="demo.mp4"></video>`);
+    const { window, element, view, opened, link, drawn } = open('docs/guide.md', `![badge](https://example.com/b.svg) ![plain](http://example.com/c.png) [![inner](//example.com/d.png)](https://example.com/)\n\n${asset}\n\nsee ${film} here\n\n<video autoplay><source src="${film}"></video>\n\n<video src="demo.mp4"></video>\n\n<video src="gone.mp4"></video>\n\n<video src="http://example.com/old.mp4"></video>`,
+      async (path) => path.endsWith('demo.mp4') ? { url: '/api/demo' } : {});
     await drawn();
     const sources = (selector: string) => [...element.querySelectorAll(selector)].map((item) => item.getAttribute('src'));
     expect(sources('img')).toEqual(['https://example.com/b.svg', 'https://example.com/d.png']); expect(link('plain').getAttribute('href')).toBe('http://example.com/c.png');
-    expect(sources('video')).toEqual([asset, film]); expect(element.querySelector('source,[autoplay]')).toBeNull(); expect(link(film).target).toBe('_blank');
-    link('docs/demo.mp4').click(); expect(opened).toEqual(['docs/demo.mp4']);
+    await vi.waitFor(() => expect(sources('video')).toEqual([asset, film, '/api/demo'])); expect(element.querySelector('source,[autoplay]')).toBeNull(); expect(link(film).target).toBe('_blank');
+    link('docs/gone.mp4').click(); expect(opened).toEqual(['docs/gone.mp4']); expect(link('Video').getAttribute('href')).toBe('http://example.com/old.mp4');
     // An edit keeps the players; what fails to load becomes a link, or its name alone inside another link.
     const [player] = element.querySelectorAll('video'); view.show('docs/guide.md', `${asset}\n\nedited ![badge](https://example.com/b.svg) [![inner](https://example.com/d.png)](https://example.com/)`);
     await vi.waitFor(() => expect(element.textContent).toContain('edited')); expect(element.querySelector('video')).toBe(player);

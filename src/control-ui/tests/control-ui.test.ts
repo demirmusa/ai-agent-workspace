@@ -231,6 +231,18 @@ describe('control center renderer with the real local API', () => {
     // Monaco's context menu opens in the host and takes Monaco's theme colours from this class.
     expect(element('.file-editor-host').classList.contains('monaco-component')).toBe(true);
   });
+  it('plays videos and sounds of the project in the editor and offers the default program for one it cannot play', async () => {
+    await writeFile(join(directory,'film.mp4'),Buffer.alloc(3*1024*1024));await writeFile(join(directory,'song.mp3'),Buffer.from([0,1]));
+    await createProject();installMonacoStub();window.eval('openProjectFile("film.mp4")');
+    await wait(()=>expect(window.document.querySelector('.file-editor-preview video')).not.toBeNull());
+    const video=element('.file-editor-preview video'),source=String(video.getAttribute('src'));
+    expect(source).toMatch(/^\/api\/projects\/[^/]+\/files\/media\?path=film\.mp4&expires=\d+&token=/);expect(video.hasAttribute('controls')).toBe(true);expect(element('.file-editor-preview-size').textContent).toBe('3.0 MB');
+    const part=await window.eval(`fetch(${JSON.stringify(source)},{headers:{Range:'bytes=0-9'}}).then(response=>response.status+' '+response.headers.get('content-range'))`);expect(part).toBe('206 bytes 0-9/3145728');
+    // The browser reports what it cannot play; showing the file again tries once more.
+    video.dispatchEvent(new window.Event('error') as unknown as Event);expect(element('.file-editor-message').textContent).toContain('Bu dosya burada oynatılamıyor.');expect(element('[data-editor-launch]')).toBeTruthy();expect(element('.file-editor-preview').hidden).toBe(true);
+    window.eval('openProjectFile("song.mp3")');await wait(()=>expect(window.document.querySelector('.file-editor-preview audio')).not.toBeNull());expect(window.document.querySelector('.file-editor-preview video')).toBeNull();
+    click('[data-editor-file="film.mp4"]');await wait(()=>expect(window.document.querySelector('.file-editor-preview video')).not.toBeNull());expect(element('.file-editor-message').hidden).toBe(true);
+  });
   it('selects the shown file in the files panel and keeps the line of its tab at the bottom', async () => {
     await mkdir(join(directory,'docs','deep'),{recursive:true});for(const path of ['a.txt','b.txt','c.txt','d.txt','docs/deep/e.txt'])await writeFile(join(directory,path),path);
     await createProject();installMonacoStub();

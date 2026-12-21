@@ -1,5 +1,5 @@
 /* The rendered view of a Markdown file in the file editor (files/editor.js): GitHub-flavoured Markdown parsed by marked, cleaned by
- * DOMPurify and drawn in the shared .cv-markdown look. Relative links open the file in the editor and relative pictures are read through the
+ * DOMPurify and drawn in the shared .cv-markdown look. Relative links open the file in the editor and relative pictures and videos are read through the
  * project files API; pictures and videos of https sites load from there, as the page's Content-Security-Policy allows. The text comes from any repository, so nothing of its own HTML that the app reads (ids, classes, data attributes,
  * styles, form controls) reaches the page. */
 (function () {
@@ -38,12 +38,15 @@
     if (link.localName === 'a') { link.href = address; link.target = '_blank'; link.rel = 'noopener noreferrer'; }
     link.textContent = label; return link;
   }
-  /** A player for a video of another site; one that cannot be played becomes a link. It loads once it is in the page (markdownView). */
-  function player(address) {
-    const video = document.createElement('video'); video.controls = true; video.preload = 'none'; video.src = address;
-    video.addEventListener('error', () => video.replaceWith(mediaLink(video, address, address)), { once: true });
+  /** A link that opens a project file in the editor. */
+  function fileLink(file) { const link = document.createElement('a'); link.href = '#'; link.dataset.previewFile = link.title = link.textContent = file; return link; }
+  /** A player that `link()` replaces when it cannot play its video. It loads once it is in the page (markdownView). */
+  function player(link) {
+    const video = document.createElement('video'); video.controls = true; video.preload = 'none';
+    video.addEventListener('error', () => video.replaceWith(link(video)), { once: true });
     return video;
   }
+  function remotePlayer(address) { const video = player(() => mediaLink(video, address, address)); video.src = address; return video; }
   /** A text's rendered nodes and the elements its `#` links lead to. */
   function render(text, path) {
     const front = frontMatter.exec(text), anchors = new Map();
@@ -82,14 +85,14 @@
     }
     for (const video of all('video')) {
       const source = video.getAttribute('src') || video.querySelector('source[src]')?.getAttribute('src') || '', address = remoteAddress(source), file = !external.test(source) && projectPath(path, source);
-      if (address) { video.replaceWith(player(address)); continue; }
-      // The files API reads no videos, so one of the project is a link that opens the file.
-      const link = document.createElement('a'); link.href = file ? source : '#'; link.textContent = file || t('Video'); video.replaceWith(link);
+      if (address) video.replaceWith(remotePlayer(address));
+      else if (file) { const own = player(() => fileLink(file)); own.dataset.previewVideo = file; video.replaceWith(own); }
+      else video.replaceWith(mediaLink(video, source, t('Video')));
     }
     for (const source of all('source')) source.remove();
     for (const link of all('p>a[href]:only-child')) {
       const address = link.getAttribute('href');
-      if (videoAddress.test(address) && link.parentElement.textContent.trim() === address) link.replaceWith(player(address));
+      if (videoAddress.test(address) && link.parentElement.textContent.trim() === address) link.replaceWith(remotePlayer(address));
     }
     for (const link of all('a[href]')) {
       const href = link.getAttribute('href'), file = !external.test(href) && !href.startsWith('#') && projectPath(path, href);
@@ -132,8 +135,13 @@
       else { article.textContent = t('Önizleme yüklenemedi.'); wanted = shown; }
       for (const image of article.querySelectorAll('[data-preview-image]')) void picture(image.dataset.previewImage).then(source => { if (source) image.src = source; else image.alt ||= t('Görsel açılamadı'); });
       // A video that is still in the text keeps its player, so an edit neither stops nor loads it again.
-      const players = new Map([...element.querySelectorAll('video')].map(video => [video.src, video]));
-      for (const video of article.querySelectorAll('video')) { const kept = players.get(video.src); if (kept) { players.delete(video.src); video.replaceWith(kept); } else video.preload = 'metadata'; }
+      const nameOf = video => video.dataset.previewVideo || video.src, players = new Map([...element.querySelectorAll('video')].map(video => [nameOf(video), video]));
+      for (const video of article.querySelectorAll('video')) {
+        const name = nameOf(video), kept = players.get(name);
+        if (kept) { players.delete(name); video.replaceWith(kept); continue; }
+        video.preload = 'metadata';
+        if (video.dataset.previewVideo) void read(name).then(file => { if (!file.url) throw new Error(name); video.src = file.url; }).catch(() => video.dispatchEvent(new Event('error')));
+      }
       element.replaceChildren(article); element.scrollTop = positions.get(path) || 0;
     }
     element.addEventListener('scroll', () => { if (shown.path && !element.hidden) positions.set(shown.path, element.scrollTop); });

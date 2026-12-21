@@ -190,6 +190,8 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST projects/:project/terminals/:terminal/resize': 'terminal',
   'POST projects/:project/files/watch': 'view',
   'GET projects/:project/files/content': 'view',
+  // A <video> cannot send the Authorization header: files/content hands who may view the file a signed address of it (http/media-links.ts).
+  'GET projects/:project/files/media': 'public',
   'PUT projects/:project/files/content': 'terminal',
   'GET projects/:project/files': 'view',
   'GET projects/:project/files/search': 'view',

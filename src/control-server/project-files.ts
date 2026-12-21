@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { open, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { IMAGE_CONTENT_TYPES } from '../shared/core/media-types.js';
+import { IMAGE_CONTENT_TYPES, PLAYER_CONTENT_TYPES } from '../shared/core/media-types.js';
 import { isPathInside, toPosixPath } from '../shared/core/paths.js';
 import { gitResult } from './git.js';
 import { ControlError } from './types.js';
@@ -10,10 +10,10 @@ import { ControlError } from './types.js';
 export interface ProjectFileEntry { name: string; path: string; absolutePath: string; type: 'directory' | 'file'; ignored?: boolean }
 export interface ProjectFileMatch { name: string; path: string; absolutePath: string; type: 'directory' | 'file' }
 /**
- * A file for the editor. `version` identifies the bytes on disk; `image` (a picture as a data URL) or `unavailable` replaces `content`
- * for files the editor does not open as text.
+ * A file for the editor. `version` identifies the bytes on disk; `image` (a picture as a data URL), `player` (the content type of a video
+ * or sound, which is sent in parts: http/media-links.ts) or `unavailable` replaces `content` for files the editor does not open as text.
  */
-export interface ProjectFileContent { path: string; absolutePath: string; size: number; limit: number; version: string; content?: string; image?: string; unavailable?: 'large' | 'binary' }
+export interface ProjectFileContent { path: string; absolutePath: string; size: number; limit: number; version: string; content?: string; image?: string; player?: string; unavailable?: 'large' | 'binary' }
 
 // Mirrors VS Code's default files.exclude, so the tree reads like the Explorer view.
 const hidden = new Set(['.git', '.svn', '.hg', 'CVS', '.DS_Store', 'Thumbs.db']);
@@ -222,7 +222,7 @@ function decodeText(bytes: Buffer): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes); } catch { return undefined; }
 }
 /** The real location of an existing regular file inside the project folder; a symbolic link is followed only when it stays inside. */
-async function projectFile(repositoryPath: string, value: unknown): Promise<{ absolute: string; real: string; path: string }> {
+export async function projectFile(repositoryPath: string, value: unknown): Promise<{ absolute: string; real: string; path: string }> {
   const { absolute, path } = await resolveProjectPath(repositoryPath, value);
   const real = await realpath(absolute);
   if (!(await stat(real)).isFile()) throw new ControlError('Selected project path is not a file.');
@@ -233,7 +233,10 @@ export async function readProjectFile(repositoryPath: string, value: unknown): P
   const { absolute, real, path } = await projectFile(repositoryPath, value);
   const file = await open(real, 'r').catch(() => { throw new ControlError('The file cannot be read.', 403); });
   try {
-    const size = (await file.stat()).size, base = { path, absolutePath: absolute, size, limit: EDITABLE_FILE_BYTES };
+    const { size, mtimeMs } = await file.stat(), base = { path, absolutePath: absolute, size, limit: EDITABLE_FILE_BYTES };
+    const player = PLAYER_CONTENT_TYPES[extname(path).toLowerCase()];
+    // Never read whole, so its size and time stand for its bytes.
+    if (player) return { ...base, version: `${size}-${mtimeMs}`, player };
     const imageType = previewImageType(path);
     if (imageType) {
       if (size > PREVIEW_IMAGE_BYTES) return { ...base, limit: PREVIEW_IMAGE_BYTES, version: '', unavailable: 'large' };
