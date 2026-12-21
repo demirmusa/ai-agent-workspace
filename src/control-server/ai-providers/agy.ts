@@ -2,13 +2,14 @@ import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseJsonOrNull } from '../../shared/core/json.js';
-import { isUnlinkedFile, readJsonWindow } from '../source-files.js';
+import { isUnlinkedFile, readJsonWindow, UUID } from '../source-files.js';
 import type { Run, Task } from '../types.js';
 import { AIProvider } from './base.js';
 import { serializeFiveHourAndWeekly } from './claude.js';
 import { MODEL_FAMILIES } from './model-profiles.js';
 import { countFiles, hasOption, SESSION_CAP, uniqueModels, withoutOptions } from './support.js';
-import type { LaunchContext, ModelContext, ModelListing, ProviderInvocation, SessionConversation, ConversationEntry, StreamEventInfo } from './types.js';
+import { pathKey } from '../../shared/core/paths.js';
+import type { TerminalHistoryItem, LaunchContext, ModelContext, ModelListing, ProviderInvocation, SessionConversation, ConversationEntry, StreamEventInfo } from './types.js';
 import { readJson, requestUsage, savedBuckets, usageTimestamp, usageWindow, type RecordData, type UsageBucket, type UsageSource, type UsageWindows } from './usage.js';
 
 const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
@@ -203,6 +204,20 @@ export class AntigravityProvider extends AIProvider {
   override readonly sessionConversation = true;
 
   homeDirectory(env: NodeJS.ProcessEnv, home: string): string { return env.AGY_HOME ?? join(home, '.gemini'); }
+  async terminalHistory(home: string, workspace: string, onlyId?: string): Promise<TerminalHistoryItem[]> {
+    const root = join(home, 'antigravity-cli'), file = join(root, 'history.jsonl');
+    if (!await isUnlinkedFile(file, root)) return [];
+    const sessions = new Map<string, TerminalHistoryItem>();
+    for (const row of await readJsonWindow(file, MAX_TRANSCRIPT_BYTES, 'tail')) {
+      const id = row.conversationId;
+      if (typeof id !== 'string' || !UUID.test(id) || (onlyId && id !== onlyId) || typeof row.workspace !== 'string' || pathKey(row.workspace) !== pathKey(workspace)) continue;
+      const date = new Date(row.timestamp);
+      if (!Number.isFinite(date.getTime())) continue;
+      sessions.set(id, { sessionId: id, title: sessions.get(id)?.title || (typeof row.display === 'string' ? row.display : ''), updatedAt: date.toISOString() });
+    }
+    const files = new Set(await readdir(join(root, 'conversations')).catch(() => []));
+    return [...sessions.values()].filter(item => files.has(item.sessionId + '.db') || files.has(item.sessionId + '.pb'));
+  }
   override async countSessions(home: string): Promise<number | null> {
     const conversation = (name: string): boolean => /\.(?:db|pb)$/i.test(name);
     const budget = { left: SESSION_CAP };

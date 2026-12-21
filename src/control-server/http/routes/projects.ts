@@ -22,8 +22,13 @@ function terminalRoute(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string
   return route(method, `projects/:project/terminals${path}`, (c) => { c.service.project(project(c)); return handle(c, project(c), c.args.terminal!); });
 }
 const terminalRoutes: Route[] = [
-  terminalRoute('GET', '', (c, projectId) => c.send(200, c.service.projectTerminals.list(projectId))),
-  terminalRoute('POST', '', async (c, projectId) => c.send(201, await c.service.projectTerminals.create(c.service.project(projectId), await c.body()))),
+  terminalRoute('GET', '', async (c, projectId) => {
+    const provider = c.query.get('history');
+    if (provider === null) return c.send(200, c.service.projectTerminals.list(projectId));
+    const { items, nextCursor } = await c.service.terminalHistory(projectId, provider, c.query.get('cursor'));
+    return c.send(200, { nextCursor, items: items.map(({ id, title, updatedAt, sessionId }) => ({ id, title, updatedAt, sessionId })) });
+  }),
+  terminalRoute('POST', '', async (c, projectId) => c.send(201, await c.service.createTerminal(projectId, await c.body()))),
   terminalRoute('PATCH', '/:terminal', async (c, projectId, terminal) => c.send(200, c.service.projectTerminals.rename(projectId, terminal, await c.body()))),
   terminalRoute('POST', '/:terminal/task', async (c, projectId, terminal) => { await c.body(); return c.send(201, await c.service.convertTerminalToTask(projectId, terminal)); }),
   terminalRoute('POST', '/:terminal/account', async (c, projectId, terminal) => c.send(200, await c.service.projectTerminals.switchAccount(projectId, terminal, await c.body()))),

@@ -5,11 +5,10 @@ import { readFile, mkdtemp, mkdir, writeFile, rm, rename, utimes, appendFile } f
 import { closeWindow, runUiScripts, uiScriptSource, uiStyleSource, isAppScript } from './ui-sources.js';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import ts from 'typescript';
 import { buildUiBundle } from '../../scripts/ui-bundle.js';
+import { fakeAgentCli } from '../../control-server/tests/helpers/fake-agent-cli.js';
 import { seedCodexAgentFamily } from '../../control-server/tests/helpers/agent-history-fixture.js';
 import { ControlGitHub } from '../../plugins/github/client.js';
 import { startControlServer, type RunningControlServer } from '../../control-server/server.js';
@@ -61,14 +60,6 @@ describe('control center renderer with the real local API', () => {
   };
 
   // Runs project terminals through the PTY host built from source with the installed node-pty.
-  async function usePtyHelper(): Promise<void> {
-    const nodePty=createRequire(import.meta.url).resolve('node-pty');
-    const windowsHelperPath=join(directory,'windows-launch.mjs');await writeFile(windowsHelperPath,ts.transpileModule(await readFile(new URL('../../control-server/windows-launch.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);
-    const helperSource=(await readFile(new URL('../../control-server/pty-host.ts',import.meta.url),'utf8')).replace("from 'node-pty'",`from '${pathToFileURL(nodePty).href}'`).replace("from './windows-launch.js'",`from '${pathToFileURL(windowsHelperPath).href}'`);
-    const helperPath=join(directory,'pty-host.mjs');await writeFile(helperPath,ts.transpileModule(helperSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);
-    vi.stubEnv('AIWS_CONTROL_PTY_HELPER',helperPath);
-  }
-
   async function createProject(): Promise<void> {
     click('#create-project'); input('#field-name', 'Renderer QA'); input('#field-repositoryPath', directory); submit('#modal form');
     await wait(() => expect(element('#breadcrumb-project').textContent).toBe('Renderer QA'));
@@ -4680,7 +4671,6 @@ describe('control center renderer with the real local API', () => {
     const row=(id:string,label:string,active:boolean)=>({id,email:`${id}@example.com`,label,active,disabled:false,status:'ok',short:usage(300),weekly:usage(10080),updatedAt:null});
     const status=vi.spyOn(accounts,'status').mockResolvedValue({tool,checkedAt:new Date().toISOString(),accounts:[row('1','main',true)]});
     vi.spyOn(accounts,'launchEnv').mockResolvedValue({});
-    await usePtyHelper();
     const bin=join(directory,'claude-bin');await mkdir(bin);const script=join(bin,'agent.cjs');
     await writeFile(script,'process.stdin.setRawMode(true);process.stdout.write("AGENT_READY\\r\\n");process.stdin.on("data",()=>{});');
     for(const name of ['claude','codex']){
@@ -5099,10 +5089,6 @@ describe('control center renderer with the real local API', () => {
   });
   it('defaults managed native sessions to public conversation records and opens their actual CLI only from the terminal tab', async () => {
     const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
-    const nodePty=createRequire(import.meta.url).resolve('node-pty');
-    const launchPath=join(directory,'windows-launch.mjs');await writeFile(launchPath,ts.transpileModule(await readFile(new URL('../../control-server/windows-launch.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);
-    const helperSource=(await readFile(new URL('../../control-server/pty-host.ts',import.meta.url),'utf8')).replace("from 'node-pty'",`from '${pathToFileURL(nodePty).href}'`).replace("from './windows-launch.js'",`from '${pathToFileURL(launchPath).href}'`);
-    const helperPath=join(directory,'native-pty-host.mjs');await writeFile(helperPath,ts.transpileModule(helperSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);vi.stubEnv('AIWS_CONTROL_PTY_HELPER',helperPath);
     const bin=join(directory,'native-default-bin');await mkdir(bin);
     const script=join(bin,'native.cjs');await writeFile(script,'console.log("RAW_NATIVE_DEFAULT");setInterval(()=>{},1000);');
     if(process.platform==='win32')await writeFile(join(bin,'codex.cmd'),'@echo off\r\n"'+process.execPath+'" "'+script+'"\r\n');
@@ -5212,7 +5198,6 @@ describe('control center renderer with the real local API', () => {
   it('runs the selected project script from the header Run button in a terminal tab', async () => {
     class Probe { options={disableStdin:false}; target:HTMLElement|null=null; loadAddon(){} open(target:HTMLElement){this.target=target;} write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;} reset(){} onData(){} onResize(){} dispose(){} focus(){} }
     (window as unknown as {Terminal:unknown}).Terminal=Probe;
-    await usePtyHelper();
     const file=process.platform==='win32'?'build.ps1':'build.sh';await writeFile(join(directory,file),process.platform==='win32'?'Write-Output "RUN_SCRIPT_OK"':'echo RUN_SCRIPT_OK');
     await createProject();const project=server.service.snapshot().projects[0]!;
     expect(element<HTMLElement>('#run-control').hidden).toBe(true);
@@ -5339,7 +5324,6 @@ describe('control center renderer with the real local API', () => {
     }
     const useShellProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=ShellProbe;};
     useShellProbe();
-    await usePtyHelper();
     await createProject();click('#project-tab-terminal');
     expect(element('#project-tab-terminal').getAttribute('aria-selected')).toBe('true');
     expect(element<HTMLElement>('#board-toolbar').hidden).toBe(true);
@@ -5396,7 +5380,6 @@ describe('control center renderer with the real local API', () => {
       onData(){} onResize(){} dispose(){} focus(){}
     }
     (window as unknown as {Terminal:unknown}).Terminal=PaneProbe;
-    await usePtyHelper();
     await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
     click('[data-terminal-menu]');click('[data-terminal-open="shell"]');
     await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(1));
@@ -5430,6 +5413,29 @@ describe('control center renderer with the real local API', () => {
     await server.service.projectTerminals.remove(project.id,run.id);
   },30000);
 
+  it('resumes a conversation from terminal quick history without creating a task', async () => {
+    const { proof }=fakeAgentCli(directory,['codex']);
+    const family=seedCodexAgentFamily(join(directory,'codex-history'),directory);
+    await server.service.projectTerminals.agents(true);
+    await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
+    const selector='[data-terminal-quick] [data-terminal-open="agent:codex"]';
+    await wait(()=>expect(element(selector)).toBeTruthy());
+    const history=()=>element(selector).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true}) as unknown as Event);
+    const row='.file-context-menu button:not(:disabled)';
+    expect(history()).toBe(false);
+    await wait(()=>expect(element(row).textContent).toContain('Delegate five independent checks.'));
+    click(row);
+    await wait(()=>expect(server.service.projectTerminals.list(project.id)[0]?.sessionId).toBe(family.rootId));
+    await wait(async()=>expect(JSON.parse(await readFile(proof('codex'),'utf8')).args.slice(0,2)).toEqual(['resume',family.rootId]));
+    const requests=vi.spyOn(window,'fetch');
+    element(selector).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}) as unknown as Event);
+    await wait(()=>expect(element(row).textContent).toContain('Delegate five independent checks.'));
+    click(row);
+    expect(requests.mock.calls.some(([url,init])=>String(url).endsWith('/terminals')&&init?.method==='POST')).toBe(false);
+    expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);
+    expect(server.service.snapshot().tasks).toHaveLength(0);
+  },30000);
+
   it('opens shells and agent CLIs as grid panes, shows exits, restarts, renames, docks panes by dragging their headers and closes them', async () => {
     const inputs=new Map<HTMLElement,(value:string)=>void>();
     class TabProbe {
@@ -5441,7 +5447,6 @@ describe('control center renderer with the real local API', () => {
       onResize(){} dispose(){} focus(){}
     }
     (window as unknown as {Terminal:unknown}).Terminal=TabProbe;
-    await usePtyHelper();
     const bin=join(directory,'agent-bin');await mkdir(bin);const script=join(bin,'agent.cjs');
     await writeFile(script,'process.stdin.setRawMode(true);process.stdout.write("CODEX_TUI_READY\\r\\n");process.stdin.on("data",d=>{if(d.toString().includes("q"))process.exit(4);process.stdout.write("HEARD:"+d.toString().trim()+"\\r\\n");});');
     if(process.platform==='win32')await writeFile(join(bin,'codex.cmd'),'@echo off\r\n"'+process.execPath+'" "'+script+'"\r\n');
@@ -5455,6 +5460,9 @@ describe('control center renderer with the real local API', () => {
     click('[data-terminal-empty] [data-terminal-open="shell"]');
     await wait(()=>expect(window.document.querySelectorAll('[data-terminal-title]')).toHaveLength(1));
     expect(element<HTMLElement>('[data-terminal-empty]').hidden).toBe(true);
+    element('[data-terminal-quick] [data-terminal-open="shell"]').dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true}) as unknown as Event);
+    click('.file-context-menu button:not(:disabled)');
+    expect(server.service.projectTerminals.list(project.id)).toHaveLength(1);
     // The + menu lists the shell and the agent CLIs found on PATH.
     click('[data-terminal-menu]');expect(element<HTMLElement>('[data-terminal-menu-list]').hidden).toBe(false);expect(element('[data-terminal-menu]').getAttribute('aria-expanded')).toBe('true');
     expect(window.document.querySelectorAll('[data-terminal-menu-list] [role="menuitem"]').length).toBeGreaterThanOrEqual(3);
@@ -5529,7 +5537,6 @@ describe('control center renderer with the real local API', () => {
       onData(){} onResize(){} dispose(){} focus(){}
     }
     const useProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=DockProbe;};useProbe();
-    await usePtyHelper();
     await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
     for(const count of [1,2]){click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(count));}
     const [first,second]=server.service.projectTerminals.list(project.id).map(run=>run.id) as [string,string];
@@ -5614,7 +5621,6 @@ describe('control center renderer with the real local API', () => {
       onData(){} onResize(){} dispose(){} focus(){}
     }
     const useProbe=()=>{(window as unknown as {Terminal:unknown}).Terminal=ViewProbe;};useProbe();
-    await usePtyHelper();
     await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
     for(const count of [1,2,3]){click('[data-terminal-menu]');click('[data-terminal-open="shell"]');await wait(()=>expect(server.service.projectTerminals.list(project.id)).toHaveLength(count));}
     const [first,second,third]=server.service.projectTerminals.list(project.id).map(run=>run.id) as [string,string,string];
@@ -5715,7 +5721,6 @@ describe('control center renderer with the real local API', () => {
     (window as unknown as {Terminal:unknown}).Terminal=TerminalProbe;
     (window as unknown as {FitAddon:unknown}).FitAddon={FitAddon:class{fit(){fits++;}}};
     (TerminalProbe.prototype as unknown as {loadAddon:()=>void}).loadAddon=()=>{};
-    await usePtyHelper();
     const agent=server.service.catalog.createAgent({name:'Interactive profile',provider:'command',terminalMode:'pty',command:{executable:process.execPath,args:['-e','process.stdin.setRawMode(true);console.log("PTY_READY");process.stdin.on("data",d=>{if(d.toString().includes("unique-input-42"))console.log("PTY_ACK_42")});setInterval(()=>{},1000)']}});
     await createProject();click('#create-task');input('#field-title','Interactive terminal fixture');input('#field-agentId',agent.id);element('#field-agentId').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
     submit('#modal form');

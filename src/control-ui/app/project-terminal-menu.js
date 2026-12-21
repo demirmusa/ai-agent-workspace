@@ -28,9 +28,39 @@ document.addEventListener('pointerdown',event=>{for(const entry of terminalWorks
 // One-click buttons beside +: a plain shell first, then every installed agent whose provider is enabled.
 function syncTerminalQuick(entry){
   const quick=entry.element.querySelector('[data-terminal-quick]'),t=globalThis.AIWSI18n.text;
-  const shell=`<button type="button" data-terminal-open="shell" title="${esc(`${t('Yeni terminal')}: ${shellName}`)}" aria-label="${esc(`${t('Yeni terminal')}: ${shellName}`)}">${terminalIcon('command')}</button>`;
-  const html=shell+(terminalAgents.items||[]).filter(agent=>agent.available&&providerAdded(agent.provider)).map(agent=>`<button type="button" data-terminal-open="agent:${esc(agent.provider)}" title="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}" aria-label="${esc(`${t('Yeni terminal')}: ${providers[agent.provider]}`)}">${terminalIcon(agent.provider)}</button>`).join('');
+  const button=(key,provider,name)=>{
+    const label=esc(`${t('Yeni terminal')}: ${name}`);
+    return `<button type="button" data-terminal-open="${esc(key)}" aria-haspopup="menu" title="${label} · ${esc(t('Sağ tık: Geçmiş'))}" aria-label="${label}">${terminalIcon(provider)}</button>`;
+  };
+  const html=button('shell','command',shellName)+(terminalAgents.items||[]).filter(agent=>agent.available&&providerAdded(agent.provider)).map(({provider})=>button('agent:'+provider,provider,providers[provider])).join('');
   if(entry.quickHtml!==html){quick.innerHTML=html;entry.quickHtml=html;}quick.hidden=!html;
+}
+async function terminalQuickHistory(entry,button,id=entry.projectId||allTerminalTarget(),cursor=null){
+  if(!id)return;
+  const provider=button.dataset.terminalOpen.split(':')[1],t=globalThis.AIWSI18n.text;
+  const box=button.getBoundingClientRect(),show=items=>window.AIWSFiles.showMenu(box.left,box.bottom+4,items,button);
+  const notice=label=>[{label,disabled:true}],focus=run=>entry.projectId?selectProjectTerminal(id,run.id,{focus:true}):showAllProjectTerminal(run.id);
+  const terminals=()=>projectShells.get(id)?.items||[];
+  let items;
+  if(!provider){
+    const shells=terminals().filter(run=>run.terminalKind==='shell'),titles=terminalTitles(shells);
+    items=shells.reverse().map(run=>({label:titles.get(run.id),hint:scheduleTime(run.startedAt),run:()=>focus(run)}));
+  }else{
+    const loading=show(notice(t('Yükleniyor…')));
+    try{
+      const history=await api(`/projects/${id}/terminals?${new URLSearchParams({history:provider,...(cursor?{cursor}:{})})}`);
+      items=history.items.map(session=>({label:session.title||session.sessionId,hint:scheduleTime(session.updatedAt),run:()=>{
+        const open=terminals().find(run=>run.provider===provider&&run.sessionId===session.sessionId&&run.status==='running');
+        if(open)return focus(open);
+        const spec={kind:'agent',provider,historyId:session.id};
+        return entry.projectId?openProjectTerminal(id,spec):openAllProjectTerminal(spec,null,id);
+      }}));
+      if(history.nextCursor)items.push({label:t('Daha eski oturumlar'),run:()=>terminalQuickHistory(entry,button,id,history.nextCursor)});
+    }catch(error){items=notice(error.message);}
+    if(!loading.isConnected)return;
+    if(!button.isConnected){window.AIWSFiles.closeMenu();return;}
+  }
+  show(items.length?items:notice(t('Oturum bulunamadı.')));
 }
 // sessions: the running task sessions offered in the menu; the project menu shows its own, All projects shows every project's.
 // terminals: All projects also lists every project's terminals, so a hidden one can be shown again.

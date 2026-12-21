@@ -559,6 +559,8 @@ export class ControlService extends EventEmitter {
   compactSession(projectId: string, sourceId: string, input: unknown): Promise<{ task: Task; run?: Run }> { return this.sessions.compactSession(projectId, sourceId, input); }
   /** Continues an agent terminal's conversation as a running task: the terminal closes and AIWS resumes the same provider session. */
   convertTerminalToTask(projectId: string, terminalId: string): Promise<{ task: Task; run?: Run }> { return this.sessions.convertTerminalToTask(projectId, terminalId); }
+  terminalHistory(projectId: string, provider: string, cursor: string | null = null) { return this.sessions.terminalHistory(projectId, provider, { cursor }); }
+  createTerminal(projectId: string, input: unknown) { return this.sessions.createTerminal(projectId, input); }
   openRunSessionTerminal(runId: string): Promise<ProjectTerminal> { return this.sessions.openRunSessionTerminal(runId); }
 
   // Planning assistant

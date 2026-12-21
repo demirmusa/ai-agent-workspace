@@ -69,6 +69,11 @@ function listenTerminalRoot(entry,root){
   // The pane menu opens from a header's or a tray chip's context menu, and from the ContextMenu key or Shift+F10 on either.
   const menuTarget=element=>element.closest('[data-terminal-title],[data-terminal-restore]');
   const menuRunId=element=>element.dataset.terminalTitle||element.dataset.terminalRestore;
+  for(const type of ['contextmenu','keydown'])root.addEventListener(type,event=>{
+    if(type==='keydown'&&event.key!=='ContextMenu'&&!(event.key==='F10'&&event.shiftKey))return;
+    const button=event.target.closest('[data-terminal-quick] [data-terminal-open]');if(!button)return;
+    event.preventDefault();void terminalQuickHistory(entry,button);
+  });
   root.addEventListener('contextmenu',event=>{
     const head=event.target.closest('.terminal-pane-head'),chip=event.target.closest('[data-terminal-restore]'),runId=chip?.dataset.terminalRestore||head?.closest('[data-terminal-pane]')?.dataset.terminalPane;
     if(!runId||event.target.closest('.terminal-rename'))return;event.preventDefault();openTerminalPaneMenu(entry,runId,event.clientX,event.clientY,chip||head.querySelector('[data-terminal-title]'));
