@@ -11,14 +11,14 @@
 .files-panel-resize::after{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:var(--accent);opacity:0;transition:opacity var(--dur) var(--ease-out)}
 .files-panel-resize:is(:hover,:focus-visible)::after,.resizing-files-panel .files-panel-resize::after{opacity:1}
 .resizing-files-panel{cursor:col-resize;user-select:none}
-/* While a dialog is open the panel lives inside it, fixed over its own column above the backdrop. */
+/* While the task editor is open the panel lives inside it, fixed over its own column above the backdrop. */
 .files-panel.floating{position:fixed;right:0;bottom:0;width:var(--files-panel-width);margin:0;color:var(--ink);box-shadow:var(--shadow-float)}
 .files-panel.floating .files-panel-resize{display:none}
-.app-shell.files-open~#modal{inset:0 var(--files-panel-width) 0 0;margin:auto;max-width:calc(100vw - var(--files-panel-width) - 48px)}
+.app-shell.files-open~#modal.task-editor-modal{inset:0 var(--files-panel-width) 0 0;margin:auto;max-width:calc(100vw - var(--files-panel-width) - 48px)}
 .dragging-project-path .CodeMirror{outline:1px dashed var(--accent);outline-offset:2px}
 .terminal-instance.path-drop-target{outline:1px dashed var(--accent);outline-offset:-2px}
 @media(max-width:760px){
 .files-panel{position:fixed;z-index:30;top:0;right:0;bottom:0;width:min(320px,88vw);box-shadow:var(--shadow-float)}
 .files-panel-resize{display:none}
-.app-shell.files-open~#modal{inset:0;max-width:none}
+.app-shell.files-open~#modal.task-editor-modal{inset:0;max-width:none}
 }

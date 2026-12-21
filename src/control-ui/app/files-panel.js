@@ -17,15 +17,15 @@ function renderFilesPanel(){
 async function createProjectFile(current,folder,name){return (await api(`/projects/${encodeURIComponent(current.id)}/files/create`,'POST',{name,folder})).path;}
 function setFilesPanel(open){localStorage.setItem('aiws.files-panel',String(open));renderFilesPanel();applyDetailWidth();if(!open&&!$('#modal').open)$('#files-toggle').focus();}
 $('#files-toggle').onclick=()=>setFilesPanel(!filesPanelOpen());
-// A modal dialog makes the rest of the page inert, so while one is open the panel moves into the
-// dialog and floats over its own column; files stay draggable into the new task form.
+// A modal dialog makes the rest of the page inert, so while the task editor is open the panel moves into the
+// dialog and floats over its own column; files stay draggable into the task form. Every other dialog covers the panel.
 function placeFilesPanel(){
-  const panel=$('#files-panel'),modal=$('#modal'),shell=$('.app-shell'),floating=modal.open&&!panel.hidden;
+  const panel=$('#files-panel'),modal=$('#modal'),shell=$('.app-shell'),floating=modal.open&&modal.classList.contains('task-editor-modal')&&!panel.hidden;
   if(floating&&panel.parentElement!==modal){panel.style.top=`${$('.topbar').getBoundingClientRect().bottom}px`;modal.append(panel);}
   else if(!floating&&panel.parentElement!==shell){panel.style.top='';shell.append(panel);}
   panel.classList.toggle('floating',floating);
 }
-new MutationObserver(placeFilesPanel).observe($('#modal'),{attributes:true,attributeFilter:['open']});
+new MutationObserver(placeFilesPanel).observe($('#modal'),{attributes:true,attributeFilter:['open','class']});
 window.addEventListener('resize',()=>{const panel=$('#files-panel');if(panel.classList.contains('floating'))panel.style.top=`${$('.topbar').getBoundingClientRect().bottom}px`;});
 // The panel is resized from its left edge, like the sidebar's right edge.
 function setFilesPanelWidth(width,save=true){width=Math.round(Math.min(Math.max(width,200),Math.max(200,Math.min(640,innerWidth*.5))));document.documentElement.style.setProperty('--files-panel-width',`${width}px`);if(save)localStorage.setItem('aiws.files-panel-width',String(width));applyDetailWidth();}
