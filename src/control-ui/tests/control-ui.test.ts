@@ -231,6 +231,28 @@ describe('control center renderer with the real local API', () => {
     // Monaco's context menu opens in the host and takes Monaco's theme colours from this class.
     expect(element('.file-editor-host').classList.contains('monaco-component')).toBe(true);
   });
+  it('selects the shown file in the files panel and keeps the line of its tab at the bottom', async () => {
+    await mkdir(join(directory,'docs','deep'),{recursive:true});for(const path of ['a.txt','b.txt','c.txt','d.txt','docs/deep/e.txt'])await writeFile(join(directory,path),path);
+    await createProject();installMonacoStub();
+    const selected=()=>[...window.document.querySelectorAll('.project-files-tree .selected')].map(row=>row.getAttribute('data-file-path'));
+    const open=async(path:string)=>{window.eval(`openProjectFile(${JSON.stringify(path)})`);await wait(()=>expect(window.eval('monacoStub.editor?.model?.getValue()')).toBe(path));};
+    // Two tabs fit on a line; layout itself is not computed in tests.
+    Object.defineProperty(window.HTMLElement.prototype,'offsetTop',{configurable:true,get(this:HTMLElement){return this.classList.contains('file-editor-tab')?2+26*Math.floor([...this.parentElement!.children].indexOf(this)/2):0;}});
+    const moved=()=>[...window.document.querySelectorAll<HTMLElement>('.file-editor-tab')].map(tab=>tab.style.translate);
+    for(const path of ['a.txt','b.txt','c.txt','d.txt','docs/deep/e.txt'])await open(path);
+    expect(moved()).toEqual(['','','','','']);
+    // The first line goes under the other two, which move up.
+    click('[data-editor-file="b.txt"]');expect(moved()).toEqual(['0 52px','0 52px','0 -26px','0 -26px','0 -26px']);
+    click('[data-editor-file="c.txt"]');expect(moved()).toEqual(['','','0 26px','0 26px','0 -26px']);
+    // A panel that opens selects the shown file, and follows it from then on, into folders that were closed.
+    click('#files-toggle');await wait(()=>expect(selected()).toEqual(['c.txt']));
+    click('[data-editor-file="docs/deep/e.txt"]');await wait(()=>expect(selected()).toEqual(['docs/deep/e.txt']));
+    click('[data-editor-close="docs/deep/e.txt"]');await wait(()=>expect(selected()).toEqual(['d.txt']));
+    // A search stays as it is; the file is selected once the tree is back.
+    const search=element<HTMLInputElement>('[data-files-search]');search.value='a.txt';search.dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);await wait(()=>expect(selected()).toEqual(['a.txt']));
+    click('[data-editor-file="b.txt"]');expect(search.value).toBe('a.txt');
+    search.value='';search.dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);await wait(()=>expect(selected()).toEqual(['b.txt']));
+  });
   it('opens a file from the files panel in the Monaco editor tab and saves, keeps or reconciles its changes', async () => {
     const notes=join(directory,'notes.md'),onDisk=()=>readFile(notes,'utf8');
     await writeFile(notes,'first\n');await writeFile(join(directory,'other.txt'),'other');await writeFile(join(directory,'image.bin'),Buffer.from([0,1,2,3]));await mkdir(join(directory,'docs'));await writeFile(join(directory,'photo.png'),Buffer.from([0x89,0x50,0x4e,0x47]));

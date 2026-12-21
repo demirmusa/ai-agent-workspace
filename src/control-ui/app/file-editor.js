@@ -5,7 +5,7 @@
 const projectEditors=new Map();
 /** A project's folder; a project moved to another folder gets a fresh explorer and editor. */
 const projectFolderKey=current=>`${current.id}|${current.repositoryPath}`;
-function createProjectEditor(current){const view=window.AIWSFiles.createEditor({projectId:current.id,api,toast,error,confirm:confirmModal,onChange:scheduleRender,onReveal:path=>revealProjectFile(current,path)});projectEditors.set(projectFolderKey(current),view);return view;}
+function createProjectEditor(current){const view=window.AIWSFiles.createEditor({projectId:current.id,api,toast,error,confirm:confirmModal,onChange:scheduleRender,onShow:()=>followShownFile(current),onReveal:path=>revealProjectFile(current,path)});projectEditors.set(projectFolderKey(current),view);return view;}
 /** The project's editor; one that left files open on the last visit is brought back the first time it is asked for. */
 function projectEditor(current=project()){
   if(!current)return undefined;
@@ -23,6 +23,8 @@ function openProjectFile(path){
   void (projectEditor(current)||createProjectEditor(current)).open(path);
   localStorage.setItem(`aiws.project-tab.${current.id}`,'editor');selectedTaskId=null;selectedHistory=null;render();
 }
+/** The files panel selects the file its project's editor shows; a closed panel does so when it opens (files-panel.js). */
+function followShownFile(current){const key=projectFolderKey(current),path=filesPanelOpen()&&projectEditors.get(key)?.shownFile();if(path)void projectFileViews.get(key)?.reveal(path,{fresh:false});}
 /** Opens the files panel on the project's file and selects it there. */
 function revealProjectFile(current,path){if(!filesPanelOpen())setFilesPanel(true);void projectFileViews.get(projectFolderKey(current))?.reveal(path);}
 // Leaving the page would drop unsaved editor changes, so the browser asks first.
