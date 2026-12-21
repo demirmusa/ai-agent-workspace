@@ -10,7 +10,7 @@ function renderFilesPanel(){
   const current=activeScreen==='board'?project():null,open=Boolean(current)&&filesPanelOpen(),panel=$('#files-panel'),toggle=$('#files-toggle'),label=globalThis.AIWSI18n.text(open?'Dosyaları gizle':'Dosyaları göster');
   toggle.hidden=!current;toggle.classList.toggle('active',open);toggle.setAttribute('aria-expanded',String(open));toggle.title=label;toggle.setAttribute('aria-label',label);
   const opening=open&&panel.hidden;$('.app-shell').classList.toggle('files-open',open);panel.hidden=!open;
-  if(open){const key=projectFolderKey(current);let view=projectFileViews.get(key);if(!view){view=window.AIWSFiles.create({projectId:current.id,api,toast,onClose:()=>setFilesPanel(false),onOpen:openProjectFile,onCreateFile:(folder,name)=>createProjectFile(current,folder,name)});projectFileViews.set(key,view);}const body=$('.files-panel-body',panel);if(view.element.parentElement!==body){body.replaceChildren(view.element);view.show();}else if(opening)view.refresh();}
+  if(open){const key=projectFolderKey(current);let view=projectFileViews.get(key);if(!view){view=window.AIWSFiles.create({projectId:current.id,api,toast,onClose:()=>setFilesPanel(false),onOpen:openProjectFile,onCreateFile:(folder,name)=>createProjectFile(current,folder,name)});projectFileViews.set(key,view);}const body=$('.files-panel-body',panel);const moved=view.element.parentElement!==body;if(moved){body.replaceChildren(view.element);view.show();}else if(opening)view.refresh();if(moved||opening)followShownFile(current);}
   placeFilesPanel();
 }
 // "New file" is typed inline in the explorer tree; this creates the file and returns its project-relative path, which the explorer reveals and opens.

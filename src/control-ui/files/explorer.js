@@ -22,7 +22,8 @@
     element.innerHTML = `<header class="project-files-header"><span class="project-files-title" title=""></span><div class="project-files-actions">${onCreateFile ? `<button type="button" class="icon-button" data-files-new title="${esc(t('Yeni dosya'))}" aria-label="${esc(t('Yeni dosya'))}">${newFileIcon}</button>` : ''}<button type="button" class="icon-button" data-files-refresh title="${esc(t('Yenile'))}" aria-label="${esc(t('Dosyaları yenile'))}">${refreshIcon}</button><button type="button" class="icon-button" data-files-collapse title="${esc(t('Tüm klasörleri daralt'))}" aria-label="${esc(t('Tüm klasörleri daralt'))}">${collapseIcon}</button>${onClose ? `<button type="button" class="icon-button" data-files-close title="${esc(t('Dosyaları kapat'))}" aria-label="${esc(t('Dosyaları kapat'))}">${icon('x')}</button>` : ''}</div></header><div class="project-files-search"><input type="search" data-files-search placeholder="${esc(t('Dosya ara'))}" aria-label="${esc(t('Dosyaları ada göre ara'))}" spellcheck="false" autocomplete="off"></div><div class="project-files-tree" role="tree" aria-label="${esc(t('Proje dosyaları'))}"></div><p class="project-files-hint">${esc(t('Bir dosyayı görev açıklamasına, terminale veya bir kartın üstüne sürükleyip bırak.'))}</p>`;
     const tree = element.querySelector('.project-files-tree'), title = element.querySelector('.project-files-title'), searchInput = element.querySelector('[data-files-search]');
     const folders = new Map(); const expanded = new Set(['']);
-    let root = '', selected = '', loaded = false, turned = { path: null, at: 0 }, changes = changeIndex([]);
+    // `awaited` is a file to select as soon as its row is listed, which waits for its folders to load.
+    let root = '', selected = '', awaited = '', loaded = false, turned = { path: null, at: 0 }, changes = changeIndex([]);
     // The name box of a file being created: { folder, row, input, error, busy }. The same element is put back on every redraw, so typing is kept.
     let pending = null, placing = false;
     // Search: the typed text, its matches (null while they load) and a counter that drops answers to older keystrokes.
@@ -81,6 +82,8 @@
       const name = root ? root.split(/[\\/]/).filter(Boolean).pop() || root : '';
       title.textContent = name; title.title = root;
       const list = rows(), turning = performance.now() - turned.at < turnMs ? turned.path : null, turnDelay = Math.round(turned.at - performance.now());
+      const arrived = Boolean(awaited) && list.some(row => row.item?.path === awaited);
+      if (arrived) { selected = awaited; awaited = ''; }
       if (!selected || !list.some(row => row.item?.path === selected)) selected = list.find(row => row.item)?.item.path || '';
       placing = true;
       tree.innerHTML = list.map(row => {
@@ -98,6 +101,7 @@
       placing = false;
       if (boxFocus) { pending.focus = false; pending.input.focus(); pending.row.scrollIntoView?.({ block: 'nearest' }); }
       else if (focused && selected) tree.querySelector(`[data-file-path="${CSS.escape(selected)}"]`)?.focus();
+      if (arrived) tree.querySelector(`[data-file-path="${CSS.escape(selected)}"]`)?.scrollIntoView?.({ block: 'nearest' });
     }
     const entryOf = row => {
       const path = row.dataset.filePath;
@@ -106,13 +110,13 @@
       return folders.get(parent)?.items?.find(item => item.path === path);
     };
     function select(row, focus = true) {
-      selected = row.dataset.filePath;
+      selected = row.dataset.filePath; awaited = '';
       for (const other of tree.querySelectorAll('[role=treeitem]')) { const active = other === row; other.classList.toggle('selected', active); other.tabIndex = active ? 0 : -1; other.setAttribute('aria-selected', String(active)); }
       if (focus) row.focus();
     }
     function toggle(path, open = !expanded.has(path)) {
       // A folder found by the search opens in the tree.
-      if (query) { clearSearch(); void reveal(path, true); return; }
+      if (query) { clearSearch(); void reveal(path, { open: true }); return; }
       if (open === expanded.has(path)) return;
       turned = { path, at: performance.now() };
       if (open) { expanded.add(path); void load(path); } else expanded.delete(path);
@@ -121,14 +125,15 @@
     /** The folder a new file goes into: the folder itself, or the folder that holds the file. */
     const folderOf = item => !item ? '' : item.type === 'directory' ? item.path : item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
     const selectedItem = () => { const row = selected && tree.querySelector(`[data-file-path="${CSS.escape(selected)}"]`); return row ? entryOf(row) : undefined; };
-    /** Shows a file that was just created: its folders open, the file selected. */
-    async function reveal(path, open = false) {
+    /** Selects a file and opens the folders above it (with `open`, a folder and the folder itself). `fresh` reads the open folders again, so
+     *  a file that was just created is listed. A search stays; the file is then selected once the tree is back, unless it is a match. */
+    async function reveal(path, { open = false, fresh = true } = {}) {
       const parts = path.split('/');
       for (let depth = 1; depth < parts.length + (open ? 1 : 0); depth++) expanded.add(parts.slice(0, depth).join('/'));
-      await Promise.all([...expanded].map(folder => load(folder, true)));
-      // Selected once its folder is listed: a draw while it loads would select another row.
-      selected = path; draw();
-      void loadChanges();
+      awaited = path;
+      await Promise.all([...expanded].map(folder => load(folder, fresh)));
+      if (awaited === path) draw();
+      if (fresh) void loadChanges();
     }
     /** "New file": a name box inside `folder` (opened if collapsed); Enter creates the file, Escape cancels, leaving the box creates a named file. */
     function startNewFile(folder) {

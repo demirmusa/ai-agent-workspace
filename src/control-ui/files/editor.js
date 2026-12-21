@@ -259,14 +259,15 @@
    * tree of AIWSUI.splitLayout: dragging a tab onto a side of a group splits that group, onto its middle or tab strip moves the
    * tab there. The tree and the open files are saved per project and come back with the page.
    * `confirm(title, message, { confirmLabel, danger, alternativeLabel })` asks in the app's dialog and resolves true, 'alternative'
-   * or false; `onChange` runs when the set of open files or whether any of them is unsaved changes; `onReveal(path)` shows a file
-   * in the files panel.
+   * or false; `onChange` runs when the set of open files or whether any of them is unsaved changes; `onShow(path)` runs when another file
+   * becomes the shown one of the focused group ('' for none); `onReveal(path)` shows a file in the files panel.
    */
-  function createEditor({ projectId, api, toast, error, confirm, onChange, onReveal }) {
+  function createEditor({ projectId, api, toast, error, confirm, onChange, onShow, onReveal }) {
     const element = document.createElement('section');
     element.className = 'file-editor'; element.setAttribute('aria-label', t('Dosya editörü'));
     const url = `/projects/${encodeURIComponent(projectId)}/files`, files = new Map(), groups = new Map(), memo = { key: '' };
-    let layout = null, activeGroup = '', groupCount = 0, monaco = null, summary = '0|false', stored = null;
+    const lines = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => { for (const { target } of entries) { const group = groupOf(target); if (group) { placeLines(group); revealTab(group); } } }) : null;
+    let layout = null, activeGroup = '', groupCount = 0, monaco = null, summary = '0|false', stored = null, shown = '';
 
     const dirty = file => Boolean(file.model) && file.model.getAlternativeVersionId() !== file.savedId;
     /** How a group shows a file: 'text', 'split' or 'preview'; only Markdown has a rendered view. */
@@ -294,6 +295,7 @@
       group.sides = { dir: 'row', children: [{ id: 'text' }, { id: 'view' }], sizes: [.5, .5] };
       group.panes = splitLayout.build(group.sides, side => side === 'text' ? group.host : group.article); splitLayout.applySizes(group.panes, group.sides);
       group.panes.classList.add('file-editor-panes'); group.divider = group.panes.querySelector('.split-resizer'); group.body.prepend(group.panes);
+      lines?.observe(group.tabs);
       groups.set(id, group); return group;
     }
     /** Saves the groups and their files for the next page load; an editor without files forgets its layout. */
@@ -302,6 +304,8 @@
       if (value === stored) return; stored = value;
       try { if (value) localStorage.setItem(layoutKey(projectId), value); else localStorage.removeItem(layoutKey(projectId)); } catch { /* Storage may be disabled; the editor then lasts for this page. */ }
     }
+    /** The file shown in the focused group; '' while none is open. */
+    const shownFile = () => focusedGroup()?.active || '';
     /** Draws the group tree; with more than one group each is named by its place and the focused one is marked. */
     function drawLayout() {
       splitLayout.render(element, layout, id => groups.get(id).element, memo);
@@ -310,8 +314,19 @@
         group.element.classList.toggle('focused', several && group.id === activeGroup);
         if (several) group.element.setAttribute('aria-label', globalThis.AIWSI18n.format('Editör grubu {number}', { number: index + 1 })); else group.element.removeAttribute('aria-label');
       });
+      if (shownFile() !== shown) { shown = shownFile(); onShow?.(shown); }
     }
+    function focusGroup(group) { if (activeGroup !== group.id) { activeGroup = group.id; drawLayout(); } }
     function changed() { const next = `${files.size}|${hasUnsaved()}`; if (next !== summary) { summary = next; onChange?.(); } }
+    /** Tabs that do not fit continue on further lines. The line of the shown file trades places with the ones under it, so its tab always
+     *  opens into the editor; the tabs are moved, not reordered, as another order would break the lines elsewhere. */
+    function placeLines(group) {
+      const tabs = [...group.tabs.children], tops = [...new Set(tabs.map(tab => tab.offsetTop))], line = tops.indexOf(group.tabs.querySelector('.active')?.offsetTop);
+      for (const tab of tabs) {
+        const from = tops.indexOf(tab.offsetTop), to = line < 0 || from < line ? from : from === line ? tops.length - 1 : from - 1;
+        tab.style.translate = to === from ? '' : `0 ${tops[to] - tops[from]}px`;
+      }
+    }
     function drawTabs(group) {
       const focused = group.tabs.contains(document.activeElement);
       group.tabs.innerHTML = ordered(group).map(file => {
@@ -325,6 +340,7 @@
       group.saveButton.disabled = !current || !dirty(current) || Boolean(current.saving); group.saveButton.classList.toggle('is-busy', Boolean(current?.saving));
       group.modeTabs.hidden = !current?.model || !isMarkdown(current.path);
       for (const button of group.modeTabs.children) { const on = button.dataset.editorMode === modeOf(group, current); button.classList.toggle('active', on); button.setAttribute('aria-pressed', String(on)); }
+      placeLines(group);
       changed();
     }
     /** Redraws every group that shows a file. */
@@ -368,7 +384,7 @@
       if (!article.hidden) placeView(article, place);
       focusFile(group);
     }
-    /** Scrolls a crowded tab strip to the shown file's tab. */
+    /** Scrolls a strip with more lines than it shows to the shown file's tab. */
     const revealTab = group => group.tabs.querySelector('.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     function select(group, path, focus = false) {
       const previous = files.get(group.active);
@@ -555,7 +571,7 @@
     element.addEventListener('pointerdown', event => {
       if (event.target.closest('.split-resizer')) { splitLayout.startResize(event, dividedBy(event.target), persist, { row: 240, column: 120 }); return; }
       const group = groupOf(event.target), tab = event.target.closest('.file-editor-tab');
-      if (group) activeGroup = group.id;
+      if (group) focusGroup(group);
       if (!group || !tab || event.target.closest('.icon-button')) return;
       const path = tab.querySelector('[data-editor-file]').dataset.editorFile;
       splitLayout.startDrag(event, {
@@ -564,7 +580,7 @@
         onDrop: drop => { if (!groups.has(group.id) || !group.paths.includes(path)) return; if (drop.side === 'center') moveTab(group, path, drop.group); else split(group, path, drop.side, { move: true, target: drop.group }); },
       });
     });
-    element.addEventListener('focusin', event => { const group = groupOf(event.target); if (group && activeGroup !== group.id) { activeGroup = group.id; drawLayout(); } });
+    element.addEventListener('focusin', event => { const group = groupOf(event.target); if (group) focusGroup(group); });
     element.addEventListener('keydown', event => {
       if (splitLayout.keyResize(event, dividedBy(event.target), persist)) return;
       const group = groupOf(event.target); if (!group) return;
@@ -598,12 +614,13 @@
     /** Called when the editor comes back on screen: the files it shows are checked against the disk. */
     function show() { for (const group of groupOrder()) { const file = files.get(group.active); if (file) void revalidate(file); } }
     function destroy() {
+      lines?.disconnect();
       for (const group of groups.values()) group.editor?.dispose();
       for (const file of files.values()) file.model?.dispose();
       // Pending reads check the file identity before installing a model.
       groups.clear(); files.clear(); element.remove();
     }
-    return { element, projectId, open, show, save, close, destroy, hasFiles: () => files.size > 0, hasUnsaved };
+    return { element, projectId, open, show, save, close, destroy, shownFile, hasFiles: () => files.size > 0, hasUnsaved };
   }
   Object.assign(window.AIWSFiles, { createEditor, hasSavedEditor });
 })();

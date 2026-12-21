@@ -6,10 +6,12 @@
 .file-editor>*{flex:1 1 auto;min-height:0}
 .file-editor{--split-resizer-color:var(--line)}
 .file-editor-group{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-/* The tab strip, as in VS Code: a tone apart from the text, with the shown file's tab opening into the editor below it. */
-.file-editor-bar{display:flex;flex:none;align-items:center;gap:6px;height:28px;padding-right:6px;background:var(--surface-hover)}
-.file-editor-tabs{display:flex;flex:1 1 auto;min-width:0;align-self:stretch;padding:2px var(--radius) 0;overflow-x:auto;scrollbar-width:none}
-.file-editor-tab{position:relative;display:flex;flex:none;align-items:center;max-width:240px;padding-right:4px;border-radius:var(--radius) var(--radius) 0 0;color:var(--muted);transition:color var(--dur-fast) var(--ease-out)}
+/* The tab strip, as in VS Code: a tone apart from the text, with the shown file's tab opening into the editor below it. Tabs that do not
+   fit go on to further lines, up to four; more scroll. files/editor.js puts the shown file's line at the bottom. */
+.file-editor-bar{display:flex;flex:none;align-items:flex-end;gap:6px;padding-right:6px;background:var(--surface-hover)}
+.file-editor-tabs{display:flex;flex:1 1 auto;min-width:0;flex-wrap:wrap;min-height:28px;max-height:106px;padding:2px var(--radius) 0;overflow:hidden auto;scrollbar-width:thin}
+.file-editor-bar>:not(.file-editor-tabs){margin-bottom:3px}
+.file-editor-tab{position:relative;display:flex;flex:none;align-items:center;height:26px;max-width:min(240px,100%);padding-right:4px;border-radius:var(--radius) var(--radius) 0 0;color:var(--muted);transition:color var(--dur-fast) var(--ease-out)}
 .file-editor-tab:hover{color:var(--ink)}
 .file-editor-tab.active{background:var(--ground);color:var(--ink-strong)}
 .split .file-editor-group:not(.focused) .file-editor-tab.active{color:var(--muted)}
