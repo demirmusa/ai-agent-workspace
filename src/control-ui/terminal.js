@@ -397,10 +397,13 @@
     // The window the user returns to takes the PTY size back from the other window.
     const refocus = () => { if (visible() && interactive()) { sentSize = ''; scheduleSize(0); } };
     window.addEventListener('focus', refocus);
+    // Wrapping a long ANSI stream without line breaks can stall Chromium before xterm loads.
+    // Keep the replay for xterm and lay out only a screenful of plain text.
     const renderFallback = () => {
       let pre = element.querySelector('pre');
       if (!pre) { pre = host.ownerDocument.createElement('pre'); pre.className = 'terminal-fallback'; element.append(pre); }
-      pre.textContent = replay || globalThis.AIWSI18n.text(loading ? 'Terminal yükleniyor…' : 'Henüz terminal çıktısı yok.');
+      const preview = replay.slice(-4096) || globalThis.AIWSI18n.text(loading ? 'Terminal yükleniyor…' : 'Henüz terminal çıktısı yok.');
+      if (pre.textContent !== preview) pre.textContent = preview;
     };
     // Output not yet handed to xterm (see WRITE_PIECE), oldest first, and whether a piece of it is being parsed.
     let pieces = [], feeding = false;

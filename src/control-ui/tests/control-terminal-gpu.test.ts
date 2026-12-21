@@ -100,11 +100,14 @@ describe('terminal GPU rendering', () => {
     const current = open('live').view, closed = open('closed').view;
     current.receive(0, 'early'); closed.destroy();
     expect(current.element.textContent).toBe('early');
+    const history = '\x1b[32mstatus\x1b[0m'.repeat(1000);
+    current.receive(5, history);
+    expect(current.element.textContent).toBe(history.slice(-4096));
     Object.assign(window, { Terminal }); ready(); await resources;
     expect(current.terminal).toBeInstanceOf(Terminal);
     expect(closed.terminal).toBeNull();
-    current.receive(5, 'late');
-    expect(writes).toEqual(['early', 'late']);
+    current.receive(5 + history.length, 'late');
+    expect(writes).toEqual(['early' + history, 'late']);
     current.destroy();
   });
   it('gives WebGL only to shown terminals, at most twelve, and passes a context on when a terminal is hidden or closed', async () => {
