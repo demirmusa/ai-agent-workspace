@@ -6,8 +6,20 @@ function gitProject(){const current=activeScreen==='board'?project():null;return
 async function loadGit(){
   const current=gitProject();if(!current||git.loading)return;
   git.loading=true;gitLastLoad=Date.now();
-  try{const data=await api(`/projects/${encodeURIComponent(current.id)}/git`);if(gitProject()?.id===current.id){git.data=data;git.error='';projectFileViews.get(`${current.id}|${current.repositoryPath}`)?.refreshChanges();}}
-  catch(cause){if(gitProject()?.id===current.id){git.data=null;git.error=cause.message;}}
+  const path=`/projects/${encodeURIComponent(current.id)}/git`;
+  try{
+    // Retry the read once on a transport failure. HTTP errors already carry a status.
+    const data=await api(path).catch(async cause=>{
+      if(cause.name!=='TypeError'||cause.status)throw cause;
+      await new Promise(resolve=>setTimeout(resolve,500));
+      if(gitProject()?.id===current.id)return api(path);
+    });
+    if(data&&gitProject()?.id===current.id){git.data=data;git.error='';projectFileViews.get(`${current.id}|${current.repositoryPath}`)?.refreshChanges();}
+  }
+  catch(cause){if(gitProject()?.id===current.id){
+    if(cause.name==='TypeError'&&git.error!==cause.message)reportClientError(cause,`GET ${path}`);
+    git.data=null;git.error=cause.message;
+  }}
   // A project switch while this request ran was skipped by the loading guard; the new project loads now.
   finally{git.loading=false;renderGit();if(!$('#git-panel').hidden&&gitProject()&&gitProject().id!==current.id)void loadGit();}
 }

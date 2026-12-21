@@ -551,7 +551,15 @@ describe('control center renderer with the real local API', () => {
     // Git is read in the background, so the chip names the branch before the panel opens.
     await wait(() => expect(element('#git-status-label').textContent).toContain('main'));
     await writeFile(join(directory, 'note.txt'), 'note\n');
+    const base = window.fetch;
+    let reads = 0;
+    window.fetch = async (path, init) => {
+      if (String(path).endsWith('/git') && ++reads === 1) throw new TypeError('Failed to fetch');
+      return base(path, init);
+    };
     click('#git-status');
+    await wait(() => expect(reads).toBe(2));
+    window.fetch = base;
     expect(element('#git-panel').hidden).toBe(false); expect(element('#git-status').getAttribute('aria-expanded')).toBe('true');
     // The commit tab comes first and commits every change with the summary and description.
     await wait(() => expect(element('#git-panel .git-summary').textContent).toContain('1 commitlenmemiş değişiklik'));
@@ -1382,7 +1390,8 @@ describe('control center renderer with the real local API', () => {
     const builtHtml=await readFile(join(bundle,'index.html'),'utf8');
     expect(builtHtml).toMatch(/<template id="terminal-assets">[\s\S]*?src="\/vendor\/xterm\.js\?v=/);
     expect(builtHtml).toMatch(/<template id="markdown-assets">[\s\S]*?src="\/vendor\/purify\.js\?v=/);
-    vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer();
+    vi.stubEnv('AIWS_UI_TEST_BUNDLE',bundle);await remountRenderer({'aiws.sidebar-width':'222'});
+    expect(window.document.documentElement.style.getPropertyValue('--sidebar-width')).toBe('222px');
     // The page runs the minified bundle, not the separate files.
     expect(window.eval('String(applyState)')).not.toContain('\n');
     await createProject();

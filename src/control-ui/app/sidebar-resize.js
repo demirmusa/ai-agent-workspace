@@ -44,7 +44,7 @@ function applySidebarWidth(nextWidth,save=false){
   const changed=applied!==sidebarAppliedWidth;sidebarAppliedWidth=applied;
   if(changed){
     applyDetailWidth();
-    if(typeof placeTerminalDock==='function')placeTerminalDock();
+    placeTerminalDock();
   }
   return current;
 }
@@ -90,4 +90,3 @@ document.addEventListener('pointercancel',event=>{if(event.pointerId===sidebarDr
 window.addEventListener('blur',finishSidebarResize);
 window.addEventListener('pagehide',finishSidebarResize);
 window.addEventListener('resize',()=>{finishSidebarResize();applySidebarWidth();});
-applySidebarWidth();
