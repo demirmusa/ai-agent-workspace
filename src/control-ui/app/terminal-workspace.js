@@ -36,7 +36,7 @@ function listenTerminalRoot(entry,root){
   root.addEventListener('click',event=>{
     const shortcutsPop=root.querySelector('[data-shortcuts-pop]'),shortcutsToggle=root.querySelector('[data-shortcuts-toggle]');
     if(shortcutsPop&&!shortcutsPop.hidden&&!event.target.closest('[data-shortcuts-toggle]')&&!event.target.closest('[data-shortcuts-pop]')){shortcutsPop.hidden=true;shortcutsToggle.setAttribute('aria-expanded','false');}
-    const target=event.target.closest('button');if(!target||target.disabled)return;
+    const target=event.target.closest('button');if(!target||target.disabled||event.target.closest('.terminal-rename'))return;
     if(target.hasAttribute('data-shortcuts-toggle')){shortcutsPop.hidden=!shortcutsPop.hidden;target.setAttribute('aria-expanded',String(!shortcutsPop.hidden));}
     else if(target.dataset.terminalTitle){
       const runId=target.dataset.terminalTitle;clearTimeout(entry.renameTimer);
