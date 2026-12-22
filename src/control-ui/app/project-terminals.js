@@ -149,14 +149,19 @@ async function convertProjectTerminal(id,runId){
 }
 // workspace is where the pane shows: the project's Terminal tab or the All projects one.
 function startTerminalRename(id,runId,workspace=shellEntry(id)){
-  const entry=workspace,run=shellEntry(id).items.find(item=>item.id===runId),title=entry.element.querySelector(`[data-terminal-title="${CSS.escape(runId)}"]`);if(!run||!title)return;
+  const entry=workspace,run=shellEntry(id).items.find(item=>item.id===runId),paneRoot=entry.views.get(runId)?.pane||entry.element;
+  const title=paneRoot.querySelector(`[data-terminal-title="${CSS.escape(runId)}"]`);if(!run||!title)return;
   // A task session takes its name from the task.
   if(run.taskId){selectProjectTerminal(id,runId,{focus:true});return;}
-  entry.renaming=runId;const input=document.createElement('input');input.className='terminal-rename';input.value=terminalTitles(shellEntry(id).items.filter(item=>!item.taskId)).get(runId)||'';input.maxLength=80;input.setAttribute('aria-label',globalThis.AIWSI18n.text('Terminal adı'));
-  const label=title.querySelector('.terminal-tab-title');label.replaceChildren(input);input.focus();input.select();
+  entry.renaming=runId;
+  // Swap the title button for a non-interactive container while editing so Space types into the input instead of activating the button.
+  const host=document.createElement('span');host.className=title.className;host.dataset.terminalTitle=runId;host.append(...title.childNodes);title.replaceWith(host);
+  const input=document.createElement('input');input.className='terminal-rename';input.value=terminalTitles(shellEntry(id).items.filter(item=>!item.taskId)).get(runId)||'';input.maxLength=80;input.setAttribute('aria-label',globalThis.AIWSI18n.text('Terminal adı'));
+  const label=host.querySelector('.terminal-tab-title');label.replaceChildren(input);input.focus();input.select();
   const refresh=()=>{const pane=entry.views.get(runId);if(pane)pane.head='';updateShell(id);};
-  let done=false;const finish=async save=>{if(done)return;done=true;entry.renaming=null;const value=input.value.trim();if(save&&value&&value!==run.title){const previous=run.title;run.title=value;refresh();try{Object.assign(run,await api(`/projects/${id}/terminals/${runId}`,'PATCH',{title:value}));}catch(error){run.title=previous;toast(error.message);}}refresh();entry.element.querySelector(`[data-terminal-title="${CSS.escape(runId)}"]`)?.focus();};
+  let done=false;const finish=async save=>{if(done)return;done=true;entry.renaming=null;const value=input.value.trim();if(save&&value&&value!==run.title){const previous=run.title;run.title=value;refresh();try{Object.assign(run,await api(`/projects/${id}/terminals/${runId}`,'PATCH',{title:value}));}catch(error){run.title=previous;toast(error.message);}}refresh();(entry.views.get(runId)?.pane||entry.element).querySelector(`[data-terminal-title="${CSS.escape(runId)}"]`)?.focus();};
   input.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Enter'){event.preventDefault();void finish(true);}if(event.key==='Escape'){event.preventDefault();void finish(false);}});
+  input.addEventListener('keyup',event=>event.stopPropagation());
   input.addEventListener('blur',()=>void finish(true));input.addEventListener('click',event=>event.stopPropagation());
 }
 function updateShell(id){

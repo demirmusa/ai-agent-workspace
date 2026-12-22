@@ -5574,9 +5574,16 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(agentPane.textContent!.split('CODEX_TUI_READY').length).toBe(3));
     // Rename inline with F2 on the title (a double-click on the header shows the terminal in full view instead).
     element(`[data-terminal-title="${agent!.id}"]`).dispatchEvent(new window.KeyboardEvent('keydown',{key:'F2',bubbles:true,cancelable:true}) as unknown as Event);
-    const rename=element<HTMLInputElement>('.terminal-rename');rename.value='Reviewer';rename.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}) as unknown as Event);
-    await wait(()=>expect(server.service.projectTerminals.get(project.id,agent!.id).run.title).toBe('Reviewer'));
-    await wait(()=>expect(element(`[data-terminal-title="${agent!.id}"]`).textContent).toContain('Reviewer'));
+    const rename=element<HTMLInputElement>('.terminal-rename');
+    // The rename input lives outside any button element so pressing Space types a space instead of activating the title button.
+    expect(rename.closest('button')).toBeNull();
+    rename.dispatchEvent(new window.KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true,cancelable:true}) as unknown as Event);
+    rename.dispatchEvent(new window.KeyboardEvent('keyup',{key:' ',code:'Space',bubbles:true,cancelable:true}) as unknown as Event);
+    expect(window.document.querySelector('.terminal-rename')).toBe(rename);
+    rename.value='Reviewer logs';rename.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}) as unknown as Event);
+    await wait(()=>expect(server.service.projectTerminals.get(project.id,agent!.id).run.title).toBe('Reviewer logs'));
+    await wait(()=>expect(element(`[data-terminal-title="${agent!.id}"]`).textContent).toContain('Reviewer logs'));
+    expect(element(`[data-terminal-title="${agent!.id}"]`).tagName).toBe('BUTTON');
     // Keyboard: Ctrl+PageUp moves to the previous terminal.
     window.document.body.dispatchEvent(new window.KeyboardEvent('keydown',{key:'PageUp',ctrlKey:true,bubbles:true,cancelable:true}) as unknown as Event);
     await wait(()=>expect(element(`[data-terminal-title="${shell!.id}"]`).getAttribute('aria-current')).toBe('true'));
