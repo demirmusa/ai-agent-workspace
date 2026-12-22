@@ -6,8 +6,8 @@
 
 **All your coding agents in one place.**
 
-A local-first Kanban board and desktop app that runs Claude Code, Codex and other coding agents in parallel,<br>
-each task in its own Git branch and worktree, and merges the result for you.
+Run Claude Code, Codex and other coding agents from a local-first Kanban board.<br>
+Plan tasks, follow agents in real time and review changes in the desktop app or your browser.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A5%2022.13-339933?logo=node.js&logoColor=white)
@@ -17,29 +17,32 @@ each task in its own Git branch and worktree, and merges the result for you.
 
 </div>
 
+> [!NOTE]
+> **I haven't released v1 yet.** I use AI Agent Workspace on my own projects and keep improving it as I go.
+
 https://github.com/user-attachments/assets/0192f416-2aa2-451e-bb12-352fbd436df7
 
 ## What is it?
 
-AI Agent Workspace (AIWS) is a control center for the coding agents you already use. You describe the work, it
-becomes cards on a board, and agents pick the cards up on your own machine: in parallel, each one isolated in its
-own branch and worktree. When a task passes, AIWS merges it into your main branch and cleans up after itself.
+In AI Agent Workspace (AIWS), each card is a task for a coding agent. Move a card to **Ready** and an agent
+picks it up on your machine as soon as a slot is free and its dependencies are done. Open the card to follow
+the agent's work, answer questions and review the diff.
 
 - **Local first.** Projects, tasks and history are stored on your device. No account and no cloud service are required.
 - **Uses your existing agent CLIs.** Claude Code, Codex, OpenCode, Antigravity and GitHub Copilot run with the logins
   and subscriptions you already have.
-- **GitHub is optional.** Connect a project to GitHub Projects and you can add work from your phone; the agent
-  answers on the issue.
+- **Optional integrations.** Sync tasks with GitHub Projects or Azure Boards, or keep the board entirely local.
 
 ![The board: tasks flow from Backlog to Done while agents work in parallel](media/screenshots/board.png)
 
 ## Quick start
 
-You need [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/), the
-[Rust toolchain](https://rustup.rs) (the build compiles a native `aiws` binary; see
-[Installation](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain)), and at least one agent CLI
-installed and signed in (for example [Claude Code](https://code.claude.com/docs) or
-[Codex](https://developers.openai.com/codex/cli)).
+Install [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/) and the
+[Rust toolchain](https://rustup.rs). The build compiles the native `aiws` binary from source.
+Install and sign in to at least one agent CLI, such as [Claude Code](https://code.claude.com/docs)
+or [Codex](https://developers.openai.com/codex/cli).
+On Linux, also install Python 3, `make` and a C++ compiler. See the
+[installation guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain) for Windows toolchain options.
 
 ### Windows
 
@@ -66,11 +69,12 @@ npm run desktop   # downloads Electron on first run, builds, opens the app
 
 ### Your first task
 
-1. Click **+** next to **Workspace** (**New project**) and pick the folder of a project you want agents to work on.
+1. Click **+** next to your workspace name, choose a project folder and save the project.
 2. Click **New task**, describe what you want, and create it. Or click **Prepare with AI**, explain the goal in
    your own words, and let it split the work into tasks.
-3. Move the card to **Ready**. An agent starts on its own; click the card to watch it work, answer its questions
-   and review the changes.
+3. Move the card to **Ready**. Open it to follow the run and answer any questions.
+4. When the card reaches **Review**, check the changes. Ask for revisions in **Chat** or move the card to **Done**.
+   With **Automatic merge** enabled, successful tasks skip manual review.
 
 Prefer the browser over the desktop app? Run `npm run build` and `npm run control` in `src`, then open
 <http://127.0.0.1:4317>. More options are in the [installation guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation).
@@ -83,15 +87,16 @@ Prefer the browser over the desktop app? Run `npm run build` and `npm run contro
 
 **Just say what you need**
 
-Describe the work once. *Prepare with AI* turns it into focused tasks with dependencies; you review them and create.
+Describe your goal. *Prepare with AI* drafts tasks and their dependencies for you to review before adding them to the board.
 
 <img src="media/screenshots/prepare-with-ai.jpg" alt="Prepare with AI drafting tasks">
 </td>
 <td width="50%" valign="top">
 
-**Agents run in parallel and never collide**
+**Run agents in parallel**
 
-Every task gets its own branch and worktree. Tasks that wait on another task start only after it is merged.
+Enable **Run tasks in separate Git worktrees** in **Project settings** so each task gets its own working directory.
+Set **Concurrent agents** in **Settings** to choose how many can run at once.
 
 <img src="media/screenshots/parallel-agents.jpg" alt="Agents running in parallel">
 </td>
@@ -127,7 +132,7 @@ Agent CLIs, shells and your dev server side by side. Resize, swap, add more; ses
 
 **Files, editor and Git built in**
 
-A file tree with live Git changes, a full code editor for small fixes, and a Git panel for branches and worktrees.
+Edit files side by side, preview Markdown and images, and inspect branches and worktrees in the Git panel.
 
 <img src="media/screenshots/file-editor.jpg" alt="Built-in file editor">
 </td>
@@ -186,12 +191,16 @@ AIWS starts the CLI that is installed on your machine, under your account. It do
              v                       v
         Control server  (127.0.0.1, your machine)
           |           |                 |
-   SQLite data    agent CLIs        GitHub (optional)
-  (~/.aiws)     in Git worktrees    Projects, issues, PRs
+   SQLite data    agent CLIs        Optional integrations
+  (~/.aiws)     in project folders  GitHub, Azure DevOps
 ```
 
-The desktop app starts a local server that owns your data, launches agent processes in real terminals, prepares a
-worktree per task, and delivers the result by merging the branch or opening a pull request.
+The desktop app starts a local server that stores your data and runs your agent CLIs. In a Git repository,
+AIWS creates a branch for each task. Without worktrees, tasks share the project's checkout and run one at a time.
+With separate worktrees enabled, agents can work on the same repository in parallel.
+
+AIWS can open a pull request or merge the task branch locally. After a successful merge, it cleans up the
+task branch and worktree.
 
 ## Documentation
 
@@ -205,6 +214,7 @@ The full guide lives in the **[wiki](https://github.com/demirmusa/ai-agent-works
 | [AI providers](https://github.com/demirmusa/ai-agent-workspace/wiki/AI-Providers) | [Agent Console and sessions](https://github.com/demirmusa/ai-agent-workspace/wiki/Agent-Console-and-Sessions) | [Docker deployment](https://github.com/demirmusa/ai-agent-workspace/wiki/Docker-Deployment) |
 | [FAQ](https://github.com/demirmusa/ai-agent-workspace/wiki/FAQ) | [Git, worktrees and merging](https://github.com/demirmusa/ai-agent-workspace/wiki/Git-Worktrees-and-Merging) | [Plugins and themes](https://github.com/demirmusa/ai-agent-workspace/wiki/Plugins-and-Themes) |
 | [Troubleshooting](https://github.com/demirmusa/ai-agent-workspace/wiki/Troubleshooting) | [GitHub integration](https://github.com/demirmusa/ai-agent-workspace/wiki/GitHub-Integration) | [Security](https://github.com/demirmusa/ai-agent-workspace/wiki/Security) |
+| [Terminals, files and voice](https://github.com/demirmusa/ai-agent-workspace/wiki/Terminals-Files-and-Voice) | [Azure DevOps integration](https://github.com/demirmusa/ai-agent-workspace/wiki/Azure-DevOps-Integration) | [Kubernetes deployment](https://github.com/demirmusa/ai-agent-workspace/wiki/Kubernetes-Deployment) |
 
 ## Security
 
