@@ -168,3 +168,69 @@ it('repaints live terminals from the theme tokens when the theme changes', async
   expect(view.terminal.options.minimumContrastRatio).toBe(4.5);
   view.destroy();await window.happyDOM.abort();await window.happyDOM.close();
 });
+
+it('opens OSC 8 and plain http(s) terminal links in the browser, including wrapped URLs, without firing on selections', async () => {
+  const window = new Window();
+  let selected = false;
+  let provider: { provideLinks: (lineNumber: number, callback: (links?: any[]) => void) => void } | null = null;
+  const open = vi.fn();
+  const makeLine = (text: string, isWrapped = false) => ({
+    isWrapped,
+    length: text.length,
+    getTrimmedLength: () => text.trimEnd().length,
+    translateToString: (trim?: boolean) => (trim ? text.trimEnd() : text),
+    getCell: (col: number) => ({ getWidth: () => 1, getChars: () => text[col] ?? '' }),
+  });
+  const lines = [
+    makeLine('See (https://example.com/a_(b)). and http://localhost:3000/app,'),
+    makeLine('Wrapped: https://github.com/demirmusa/ai-agent-'),
+    makeLine('workspace/pull/195.', true),
+  ];
+  class Terminal {
+    options: any;
+    buffer = { active: { length: lines.length, getLine: (index: number) => lines[index] } };
+    constructor(options: any) { this.options = options; }
+    open() {}
+    attachCustomKeyEventHandler() {}
+    hasSelection() { return selected; }
+    registerLinkProvider(registered: typeof provider) { provider = registered; return { dispose() {} }; }
+    onData() { return { dispose() {} }; }
+    onResize() { return { dispose() {} }; }
+    write() {}
+    dispose() {}
+  }
+  Object.assign(window, { Terminal, open, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} });
+  window.eval(await readFile(new URL('../ui-common.js', import.meta.url), 'utf8'));
+  window.eval(await readFile(new URL('../terminal.js', import.meta.url), 'utf8'));
+  const host = window.document.createElement('div'); window.document.body.append(host);
+  const view = (window as any).AIWSTerminal.create(host, { run: { id: 'links-test', terminalMode: 'pty', status: 'running' }, onInput: vi.fn(), onResize: vi.fn() });
+
+  // OSC 8 links use the custom linkHandler instead of xterm's empty window.open() fallback.
+  view.terminal.options.linkHandler.activate({ button: 0 }, 'https://example.com/osc8');
+  expect(open).toHaveBeenLastCalledWith('https://example.com/osc8', '_blank', 'noopener,noreferrer');
+  view.terminal.options.linkHandler.activate({ button: 0 }, 'http://127.0.0.1:4317/health');
+  expect(open).toHaveBeenLastCalledWith('http://127.0.0.1:4317/health', '_blank', 'noopener,noreferrer');
+  open.mockClear();
+  view.terminal.options.linkHandler.activate({ button: 0 }, 'javascript:alert(1)');
+  view.terminal.options.linkHandler.activate({ button: 0 }, 'https://user:pass@example.com/');
+  selected = true;
+  view.terminal.options.linkHandler.activate({ button: 0 }, 'https://example.com/selected');
+  expect(open).not.toHaveBeenCalled();
+  selected = false;
+
+  // Plain URLs on single and wrapped lines are detected with clean boundaries and open in the browser.
+  let detected: any[] | undefined;
+  provider!.provideLinks(1, result => { detected = result; });
+  expect(detected?.map(item => item.text)).toEqual(['https://example.com/a_(b)', 'http://localhost:3000/app']);
+  expect(detected?.[0].range).toEqual({ start: { x: 6, y: 1 }, end: { x: 30, y: 1 } });
+  detected![1].activate({ button: 0 }, detected![1].text);
+  expect(open).toHaveBeenLastCalledWith('http://localhost:3000/app', '_blank', 'noopener,noreferrer');
+
+  provider!.provideLinks(2, result => { detected = result; });
+  expect(detected?.map(item => item.text)).toEqual(['https://github.com/demirmusa/ai-agent-workspace/pull/195']);
+  expect(detected?.[0].range).toEqual({ start: { x: 10, y: 2 }, end: { x: 18, y: 3 } });
+  detected![0].activate({ button: 0 }, detected![0].text);
+  expect(open).toHaveBeenLastCalledWith('https://github.com/demirmusa/ai-agent-workspace/pull/195', '_blank', 'noopener,noreferrer');
+
+  view.destroy(); await window.happyDOM.abort(); await window.happyDOM.close();
+});

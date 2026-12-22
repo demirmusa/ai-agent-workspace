@@ -41,7 +41,7 @@
     }
     try{const value=read();return value&&typeof value==='object'?value:null;}catch{return null;}
   }
-  const safeUrl=value=>{try{const url=new URL(String(value));return ['http:','https:'].includes(url.protocol)?url.href:null;}catch{return null;}};
+  const safeUrl=value=>global.AIWSUI.safeHttpUrl(value);
   function outputSources(value){
     const lines=String(value||'').split('\n'),sources=new Map();let active=null;
     for(let index=0;index<Math.min(lines.length,500)&&sources.size<12;index++){

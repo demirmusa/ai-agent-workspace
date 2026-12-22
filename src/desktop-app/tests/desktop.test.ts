@@ -108,9 +108,17 @@ describe('Electron control center boundary', () => {
     expect(window.webContents.permissionCheck({}, 'geolocation', 'http://127.0.0.1:4319')).toBe(false);
     expect(window.webContents.permissionCheck({}, 'media', 'https://example.com')).toBe(false);
     expect(window.webContents.open({ url: 'file:///etc/passwd' })).toEqual({ action: 'deny' });
+    expect(window.webContents.open({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' });
+    expect(window.webContents.open({ url: 'https://user:pass@example.com/' })).toEqual({ action: 'deny' });
+    expect(window.webContents.open({ url: 'http://user:pass@localhost:3000/' })).toEqual({ action: 'deny' });
+    expect(window.webContents.open({ url: 'mailto:' })).toEqual({ action: 'deny' });
     expect(mocks.external).not.toHaveBeenCalled();
     expect(window.webContents.open({ url: 'https://github.com/owner/repository' })).toEqual({ action: 'deny' });
-    expect(mocks.external).toHaveBeenCalledWith('https://github.com/owner/repository');
+    expect(mocks.external).toHaveBeenLastCalledWith('https://github.com/owner/repository');
+    expect(window.webContents.open({ url: 'http://localhost:3000/dashboard' })).toEqual({ action: 'deny' });
+    expect(mocks.external).toHaveBeenLastCalledWith('http://localhost:3000/dashboard');
+    expect(window.webContents.open({ url: 'mailto:dev@example.com' })).toEqual({ action: 'deny' });
+    expect(mocks.external).toHaveBeenLastCalledWith('mailto:dev@example.com');
     const permission = vi.fn(); window.webContents.permission({}, 'camera', permission, { requestingUrl: 'http://127.0.0.1:4319/' }); expect(permission).toHaveBeenCalledWith(false);
     const copy = vi.fn(); window.webContents.permission({}, 'clipboard-sanitized-write', copy, { requestingUrl: 'http://127.0.0.1:4319/' }); expect(copy).toHaveBeenCalledWith(true);
     const foreignCopy = vi.fn(); window.webContents.permission({}, 'clipboard-sanitized-write', foreignCopy, { requestingUrl: 'https://example.com/' }); expect(foreignCopy).toHaveBeenCalledWith(false);
