@@ -4,10 +4,10 @@
 
 # AI Agent Workspace
 
-**All your coding agents in one place.**
+**One board for your AI coding tools.**
 
-A local-first Kanban board and desktop app that runs Claude Code, Codex and other coding agents in parallel,<br>
-each task in its own Git branch and worktree, and merges the result for you.
+Run Claude Code, Codex and other coding tools on your own machine.<br>
+Plan tasks, follow runs in real time and review changes in the desktop app or your browser.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A5%2022.13-339933?logo=node.js&logoColor=white)
@@ -21,25 +21,25 @@ https://github.com/user-attachments/assets/0192f416-2aa2-451e-bb12-352fbd436df7
 
 ## What is it?
 
-AI Agent Workspace (AIWS) is a control center for the coding agents you already use. You describe the work, it
-becomes cards on a board, and agents pick the cards up on your own machine: in parallel, each one isolated in its
-own branch and worktree. When a task passes, AIWS merges it into your main branch and cleans up after itself.
+AI Agent Workspace (AIWS) is a local-first Kanban board. Move a card to **Ready** and AIWS runs your chosen
+CLI as soon as a slot is free and the task's dependencies are done. Open the card to follow the run,
+answer questions and review the diff.
 
 - **Local first.** Projects, tasks and history are stored on your device. No account and no cloud service are required.
-- **Uses your existing agent CLIs.** Claude Code, Codex, OpenCode, Antigravity and GitHub Copilot run with the logins
+- **Uses your existing CLIs.** Claude Code, Codex, OpenCode, Antigravity and GitHub Copilot run with the logins
   and subscriptions you already have.
-- **GitHub is optional.** Connect a project to GitHub Projects and you can add work from your phone; the agent
-  answers on the issue.
+- **Optional integrations.** Sync tasks with GitHub Projects or Azure Boards, or keep the board entirely local.
 
-![The board: tasks flow from Backlog to Done while agents work in parallel](media/screenshots/board.png)
+![Tasks running in parallel on the Kanban board](media/screenshots/board.png)
 
 ## Quick start
 
-You need [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/), the
-[Rust toolchain](https://rustup.rs) (the build compiles a native `aiws` binary; see
-[Installation](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain)), and at least one agent CLI
-installed and signed in (for example [Claude Code](https://code.claude.com/docs) or
-[Codex](https://developers.openai.com/codex/cli)).
+Install [Node.js 22.13 or newer](https://nodejs.org/), [Git](https://git-scm.com/) and the
+[Rust toolchain](https://rustup.rs). The build compiles the native `aiws` binary from source.
+Install and sign in to at least one supported CLI, such as [Claude Code](https://code.claude.com/docs)
+or [Codex](https://developers.openai.com/codex/cli).
+On Linux, also install Python 3, `make` and a C++ compiler. See the
+[installation guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation#rust-toolchain) for Windows toolchain options.
 
 ### Windows
 
@@ -60,17 +60,18 @@ and opens the desktop app. Run it again any time you pull a new version.
 git clone https://github.com/demirmusa/ai-agent-workspace.git
 cd ai-agent-workspace/src
 npm install
-npm link          # makes the aiws command available to agents
+npm link          # makes the aiws command available on PATH
 npm run desktop   # downloads Electron on first run, builds, opens the app
 ```
 
 ### Your first task
 
-1. Click **+** next to **Workspace** (**New project**) and pick the folder of a project you want agents to work on.
+1. Click **+** next to your workspace name, choose a project folder and save the project.
 2. Click **New task**, describe what you want, and create it. Or click **Prepare with AI**, explain the goal in
    your own words, and let it split the work into tasks.
-3. Move the card to **Ready**. An agent starts on its own; click the card to watch it work, answer its questions
-   and review the changes.
+3. Move the card to **Ready**. Open it to follow the run and answer any questions.
+4. When the card reaches **Review**, check the changes. Ask for revisions in **Chat** or move the card to **Done**.
+   With **Automatic merge** enabled, successful tasks skip manual review.
 
 Prefer the browser over the desktop app? Run `npm run build` and `npm run control` in `src`, then open
 <http://127.0.0.1:4317>. More options are in the [installation guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation).
@@ -83,35 +84,36 @@ Prefer the browser over the desktop app? Run `npm run build` and `npm run contro
 
 **Just say what you need**
 
-Describe the work once. *Prepare with AI* turns it into focused tasks with dependencies; you review them and create.
+Describe your goal. *Prepare with AI* drafts tasks and their dependencies for you to review before adding them to the board.
 
 <img src="media/screenshots/prepare-with-ai.jpg" alt="Prepare with AI drafting tasks">
 </td>
 <td width="50%" valign="top">
 
-**Agents run in parallel and never collide**
+**Run tasks in parallel**
 
-Every task gets its own branch and worktree. Tasks that wait on another task start only after it is merged.
+Enable **Run tasks in separate Git worktrees** in **Project settings** so each task gets its own working directory.
+Set **Concurrent agents** in **Settings** to choose how many can run at once.
 
-<img src="media/screenshots/parallel-agents.jpg" alt="Agents running in parallel">
+<img src="media/screenshots/parallel-agents.jpg" alt="Tasks running in parallel">
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-**Watch any agent work**
+**Follow a task in real time**
 
 Open a card to read the chat, follow tool calls and diffs, or drop into the real CLI in Agent Console.
 
-<img src="media/screenshots/agent-console.jpg" alt="Agent chat and console">
+<img src="media/screenshots/agent-console.jpg" alt="Task chat and Agent Console">
 </td>
 <td valign="top">
 
-**Agents that spawn agents**
+**Inspect the context window**
 
-Subagents and their own helpers appear as a live tree. Open any of them to see exactly what it did.
+Open **Context** to see what takes up space in the current run's context window.
 
-<img src="media/screenshots/subagents.jpg" alt="Subagent hierarchy">
+<img src="media/screenshots/context-window.jpg" alt="Context window usage breakdown">
 </td>
 </tr>
 <tr>
@@ -119,7 +121,7 @@ Subagents and their own helpers appear as a live tree. Open any of them to see e
 
 **Terminals beside your work**
 
-Agent CLIs, shells and your dev server side by side. Resize, swap, add more; sessions survive a page reload.
+Run CLIs, shells and your dev server side by side. Resize or rearrange terminals and keep sessions open across page reloads.
 
 <img src="media/screenshots/terminals.jpg" alt="Terminals side by side">
 </td>
@@ -127,7 +129,7 @@ Agent CLIs, shells and your dev server side by side. Resize, swap, add more; ses
 
 **Files, editor and Git built in**
 
-A file tree with live Git changes, a full code editor for small fixes, and a Git panel for branches and worktrees.
+Edit files side by side, preview Markdown and images, and inspect branches and worktrees in the Git panel.
 
 <img src="media/screenshots/file-editor.jpg" alt="Built-in file editor">
 </td>
@@ -137,35 +139,33 @@ A file tree with live Git changes, a full code editor for small fixes, and a Git
 
 **Add work from GitHub, from anywhere**
 
-Open an issue on your GitHub Project and set it to Ready. An agent on your machine takes it and replies on the issue.
+Set an issue to Ready in GitHub Projects. AIWS runs the task on your machine and posts a reply on the issue.
 
-<img src="media/screenshots/github-answer.jpg" alt="The agent answers on the GitHub issue">
+<img src="media/screenshots/github-answer.jpg" alt="Task result posted on a GitHub issue">
 </td>
 <td valign="top">
 
 **Every run, token and dollar**
 
-A dashboard across all projects and agents: runs, success rate, token usage, cost and who is doing what right now.
+Track active runs, success rates, token usage and costs across projects and providers.
 
 <img src="media/screenshots/dashboard.png" alt="Dashboard">
 </td>
 </tr>
 </table>
 
-And more:
+### More features
 
-- **Reusable agents, skills and workflows.** Define agents with instructions, context and skill packages, start from
-  163 community templates, and chain agents into multi-stage workflows.
 - **Scheduled and recurring tasks.** Run work once at a set time, every day, on chosen weekdays, monthly or by cron.
-- **Questions and approvals.** Agents ask you through one channel; you get a notification and answer in the task.
+- **Questions and approvals.** Get a notification when a task needs your input and reply directly on the card.
 - **Session history.** Browse, resume or convert your existing Claude Code and Codex sessions, and move a
   conversation from one provider to another.
 - **Usage at a glance.** Remaining short-term and weekly quota for your providers in the status bar.
 - **Plugins and themes.** Add pages, menu items, task fields, server routes and color themes.
 - **Voice dictation, light and dark themes, English and Turkish UI.**
-- **A full CLI.** Everything in the app is available through `aiws control`, so agents can manage projects too.
+- **Command-line access.** Manage projects, create tasks and check runs with `aiws control`.
 
-## Supported agents
+## Supported CLIs
 
 | Provider | CLI | Notes |
 | --- | --- | --- |
@@ -186,12 +186,16 @@ AIWS starts the CLI that is installed on your machine, under your account. It do
              v                       v
         Control server  (127.0.0.1, your machine)
           |           |                 |
-   SQLite data    agent CLIs        GitHub (optional)
-  (~/.aiws)     in Git worktrees    Projects, issues, PRs
+   SQLite data    coding CLIs       Optional integrations
+  (~/.aiws)     in project folders  GitHub, Azure DevOps
 ```
 
-The desktop app starts a local server that owns your data, launches agent processes in real terminals, prepares a
-worktree per task, and delivers the result by merging the branch or opening a pull request.
+The desktop app starts a local server that stores your data and runs your chosen CLI. In a Git repository,
+AIWS creates a branch for each task. Without worktrees, tasks share the project's checkout and run one at a time.
+With separate worktrees enabled, tasks can run in parallel in the same repository.
+
+AIWS can open a pull request or merge the task branch locally. After a successful merge, it cleans up the
+task branch and worktree.
 
 ## Documentation
 
@@ -201,22 +205,23 @@ The full guide lives in the **[wiki](https://github.com/demirmusa/ai-agent-works
 | --- | --- | --- |
 | [Installation](https://github.com/demirmusa/ai-agent-workspace/wiki/Installation) | [Board and tasks](https://github.com/demirmusa/ai-agent-workspace/wiki/Board-and-Tasks) | [CLI reference](https://github.com/demirmusa/ai-agent-workspace/wiki/CLI-Reference) |
 | [Quick start](https://github.com/demirmusa/ai-agent-workspace/wiki/Quick-Start) | [Planning with AI](https://github.com/demirmusa/ai-agent-workspace/wiki/Planning-with-AI) | [HTTP API](https://github.com/demirmusa/ai-agent-workspace/wiki/HTTP-API) |
-| [Core concepts](https://github.com/demirmusa/ai-agent-workspace/wiki/Core-Concepts) | [Agents, skills and workflows](https://github.com/demirmusa/ai-agent-workspace/wiki/Agents-Skills-and-Workflows) | [Configuration](https://github.com/demirmusa/ai-agent-workspace/wiki/Configuration) |
+| [Core concepts](https://github.com/demirmusa/ai-agent-workspace/wiki/Core-Concepts) | [Schedules and general workspace](https://github.com/demirmusa/ai-agent-workspace/wiki/Schedules-and-General-Workspace) | [Configuration](https://github.com/demirmusa/ai-agent-workspace/wiki/Configuration) |
 | [AI providers](https://github.com/demirmusa/ai-agent-workspace/wiki/AI-Providers) | [Agent Console and sessions](https://github.com/demirmusa/ai-agent-workspace/wiki/Agent-Console-and-Sessions) | [Docker deployment](https://github.com/demirmusa/ai-agent-workspace/wiki/Docker-Deployment) |
 | [FAQ](https://github.com/demirmusa/ai-agent-workspace/wiki/FAQ) | [Git, worktrees and merging](https://github.com/demirmusa/ai-agent-workspace/wiki/Git-Worktrees-and-Merging) | [Plugins and themes](https://github.com/demirmusa/ai-agent-workspace/wiki/Plugins-and-Themes) |
 | [Troubleshooting](https://github.com/demirmusa/ai-agent-workspace/wiki/Troubleshooting) | [GitHub integration](https://github.com/demirmusa/ai-agent-workspace/wiki/GitHub-Integration) | [Security](https://github.com/demirmusa/ai-agent-workspace/wiki/Security) |
+| [Terminals, files and voice](https://github.com/demirmusa/ai-agent-workspace/wiki/Terminals-Files-and-Voice) | [Azure DevOps integration](https://github.com/demirmusa/ai-agent-workspace/wiki/Azure-DevOps-Integration) | [Kubernetes deployment](https://github.com/demirmusa/ai-agent-workspace/wiki/Kubernetes-Deployment) |
 
 ## Security
 
-Agents run on your machine with your account's permissions, and the control server can read files and run commands
+CLIs run on your machine with your account's permissions, and the control server can read files and run commands
 in your projects. It listens on `127.0.0.1` by default; exposing it to a network requires an access token. Only run
 tasks and install plugins you trust. Details: [Security](https://github.com/demirmusa/ai-agent-workspace/wiki/Security).
 
 ## Contributing
 
 The application lives in `src/`. Start with the
-[development guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Development); the repository rules for both
-people and agents are in [AGENTS.md](AGENTS.md).
+[development guide](https://github.com/demirmusa/ai-agent-workspace/wiki/Development) and read the repository
+rules in [AGENTS.md](AGENTS.md).
 
 ```bash
 cd src
@@ -227,6 +232,7 @@ npm test
 
 ## License
 
-[MIT](LICENSE). Agent templates are from
-[VoltAgent/awesome-claude-code-subagents](https://github.com/VoltAgent/awesome-claude-code-subagents) (MIT).
-Provider names and logos belong to their owners; this project is not affiliated with them.
+[MIT](LICENSE). Provider names and logos belong to their owners. This project is not affiliated with them.
+
+> [!NOTE]
+> **I haven't released v1 yet.** I use AI Agent Workspace on my own projects and keep improving it as I go.
