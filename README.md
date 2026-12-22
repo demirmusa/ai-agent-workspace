@@ -17,9 +17,6 @@ Plan tasks, follow agents in real time and review changes in the desktop app or 
 
 </div>
 
-> [!NOTE]
-> **I haven't released v1 yet.** I use AI Agent Workspace on my own projects and keep improving it as I go.
-
 https://github.com/user-attachments/assets/0192f416-2aa2-451e-bb12-352fbd436df7
 
 ## What is it?
@@ -240,3 +237,6 @@ npm test
 [MIT](LICENSE). Agent templates are from
 [VoltAgent/awesome-claude-code-subagents](https://github.com/VoltAgent/awesome-claude-code-subagents) (MIT).
 Provider names and logos belong to their owners; this project is not affiliated with them.
+
+> [!NOTE]
+> **I haven't released v1 yet.** I use AI Agent Workspace on my own projects and keep improving it as I go.
