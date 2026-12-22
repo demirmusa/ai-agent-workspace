@@ -130,13 +130,11 @@ Common `tasks create` / `tasks update` options:
 |---|---|
 | `--description <text>` | Task instructions |
 | `--provider <id>` | `codex`, `claude`, `opencode`, `agy`, `copilot` or `command` |
-| `--agent <id>` | Agent profile; its provider and model are inherited |
 | `--model <model>`, `--account <id>` | Model override; Claude Code account (claude-swap number) |
 | `--skills <ids>` | Extra comma-separated skill IDs |
 | `--status <status>` | Initial status, default `backlog`; `ready` queues it |
 | `--priority <n>` | High=3, Medium=2, Low=1 |
 | `--depends-on <ids>`, `--blocked-by <refs>` | Prerequisite task IDs; local IDs or linked `#issue` numbers |
-| `--workflow <id>`, `--requested-actions <names>` | Workflow and semantic follow-ups such as `deploy` |
 | `--tags <tags>`, `--milestone <id\|none>` | Labels and milestone |
 | `--terminal <stream\|pty>` | Output mode |
 | `--base-branch <branch>` | Source branch for the task |
@@ -179,7 +177,6 @@ aiws control complete --failed --summary "Could not finish"
 aiws control transfer download --workspace /workspace --input /run/aiws/input --skills /run/aiws/skills
 aiws control transfer upload --workspace /workspace
 aiws control session                       # record the provider session on the task
-aiws control request deploy                # ask for the task's deploy stage (replaces its requested actions)
 aiws control organize task_ID --depends-on task_A,task_B --priority 3 --status ready   # the task queue organizer
 aiws control questions list
 aiws control questions answer question_ID "Version 2; keep v1 clients working."
@@ -189,18 +186,14 @@ aiws control questions answer question_ID "Version 2; keep v1 clients working."
 
 `transfer download` and `transfer upload` are the init and finish steps of a worker that shares no disk with the service ([Workspace transfer](HTTP-API#workspace-transfer)). `download` clones the task branch into an empty `--workspace` folder (without a remote) and unpacks the run input and skills into empty `--input` and `--skills` folders; entries that would leave their folder, absolute paths, symbolic links and damaged entries are refused, and what the download wrote is removed again; only empty folders are filled. Archives and bundles are streamed through a private temporary folder, which is removed however the command ends. `upload` commits what is left uncommitted and uploads the new commits of the task branch; the service delivers them. `complete` run in such a workspace (the current folder or `--workspace`) uploads first, so the run's result is on the service before the run completes. Both take `--timeout <seconds>` (default 900).
 
-## Agents, skills and workflows
+## Skills
 
 ```bash
 aiws control skills create "Code review" --file D:\Skills\review\SKILL.md
 aiws control skills import D:\Skills\review          # folder on the backend host
-aiws control agents create "Backend developer" --provider codex --instructions "Follow the repo rules." --skills skill_ID
-aiws control agents update agent_ID --instructions-file notes.txt --context-file context.txt
-aiws control agents directory                        # colleagues, capabilities, availability
-aiws control workflows create "Build and deploy" --project project_ID --trigger always --steps-file steps.json
 ```
 
-`agents`, `skills` and `workflows` each support `list`, `show`, `create`, `update` and `delete`. Details: [Agents, Skills and Workflows](Agents-Skills-and-Workflows).
+Use `aiws control skills` to list, show, create, update or delete skills. Attach them directly to tasks with `--skills`.
 
 ## Schedules and milestones
 

@@ -108,7 +108,7 @@ System administrators only (single-user mode: the local user and the control tok
 
 | `type` | Content |
 |---|---|
-| `state` | First message: full [live state](#live-state). A collection patch's `outside` lists the ids in `upsert` that are not live; a client may ignore those it does not hold. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. `upsert` also carries changed tasks, runs and questions that are not live (a task that was just done, a new backlog task), so a client that loaded them keeps them current. Full snapshots contain only live records. The accompanying `records: { [collection]: { remove?, created?, upsert? } }` lists removed and created ids and supplies changed non-live records for clients that hold them. A collection patch's `created` lists the ids in `upsert` that were created since the previous message, which tells a new record from one the client simply had not loaded. Keep records in arrival order and append new ones; only `projects`, `agents`, `skills`, `workflows` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }`: `open` as the sidebar counts (not archived, done, cancelled or a session continuation), `statuses` the board's tasks by status (not archived, not a session continuation), `archived` the archived tasks, `milestones` each milestone's `{ open, closed }` tasks (done and cancelled are closed; archived ones count, session continuations do not), `labels` the tasks that are not archived of each label (lower case). Every task carries `runUsage` (`{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd, costComplete, runs }`) once a run of it reported usage: its runs' usage summed, since the state holds only some of its runs |
+| `state` | First message: full [live state](#live-state). A collection patch's `outside` lists the ids in `upsert` that are not live; a client may ignore those it does not hold. Later messages: a `patch` with changed values and per-collection `upsert` (changed records the listener may see) and `remove` (ids that are gone or no longer visible; ignore ids you do not hold), and the new journal entries as `delta: { events, messages }`. `upsert` also carries changed tasks, runs and questions that are not live (a task that was just done, a new backlog task), so a client that loaded them keeps them current. Full snapshots contain only live records. The accompanying `records: { [collection]: { remove?, created?, upsert? } }` lists removed and created ids and supplies changed non-live records for clients that hold them. A collection patch's `created` lists the ids in `upsert` that were created since the previous message, which tells a new record from one the client simply had not loaded. Keep records in arrival order and append new ones; only `projects`, `skills` and `schedules` carry an `order` when a record of theirs moved. The state's `projectStats` maps each project id to `{ open, statuses, archived, latestUpdatedAt, runningAgents }`: `open` as the sidebar counts (not archived, done, cancelled or a session continuation), `statuses` the board's tasks by status (not archived, not a session continuation), `archived` the archived tasks, `milestones` each milestone's `{ open, closed }` tasks (done and cancelled are closed; archived ones count, session continuations do not), `labels` the tasks that are not archived of each label (lower case). Every task carries `runUsage` (`{ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd, costComplete, runs }`) once a run of it reported usage: its runs' usage summed, since the state holds only some of its runs |
 | `update` | Batched run output with its journal entries: `{ events, messages, runs, tasks }`; `tasks` holds the new `journal` summary of each task an entry belongs to |
 | `terminal` | `{ runId, offset, data }` PTY output |
 | `shells` | `{ projectId, running }` signals a change to that project's terminal list. `running` is true when any terminal runs, false when all have exited and null when none remain. |
@@ -163,20 +163,17 @@ A page is `{ items, nextCursor, total }`: at most `limit` items (1 to 200, defau
 | `/api/code-hosts/:host/webhook` | POST | Public. A code host's webhook delivery; needs no token, session or CSRF header: the host's signature over the raw body is checked before anything else (GitHub: `X-Hub-Signature-256`). `202 { ok, duplicate, projects }`; `401` unsigned or wrongly signed; `400` not a delivery; `404` while webhooks are off (`changeDetection` `polling`, automatic sync off, or no webhook secret); `413` over 1 MiB. See [Webhooks](GitHub-Integration#webhooks) |
 | `/api/code-hosts/:host/repositories` | GET | Repositories the host's identity can reach (GitHub with an app: the repositories of its installations), `[{ repository, url, private?, topics?, pushedAt?, archived? }]`, for **Clone from URL** and bulk onboarding (409 when the host cannot list them) |
 | `/api/workspace` | GET | The general workspace (`project_general`) |
-| `/api/agent-templates` | GET | Bundled community agent templates |
 | `/api/live-sessions[/:sessionId]` | GET | Provider sessions opened outside the app, read-only. `?scope=managed` returns only the provider session names of the app's own runs (`managedTitles`), without scanning the machine |
 | `/api/questions` | GET | A page of questions (see [Live state](#live-state)) |
 | `/api/questions/:id`, `/api/questions/:id/answer` | GET / POST | GET returns the question. Add `?poll=1` for `{ status, answer }` plus `runStatus` while pending. POST answers with `{ "answer": "..." }` |
 
 ## Library
 
-`agents`, `skills`, `workflows` and `schedules` share the same shape: `GET` (list), `POST` (create), `GET`/`PATCH`/`DELETE` on `/:id`.
+`skills` and `schedules` share the same shape: `GET` (list), `POST` (create), `GET`/`PATCH`/`DELETE` on `/:id`.
 
 | Path | Method | Purpose |
 |---|---|---|
-| `/api/agents[/:id]` | CRUD | Agent profiles |
 | `/api/skills[/:id]`, `/api/skills/import` | CRUD, POST | Skill packages; import a folder on the backend |
-| `/api/workflows[/:id]` | CRUD | Ordered named-agent workflows |
 | `/api/schedules[/:id]` | CRUD | Schedules; list takes `?projectId=` |
 | `/api/schedules/preview` | POST | Next run times without saving (`?count=`) |
 | `/api/schedules/:id/run` | POST | Create the schedule's task now |
@@ -262,7 +259,7 @@ A worker that shares no disk with the service (a remote execution backend, such 
 
 | Endpoint | What it does |
 |---|---|
-| `GET .../workspace/input` | `application/zip` with `input/` (`prompt.md`, `agents.json`, `images/`) and `skills/`. At most 5000 files, 32 MiB a file and 128 MiB in all |
+| `GET .../workspace/input` | `application/zip` with `input/` (`prompt.md`, `images/`) and `skills/`. At most 5000 files, 32 MiB a file and 128 MiB in all |
 | `GET .../workspace/source` | `application/x-git-bundle` of the task branch with its full history, streamed from a file. `X-AIWS-Branch` names the branch and `X-AIWS-Commit` the commit it is at: the base of the result. The bundle holds only commits, no Git configuration, remote URL or credential. 409 when the run's workspace on the server has uncommitted changes |
 | `POST .../workspace/result?base=<commit>` | A Git bundle (`application/x-git-bundle` or `application/octet-stream`) holding only `refs/heads/<task branch>`, made with `git bundle create result.bundle <base>..refs/heads/<task branch>`. The service fast-forwards the task branch to it and answers `{ runId, branch, base, head, commits }` |
 

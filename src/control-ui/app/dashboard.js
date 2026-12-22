@@ -54,8 +54,7 @@ function dashboardRecordChanged(kind,before,next){
   if(!before||!next||before.status!==next.status){refreshDashboard();return;}
   if(kind==='runs'){
     if(before.taskId!==next.taskId||before.provider!==next.provider||before.startedAt!==next.startedAt||before.finishedAt!==next.finishedAt||
-      before.usage?.totalTokens!==next.usage?.totalTokens||before.usage?.costUsd!==next.usage?.costUsd||
-      before.executionSnapshot?.agent?.name!==next.executionSnapshot?.agent?.name)refreshDashboard();
+      before.usage?.totalTokens!==next.usage?.totalTokens||before.usage?.costUsd!==next.usage?.costUsd)refreshDashboard();
   }else if(before.projectId!==next.projectId||next.status==='done'&&(before.updatedAt!==next.updatedAt||
     before.archivedAt!==next.archivedAt||before.sessionContinuation!==next.sessionContinuation))refreshDashboard();
 }

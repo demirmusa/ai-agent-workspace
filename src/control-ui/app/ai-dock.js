@@ -1,6 +1,6 @@
 'use strict';
 // The AI sheet's dock floating over the canvas: the first-open hint, the planner's progress and retry row, and the composer with
-// reference files and the planner agent, provider and model.
+// reference files and the planning provider and model.
 function aiMountDock(workspace,element){
   const $=selector=>element.querySelector(selector),composer=$('#ai-composer'),message=$('#ai-message'),{icon,reducedMotion}=window.AIWSUI,t=globalThis.AIWSI18n;
   let sent=0;
@@ -19,10 +19,9 @@ function aiMountDock(workspace,element){
     if(reducedMotion())clear();else{message.classList.add('is-sent');setTimeout(clear,180);}
     void sendAIMessage(workspace,text);};
   message.onkeydown=event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();composer.requestSubmit();}};
-  $('#ai-agent').onchange=event=>{workspace.agentId=event.target.value;saveAIWorkspace(workspace);};
-  // The provider, model and reasoning level picked here run the next planning turn; empty fields fall back to the agent.
+  // The provider, model and reasoning level picked here run the next planning turn; empty fields use project defaults.
   const modelHost=$('#ai-model-field');
-  mountAgentPicker(modelHost,{id:'ai-composer-model',inheritProvider:()=>state.agents.find(item=>item.id===workspace.agentId)?.provider||defaultProvider(),inheritModel:()=>{const agent=state.agents.find(item=>item.id===workspace.agentId);return agent?.model&&(!workspace.choice.provider||workspace.choice.provider===agent.provider)?t.template`Agenttan · ${agent.model}`:t.text('Varsayılan model');}});
+  mountAgentPicker(modelHost,{id:'ai-composer-model',inheritModel:()=>t.text('Varsayılan model')});
   modelHost.addEventListener('agentpickerchange',event=>{const {provider,model,reasoningEffort}=event.detail;workspace.choice={provider:provider||'',model:model||'',reasoningEffort:reasoningEffort||''};saveAIWorkspace(workspace);});
   $('#ai-cancel').onclick=()=>{if(workspace.organizing)void runTaskOrganizer('cancel');else cancelAIMessage(workspace);};
   $('#ai-activity-toggle').onclick=()=>{workspace.activityOpen=!workspace.activityOpen;renderAIProgress(workspace);};

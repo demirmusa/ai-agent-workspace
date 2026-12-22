@@ -1,8 +1,8 @@
-/** Tasks. Large or rarely read parts (the worktree, a workflow's frozen definition, a history transfer, the conversation context) are 1:1 side tables. */
-import type { HandoffRequest, Task, TaskSession, WorkflowDefinition, WorkItemLink } from '../../types.js';
+/** Tasks. Large or rarely read parts (the worktree, a history transfer, the conversation context) are 1:1 side tables. */
+import type { HandoffRequest, Task, TaskSession, WorkItemLink } from '../../types.js';
 import type { HistoryTaskSource } from '../../history-import.js';
 import { aggregate, boolean, freeForm, integer, list, map, real, struct, text } from '../mapping.js';
-import { command, historyResume, runTrigger, workflowFields } from './shared.js';
+import { command, historyResume, runTrigger } from './shared.js';
 
 type Of<K extends keyof Task> = NonNullable<Task[K]>;
 
@@ -28,13 +28,10 @@ export const tasks = aggregate<Task>({
     archivedAt: text().optional(), deliveryVerifiedAt: text().optional(), queueOrder: real().optional(), priority: integer(),
     provider: text(), model: text().optional(), baseBranch: text().optional(), taskBranch: text().optional(),
     command: command.optional(),
-    agentId: text().optional().nullable(), skillIds: list(text('skill_id')).optional(),
-    providerOverride: text().optional(), modelOverride: text().optional(), reasoningEffort: text().optional(), account: text().optional(),
+    skillIds: list(text('skill_id')).optional(),
+    providerOverride: text().optional(), reasoningEffort: text().optional(), account: text().optional(),
     attachedFiles: list(text('path')).optional(), terminalMode: text().optional(), tags: list(text('name')).optional(), milestoneId: text().optional(),
-    autoMerge: boolean().optional().nullable(), workflowId: text().optional().nullable(), workflowRequested: boolean().optional(),
-    requestedActions: list(text('action')).optional(),
-    workflowProgress: struct<Of<'workflowProgress'>>({ definition: struct<WorkflowDefinition>(workflowFields).prefix('def_').segment('definition'), stepIndex: integer(), status: text() })
-      .optional().inTable('task_workflow_progress'),
+    autoMerge: boolean().optional().nullable(),
     pullRequest: struct<Of<'pullRequest'>>({ number: integer(), url: text().optional(), headSha: text().optional(), merged: boolean().optional(), mergeRequested: boolean().optional(), mergeStatus: text().optional() })
       .optional().prefix('pr_'),
     worktree: struct<Of<'worktree'>>({
@@ -51,7 +48,7 @@ export const tasks = aggregate<Task>({
     historyResume: historyResume.optional(),
     handoffRequest: struct<HandoffRequest>({ runId: text(), provider: text(), agentName: text(), reason: text(), detectedAt: text(), resetsAt: text().optional(), resumeAt: text().optional() })
       .optional().prefix('ho_'),
-    sessions: list(struct<TaskSession>({ runId: text(), provider: text(), sessionId: text(), agentId: text().nullable(), agentName: text(), model: text().optional(), source: text(), recordedAt: text() })).optional(),
+    sessions: list(struct<TaskSession>({ runId: text(), provider: text(), sessionId: text(), agentName: text(), model: text().optional(), source: text(), recordedAt: text() })).optional(),
     sessionContinuation: boolean().optional(),
     historyTransfer: struct<Of<'historyTransfer'>>({ sourceTaskId: text(), transcript: text(), warnings: list(text('warning')) }).optional().inTable('task_history_transfers', 'task_history_transfer'),
     conversationContext: text().optional().inTable('task_texts'),

@@ -365,21 +365,20 @@ describe('read-only scoped provider session history', () => {
     expect((await request(`projects/${project.id}/terminals/shell_codex_many/task`, 'POST', {})).status).toBe(409);
   });
 
-  it('resumes via a real provider child, preserves UUID/provider over default profiles and rejects duplicate queued/active resumes', async () => {
+  it('resumes via a real provider child, preserves UUID/provider across provider defaults and rejects duplicate queued/active resumes', async () => {
     const { root, workspace, codexHome, server, project, request, codex } = await setup(); const source = codex(); const original = readFileSync(source.path, 'utf8');
     const bin = join(root, 'bin'); mkdirSync(bin); const proof = join(root, 'proof.json'); const child = join(bin, 'capture.cjs');
     writeFileSync(child, `let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{require('node:fs').writeFileSync(${JSON.stringify(proof)},JSON.stringify({args:process.argv.slice(2),input,cwd:process.cwd(),home:process.env.CODEX_HOME}));console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(source.sessionId)}}));setTimeout(()=>console.log(JSON.stringify({type:'item.completed',item:{id:'reply',type:'agent_message',text:'Continued original session'}})),500)});`);
     const launcher = join(bin, process.platform === 'win32' ? 'codex.ps1' : 'codex'); writeFileSync(launcher, process.platform === 'win32' ? `& '${process.execPath.replace(/'/g, "''")}' '${child.replace(/'/g, "''")}' @args\nexit $LASTEXITCODE\n` : `#!/usr/bin/env node\nimport(${JSON.stringify(child)});`); if (process.platform !== 'win32') chmodSync(launcher, 0o755);
     const pathKey = Object.keys(process.env).find((item) => item.toLowerCase() === 'path') ?? 'PATH'; vi.stubEnv(pathKey, `${bin}${delimiter}${process.env[pathKey]}`);
-    server.service.catalog.createAgent({ name: 'Unrelated Claude default', provider: 'claude', instructions: 'PRIVATE_UNRELATED_CONTEXT' });
     const historical = (await server.service.history.list(project)).items[0]!;
     expect((await request(`projects/${project.id}/sessions/${historical.id}/resume`, 'POST', { terminalMode: 'stream' })).status).toBe(400);
     const response = await request(`projects/${project.id}/sessions/${historical.id}/resume`, 'POST', { terminalMode: 'stream', message: 'Perform only NEW_REQUEST_MARKER.' }); expect(response.status).toBe(201); const resumed = await response.json();
-    expect(resumed.task.provider).toBe('codex'); expect(resumed.task.agentId).toBeNull(); expect(resumed.run.sessionId).toBe(source.sessionId);
+    expect(resumed.task.provider).toBe('codex'); expect(resumed.run.sessionId).toBe(source.sessionId);
     const duplicate = await request(`projects/${project.id}/sessions/${historical.id}/resume`, 'POST', { terminalMode: 'stream', message: 'duplicate' }); expect(duplicate.status).toBe(409); expect(server.service.snapshot().tasks).toHaveLength(1);
     const end = Date.now() + 10000; while (server.service.run(resumed.run.id).status === 'running' && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 30));
     expect(server.service.run(resumed.run.id).status).toBe('completed'); const received = JSON.parse(readFileSync(proof, 'utf8'));
-    expect(received.args).toContain(source.sessionId); expect(received.input).toContain('NEW_REQUEST_MARKER'); expect(received.input).not.toContain('Continue my public work'); expect(received.input).not.toContain('PRIVATE_UNRELATED_CONTEXT'); expect(received.cwd).toBe(workspace); expect(received.home).toBe(codexHome);
+    expect(received.args).toContain(source.sessionId); expect(received.input).toContain('NEW_REQUEST_MARKER'); expect(received.input).not.toContain('Continue my public work'); expect(received.cwd).toBe(workspace); expect(received.home).toBe(codexHome);
     expect(readFileSync(source.path, 'utf8')).toBe(original); // Fake provider intentionally does not append; adapters never write it.
     expect((await request(`tasks/${resumed.task.id}`, 'PATCH', { provider: 'claude' })).status).toBe(409);
     writeFileSync(child, `process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'thread.started',thread_id:${JSON.stringify(randomUUID())}})));`);

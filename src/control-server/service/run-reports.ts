@@ -55,13 +55,13 @@ export class RunReports {
     const session = this.recordSession(run, sessionId, 'agent', model); this.ctx.changed({ tasks: [run.taskId] }); return structuredClone(session);
   }
   recordSession(run: Run, sessionId: string, source: TaskSession['source'], model?: string): TaskSession {
-    const task = this.ctx.task(run.taskId); const agent = run.executionSnapshot?.agent;
+    const task = this.ctx.task(run.taskId);
     const sessions = task.sessions ??= [];
     const index = sessions.findIndex((entry) => entry.provider === run.provider && entry.sessionId.toLowerCase() === sessionId.toLowerCase());
     const previous = index < 0 ? undefined : sessions.splice(index, 1)[0];
     // A session is trusted once the agent or provider confirmed it; a preassigned ID alone is not.
     const resolved = model ?? previous?.model ?? run.executionInfo?.model;
-    const session: TaskSession = { runId: run.id, provider: run.provider as TaskSession['provider'], sessionId, agentId: agent?.id ?? null, agentName: agent?.name ?? run.provider, ...(resolved ? { model: resolved } : {}), source: previous && previous.source !== 'assigned' ? previous.source : source, recordedAt: now() };
+    const session: TaskSession = { runId: run.id, provider: run.provider as TaskSession['provider'], sessionId, agentName: run.provider, ...(resolved ? { model: resolved } : {}), source: previous && previous.source !== 'assigned' ? previous.source : source, recordedAt: now() };
     sessions.push(session); task.sessions = sessions.slice(-20);
     if (!previous || previous.source !== session.source) this.ctx.event(run.id, task.id, 'session', `${source === 'assigned' ? 'Assigned' : 'Recorded'} ${run.provider} session ${sessionId}${session.model ? ` with model ${session.model}` : ''}.`);
     return session;
@@ -84,7 +84,7 @@ export class RunReports {
     if (!task || this.waits.has(run.id) || task.handoffRequest?.runId === run.id || task.currentRunId !== run.id) return;
     const reason = usageLimitReason(output); if (!reason) return;
     const current = Date.now();
-    const agentName = run.executionSnapshot?.agent?.name ?? run.provider;
+    const agentName = run.provider;
     const resetMs = usageLimitResetAt(output, current);
     const times: { resetsAt?: string; resumeAt?: string } = resetMs && resetMs > current ? this.resumeTimes(resetMs) : {};
     task.handoffRequest = { runId: run.id, provider: run.provider, agentName, reason, detectedAt: new Date(current).toISOString(), ...times };
@@ -147,7 +147,7 @@ export class RunReports {
       if (task.handoffRequest?.runId === run.id) Object.assign(task.handoffRequest, times);
       if (!runEnded(run) && run.status !== 'paused') { run.status = 'waiting'; task.status = 'waiting'; }
       task.updatedAt = now();
-      const agentName = run.executionSnapshot?.agent?.name ?? run.provider;
+      const agentName = run.provider;
       this.ctx.event(run.id, task.id, 'agent.waiting', `${agentName} quota resets at ${times.resetsAt}; continuing automatically at ${times.resumeAt}.`);
       this.ctx.changed({ tasks: [task] });
     }, () => {}).finally(() => { this.lookingUp.delete(runId); });
@@ -155,7 +155,7 @@ export class RunReports {
   private resumeAfterLimit(task: Task, run: Run): void {
     this.waits.delete(run.id);
     if (task.handoffRequest?.runId === run.id) delete task.handoffRequest;
-    const agentName = run.executionSnapshot?.agent?.name ?? run.provider;
+    const agentName = run.provider;
     if (run.terminalMode === 'pty' && this.ctx.handles.has(run.id) && !runEnded(run)) {
       this.deps.clearPrompt(run.id);
       run.status = 'running'; task.status = 'running'; task.updatedAt = now();

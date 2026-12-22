@@ -222,15 +222,13 @@ describe('recurring schedules', () => {
     expect(service.snapshot().schedules).toHaveLength(0);
     expect(service.snapshot().tasks).toHaveLength(1);
   });
-  it('keeps agent and provider references, validated like the task they create', async () => {
+  it('keeps provider choices, validated like the task they create', async () => {
     const root = temp(); const service = await open(root);
     const project = service.createProject({ name: 'Templates', repositoryPath: directory(root, 'repo') });
-    const agent = service.catalog.createAgent({ name: 'Reporter', provider: 'claude', instructions: 'Write reports.' });
-    expect(() => service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'x', agentId: 'agent_missing' } })).toThrow(/not found/i);
-    const schedule = service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Agent report', agentId: agent.id } });
-    expect(schedule.task).toMatchObject({ agentId: agent.id }); expect(schedule.task.provider).toBeUndefined();
+    expect(() => service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'x', provider: 'missing' } })).toThrow(/provider/i);
+    const schedule = service.schedules.create({ projectId: project.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Agent report', provider: 'claude' } });
     const updated = service.schedules.update(schedule.id, { task: { description: 'Only the description changes' } });
-    expect(updated.task).toMatchObject({ title: 'Agent report', agentId: agent.id, description: 'Only the description changes' });
+    expect(updated.task).toMatchObject({ title: 'Agent report', provider: 'claude', description: 'Only the description changes' });
     service.deleteProject(project.id);
     expect(service.snapshot().schedules).toHaveLength(0);
   });

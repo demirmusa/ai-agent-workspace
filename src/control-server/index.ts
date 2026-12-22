@@ -7,6 +7,5 @@ export { ControlStore } from './store.js';
 export { defaultControlDataDir } from '../shared/core/paths.js';
 export { CodeHosts, type CodeHostProvider } from './code-hosts.js';
 export { ControlCatalog, SKILL_LIMITS } from './catalog.js';
-export { listAgentTemplates } from './agent-templates.js';
 export { ScheduleCatalog, nextOccurrence, parseCron, validateRecurrence } from './schedules.js';
 export * from './types.js';

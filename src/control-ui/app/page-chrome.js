@@ -15,7 +15,7 @@ function projectTabSummary(tab,current){
   const sessions=projectSessionCache.get(projectId);return globalThis.AIWSI18n.template`${sessions?.total??sessions?.items.length??0} yerel oturum · Codex / Claude Code`;
 }
 function renderPageChrome(current){
-  if(['agents','skills'].includes(activeScreen))return;
+  if(activeScreen==='skills')return;
   const t=globalThis.AIWSI18n.text,create=$('#create-task'),count=$('#task-count'),tab=projectTab();
   $('#board').classList.remove('library-surface');
   // Project views put their tabs in the header, so they carry no summary or title there: the sidebar already marks the open project.
@@ -29,11 +29,9 @@ function renderPageChrome(current){
   if(activeScreen==='overview'){setPageHeader(t('Tüm projeler'));create.hidden=!workspaceProjects().length||overviewTab()!=='board';}
   if(activeScreen==='dashboard'){setPageHeader(t('Dashboard'),t('Çalışma alanının projelerinden toplanan iş, agent ve kullanım verileri.'));create.hidden=true;count.textContent='';}
   if(activeScreen==='workers'){setPageHeader(t('Workerlar'),t('Çalışan görevlerin Job’ları, pod’ları ve küme olayları.'));create.hidden=true;count.textContent=workersSummary();}
-  if(activeScreen==='workflows')setPageHeader(t('İş akışları'),t('Agentları sırayla çalıştır; geliştirme, inceleme ve dağıtımı tek akışta birleştir.'));
-  if(activeScreen==='workflows'){create.hidden=false;label=t('Yeni iş akışı');}
   if(activeScreen==='settings'){setPageHeader(t('Ayarlar'),connectionHosts().length?globalThis.AIWSI18n.format('Sağlayıcıları, çalıştırma altyapısını ve {host} eşitlemesini tüm projeler için tek yerden yönet.',{host:codeHostName(null)}):t('Sağlayıcıları ve çalıştırma altyapısını tüm projeler için tek yerden yönet.'));create.hidden=true;count.textContent=t('Ayarlar tüm projeler için geçerlidir.');}
   if(window.AIWSPlugins?.isPage(activeScreen)){const page=window.AIWSPlugins.pageInfo(activeScreen);setPageHeader(page.title,page.summary);create.hidden=true;count.textContent='';}
   setHtml(create,createButtonLabel(esc(label)));
 }
 // The create button makes what the active screen lists.
-$('#create-task').onclick=()=>activeScreen==='agents'?agentModal():activeScreen==='skills'?skillModal():activeScreen==='workflows'?workflowModal():activeScreen==='board'&&projectTab()==='schedules'?scheduleModal():taskModal();
+$('#create-task').onclick=()=>activeScreen==='skills'?skillModal():activeScreen==='board'&&projectTab()==='schedules'?scheduleModal():taskModal();

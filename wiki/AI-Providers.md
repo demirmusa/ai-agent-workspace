@@ -39,12 +39,12 @@ aiws control tasks create project_ID "Local smoke" --provider command --executab
 
 A provider that is not added:
 
-- is not offered in the provider picker of a task (create and edit), an agent profile, a schedule or a handoff, and agent profiles that use it are not offered for tasks, schedules or workflow stages;
+- is not offered in the provider picker of a task (create and edit), a schedule or a handoff,
 - does not appear in the [usage and quota indicator](#usage-and-quota-indicator) or its dialog, and its quota is not looked up;
 - is not used for dictation: Settings → Voice offers only the added providers that have a speech service, and dictation falls back to the first of them while the chosen one is not added;
-- is refused by the server for a new task provider, a new or changed agent profile provider, a handoff and dictation. Work that already uses it keeps it: an existing task or profile still shows its provider, marked *not added*, and runs that started keep running.
+- is refused by the server for a new task provider, a handoff and dictation. Work that already uses it keeps it: an existing task still shows its provider, marked *not added*, and runs that started keep running.
 
-The default provider is always added and cannot be removed; choose another default first. A project can add its own set under project settings → Providers; its default provider always counts as added there. Agent profiles belong to every project, so the agent editor offers the providers added in the work settings, the same list the server checks.
+The default provider is always added and cannot be removed; choose another default first. A project can add its own set under project settings → Providers; its default provider always counts as added there.
 
 A new installation adds only the default provider (Codex); add the others one by one. An installation from before added providers keeps every provider that was turned on as added, including custom providers that were switched on, so nothing disappears after the update; the ones that were turned off are not added.
 
@@ -57,7 +57,7 @@ aiws control settings set --remove-provider agy
 
 **Settings → Default provider** stores one choice for all projects. A fresh install uses Codex.
 
-It is used for new tasks, work imported from GitHub, new agents (including ones created from templates), automatic agent assignment, planning and AI task drafts. Tasks that have not started and have no explicit provider or agent follow the setting when it changes. An explicit provider on the task, or the provider of its assigned agent or workflow stage, takes precedence. Runs that have started and past sessions keep their provider.
+New tasks, GitHub imports, planning and AI drafts use this provider by default. Tasks that have yet to start follow changes to the default unless you selected a provider explicitly. Active runs and past sessions keep their provider.
 
 ```powershell
 aiws control settings set --default-provider claude
@@ -145,7 +145,7 @@ The indicator shows subscription quota percentages, not absolute token counts. P
 
 If a running agent's provider reports a usage limit (for example "usage limit reached" or `insufficient_quota`), the Agent Console asks whether another agent should continue.
 
-1. Choose the agent profile or provider that continues.
+1. Choose the provider that continues.
 2. Choose the method:
    - **New clean agent** (default): the new agent gets the task prompt, the previous agent's last messages and a summary of `git status`, commits and the diff at handoff time. It is told to inspect the Git changes first and finish what is missing.
    - **Copy the whole session**: the previous agent's accessible conversation is transferred into the new agent's context.
@@ -168,7 +168,7 @@ In a terminal (PTY) run, if a provider turn ends with a connection error (for ex
 
 - [Installation](Installation)
 - [Core Concepts](Core-Concepts)
-- [Agents, Skills and Workflows](Agents-Skills-and-Workflows)
+- [Skills](Skills)
 - [Agent Console and Sessions](Agent-Console-and-Sessions)
 - [Configuration](Configuration)
 - [Security](Security)

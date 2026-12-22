@@ -50,10 +50,9 @@ describe('project labels', () => {
 
   it('runs tasks with labels that no agent declares as a capability', async () => {
     const { service, project } = await setup();
-    // Labels used to demand a matching agent even when no agent profile existed at all.
     const task = service.createTask({ projectId: project.id, title: 'Fix it', provider: 'command', tags: ['bug'], command: { executable: process.execPath, args: ['-e', ''] } });
     const run = service.startTask(task.id);
-    expect(run.executionSnapshot?.agent).toBeNull();
+    expect(run.executionSnapshot).not.toHaveProperty('agent');
     await service.stop(run.id);
   });
 

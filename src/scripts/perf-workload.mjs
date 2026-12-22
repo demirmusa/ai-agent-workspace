@@ -46,7 +46,7 @@ async function seed(root, dataDir, repositoryPath) {
           cacheWriteTokens: 0, totalTokens: 2, costUsd: 0.01, recordedAt: startedAt } }, { position });
       tables.questions.put({ id: 'q' + position, taskId: 't0', runId: id, text: '?', answer: 'ok', status: 'answered', createdAt: startedAt, answeredAt: startedAt }, { position });
       tables.events.append({ id: 'e' + position, taskId, runId: null, type: 'sample', message: 'record'.repeat(25), createdAt: startedAt });
-      tables.messages.append({ id: 'm' + position, taskId, runId: null, agentId: null, authorType: 'user', authorName: 'u', text: 'ok', createdAt: startedAt });
+      tables.messages.append({ id: 'm' + position, taskId, runId: null, authorType: 'user', authorName: 'u', text: 'ok', createdAt: startedAt });
     }
     db.exec('COMMIT');
   } finally { db.close(); }

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { startControlServer, type RunningControlServer } from '../server.js';
 import { ControlService } from '../service.js';
 import { emptyControlState } from '../store.js';
-import type { AgentDefinition, SkillDefinition, Task, Run } from '../types.js';
+import type { SkillDefinition, Task, Run } from '../types.js';
 import { prepareRuntime } from '../runner.js';
 import { materializeRunSkills } from '../catalog.js';
 import { defaultWorker } from '../execution-backends/worker.js';
@@ -17,7 +17,7 @@ function temp(): string { const path = mkdtempSync(join(tmpdir(), 'aiws-catalog-
 async function waitFor<T>(read: () => T, predicate: (value: T) => boolean, timeout = 15000): Promise<T> {
   const end = Date.now() + timeout;
   while (Date.now() < end) { const value = read(); if (predicate(value)) return value; await new Promise((resolve) => setTimeout(resolve, 35)); }
-  throw new Error('Timed out awaiting agent catalog execution.');
+  throw new Error('Timed out waiting for the task to finish.');
 }
 async function setup(): Promise<{ root: string; workspace: string; server: RunningControlServer; request: (path: string, method?: string, input?: unknown) => Promise<Response> }> {
   const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
@@ -31,39 +31,35 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-describe('reusable agent profiles and skill library', () => {
+describe('task skill library', () => {
   it('migrates an existing schemaVersion 1 store without changing legacy tasks', async () => {
-    const root = temp(); const state = emptyControlState() as unknown as Record<string, unknown>; delete state.agents; delete state.skills;
+    const root = temp(); const state = emptyControlState() as unknown as Record<string, unknown>; state.agents = [{ id: 'agent_old', instructions: 'retired' }]; state.workflows = []; delete state.skills;
     writeFileSync(join(root, 'state.json'), JSON.stringify(state));
     const service = await ControlService.open({ dataDir: everyProvider(root) }); services.push(service);
-    expect(service.snapshot().agents).toEqual([]); expect(service.snapshot().skills).toEqual([]);
+    expect(service.snapshot()).not.toHaveProperty('agents'); expect(service.snapshot().skills).toEqual([]);
     const project = service.createProject({ name: 'Old project', repositoryPath: root });
     const task = service.createTask({ projectId: project.id, title: 'Legacy task' });
-    expect(task.provider).toBe('codex'); expect(task.agentId).toBeNull(); expect(task.skillIds).toEqual([]);
+    expect(task.provider).toBe('codex'); expect(task).not.toHaveProperty('agentId'); expect(task.skillIds).toEqual([]);
   });
 
   it('authenticates catalog endpoints and validates references and safe resource payloads', async () => {
     const { request, server, workspace } = await setup();
-    expect((await fetch(`${server.url}/api/agents`)).status).toBe(401);
+    expect((await fetch(`${server.url}/api/skills`)).status).toBe(401);
     const invalidPaths = ['../escape', '/absolute', 'C:/escape', 'a\\b', 'a/../b', 'SKILL.md/path', 'CON.txt', 'a/'];
     for (const path of invalidPaths) expect((await request('skills', 'POST', { name: 'Bad', content: 'skill', files: [{ path, content: 'bad' }] })).status).toBe(400);
     expect((await request('skills', 'POST', { name: 'Bad', content: 'skill', files: [{ path: 'a', content: 'x' }, { path: 'A', content: 'x' }] })).status).toBe(400);
     expect((await request('skills', 'POST', { name: 'Bad', content: 'skill', files: [{ path: 'file', content: 'x' }, { path: 'file/child', content: 'x' }] })).status).toBe(400);
     expect((await request('skills', 'POST', { name: 'Bad', content: 'skill', files: [{ path: 'binary', encoding: 'base64', content: 'NOT BASE64!' }] })).status).toBe(400);
     expect((await request('skills', 'POST', { name: 'Bad', content: 'x'.repeat(256 * 1024 + 1) })).status).toBe(400);
-    expect((await request('agents', 'POST', { name: 'Missing', skillIds: ['missing'] })).status).toBe(400);
+    for (const route of ['agents', 'agent-templates', 'workflows']) expect((await request(route)).status).toBe(404);
     const skill = await request('skills', 'POST', { name: 'Testing', content: '# Testing\nRun checks.', files: [{ path: 'scripts/check.js', content: 'console.log("check")' }] }).then((r) => r.json()) as SkillDefinition;
-    const agent = await request('agents', 'POST', { name: 'Reviewer', provider: 'codex', instructions: 'Review changes', skillIds: [skill.id] }).then((r) => r.json()) as AgentDefinition;
-    expect((await request(`skills/${skill.id}`, 'DELETE')).status).toBe(409);
     const project = server.service.createProject({ name: 'Assignments', repositoryPath: workspace });
-    expect((await request('tasks', 'POST', { projectId: project.id, title: 'Missing profile', agentId: 'no-profile' })).status).toBe(404);
     expect((await request('tasks', 'POST', { projectId: project.id, title: 'Missing skill', skillIds: ['missing'] })).status).toBe(400);
-    const task = await request('tasks', 'POST', { projectId: project.id, title: 'Assigned', agentId: agent.id }).then((r) => r.json()) as Task;
-    expect((await request(`agents/${agent.id}`, 'DELETE')).status).toBe(409);
-    await request(`tasks/${task.id}`, 'PATCH', { agentId: null });
-    expect((await request(`agents/${agent.id}`, 'DELETE')).status).toBe(200);
+    const task = await request('tasks', 'POST', { projectId: project.id, title: 'Assigned', skillIds: [skill.id] }).then((r) => r.json()) as Task;
+    expect((await request(`skills/${skill.id}`, 'DELETE')).status).toBe(409);
+    await request(`tasks/${task.id}`, 'PATCH', { skillIds: [] });
     expect((await request(`skills/${skill.id}`, 'DELETE')).status).toBe(200);
-    expect((await request('agents')).status).toBe(200); expect((await request('skills')).status).toBe(200);
+    expect((await request('skills')).status).toBe(200);
   });
 
   it('imports SKILL.md and binary support files, rejects symlinks and enforces size/count limits', async () => {
@@ -82,49 +78,30 @@ describe('reusable agent profiles and skill library', () => {
     expect((await request('skills/import', 'POST', { directory: '../relative' })).status).toBe(400);
   });
 
-  it('delivers inherited profile instructions, context and immutable skill resources to real child continuations', async () => {
+  it('delivers immutable skill resources to real child continuations', async () => {
     const { request, server, root, workspace } = await setup(); const script = join(root, 'proof.cjs');
     writeFileSync(script, `const fs=require('node:fs'),p=require('node:path');let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{const dirs=fs.readdirSync(process.env.AIWS_SKILLS_DIR);const root=p.join(process.env.AIWS_SKILLS_DIR,dirs[0]);const count=fs.existsSync('count')?Number(fs.readFileSync('count')):0;fs.writeFileSync('count',String(count+1));fs.writeFileSync('proof-'+count+'.json',JSON.stringify({input,agentId:process.env.AIWS_AGENT_ID,skill:fs.readFileSync(p.join(root,'SKILL.md'),'utf8'),resource:fs.readFileSync(p.join(root,'resources','marker.txt'),'utf8')}));console.log('proof-ready-'+count);setTimeout(()=>process.exit(0),count?20:700)});`);
     const secret = randomUUID();
     const skill = await request('skills', 'POST', { name: 'Proof skill', content: `SKILL-${secret}`, files: [{ path: 'resources/marker.txt', content: `RESOURCE-${secret}` }] }).then((r) => r.json()) as SkillDefinition;
-    const agent = await request('agents', 'POST', { name: 'Proof agent', provider: 'command', terminalMode: 'stream', model: 'initial-model', command: { executable: process.execPath, args: [script] }, instructions: `INSTRUCTIONS-${secret}`, context: `CONTEXT-${secret}`, skillIds: [skill.id] }).then((r) => r.json()) as AgentDefinition;
     const project = server.service.createProject({ name: 'Proof', repositoryPath: workspace });
-    // Omitted provider/model inherit the assigned profile, including its actual executable.
-    const task = await request('tasks', 'POST', { projectId: project.id, title: 'Produce proof', agentId: agent.id }).then((r) => r.json()) as Task;
-    expect(task.provider).toBe('command'); expect(task.providerOverride).toBeUndefined(); expect(task.modelOverride).toBeUndefined();
+    const task = await request('tasks', 'POST', { projectId: project.id, title: 'Produce proof', provider: 'command', command: { executable: process.execPath, args: [script] }, terminalMode: 'stream', model: 'initial-model', skillIds: [skill.id] }).then((r) => r.json()) as Task;
+    expect(task.provider).toBe('command');
     const run = await request(`tasks/${task.id}/run`, 'POST').then((r) => r.json()) as Run;
     await waitFor(() => server.service.snapshot().events, (events) => events.some((event) => event.message.includes('proof-ready-0')));
-    await request(`agents/${agent.id}`, 'PATCH', { instructions: 'CHANGED', context: 'CHANGED', model: 'new-model' });
     await request(`skills/${skill.id}`, 'PATCH', { content: 'CHANGED', files: [{ path: 'resources/marker.txt', content: 'CHANGED' }] });
     await request(`runs/${run.id}/command`, 'POST', { message: 'Continue with the original assignment.' });
     await waitFor(() => server.service.run(run.id), (value) => value.status === 'completed');
     for (const index of [0, 1]) {
       const proof = JSON.parse(readFileSync(join(workspace, `proof-${index}.json`), 'utf8'));
-      expect(proof.input).toContain(`INSTRUCTIONS-${secret}`); expect(proof.input).toContain(`CONTEXT-${secret}`); expect(proof.input).toContain(`SKILL-${secret}`);
-      expect(proof.resource).toBe(`RESOURCE-${secret}`); expect(proof.skill).toBe(`SKILL-${secret}`); expect(proof.agentId).toBe(agent.id);
+      expect(proof.input).toContain(`SKILL-${secret}`);
+      expect(proof.resource).toBe(`RESOURCE-${secret}`); expect(proof.skill).toBe(`SKILL-${secret}`); expect(proof.agentId).toBeUndefined();
     }
-    expect(server.service.run(run.id).executionSnapshot?.agent?.revision).toBe(1);
     expect(server.service.run(run.id).executionSnapshot?.model).toBe('initial-model');
     expect(server.service.run(run.id).executionSnapshot?.skills[0]?.revision).toBe(1);
     const next = await request(`tasks/${task.id}/run`, 'POST').then((r) => r.json()) as Run;
-    expect(next.executionSnapshot?.instructions).toBe('CHANGED'); expect(next.executionSnapshot?.model).toBe('new-model'); expect(next.executionSnapshot?.skills[0]?.revision).toBe(2);
+    expect(next.executionSnapshot?.skills[0]?.revision).toBe(2);
     await waitFor(() => server.service.run(next.id), (value) => value.status === 'completed');
   }, 30_000);
-
-  it('applies explicit task overrides, resets them to profile defaults, and schedules assigned ready tasks', async () => {
-    const { server, workspace, request } = await setup(); const service = server.service;
-    const agent = service.catalog.createAgent({ name: 'Scheduled', provider: 'command', model: 'profile-model', instructions: 'SCHEDULED-INSTRUCTION', command: { executable: process.execPath, args: ['-e', 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>console.log(s))'] } });
-    const project = service.createProject({ name: 'Scheduler', repositoryPath: workspace });
-    const task = service.createTask({ projectId: project.id, title: 'Ready assigned work', agentId: agent.id, model: 'task-model', provider: 'command', terminalMode: 'stream' });
-    expect(task.modelOverride).toBe('task-model'); expect(task.providerOverride).toBe('command');
-    const cleared = await request(`tasks/${task.id}`, 'PATCH', { provider: null, model: null, command: null, status: 'ready', autoStart: true }).then((r) => r.json()) as Task;
-    expect(cleared.modelOverride).toBeUndefined(); expect(cleared.model).toBe('profile-model');
-    await waitFor(() => service.snapshot().runs, (runs) => runs.some((run) => run.taskId === task.id && run.status === 'completed'));
-    const run = service.snapshot().runs.find((value) => value.taskId === task.id)!;
-    expect(run.executionSnapshot?.agent?.id).toBe(agent.id); expect(run.executionSnapshot?.model).toBe('profile-model');
-    expect(service.snapshot().events.some((event) => event.runId === run.id && event.message.includes('SCHEDULED-INSTRUCTION'))).toBe(true);
-    service.catalog.updateAgent(agent.id, { enabled: false }); expect(() => service.startTask(task.id)).toThrow(/disabled/);
-  }, 20_000);
 
   it.skipIf(process.platform !== 'win32')('passes distinct arguments and UTF-8 stdin through a real Windows npm-style PowerShell shim', async () => {
     const { root, workspace, server } = await setup(); const script = join(root, 'capture.cjs'); const shim = join(root, 'provider.ps1');
@@ -144,10 +121,9 @@ describe('reusable agent profiles and skill library', () => {
   it('maps frozen resources into Docker from a Compose data volume or native host directory', async () => {
     const { server, workspace, root } = await setup(); const service = server.service;
     const skill = service.catalog.createSkill({ name: 'Docker resources', content: 'Read reference bytes.', files: [{ path: 'assets/binary.dat', content: 'AP8B', encoding: 'base64' }] });
-    const agent = service.catalog.createAgent({ name: 'Docker profile', provider: 'codex', model: 'profile-model', skillIds: [skill.id] });
-    const project = service.createProject({ name: 'Docker', repositoryPath: workspace }); const task = service.createTask({ projectId: project.id, title: 'Docker task', agentId: agent.id });
+    const project = service.createProject({ name: 'Docker', repositoryPath: workspace }); const task = service.createTask({ projectId: project.id, title: 'Docker task', provider: 'codex', skillIds: [skill.id] });
     const run: Run = { id: 'run_docker_contract', taskId: task.id, provider: 'codex', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0,
-      executionSnapshot: { agent, skills: [skill], provider: 'codex', model: 'profile-model', instructions: '', context: '', task: { title: task.title, description: task.description }, createdAt: new Date().toISOString() } };
+      executionSnapshot: { skills: [skill], provider: 'codex', model: 'profile-model', instructions: '', context: '', task: { title: task.title, description: task.description }, createdAt: new Date().toISOString() } };
     run.skillsDirectory = materializeRunSkills(join(root, 'data'), run.id, run.executionSnapshot!)!;
     expect(readFileSync(join(run.skillsDirectory, skill.id, 'assets', 'binary.dat'))).toEqual(Buffer.from([0, 255, 1]));
     vi.stubEnv('AIWS_CONTROL_SKILLS_VOLUME', 'aiws-control_control-data');

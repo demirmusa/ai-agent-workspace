@@ -54,7 +54,7 @@ function awaitingDelivery(statuses: TaskQuery['statuses']): Condition {
 }
 
 /** `TaskQuery.inheritsProviderOtherThan` without the provider: the task has no provider source of its own. */
-const INHERITS_PROVIDER = `NOT ${filled('agent_id')} AND NOT ${filled('provider_override')} AND command_executable IS NULL AND NOT ${filled('current_run_id')} AND hr_source_id IS NULL AND eh_source_id IS NULL`;
+const INHERITS_PROVIDER = `NOT ${filled('provider_override')} AND command_executable IS NULL AND NOT ${filled('current_run_id')} AND hr_source_id IS NULL AND eh_source_id IS NULL`;
 
 function taskConditions(query: TaskQuery): Condition[] {
   const conditions: Condition[] = [];
@@ -64,11 +64,9 @@ function taskConditions(query: TaskQuery): Condition[] {
   else if (query.statuses !== undefined) conditions.push(among('status', query.statuses));
   if (query.archived !== undefined) conditions.push([query.archived ? "archived_at IS NOT NULL AND archived_at <> ''" : UNARCHIVED_TASK, []]);
   if (query.workItemNumber !== undefined) conditions.push(['wi_number = ?', [query.workItemNumber]]);
-  if (query.agentId !== undefined) conditions.push(['agent_id = ?', [query.agentId]]);
   if (query.skillId !== undefined) conditions.push(['EXISTS (SELECT 1 FROM task_skill_ids WHERE task_skill_ids.task_id = tasks.id AND skill_id = ?)', [query.skillId]]);
   if (query.scheduleId !== undefined) conditions.push(['schedule_id = ?', [query.scheduleId]]);
   if (query.milestoneId !== undefined) conditions.push(['milestone_id = ?', [query.milestoneId]]);
-  if (query.workflowId !== undefined) conditions.push(["(workflow_id = ? OR EXISTS (SELECT 1 FROM task_workflow_progress WHERE task_workflow_progress.task_id = tasks.id AND def_id = ? AND status = 'running'))", [query.workflowId, query.workflowId]]);
   if (query.withField !== undefined) conditions.push([PRESENT[query.withField], []]);
   if (query.resumedSession) {
     const { provider, sessionId, exact } = query.resumedSession;

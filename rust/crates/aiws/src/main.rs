@@ -13,7 +13,7 @@ mod history;
 use aiws_client::{Client, control_url, process_vars};
 use aiws_contract::{NATIVE_COMMANDS, VERSION};
 use aiws_ui::Ui;
-use aiws_worker::{Ask, Complete, Context, Error, Organize, Reply, Request, Runs, Session, Transfer};
+use aiws_worker::{Ask, Complete, Context, Error, Organize, Reply, Runs, Session, Transfer};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use std::ffi::OsString;
@@ -65,7 +65,6 @@ enum Control {
     Session(Session),
     Ui(Ui),
     Complete(Complete),
-    Request(Request),
     Organize(Organize),
     #[command(subcommand)]
     Transfer(Transfer),
@@ -141,7 +140,6 @@ fn run(parsed: Result<Cli, clap::Error>) -> ExitCode {
         Control::Reply(reply) => reply.run(&mut context),
         Control::Session(session) => session.run(&mut context),
         Control::Complete(complete) => complete.run(&mut context),
-        Control::Request(request) => request.run(&mut context),
         Control::Organize(organize) => organize.run(&mut context),
         Control::Transfer(Transfer::Download(download)) => download.run(&mut context),
         Control::Transfer(Transfer::Upload(upload)) => upload.run(&mut context),

@@ -11,12 +11,9 @@ AI Agent Workspace (AIWS) is a local control center: you describe work as tasks 
 | **General workspace** | A built-in project that is not tied to a folder you choose, to Git or to GitHub. Use it for research, reports and reminders. See [Schedules and General Workspace](Schedules-and-General-Workspace). |
 | **Task** | One card on the board: a title, a Markdown description and optional settings (agent, provider, model, tags, priority, dependencies). |
 | **Run** | One real execution of a task: a provider CLI process (or Docker container) with its own output, events and questions. A task can have many runs. |
-| **Agent** | A reusable working profile: name, provider and model, instructions, context and default skills. It is a local profile, not a cloud resource. |
 | **Skill** | A `SKILL.md` package with optional resource files that is handed to the agent at run time. |
-| **Workflow** | Named, sequential stages, each assigned to an agent. The task is handed from one stage to the next automatically. |
 | **Schedule** | A rule that creates a Ready task at given times (once, at intervals, daily, weekly, monthly or cron). |
 
-Agents, skills and workflows are covered in [Agents, Skills and Workflows](Agents-Skills-and-Workflows).
 
 ## Workspaces
 
@@ -76,7 +73,7 @@ Dependency cycles and dependencies on tasks in another project are rejected. To 
 
 The **System running** switch at the bottom of the sidebar controls whether new work starts, across all projects.
 
-- Turn it off and running tasks, including their remaining workflow stages, finish normally. The label shows **Stopping…** meanwhile, then **System stopped**.
+- Turn it off and running tasks finish normally. The label shows **Stopping…** meanwhile, then **System stopped**.
 - Turn it on and Ready tasks continue.
 - The off state survives restarting the application. Schedules do not create tasks while the system is stopped.
 
@@ -89,7 +86,7 @@ Each run uses one of two interfaces:
 | **Stream** | The provider's non-interactive mode (for example `codex exec --json`, `claude --print`). Output is parsed into messages, tool calls and file changes. | Automatic when the process exits. | Your instruction is queued and applied in a follow-up turn. |
 | **Terminal (PTY)** | The provider's real interactive CLI in a pseudo-terminal, rendered with xterm.js (ConPTY on Windows). | The agent calls `aiws control complete`, or you complete it from the UI. A silent terminal is not a finished task. | Keystrokes go straight to the real CLI. |
 
-New Codex and Claude Code profiles suggest the real CLI terminal; the task form's **Agent interface** field lets you choose explicitly. The mode of an active run cannot be changed. Details are in [Agent Console and Sessions](Agent-Console-and-Sessions).
+New tasks default to the CLI terminal. The mode of an active run cannot be changed. See [Agent Console and Sessions](Agent-Console-and-Sessions).
 
 ## Questions and approvals
 
@@ -197,7 +194,7 @@ Everything is stored on the machine that runs the control service, by default in
 - [Quick Start](Quick-Start)
 - [Board and Tasks](Board-and-Tasks)
 - [Planning with AI](Planning-with-AI)
-- [Agents, Skills and Workflows](Agents-Skills-and-Workflows)
+- [Skills](Skills)
 - [AI Providers](AI-Providers)
 - [Agent Console and Sessions](Agent-Console-and-Sessions)
 - [Git, Worktrees and Merging](Git-Worktrees-and-Merging)

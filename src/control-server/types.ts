@@ -46,43 +46,26 @@ export interface HistoryResume { sourceId: string; sessionId: string; provider: 
   /** The session ID was recorded from the agent or its provider; no readable history file backs it. */
   recorded?: boolean }
 /** A provider session that worked on a task; the latest one is resumed for follow-up work. */
-export interface TaskSession { runId: string; provider: DefaultProvider; sessionId: string; agentId: string | null; agentName: string; model?: string; source: 'agent' | 'provider' | 'assigned'; recordedAt: string }
-export interface WorkflowStep { id: string; name: string; agentId: string; instructions: string; condition: 'always' | 'deploy_requested' }
-export interface WorkflowDefinition { id: string; name: string; description: string; projectId: string | null; enabled: boolean; trigger: 'always' | 'requested'; steps: WorkflowStep[]; revision: number; createdAt: string; updatedAt: string }
+export interface TaskSession { runId: string; provider: DefaultProvider; sessionId: string; agentName: string; model?: string; source: 'agent' | 'provider' | 'assigned'; recordedAt: string }
 /**
  * A task's journal at a glance, which the state view adds to each task (`task.journal`) so a board card needs no page
  * of the journal: how many messages the task has and its newest events (`TASK_JOURNAL_EVENTS`), oldest first.
  */
 export interface TaskJournalSummary { messages: number; events: ControlEvent[] }
-export interface TaskMessage { id: string; taskId: string; runId: string | null; agentId: string | null; authorType: 'user' | 'agent' | 'system'; authorName: string; text: string; createdAt: string }
+export interface TaskMessage { id: string; taskId: string; runId: string | null; authorType: 'user' | 'agent' | 'system'; authorName: string; text: string; createdAt: string }
 export interface PlannerMessage { id: string; projectId: string; role: 'user' | 'assistant' | 'system'; text: string; createdAt: string; taskIds?: string[] }
 export interface SkillFile { path: string; content: string; encoding?: 'utf8' | 'base64'; executable?: boolean }
 export interface SkillDefinition {
   id: string; name: string; description: string; content: string; files: SkillFile[];
   revision: number; createdAt: string; updatedAt: string;
 }
-export interface AgentTemplateSource { templateId: string; url: string; repository: string; revision: string; license: string }
-export interface AgentTemplate {
-  id: string; name: string; description: string; provider: Provider; category: string;
-  source: { title: string; url: string; repository: string; revision: string }; license: string;
-  instructions: string; context: string; capabilities: string[]; skillIds: string[]; sourceSha256: string;
-}
-export interface AgentTemplateCatalog { schemaVersion: 1; notice: string; officialReference: string; items: AgentTemplate[] }
-export interface AgentDefinition {
-  id: string; name: string; description: string; provider: Provider; model?: string; reasoningEffort?: string;
-  command?: { executable: string; args: string[] };
-  instructions: string; context: string; skillIds: string[]; enabled: boolean;
-  capabilities?: string[]; terminalMode?: TerminalMode;
-  templateSource?: AgentTemplateSource;
-  revision: number; createdAt: string; updatedAt: string;
-}
 export interface ExecutionSnapshot {
-  agent: AgentDefinition | null; skills: SkillDefinition[]; provider: Provider; model?: string; reasoningEffort?: string;
+  skills: SkillDefinition[]; provider: Provider; model?: string; reasoningEffort?: string;
   /** Provider account the run uses; absent for the default login. */
   account?: string;
   command?: { executable: string; args: string[] }; instructions: string; context: string;
   task: { title: string; description: string }; createdAt: string;
-  terminalMode?: TerminalMode; directory?: Array<Pick<AgentDefinition, 'id' | 'name' | 'provider' | 'description' | 'capabilities'>>;
+  terminalMode?: TerminalMode;
 }
 /**
  * A project's link to its code host (see control-server/code-hosts.ts): `host` is the provider id, `repository` the repository
@@ -201,10 +184,10 @@ export type ScheduleRecurrence =
   | { kind: 'cron'; expression: string };
 /** The task a schedule creates at each occurrence. */
 export interface ScheduleTaskTemplate {
-  title: string; description: string; agentId: string | null; provider?: Provider; model?: string; reasoningEffort?: string;
+  title: string; description: string; provider?: Provider; model?: string; reasoningEffort?: string;
   command?: { executable: string; args: string[] };
   skillIds: string[]; tags: string[]; priority: number; terminalMode?: TerminalMode; preferNativeTerminal?: boolean;
-  workflowId: string | null; autoMerge: boolean | null; baseBranch?: string;
+  autoMerge: boolean | null; baseBranch?: string;
 }
 export interface ScheduleOutcome { at: string; status: 'created' | 'skipped' | 'failed'; message: string; taskId?: string; occurrence?: string }
 export interface TaskSchedule {
@@ -237,7 +220,7 @@ export interface Task {
   priority: number; provider: Provider; model?: string;
   baseBranch?: string; taskBranch?: string;
   command?: { executable: string; args: string[] };
-  agentId?: string | null; skillIds?: string[]; providerOverride?: Provider; modelOverride?: string;
+  skillIds?: string[]; providerOverride?: Provider;
   /** Reasoning level chosen for the task; one of the effective provider's reasoning levels. */
   reasoningEffort?: string;
   /** Provider account the task runs as (see ProviderAccounts); absent runs with the default login. */
@@ -247,8 +230,7 @@ export interface Task {
   terminalMode?: TerminalMode; tags?: string[];
   /** The project milestone the task belongs to. */
   milestoneId?: string;
-  autoMerge?: boolean | null; workflowId?: string | null; workflowRequested?: boolean; requestedActions?: string[];
-  workflowProgress?: { definition: WorkflowDefinition; stepIndex: number; status: 'running' | 'completed' | 'failed' };
+  autoMerge?: boolean | null;
   pullRequest?: { number: number; url?: string; headSha?: string; merged?: boolean; mergeRequested?: boolean; mergeStatus?: string };
   worktree?: { path: string; branch: string; mainBranch: string; repositoryPath: string; gitDirectory?: string; gitCommonDirectory?: string; mergedSha?: string; mergeError?: string; mergeRequested?: boolean; cleanedAt?: string; cleanupError?: string; cleanupWarning?: string;
     /** A plain branch this task integrates into main; it is deleted once the task's merge lands. */
@@ -317,7 +299,7 @@ export interface Run {
   terminalLength?: number;
   /** PTY size changes by stream offset, so a finished run's replay redraws each frame at the size it was drawn for. */
   terminalResizes?: { offset: number; cols: number; rows: number }[];
-  activeMs?: number; lastResumedAt?: string; lastActivityAt?: string; stageIndex?: number; workflowId?: string;
+  activeMs?: number; lastResumedAt?: string; lastActivityAt?: string;
   /** Final answer an agent left with `aiws control reply`; posted to the linked work item when the run ends. */
   reply?: string;
   /** Tokens and reported cost of this run, recorded when it finished. */
@@ -367,13 +349,13 @@ export interface ControlSettings {
   providerArgs: ProviderArgs;
   /**
    * Providers added in work settings: built-in provider ids in registry order, then custom provider ids; always holds the
-   * default provider. A built-in provider that is not added is not offered in task, agent, workflow and voice pickers, not
+   * default provider. A built-in provider that is not added is not offered in task and voice pickers, not
    * shown in token and quota usage and refused for new work; a custom provider that is not added is not offered.
    */
   addedProviders: string[];
   /** Model each built-in provider uses when a task names none. */
   defaultModels: Partial<Record<DefaultProvider, string>>;
-  /** Models hidden from task and agent pickers, per built-in provider. */
+  /** Models hidden from model pickers, per built-in provider. */
   disabledModels: Partial<Record<DefaultProvider, string[]>>;
   /** Built-in providers launched in their no-approval auto mode (codex --yolo, claude --permission-mode auto, …). */
   autoModeProviders: DefaultProvider[];
@@ -434,15 +416,14 @@ export interface ControlState {
   /** Work item numbers per project whose tasks were deleted here; sync never imports them again. */
   ignoredWorkItems?: Record<string, number[]>;
   codeHostWatch?: Record<string, CodeHostWatch>;
-  agents: AgentDefinition[]; skills: SkillDefinition[];
-  workflows: WorkflowDefinition[]; plannerMessages: PlannerMessage[];
+  skills: SkillDefinition[];
+  plannerMessages: PlannerMessage[];
   /** Scheduled and recurring task definitions of projects and the general workspace. */
   schedules: TaskSchedule[];
   /** The general workspace; kept apart from `projects` because it is no user project. */
   generalWorkspace?: Project;
   /** The workspaces projects are grouped in, the default one first (service/workspaces.ts). */
   workspaces?: ProjectWorkspace[];
-  agentAvailability?: Record<string, { available: boolean; runId: string | null; status: string }>;
   /** Task counts per project (db/project-stats.ts), so that clients need not hold every task to count them. */
   projectStats?: Record<string, ProjectStats>;
   /** Projects with terminals, true while at least one is running. Restricted to terminal users. */

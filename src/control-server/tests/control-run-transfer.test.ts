@@ -164,7 +164,7 @@ describe('run workspace transfer', () => {
       // Init step: input and source.
       downloaded = await cli('transfer', 'download', '--workspace', workspace, '--input', input);
       expect(readFileSync(join(input, 'prompt.md'), 'utf8')).toContain('Change the app.');
-      expect(existsSync(join(input, 'agents.json'))).toBe(true);
+      expect(existsSync(join(input, 'agents.json'))).toBe(false);
       const git = gitIn(workspace); git('config', 'user.name', 'Worker'); git('config', 'user.email', 'worker@example.test');
       // The worker's clone carries no remote, so no URL or credential of the service.
       expect(git('remote')).toBe('');

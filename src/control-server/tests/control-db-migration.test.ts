@@ -62,12 +62,13 @@ function legacyData(root: string): V1Data {
   return {
     records: {
       projects: [fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject, legacyProject],
-      tasks: [fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask, legacyTask],
+      agents: [{ id: 'agent_old', instructions: 'retired' }], workflows: [{ id: 'workflow_old' }],
+      tasks: [{ ...fixtures.fullTask, agentId: 'agent_old', workflowId: 'workflow_old', workflowProgress: { stepIndex: 1 }, requestedActions: [] }, fixtures.minimalTask, fixtures.emptyTask, legacyTask],
       // A run whose task was deleted is left out with a note.
-      runs: [fixtures.fullRun, fixtures.liveRun, { ...fixtures.liveRun, id: 'run_orphan', taskId: 'task_gone' }],
+      runs: [{ ...fixtures.fullRun, executionSnapshot: { ...fixtures.fullRun.executionSnapshot, agent: { id: 'agent_old' }, directory: [] } }, fixtures.liveRun, { ...fixtures.liveRun, id: 'run_orphan', taskId: 'task_gone' }],
       terminals: [fixtures.terminal],
       questions: [fixtures.question, fixtures.pendingQuestion],
-      agents: [fixtures.agent, fixtures.minimalAgent], skills: [fixtures.skill], workflows: [fixtures.workflow, fixtures.globalWorkflow],
+      skills: [fixtures.skill],
       plannerMessages: fixtures.plannerMessages, schedules: fixtures.schedules,
     } as unknown as V1Data['records'],
     meta: {

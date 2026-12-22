@@ -1,16 +1,16 @@
 'use strict';
 // Agents that worked on a task.
 // Agents that worked on a task, oldest first. Runs continuing the same provider session stay one agent;
-// a handoff, another provider, another agent profile or a new provider session starts the next one.
+// a handoff, another provider, or a new provider session starts the next one.
 function taskAgentGroups(item){
   const groups=[];
   for(const run of taskRuns(item.id).slice().sort((a,b)=>a.startedAt.localeCompare(b.startedAt))){
-    const last=groups.at(-1),previous=last?.runs.at(-1),agentId=run.executionSnapshot?.agent?.id||null;
+    const last=groups.at(-1),previous=last?.runs.at(-1);
     const sameSession=previous&&(run.historyResume?.sessionId?run.historyResume.sessionId===previous.sessionId||last.runs.some(entry=>entry.sessionId===run.historyResume.sessionId):!run.sessionId||!previous.sessionId||run.sessionId===previous.sessionId);
-    const continues=last&&!run.handoff&&run.provider===previous.provider&&(run.historyResume||agentId===last.agentId)&&sameSession;
-    if(continues)last.runs.push(run);else groups.push({key:run.id,agentId,runs:[run]});
+    const continues=last&&!run.handoff&&run.provider===previous.provider&&sameSession;
+    if(continues)last.runs.push(run);else groups.push({key:run.id,runs:[run]});
   }
-  for(const group of groups){const first=group.runs[0],latest=group.runs.at(-1);Object.assign(group,{provider:first.provider,name:first.executionSnapshot?.agent?.name||latest.executionSnapshot?.agent?.name||providers[first.provider]||first.provider,status:latest.status,startedAt:first.startedAt,finishedAt:latest.finishedAt,model:latest.executionInfo?.model||latest.executionSnapshot?.model||'',handoff:first.handoff||null});}
+  for(const group of groups){const first=group.runs[0],latest=group.runs.at(-1);Object.assign(group,{provider:first.provider,name:providers[first.provider]||first.provider,status:latest.status,startedAt:first.startedAt,finishedAt:latest.finishedAt,model:latest.executionInfo?.model||latest.executionSnapshot?.model||'',handoff:first.handoff||null});}
   return groups;
 }
 // Agent sessions read the same labels as the console's agent list.

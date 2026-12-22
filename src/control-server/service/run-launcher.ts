@@ -12,7 +12,6 @@ import { resolveWorker } from '../execution-backends/worker.js';
 import { DIRECT_PROMPT_LIMIT, launchRuntime } from '../runner.js';
 import type { RunTokens } from '../run-tokens.js';
 import { ControlError, DEFAULT_REVIEW_SLOT, type Project, type ProjectTeam, type Run, type Task, type TaskSession } from '../types.js';
-import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { isRepository, prepareTaskBranch } from '../workspace.js';
 import { hasStaleMainInstall, linkWorktreeDependencies, refreshStaleMainInstalls, skippedDependencyReasons } from '../worktree-dependencies.js';
 import { prepareTaskWorktree, worktreeNeedsRestore } from '../worktrees.js';
@@ -30,16 +29,12 @@ export interface RunLauncherDependencies {
   prompt: RunPromptBuilder;
   output: RunOutput;
   signals: RunSignals;
-  /** Agent profiles held by a planning request. */
-  planningAgents: ReadonlySet<string>;
   /** Where agents reach the control API. */
   connection(): { url: string; token: string | undefined };
   /** Issues the token of a worker outside the service's account; each process of a run gets its own. */
   runTokens: RunTokens;
   /** The provider credentials of a run of the project (auth/provider-credentials.ts); undefined without teams: the installation's. */
   credentials(project: Project): RunCredentials | undefined;
-  /** The task was working when the system stopped, so its workflow may still advance. */
-  draining(taskId: string): boolean;
   /** A session operation (continuation, handoff, transfer) of the task is in progress. */
   continuing(taskId: string): boolean;
   assertDeliveryIdle(task: Task): void;
@@ -79,8 +74,6 @@ export class RunLauncher {
     if (!previous || !['failed', 'interrupted', 'cancelled'].includes(previous.status)) throw new ControlError('Only failed, interrupted or cancelled executions can restart.', 409);
     if (this.ctx.handles.has(previous.id)) throw new ControlError('The previous process is still stopping. Retry shortly.', 409);
     const before = structuredClone(task);
-    // Retry the failed workflow stage, keeping completed stages and their snapshot.
-    if (task.workflowProgress?.status === 'failed') task.workflowProgress.status = 'running';
     try { return this.start(taskId, true); }
     catch (error) { restoreTask(task, before); throw error; }
   }
@@ -89,9 +82,8 @@ export class RunLauncher {
     if (task.archivedAt) throw new ControlError('Restore the archived task before starting it.', 409);
     if (task.queuedContinuation && !mergeRecovery && !deps.continuing(taskId)) throw new ControlError('Start the queued continuation to resume or confirm history fallback.', 409);
     const previous = task.freshStart ? undefined : ctx.records.latestRun(taskId);
-    const workflowNext = task.workflowProgress?.status === 'running' && previous?.workflowId === task.workflowProgress.definition.id && previous.stageIndex !== task.workflowProgress.stepIndex;
-    if (!state.settings.systemEnabled && !(workflowNext && deps.draining(taskId))) throw new ControlError('System is stopped. Enable the system to start new tasks.', 409);
-    if (previous && aiProviders.isHistoryProvider(previous.provider) && runEnded(previous) && !workflowNext && !restarting && !deps.continuing(taskId)) throw new ControlError('Send a new instruction from Agent Console to continue the original provider session.', 409);
+    if (!state.settings.systemEnabled) throw new ControlError('System is stopped. Enable the system to start new tasks.', 409);
+    if (previous && aiProviders.isHistoryProvider(previous.provider) && runEnded(previous) && !restarting && !deps.continuing(taskId)) throw new ControlError('Send a new instruction from Agent Console to continue the original provider session.', 409);
     if (task.externalHistory && !mergeRecovery && !deps.continuing(taskId)) throw new ControlError('This task follows an original provider session. Open Agent Console and send a new instruction to continue it.', 409);
     if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     if (ctx.running(task)) throw new ControlError('Task already has an active run.', 409);
@@ -117,21 +109,6 @@ export class RunLauncher {
     const workspacePath = task.worktree?.path ?? project.repositoryPath;
     // An earlier run of this same task that no longer has a process is a leftover record, not another agent.
     if (ctx.busyRuns().some((run) => (ctx.handles.has(run.id) || !runEnded(run) && (run.taskId !== task.id || run.id === task.currentRunId)) && (isolated && !task.worktree ? run.taskId === task.id : ctx.runWorkspace(run) === workspacePath))) throw new ControlError('Another agent is using this workspace. Use a separate Git worktree for parallel work.', 409);
-    const fresh = !mergeRecovery && !task.historyResume && !task.historyTransfer && !task.conversationContext;
-    if (fresh && (!task.workflowProgress || task.workflowProgress.status !== 'running')) {
-      const definition = selectWorkflow(task, project, state.workflows);
-      if (definition) task.workflowProgress = { definition: snapshotWorkflow(definition, task), stepIndex: -1, status: 'running' };
-    }
-    if (task.workflowProgress?.status === 'running') {
-      const progress = task.workflowProgress;
-      if (progress.stepIndex < 0) progress.stepIndex = nextWorkflowStep(progress.definition, -1, task) ?? 0;
-      const step = progress.definition.steps[progress.stepIndex]!;
-      task.agentId = step.agentId; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.command;
-    }
-    if (fresh && !task.agentId && !task.command && state.agents.some((agent) => agent.provider === (task.providerOverride ?? task.provider))) {
-      const candidate = deps.execution.chooseAgent(task); if (!candidate) throw new ControlError('No suitable agent is currently available.', 409); task.agentId = candidate.id;
-    }
-    if (task.agentId && (deps.planningAgents.has(task.agentId) || ctx.busyRuns().some((run) => run.executionSnapshot?.agent?.id === task.agentId))) throw new ControlError('Assigned agent is currently busy.', 409);
     const executionSnapshot = mergeRecovery && previous?.executionSnapshot ? structuredClone(previous.executionSnapshot) : deps.execution.resolve(task);
     if (mergeRecovery) executionSnapshot.task = { title: task.title, description: `${mergeRecovery}\n\nOriginal task context:\n${task.description}` };
     task.provider = executionSnapshot.provider;
@@ -139,11 +116,9 @@ export class RunLauncher {
     delete task.queueReason; delete task.handoffRequest; delete task.freshStart;
     const run: Run = { id: newId('run'), taskId, status: 'running', provider: executionSnapshot.provider, startedAt: now(), finishedAt: null,
       exitCode: null, executionMode: backend.id, pendingCommands: deps.remoteInstructionsEnabled(task) ? [...(task.remoteInstructions ?? [])] : [], continuation: 0, executionSnapshot, terminalMode: backend.capabilities.pty ? executionSnapshot.terminalMode ?? 'pty' : 'stream', terminalOutput: '', cols: 100, rows: 30, activeMs: 0, lastResumedAt: now(), lastActivityAt: now(),
-      ...(task.workflowProgress?.status === 'running' ? { workflowId: task.workflowProgress.definition.id, stageIndex: task.workflowProgress.stepIndex } : {}) };
+    };
     if (task.historyResume && !mergeRecovery) {
       run.historyResume = structuredClone(task.historyResume); run.sessionId = task.historyResume.sessionId;
-      // The resumed session belongs to the agent that opened it.
-      if (!executionSnapshot.agent && previous?.executionSnapshot?.agent) executionSnapshot.agent = structuredClone(previous.executionSnapshot.agent);
     } else if (run.provider !== 'command' && aiProviders.get(run.provider)?.assignsSessionId && backend.capabilities.host) run.sessionId = randomUUID();
     if (isolated) task.worktree = this.prepareWorkspace(taskId, () => prepareTaskWorktree(project, task, ctx.worktrees, project.mainBranch ?? 'main', deps.gitAuth));
     run.workspacePath = task.worktree?.path ?? project.repositoryPath;
@@ -161,7 +136,7 @@ export class RunLauncher {
     task.currentRunId = run.id; task.status = 'running'; delete task.deliveryVerifiedAt; delete task.queuedContinuation; if (deps.remoteInstructionsEnabled(task)) delete task.remoteInstructions; task.updatedAt = now(); ctx.records.addRun(run);
     if (run.sessionId) deps.recordSession(run, run.sessionId, run.historyResume ? 'provider' : 'assigned');
     const asked = run.triggeredBy && `${run.triggeredBy.name ? `${run.triggeredBy.name} (@${run.triggeredBy.account})` : `@${run.triggeredBy.account}`} on ${run.triggeredBy.hostName}`;
-    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${executionSnapshot.agent ? ` Agent: ${executionSnapshot.agent.name} revision ${executionSnapshot.agent.revision}.` : ''}${asked ? ` Requested by ${asked}.` : ''}`, run.triggeredBy ? { triggeredBy: run.triggeredBy } : undefined); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
+    ctx.event(run.id, taskId, 'started', `Starting ${run.provider} in ${run.executionMode} mode.${asked ? ` Requested by ${asked}.` : ''}`, run.triggeredBy ? { triggeredBy: run.triggeredBy } : undefined); ctx.changed({ tasks: [task] }); this.launch(run); return structuredClone(run);
   }
   /** Starts a provider turn of the run: links dependencies, prepares attached images and the account, writes the prompt and spawns the process. */
   launch(run: Run): void {
@@ -324,7 +299,6 @@ export class RunLauncher {
     const prompt = deps.prompt.build(run, description); run.pendingCommands = []; run.status = 'running'; task.status = 'running'; delete task.deliveryVerifiedAt;
     if (run.inputDirectory) {
       if (!run.historyResume || prompt.length > DIRECT_PROMPT_LIMIT || !executionBackends.capabilities(run.executionMode).host) writeFileSync(join(run.inputDirectory, 'prompt.md'), prompt, { mode: 0o644 });
-      writeFileSync(join(run.inputDirectory, 'agents.json'), JSON.stringify(run.executionSnapshot?.directory ?? [], null, 2), { mode: 0o644 });
     }
     try {
       const credentials = deps.credentials(project);

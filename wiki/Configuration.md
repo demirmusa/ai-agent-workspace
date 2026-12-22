@@ -6,8 +6,8 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
 
 ```text
 <data dir>/
-  control.db (+ -wal, -shm)     SQLite database: projects, tasks, runs, agents, skills,
-                                workflows, schedules, questions, events, messages,
+  control.db (+ -wal, -shm)     SQLite database: projects, tasks, runs, skills,
+                                schedules, questions, events, messages,
                                 terminal replays, the audit log
   control.db.pre-v2             copy taken once before the database of an older version was
                                 upgraded to the relational tables (see "Upgrading to the
@@ -18,7 +18,7 @@ The default is `~/.aiws/control` (`C:\Users\<you>\.aiws\control` on Windows). Ch
   settings.json                 global settings
   service.lock                  single-writer lock
   runs/<runId>/skills/...       skill snapshot of each run
-  runs/<runId>/input/           prompt.md, agents.json, images/
+  runs/<runId>/input/           prompt.md, images/
   attachments/                  uploaded files that do not belong to a project
   wt/<project>/<task>           task worktrees (another root with AIWS_CONTROL_WORKTREES_ROOT)
   workspace/                    the general workspace folder

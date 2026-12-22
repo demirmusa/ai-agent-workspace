@@ -52,8 +52,7 @@ function prepareLaunch(project: Project, task: Task, run: Run, prompt: string, o
   if (provider && extraArgs.length) invocation.args = provider.mergeArgs(invocation.args, extraArgs, context);
   const providerEnv = provider?.runEnv(Boolean(options.readOnly)) ?? {};
   const env: NodeJS.ProcessEnv = { ...process.env, [RUN_ID_ENV]: run.id, AIWS_TASK_ID: task.id,
-    AIWS_AGENT_ID: run.executionSnapshot?.agent?.id ?? '', AIWS_SKILLS_DIR: paths.skills,
-    AIWS_AGENT_DIRECTORY_FILE: run.inputDirectory ? paths.join(paths.input, 'agents.json') : '',
+    AIWS_SKILLS_DIR: paths.skills,
     [CONTROL_URL_ENV]: options.controlUrl, ...(options.token ? { [CONTROL_TOKEN_ENV]: options.token } : {}),
     ...providerEnv };
   if (run.historyResume && options.providerHome) {

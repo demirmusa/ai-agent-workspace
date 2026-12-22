@@ -339,8 +339,6 @@ describe('marked saves', () => {
       ['inherits', { provider: 'codex' }, false, true],
       ['same provider', { provider: 'claude' }, false, false],
       ['blocked', { provider: 'codex', dependsOn: ['inherits'] }, true, true],
-      ['agent', { provider: 'codex', agentId: 'agent_a' }, false, false],
-      ['empty agent', { provider: 'codex', agentId: '' }, false, true],
       ['override', { provider: 'codex', providerOverride: 'codex' }, false, false],
       ['command', { provider: 'codex', command: { executable: 'x', args: [] } }, false, false],
       ['current run', { provider: 'codex', currentRunId: 'r1' }, false, false],

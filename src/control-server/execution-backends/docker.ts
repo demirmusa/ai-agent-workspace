@@ -101,8 +101,7 @@ export class DockerBackend implements ExecutionBackend {
       '--add-host', 'host.docker.internal:host-gateway',
       ...(process.env.AIWS_CONTROL_DOCKER_NETWORK ? ['--network', process.env.AIWS_CONTROL_DOCKER_NETWORK] : []),
       '--env', `${RUN_ID_ENV}=${run.id}`, '--env', `AIWS_TASK_ID=${task.id}`,
-      '--env', `AIWS_AGENT_ID=${run.executionSnapshot?.agent?.id ?? ''}`, '--env', `AIWS_SKILLS_DIR=${SKILLS}`,
-      '--env', `AIWS_AGENT_DIRECTORY_FILE=${INPUT}/agents.json`,
+      '--env', `AIWS_SKILLS_DIR=${SKILLS}`,
       '--env', `${CONTROL_URL_ENV}=${options.controlUrl}`,
       // Values the container needs from the service's environment are passed by name, so they never appear in its arguments.
       ...Object.keys(providerEnv).flatMap((name) => ['--env', name]),

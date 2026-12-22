@@ -79,8 +79,8 @@ export function registerProjectCommands(control: Command): void {
   projects.command('branches <id>').description('List local Git branches for a project.').action(async (id, _options, command) => { const project = await request(command, `/api/projects/${segment(id)}`); print(await request(command, '/api/repository/branches', 'POST', { path: project.repositoryPath })); });
   projects.command('delete <id>').action(async (id, _options, command) => print(await request(command, `/api/projects/${segment(id)}`, 'DELETE')));
   projects.command('detect <path>').description('Discover the code host repository and boards from the backend Git remote.').option('--host <id>', 'code host to ask (default: the one the remote belongs to)').action(async (path, options, command) => print(await request(command, '/api/repository/detect', 'POST', { path, ...(options.host ? { host: options.host } : {}) })));
-  projects.command('plan <id> <message>').description('Converse with a real planning agent and create its validated tasks.').option('--agent <id>').option('--draft', 'plan without creating tasks', false)
-    .action(async (id, message, options, command) => print(await request(command, `/api/projects/${segment(id)}/plan`, 'POST', { message, ...(options.agent ? { agentId: options.agent } : {}), createTasks: !options.draft })));
+  projects.command('plan <id> <message>').description('Converse with a real planning agent and create its validated tasks.').option('--draft', 'plan without creating tasks', false)
+    .action(async (id, message, options, command) => print(await request(command, `/api/projects/${segment(id)}/plan`, 'POST', { message, createTasks: !options.draft })));
   projects.command('conversation <id>').action(async (id, _options, command) => print((await request(command, '/api/state')).plannerMessages.filter((message: any) => message.projectId === id)));
   projects.command('sessions <id>').description('Read existing Codex and Claude sessions belonging to the project directory.').addOption(new Option('--provider <provider>').choices(['codex', 'claude'])).option('--search <text>', 'match title, first user message or session ID across all pages').addOption(new Option('--sort <order>').choices(['recent', 'oldest', 'created'])).option('--limit <number>', 'page size', '20').option('--cursor <cursor>').option('--refresh', 'refresh the read-only history index', false)
     .action(async (id, options, command) => {
@@ -99,9 +99,9 @@ export function registerProjectCommands(control: Command): void {
     });
   projects.command('resume <projectId> <sessionId>').description('Explicitly continue the original provider session; listing or reading never starts it.').option('--message <text>', 'new instruction; required for stream mode').addOption(new Option('--terminal <mode>').choices(['stream', 'pty']).default('pty'))
     .action(async (projectId, sessionId, options, command) => print(await request(command, `/api/projects/${segment(projectId)}/sessions/${segment(sessionId)}/resume`, 'POST', { terminalMode: options.terminal, ...(options.message === undefined ? {} : { message: options.message }) })));
-  projects.command('draft <id> <message>').description('Prepare one editable task draft with a read-only AI; never creates tasks or runs.').option('--agent <id>').option('--draft-file <file>', 'current form fields as a JSON object').option('--history-file <file>', 'modal conversation as a JSON array of role/text messages')
+  projects.command('draft <id> <message>').description('Prepare one editable task draft with a read-only AI; never creates tasks or runs.').option('--draft-file <file>', 'current form fields as a JSON object').option('--history-file <file>', 'modal conversation as a JSON array of role/text messages')
     .action(async (id, message, options, command) => print(await request(command, `/api/projects/${segment(id)}/draft`, 'POST', {
-      message, ...(options.agent ? { agentId: options.agent } : {}),
+      message,
       ...(options.draftFile ? { draft: await readLocalJson(options.draftFile) } : {}),
       ...(options.historyFile ? { messages: await readLocalJson(options.historyFile) } : {}),
     })));

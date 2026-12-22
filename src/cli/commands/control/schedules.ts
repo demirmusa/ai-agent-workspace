@@ -34,9 +34,9 @@ async function scheduleBody(options: Record<string, any>): Promise<Record<string
   const description = options.descriptionFile ? await readLocalText(options.descriptionFile) : options.description;
   const task = {
     ...(options.title !== undefined ? { title: options.title } : {}), ...(description !== undefined ? { description } : {}),
-    ...(options.agent !== undefined ? { agentId: options.agent === 'none' ? null : options.agent } : {}), ...(options.provider !== undefined ? { provider: options.provider === 'inherit' ? null : options.provider } : {}),
+    ...(options.provider !== undefined ? { provider: options.provider === 'inherit' ? null : options.provider } : {}),
     ...(options.model !== undefined ? { model: options.model === 'inherit' ? null : options.model } : {}), ...(options.skills !== undefined ? { skillIds: ids(options.skills) } : {}), ...(options.tags !== undefined ? { tags: ids(options.tags) } : {}),
-    ...(options.priority !== undefined ? { priority: Number(options.priority) } : {}), ...(options.terminal !== undefined ? { terminalMode: options.terminal } : {}), ...(options.workflow !== undefined ? { workflowId: options.workflow === 'none' ? null : options.workflow } : {}),
+    ...(options.priority !== undefined ? { priority: Number(options.priority) } : {}), ...(options.terminal !== undefined ? { terminalMode: options.terminal } : {}),
     ...(autoMerge !== undefined ? { autoMerge } : {}), ...(options.baseBranch !== undefined ? { baseBranch: options.baseBranch } : {}),
   };
   const rule = recurrence(options);
@@ -57,9 +57,9 @@ const scheduleOptions = (command: Command): Command => command
   .option('--cron <expression>', 'five-field cron expression, for example "0 9 * * 1-5"').option('--timezone <zone>', 'IANA time zone; defaults to the control service time zone')
   .option('--start-at <time>', 'no run before this time; intervals count from it').option('--end-at <time>', 'no run after this time, or none').option('--max-runs <count>', 'stop after this many scheduled runs, or none')
   .addOption(new Option('--overlap <policy>', 'when the previous task is still open').choices(['skip', 'allow'])).addOption(new Option('--catch-up <policy>', 'runs missed while closed or stopped').choices(['once', 'skip']))
-  .option('--enabled <boolean>', 'true or false').option('--agent <id>', 'agent definition ID, or none').option('--provider <provider>', 'provider override, or inherit').option('--model <model>', 'model override, or inherit')
+  .option('--enabled <boolean>', 'true or false').option('--provider <provider>', 'provider override, or inherit').option('--model <model>', 'model override, or inherit')
   .option('--skills <ids>', 'additional comma-separated skill IDs').option('--tags <tags>').option('--priority <number>', 'High=3, Medium=2, Low=1').addOption(new Option('--terminal <mode>').choices(['stream', 'pty']))
-  .option('--workflow <id>', 'workflow ID or none').option('--auto-merge <boolean>', 'true, false or inherit').option('--base-branch <branch>', 'source branch of created tasks');
+  .option('--auto-merge <boolean>', 'true, false or inherit').option('--base-branch <branch>', 'source branch of created tasks');
 
 export function registerScheduleCommands(control: Command): void {
   const schedules = control.command('schedules').description('Scheduled and recurring tasks of a project or of the general workspace.');

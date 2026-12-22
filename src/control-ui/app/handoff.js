@@ -9,7 +9,7 @@ function defaultHandoffProvider(previous){
 function mountHandoffNotice(item,host,run){
   let notice=host.querySelector(':scope > .handoff-notice');const request=item.handoffRequest,manual=manualHandoffTaskId===item.id;
   if(!request&&!manual){notice?.remove();return;}
-  const from=request?{provider:request.provider,name:request.agentName}:{provider:run?.provider||item.provider,name:run?.executionSnapshot?.agent?.name||providers[run?.provider||item.provider]};
+  const from=request?{provider:request.provider,name:request.agentName}:{provider:run?.provider||item.provider,name:providers[run?.provider||item.provider]};
   const project=state.projects.find(entry=>entry.id===item.projectId),draft=handoffDrafts.get(item.id)||{provider:defaultHandoffProvider(from.provider),model:'',reasoningEffort:'',mode:project?.agentHandoffMode||'fresh',summaryModel:''};handoffDrafts.set(item.id,draft);
   const name=from.name===from.provider?providers[from.provider]||from.provider:from.name;
   const key=`${item.id}:${request?.runId||'manual'}:${request?.resumeAt||''}`;

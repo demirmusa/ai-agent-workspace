@@ -30,12 +30,12 @@ import { StateTables } from './db/state-tables.js';
 import { WorkRecords } from './work-records.js';
 import { BATCH, WorkQueries } from './db/work-queries.js';
 import { StoreJournal, type RefusedEntry } from './store-journal.js';
-import { backUpV1, isV1Database, migrateV1, readV1Catalog } from './db/migrate-v1.js';
+import { backUpV1, isV1Database, migrateV1, readV1Catalog, retireProfileCatalogs } from './db/migrate-v1.js';
 import { runScriptSealer } from './run-script-memory.js';
 import { emptyProviderArgs, normalizeModelPreferences, migrateProjectProviders, normalizeProviderSettings, validateProviderArgs } from './provider-args.js';
 
 export function emptyControlState(): ControlState {
-  return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], agents: [], skills: [], workflows: [], plannerMessages: [], schedules: [],
+  return { schemaVersion: 1, projects: [], tasks: [], runs: [], terminals: [], questions: [], skills: [], plannerMessages: [], schedules: [],
     settings: { taskMergeMode: DEFAULT_TASK_MERGE_MODE, systemEnabled: true, defaultProvider: 'codex', maxConcurrent: 3, reviewSlot: DEFAULT_REVIEW_SLOT, executionMode: 'native', dockerImage: DEFAULT_WORKER_IMAGE, worker: { ...DEFAULT_WORKER_RESOURCES }, workerImages: [], autoSyncSeconds: 0, providerArgs: emptyProviderArgs(), addedProviders: ['codex'], defaultModels: {}, disabledModels: {}, autoModeProviders: [], customProviders: [], agentTrigger: '/ai', systemPrompt: '', voiceProvider: 'claude', usageFooter: { pins: {}, hidden: [] }, terminalGpu: true, replayRetentionDays: 14, auditRetentionDays: DEFAULT_AUDIT_RETENTION_DAYS } };
 }
 /** Terminal replay kept per run; older output is dropped from the front. */
@@ -476,6 +476,7 @@ export class ControlStore implements AuditStorage {
     if (state.schemaVersion !== 1 || !['projects', 'tasks', 'runs', 'questions'].every((key) => Array.isArray((state as unknown as Record<string, unknown>)[key]))) {
       throw new Error('Unsupported or damaged control state');
     }
+    retireProfileCatalogs(state);
     this.state = state; this.normalize(); this.adoptLabels(); this.options.upgrade?.(state);
     // Older versions duplicated every PTY chunk as an event.
     for (const event of state.events ?? []) if (event.type !== 'terminal.output') this.journal.appendEvent(event);
@@ -526,8 +527,8 @@ export class ControlStore implements AuditStorage {
       if (project.providerSettings) { delete (project.providerSettings as Record<string, unknown>).providerEnv; migrateProjectProviders(project.providerSettings as Record<string, unknown>, state.settings); }
       project.useWorktree ??= false; project.mainBranch ??= 'main';
     }
-    state.agents ??= []; state.skills ??= []; state.workflows ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
-    if (!Array.isArray(state.agents) || !Array.isArray(state.skills)) throw new Error('Damaged control agent or skill catalog');
+    state.skills ??= []; state.plannerMessages ??= []; state.schedules ??= []; state.terminals ??= [];
+    if (!Array.isArray(state.skills)) throw new Error('Damaged control skill catalog');
   }
   /** Reads data kept beside the state (drafts, claims, the change feed, run script history); undefined once the store is closed. */
   read<T>(work: (tables: Repositories) => T): T | undefined { return this.db && !this.closed ? work(this.tables) : undefined; }

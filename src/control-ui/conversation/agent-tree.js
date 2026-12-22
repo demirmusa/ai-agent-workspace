@@ -8,7 +8,7 @@
     const supplied = data.agentTree, roots = normalized.filter(group => group.id !== 'notes'), latest = roots.at(-1), provider = latest?.provider || data.provider || 'agent';
     const sessionId = latest?.sessionId, rootId = supplied?.rootId || (sessionId ? provider === 'claude' ? `claude:session:${sessionId}` : `${provider}:${sessionId}` : `root:${data.taskId || latest?.id || 'session'}`);
     const rows = new Map(), aliases = new Map();
-    const root = { id: rootId, parentId: null, provider, sessionId, name: latest?.executionSnapshot?.agent?.name || globalThis.AIWSI18n.text('Ana agent'), status: latest?.status || 'unknown', startedAt: latest?.startedAt, finishedAt: latest?.finishedAt, readOnly: Boolean(data.readOnly), aliases: [] };
+    const root = { id: rootId, parentId: null, provider, sessionId, name: globalThis.AIWSI18n.text('Ana agent'), status: latest?.status || 'unknown', startedAt: latest?.startedAt, finishedAt: latest?.finishedAt, readOnly: Boolean(data.readOnly), aliases: [] };
     rows.set(rootId, root); aliases.set(rootId, rootId);
     for (const group of roots) if (group.sessionId) { const alias = group.provider === 'claude' ? `claude:session:${group.sessionId}` : `${group.provider}:${group.sessionId}`; aliases.set(alias, rootId); root.aliases.push(alias); }
     for (const agent of supplied?.agents || []) {

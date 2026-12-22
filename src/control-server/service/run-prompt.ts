@@ -16,7 +16,7 @@ export const RESTART_CONTINUE_MESSAGE = 'AIWS or its terminal host restarted whi
 /** The final-answer instruction; the reply is shown to the user, so the agent must not repeat it in its own output. */
 const replyInstruction = (runId: string): string => `Final answer: aiws control reply --run ${runId} "Your answer". The user sees this reply, so do not repeat it in your console output; end your turn with at most one short line.`;
 
-/** Builds the prompt a provider turn starts with: system prompts, agent profile, task, AIWS protocol and previous transcript. */
+/** Builds the prompt a provider turn starts with: system prompts, task, AIWS protocol and previous transcript. */
 export class RunPromptBuilder {
   /** `codeHost` is the code host of a project (CodeHosts.ofProject), whose work item receives the run's reply. */
   constructor(private readonly ctx: ControlContext, private readonly pluginPrompt: () => PluginPrompt | undefined, private readonly codeHost: (project: Project | undefined) => CodeHostProvider | undefined = () => undefined) {}
@@ -34,12 +34,9 @@ export class RunPromptBuilder {
     const skillInstructions = snapshot?.skills.map((skill) => `\n## Skill: ${skill.name} (revision ${skill.revision})\nSkill root: ${skillsRoot}/${skill.id}\nRead resources relative to this skill root. SKILL.md: ${skillsRoot}/${skill.id}/SKILL.md\n${skill.content}\nResource files:\n${skill.files.map((file) => `${skillsRoot}/${skill.id}/${file.path}`).join('\n')}`).join('\n') ?? '';
     const systemPrompt = project.systemPrompt?.trim();
     const globalPrompt = state.settings.systemPrompt?.trim();
-    const preamble = `${globalPrompt ? `General system prompt:\n${globalPrompt}\n\n` : ''}${systemPrompt ? `Project system prompt:\n${systemPrompt}\n\n` : ''}${snapshot?.instructions ? `Agent instructions:\n${snapshot.instructions}\n\n` : ''}${snapshot?.context ? `Agent background context:\n${snapshot.context}\n\n` : ''}${skillInstructions ? `Assigned skills (apply these instructions; support files exist at the paths shown):\n${skillInstructions}\n\n` : ''}`;
+    const preamble = `${globalPrompt ? `General system prompt:\n${globalPrompt}\n\n` : ''}${systemPrompt ? `Project system prompt:\n${systemPrompt}\n\n` : ''}${snapshot?.context ? `Task context:\n${snapshot.context}\n\n` : ''}${skillInstructions ? `Assigned skills (apply these instructions; support files exist at the paths shown):\n${skillInstructions}\n\n` : ''}`;
     const replay = run.terminalMode === 'pty' ? terminalTranscript(this.ctx.store.terminalOutput(run), 30_000) : '';
     const history = `${this.ctx.store.journal.eventsOf({ runId: run.id }, [...TRANSCRIPT_EVENTS], 100).map((event) => `[${event.type}] ${event.message}`).join('\n')}${replay ? `\n[terminal] ${replay}` : ''}`.slice(-60_000).trim();
-    const workflowDirectory = state.workflows.filter((workflow) => workflow.enabled && (!workflow.projectId || workflow.projectId === task.projectId)).map(({ id, name, description, trigger, steps }) => ({ id, name, description, trigger, steps: steps.map(({ name, agentId, condition }) => ({ name, agentId, condition })) }));
-    const directory = snapshot?.directory ?? [];
-    const deployable = workflowDirectory.some((workflow) => workflow.steps.some((step) => step.condition === 'deploy_requested'));
     const host = task.workItem && !task.externalDependency ? this.codeHost(state.projects.find((project) => project.id === task.projectId)) : undefined;
     const posted = host?.comments ? ` It is posted on ${host.name} ${host.workItems?.noun ?? 'work item'} #${task.workItem!.number}; keep it concise.` : '';
     const schedule = task.scheduleId ? state.schedules.find((item) => item.id === task.scheduleId) : undefined;
@@ -49,9 +46,6 @@ export class RunPromptBuilder {
       `${replyInstruction(run.id)}${posted}`,
       run.terminalMode === 'pty' ? `When done: aiws control complete --run ${run.id} --summary "Changes and tests" (add --failed on failure).` : '',
       run.provider !== 'command' ? `Before starting the work, record your provider session ID so follow-ups resume this conversation: aiws control session --run ${run.id} (pass the ID as an argument if it is not detected automatically) and your exact model ID: add --model <your-model-id>.` : '',
-      directory.length ? `Configured agent directory (also in AIWS_AGENT_DIRECTORY_FILE; do not invent agents or credentials): ${JSON.stringify(directory)}` : '',
-      workflowDirectory.length ? `Workflows: ${JSON.stringify(workflowDirectory)}` : '',
-      deployable ? `If deployment is requested, run aiws control request deploy --run ${run.id}. Never improvise deployment credentials.` : '',
       task.worktree && executionBackends.capabilities(run.executionMode).host ? 'A node_modules folder in this worktree may be a link to the main checkout\'s install, shared by other tasks. Before changing dependencies there, delete that link (not its contents) and install locally.' : '',
       project.general ? `You work in the AIWS general workspace (${paths.workspace}): a plain folder shared by automations, not a Git repository or project. Keep files you need between runs there; do not create branches, commits or pull requests unless the task asks for it.` : '',
       task.scheduleId ? `This task was started by the ${schedule ? `schedule "${schedule.name}" (${schedule.id})` : `schedule ${task.scheduleId}`} for the occurrence ${task.scheduledFor ?? task.createdAt}${schedule?.timezone ? ` (time zone ${schedule.timezone})` : ''}. It runs unattended: finish without asking unless a decision is essential.` : '',

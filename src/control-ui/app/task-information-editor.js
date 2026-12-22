@@ -11,7 +11,7 @@ function enhanceTaskInformation(item){
   const area=document.querySelector('#info-description');
   if(area&&!area.dataset.enhanced){area.dataset.enhanced='true';window.AIWSImages?.editor(area,{api,projectId:()=>item.projectId,onError:problem=>toast(problem.message)});const editor=area.closest('form').querySelector('.CodeMirror')?.CodeMirror;if(editor)editor.focus();else{area.focus();area.setSelectionRange(area.value.length,area.value.length);}}
   const picker=document.querySelector('.detail-information [data-info-row="model"]');
-  if(picker&&!agentPickers.has(picker)){const assigned=state.agents.find(value=>value.id===item.agentId),chosen=()=>picker.querySelector('#info-provider').value;mountAgentPicker(picker,{id:'info',inheritProvider:()=>assigned?.provider||defaultProvider(),inheritModel:()=>assigned?.model&&(!chosen()||chosen()===assigned.provider)?globalThis.AIWSI18n.template`Agenttan · ${assigned.model}`:globalThis.AIWSI18n.text('Profil veya sağlayıcı varsayılanı'),onClose:()=>renderDetail()});}
+  if(picker&&!agentPickers.has(picker))mountAgentPicker(picker,{id:'info',onClose:()=>renderDetail()});
   const branch=document.querySelector('#info-baseBranch');if(branch&&!branch.dataset.bound){branch.dataset.bound='true';branch.addEventListener('focus',()=>void loadInfoBranches(item.projectId),{once:true});}
   // The panel outlives the info view it re-renders, so it remembers which activity entries were already shown.
   window.AIWSUI.motion.enter($('#task-panel'),'.task-activity-history li','data-activity-id');
@@ -40,13 +40,9 @@ function infoFieldBody(item,field){
   if(name==='milestoneId')return value===(item.milestoneId||'')?null:{milestoneId:value||null};
   if(name==='usageTrigger'){const root=field.closest('.usage-trigger-field'),chosen=field.matches('[data-usage-provider]');if(chosen)fillUsageWindows(root);const usageTrigger=usageTriggerFromInputs(root);if(chosen&&field.value&&!usageTrigger)return null;return JSON.stringify(usageTrigger)===JSON.stringify(item.usageTrigger||null)?null:{usageTrigger};}
   if(name==='scheduledAt'){const scheduledAt=isoFromLocal(value);return scheduledAt===(item.scheduledAt||null)?null:{scheduledAt};}
-  if(name==='agentId'){infoEdit.provider=null;return {agentId:value||null,provider:null,model:null};}
   if(name==='account')return value===(item.account||'')?null:{account:value||null};
   if(name==='command'){const executable=document.querySelector('#info-executable').value.trim();let args;try{args=JSON.parse(document.querySelector('#info-args').value||'[]');}catch{throw new Error(t('Argümanları JSON dizisi olarak gir. Örnek: ["script.mjs"]'));}if(!executable||!Array.isArray(args)||args.some(entry=>typeof entry!=='string'))throw new Error(t('Program ve metinlerden oluşan bir argüman dizisi gerekli.'));infoEdit.provider=null;return {provider:'command',command:{executable,args}};}
   if(name==='terminalMode')return {terminalMode:value==='auto-native'?null:value||null,preferNativeTerminal:value==='auto-native'};
-  if(name==='workflowId')return {workflowId:value||null};
-  if(name==='workflowRequested')return {workflowRequested:field.checked};
-  if(name==='deployRequested'){const others=(item.requestedActions||[]).filter(action=>action!=='deploy');return {requestedActions:field.checked?[...others,'deploy']:others};}
   if(name==='autoMerge')return {autoMerge:field.checked};
   if(name==='tags'){const current=item.tags||[],added=[...new Set(value.split(',').map(tag=>tag.trim()).filter(Boolean))].filter(tag=>!findLabel(current.map(name=>({name})),tag));field.value='';return added.length?{tags:[...current,...added]}:null;}
   if(name==='skillIds')return {skillIds:[...field.querySelectorAll('input[name="info-skillIds"]:checked')].map(input=>input.value)};

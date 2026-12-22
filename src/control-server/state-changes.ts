@@ -14,7 +14,7 @@
  */
 
 /** State collections whose records have an `id`: stored one row per record and patched record by record. */
-export const RECORD_COLLECTIONS = ['projects', 'tasks', 'runs', 'terminals', 'questions', 'agents', 'skills', 'workflows', 'plannerMessages', 'schedules'] as const;
+export const RECORD_COLLECTIONS = ['projects', 'tasks', 'runs', 'terminals', 'questions', 'skills', 'plannerMessages', 'schedules'] as const;
 export type RecordCollection = (typeof RECORD_COLLECTIONS)[number];
 const recordCollections = new Set<string>(RECORD_COLLECTIONS);
 export const isRecordCollection = (key: string): key is RecordCollection => recordCollections.has(key);

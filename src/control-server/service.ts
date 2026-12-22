@@ -33,7 +33,6 @@ import { ControlError, type ContextWindowResult, type ControlSettings, type Cont
 import type { StateChange } from './state-changes.js';
 import { jsonObject } from './validation.js';
 import { warmPowerShellHost } from './windows-launch.js';
-import { WorkflowCatalog } from './workflows.js';
 import { AssistantRequests } from './service/assistant-requests.js';
 import { StateBroadcaster } from './service/broadcaster.js';
 import { accumulateTime, ExecutionCapacityError, GENERAL_WORKSPACE_ID, now, runEnded } from './service/common.js';
@@ -99,7 +98,6 @@ export class ControlService extends EventEmitter {
   readonly taskDraft: TaskDraftMemory;
   readonly attachments: Attachments;
   readonly catalog: ControlCatalog;
-  readonly workflows: WorkflowCatalog;
   readonly schedules: ScheduleCatalog;
   readonly history: SessionHistory;
   readonly agentGraph: AgentGraph;
@@ -204,11 +202,10 @@ export class ControlService extends EventEmitter {
     this.historyImporter = new HistoryTaskImporter(this.history, this.store, changed, (project, provider, sessionId) => this.liveSessions.activity(project, provider, sessionId));
     this.catalog = new ControlCatalog(this.store, changed);
     this.skillDiscovery = new SkillDiscovery({ ...(options.history?.claudeHome ? { claudeHome: options.history.claudeHome } : {}), ...(options.history?.codexHome ? { codexHome: options.history.codexHome } : {}), ...options.skills });
-    this.workflows = new WorkflowCatalog(this.store, changed);
     this.providerModels = new ProviderModels(options.providerModels);
 
-    this.assistant = new AssistantRequests(ctx, { catalog: this.catalog, emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
-    this.execution = new ExecutionResolver(ctx, this.catalog, this.assistant.planningAgents);
+    this.assistant = new AssistantRequests(ctx, { emit: (event, payload) => this.emit(event, payload), createTask: (input) => this.createTask(input), launchProviderArgs: (projectId) => this.execution.launchProviderArgs(projectId), credentials: (project) => this.credentials(project), connection, runTokens: this.runTokens });
+    this.execution = new ExecutionResolver(ctx, this.catalog);
     this.settings = new SettingsManager(ctx, () => this.tasks.refreshInheritedProviders());
     this.delivery = new TaskDelivery(ctx, { codeHosts: this.codeHosts, audit: this.auditLog, autoMerge: (task) => this.execution.autoMerge(task), continuing: (taskId) => this.conversations.continuing(taskId), createTask: (input) => this.createTask(input) });
     this.reports = new RunReports(ctx, { usageSource: () => this.usageTriggers.source, clearPrompt: (runId) => this.output.clearPrompt(runId), typeIntoTerminal: (runId, message) => this.controls.typeIntoTerminal(runId, message),
@@ -220,7 +217,7 @@ export class ControlService extends EventEmitter {
       cancelQuestions: (runId) => this.questions.cancel(runId), runTokens: this.runTokens, takeUsage: (runId) => this.output.takeUsage(runId), reply: (runId, input) => this.reply(runId, input), postRunReply: (task, run, status, summary) => this.codeHostSync.postRunReply(task, run, status, summary) });
     this.promptBuilder = new RunPromptBuilder(ctx, () => this.pluginPrompt, (project) => this.codeHosts.ofProject(project));
     this.launcher = new RunLauncher(ctx, { history: this.history, attachments: this.attachments, execution: this.execution, prompt: this.promptBuilder, output: this.output, signals: this.signals,
-      planningAgents: this.assistant.planningAgents, connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), draining: (taskId) => this.settings.draining(taskId), continuing: (taskId) => this.conversations.continuing(taskId),
+      connection, runTokens: this.runTokens, credentials: (project) => this.credentials(project), continuing: (taskId) => this.conversations.continuing(taskId),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), dependencySatisfied: (task) => this.delivery.dependencySatisfied(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), mergeIfDue: (task) => this.delivery.mergeIfDue(task), recheckRemote: (task) => this.delivery.recheckRemote(task), gitAuth: this.codeHosts.cachedGitAuth, remoteInstructionsEnabled: (task) => !!this.codeHostSync.workHost(this.store.state.projects.find((project) => project.id === task.projectId)),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), recordSession: (run, sessionId, source) => this.reports.recordSession(run, sessionId, source),
       interrupted: (run, cause) => { accumulateTime(run); if (this.completion.interrupt(run, cause)) this.continueInterrupted(run.taskId); ctx.changed({ tasks: [run.taskId] }); },
@@ -229,7 +226,7 @@ export class ControlService extends EventEmitter {
     this.controls = new RunControls(ctx, { signals: this.signals, broadcaster: this.broadcaster, questions: this.questions, launch: (run) => this.launcher.launch(run),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), clearPrompt: (runId) => this.output.clearPrompt(runId),
       clearUsageWait: (runId) => this.reports.clearWait(runId) });
-    this.conversations = new Conversations(ctx, { typeIntoSessionTerminal: (projectId, sessionIds, message) => this.projectTerminals.typeIntoSession(projectId, sessionIds, message), history: this.history, liveSessions: this.liveSessions, catalog: this.catalog, signals: this.signals, startTask: (taskId) => this.startTask(taskId), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), postMessage: (taskId, input) => this.postMessage(taskId, input),
+    this.conversations = new Conversations(ctx, { typeIntoSessionTerminal: (projectId, sessionIds, message) => this.projectTerminals.typeIntoSession(projectId, sessionIds, message), history: this.history, liveSessions: this.liveSessions, signals: this.signals, startTask: (taskId) => this.startTask(taskId), sendTaskMessage: (taskId, input, author) => this.sendTaskMessage(taskId, input, author), postMessage: (taskId, input) => this.postMessage(taskId, input),
       startRun: (taskId, restarting, mergeRecovery) => this.launcher.start(taskId, restarting, mergeRecovery), createTask: (input) => this.createTask(input), answer: (questionId, input) => this.answer(questionId, input), command: (runId, input) => this.command(runId, input),
       finish: (run, status, code, message) => this.completion.finish(run, status, code, message), isSettling: (runId) => this.completion.isSettling(runId), release: (run) => this.completion.release(run), assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task),
       capacityError: (task) => this.launcher.capacityError(task), gitAuth: this.codeHosts.cachedGitAuth });
@@ -244,7 +241,7 @@ export class ControlService extends EventEmitter {
       updateProject: (projectId, input) => this.updateProject(projectId, input), importLabels: (projectId, input) => this.importLabels(projectId, input), exportLabels: (projectId) => this.exportLabels(projectId) });
     this.repository = new RepositoryOperations(ctx, this.codeHosts, this.delivery);
     this.runTransfer = new RunTransfer(ctx, { ...DEFAULT_TRANSFER_LIMITS, ...options.transfer });
-    const fields = new TaskFieldValidator(ctx, this.catalog, this.workflows);
+    const fields = new TaskFieldValidator(ctx, this.catalog);
     const publish = (): void => this.broadcaster.flush();
     this.tasks = new TaskManager(ctx, { publish, fields, codeHosts: this.codeHosts, activeHost: (project) => this.codeHostSync.activeHost(project), learnLabels: (projectId, tags) => this.projects.learnLabels(projectId, tags), syncing: (projectId) => this.codeHostSync.syncing(projectId), releaseForDone: (task) => this.completion.releaseForDone(task), releaseForCancel: (task) => this.completion.releaseForCancel(task),
       assertDeliveryIdle: (task) => this.delivery.assertDeliveryIdle(task), hasMergeTarget: (task) => this.delivery.hasMergeTarget(task), usesPullRequests: (task) => this.delivery.usesPullRequests(task), recheckRemote: (task) => this.delivery.recheckRemote(task),
@@ -628,7 +625,7 @@ export class ControlService extends EventEmitter {
     this.store.close(); this.metrics.close(); this.removeAllListeners();
   }
   private view(includeJournal = true, all = false): ControlState {
-    return stateView(this.store.state, { handles: this.ctx.handles, planningAgents: this.assistant.planningAgents, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats(),
+    return stateView(this.store.state, { handles: this.ctx.handles, organizations: this.assistant.organizations, draining: () => this.hasDrainingWork(), codeHosts: () => this.codeHosts.info(), projectTeam: (project) => this.projectTeam(project), claims: () => this.codeHostSync.claims.view(), journal: this.store.journal, projectStats: () => this.store.projectStats(),
       runUsage: (taskIds) => this.store.records.runUsage(taskIds), allRecords: () => { const pages = this.store.pages(); return { tasks: pages.allTasks(), runs: pages.allRuns() as Run[], questions: pages.allQuestions() }; } }, includeJournal, all);
   }
   /** What live session discovery knows of the service's own work: its unfinished runs with their tasks (live-sessions.ts). */
@@ -638,7 +635,7 @@ export class ControlService extends EventEmitter {
   }
   private hasDrainingWork(): boolean {
     // Delivery never advances an archived task, so one left 'completing' must not hold the drain open forever.
-    return this.store.records.anyTask({ statuses: ['completing'], archived: false }) || this.assistant.busy() || this.ctx.handles.size > 0 || this.store.records.runs({ unfinished: true }).length > 0 || this.settings.workflowDraining();
+    return this.store.records.anyTask({ statuses: ['completing'], archived: false }) || this.assistant.busy() || this.ctx.handles.size > 0 || this.store.records.runs({ unfinished: true }).length > 0;
   }
   private tick(): void {
     if (this.ctx.closing) return;

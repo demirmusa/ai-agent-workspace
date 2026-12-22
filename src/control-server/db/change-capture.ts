@@ -9,14 +9,14 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { Aggregate, TablePlan } from './mapping.js';
-import { agents, skills, workflows } from './codecs/catalog.js';
+import { skills } from './codecs/catalog.js';
 import { projects } from './codecs/projects.js';
 import { runs } from './codecs/runs.js';
 import { tasks } from './codecs/tasks.js';
 import { plannerMessages, questions, schedules } from './codecs/work.js';
 
 /** A captured record's state collection; `runs` rows of project terminals are captured as `terminals`. */
-export type CapturedKind = 'projects' | 'tasks' | 'runs' | 'terminals' | 'questions' | 'agents' | 'skills' | 'workflows' | 'plannerMessages' | 'schedules';
+export type CapturedKind = 'projects' | 'tasks' | 'runs' | 'terminals' | 'questions' | 'skills' | 'plannerMessages' | 'schedules';
 /**
  * What happened to one record since the notes were last taken. `oldStatus` and `oldUpdatedAt` are the values its root row
  * had before the first update (tasks and runs); `moved` says its place in the collection changed.
@@ -51,12 +51,12 @@ export class CapturedChanges {
 export interface BroadcastChanges { captured: CapturedChanges; refreshed: ReadonlyMap<CapturedKind, ReadonlySet<string>> }
 
 const CAPTURED: ReadonlyArray<[Aggregate<never>, CapturedKind]> = ([
-  [projects, 'projects'], [tasks, 'tasks'], [runs, 'runs'], [questions, 'questions'], [agents, 'agents'], [skills, 'skills'],
-  [workflows, 'workflows'], [plannerMessages, 'plannerMessages'], [schedules, 'schedules'],
+  [projects, 'projects'], [tasks, 'tasks'], [runs, 'runs'], [questions, 'questions'], [skills, 'skills'],
+  [plannerMessages, 'plannerMessages'], [schedules, 'schedules'],
 ] as ReadonlyArray<[Aggregate<unknown>, CapturedKind]>) as ReadonlyArray<[Aggregate<never>, CapturedKind]>;
 
 /** Collections whose order users choose (the patch sends their `order`). */
-export const ORDERED_KINDS: ReadonlySet<CapturedKind> = new Set(['projects', 'agents', 'skills', 'workflows', 'schedules']);
+export const ORDERED_KINDS: ReadonlySet<CapturedKind> = new Set(['projects', 'skills', 'schedules']);
 const has = (table: TablePlan, column: string): boolean => table.columns.some((item) => item.name === column);
 const quote = (text: string): string => `'${text.replace(/'/g, "''")}'`;
 
@@ -72,8 +72,7 @@ export function changeCaptureSql(): string {
     const kindOf = (row: 'NEW' | 'OLD'): string => has(root, 'terminal_kind') ? `CASE WHEN ${row}.terminal_kind IS NULL THEN ${quote(kind)} ELSE 'terminals' END` : quote(kind);
     const oldStatus = has(root, 'status') ? 'OLD.status' : 'NULL', oldUpdated = has(root, 'updated_at') ? 'OLD.updated_at' : 'NULL';
     // Once a record has moved or gone, only its previous owner tells us who may receive its removal.
-    // An empty project denotes a shared workflow. A child-only change has no previous owner in these notes.
-    const oldProject = kind === 'workflows' ? "COALESCE(OLD.project_id, '')" : has(root, 'project_id') ? 'OLD.project_id' : 'NULL', oldTask = has(root, 'task_id') ? 'OLD.task_id' : 'NULL';
+    const oldProject = has(root, 'project_id') ? 'OLD.project_id' : 'NULL', oldTask = has(root, 'task_id') ? 'OLD.task_id' : 'NULL';
     const moved = has(root, 'position') ? 'OLD.position IS NOT NEW.position' : '0';
     const name = `aiws_capture_${root.name}`;
     // A record moved by a delete before it changes nothing but its position; only catalogs users reorder note that.

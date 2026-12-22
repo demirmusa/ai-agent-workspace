@@ -12,8 +12,6 @@ function providerChoice(value,data,settings=projectProviderSettings()){if(!Strin
 const providerAdded=(provider,settings=projectProviderSettings())=>!configurableProviders.includes(provider)||(settings?.addedProviders||configurableProviders).includes(provider);
 /** The custom providers the settings define and have added. */
 const addedCustomProviders=(settings=projectProviderSettings())=>(settings.customProviders||[]).filter(item=>(settings.addedProviders||[]).includes(item.id));
-/** Agent profiles a picker offers: those whose provider is added, and the saved choice. */
-const offeredAgents=(selected,settings=projectProviderSettings())=>state.agents.filter(agent=>providerAdded(agent.provider,settings)||agent.id===selected);
 /** Providers whose speech service dictation can use: the added ones that have one (work settings; dictation is not per project). */
 const addedVoiceProviders=(settings=state.settings)=>voiceProviders.filter(provider=>providerAdded(provider,settings));
 /** The provider dictation uses: the chosen one while it is added, else the first added one that can, else none. */

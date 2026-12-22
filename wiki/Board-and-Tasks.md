@@ -23,14 +23,13 @@ Click **New task**. The window title includes the project name. The title and de
 | Field | Notes |
 |---|---|
 | Title, description | The description is the instruction for this run. Write acceptance criteria here. |
-| **Agent profile** | A reusable agent. The task inherits its provider, model and terminal mode unless you override them. |
-| Provider, model | Leave on automatic to inherit from the agent or the default provider. **Custom model…** accepts any model ID. |
+| Provider, model | Leave on automatic to use the default provider. **Custom model…** accepts any model ID. |
 | **Agent interface** | Stream or the real CLI terminal. See [Core Concepts](Core-Concepts#stream-and-terminal-modes). |
 | **Priority** | High, Medium, Low (3, 2, 1). Higher runs first among tasks you have not ordered by hand. |
 | **Blocked by** | Tasks or issues that must be done first. |
 | **Source branch** | The branch the task branch is created from. Defaults to the project's main branch. |
 | **Scheduled start** | Earliest start time for a Ready task. See [Schedules and General Workspace](Schedules-and-General-Workspace). |
-| Tags, milestone, skills, workflow | Described below and in [Agents, Skills and Workflows](Agents-Skills-and-Workflows). |
+| Tags, milestone, skills | Described below and in [Skills](Skills). |
 | **Account** | Which Claude Code account runs the task, when several are configured. See [AI Providers](AI-Providers). |
 
 Confirm with **Create task**; when editing, the button is **Save changes**. A task created in **Ready** starts on its own; one created in **Backlog** waits.
@@ -94,7 +93,6 @@ Tags belong to a project and are managed under **Project settings → Tags**: ad
 
 - Adding an unknown tag in the task details creates it in the project.
 - Renaming updates every task. Deleting removes the tag from tasks.
-- Tags narrow agent selection only when an agent declares them as a capability. A `bug` tag that no agent declares does not block a task.
 - In a GitHub-connected project, tags sync with repository labels in both directions. See [GitHub Integration](GitHub-Integration).
 
 ## Milestones
@@ -117,7 +115,7 @@ Click a card to open the detail panel on the right (about 45% of the window, res
 
 | Action | What it does |
 |---|---|
-| **Restart** | Appears when the last run failed, was interrupted or was stopped. Starts a new run in the same workspace with the task's settings; earlier runs are kept. In a workflow only the failed stage is retried. |
+| **Restart** | Appears when the last run failed, was interrupted or was stopped. Starts a new run in the same workspace with the task's settings; earlier runs are kept. |
 | Send a new instruction | On a finished task, a message in **Chat** resumes the same provider session in a new run. |
 | Move back to Ready | Tasks in Review or Done can be dragged back to Ready; the existing session is verified and resumed. |
 | **Fork** | Creates an independent Backlog task that carries the history. The source task is not changed. |

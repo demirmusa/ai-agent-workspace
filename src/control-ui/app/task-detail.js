@@ -11,10 +11,10 @@ function renderDetail(){
   loadTaskJournal(item.id);
   // First page of runs and questions, followed by explicit reads of earlier pages.
   loadTaskRecords(item.id);
-  const run=state.runs.find(value=>value.id===item.currentRunId),active=run&&['running','waiting','paused'].includes(run.status),agent=run?.executionSnapshot?.agent||(!run?taskAgent(item):null);
+  const run=state.runs.find(value=>value.id===item.currentRunId),active=run&&['running','waiting','paused'].includes(run.status);
   if(infoEdit.taskId!==item.id)infoEdit={taskId:item.id,description:null,status:'',error:'',provider:null};
   const draft=document.querySelector('#info-description');if(draft&&infoEdit.description!==null)infoEdit.description=draft.value;
-  const information=()=>taskInformationHtml(item,run,active,agent);
+  const information=()=>taskInformationHtml(item,run,active);
   detailFrame({key:`task:${item.id}`,title:item.title,titleControl:taskTitleControl(item),taskKey:taskKeyButton(item),status:statuses[item.status],statusKey:item.status,...(()=>{const primary=headerRunAction(item,run,active),pinned=/data-(?:move|archive)-task/.test(primary);return {actions:pinned?primary:'',menu:globalThis.AIWSI18n.template`${pinned?'':primary}${runControls(run)}${!active&&!item.externalDependency?'<button class="button small ghost" data-action="fork-task">Fork</button>':''}${run&&!item.externalDependency&&!item.archivedAt?globalThis.AIWSI18n.text('<button class="button small ghost" data-action="handoff-task">Başka agentla devam et</button>'):''}<button class="button small ghost danger" data-action="delete-task">Sil</button>${window.AIWSPlugins?.taskActionsHtml(item)||''}`};})(),information,terminalAvailable:run?.terminalMode==='pty',changes:taskSideTabs(item),mount:host=>mountTaskConsole(item,host),pluginTabs:window.AIWSPlugins?.detailTabs(item)||[],mountPlugin:(host,tab)=>window.AIWSPlugins?.mountDetailTab(host,tab,item)});
   if(detailTab==='info'){enhanceTaskInformation(item);window.AIWSPlugins?.mountTaskDetail($('#task-panel'),item);}
   if(childAgentSelection?.kind==='session')renderChildAgent();

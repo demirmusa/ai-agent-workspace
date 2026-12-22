@@ -13,7 +13,7 @@ function mountAgentConsole(host,key,data){
 function consoleSignature(key,data,source){
   const edge=list=>list?.length?`${list.length}|${list[0].id}|${list.at(-1).id}|${list.at(-1).status||''}`:'0';
   return JSON.stringify([key,window.AIWSPlugins?.conversationRevision?.()??0,detailTab,childAgentSelection?.parentKey===key?childAgentSelection.agent.id:null,data.title,data.workspace,data.provider,Boolean(data.readOnly),Boolean(data.composerDisabled),data.composerHint||'',Boolean(data.onContinue),Boolean(data.onSendMessage),Boolean(data.onInterrupt),Boolean(data.onDeliverNow),data.terminalRun?.id||null,data.terminalRun?.status||null,
-    (data.runs||[]).map(run=>[run.id,run.status,run.sessionId,run.terminalMode,run.finishedAt,run.executionInfo?.model,run.executionSnapshot?.agent?.name]),edge(data.events),edge(data.messages),(data.questions||[]).map(question=>[question.id,question.status,question.answer]),
+    (data.runs||[]).map(run=>[run.id,run.status,run.sessionId,run.terminalMode,run.finishedAt,run.executionInfo?.model]),edge(data.events),edge(data.messages),(data.questions||[]).map(question=>[question.id,question.status,question.answer]),
     source?[source.revision||0,source.loading,source.error,source.sourceAvailable]:null]);
 }
 // Consoles stay cached so reopening a task keeps its scroll and draft; past this many, the least recently shown detached ones are destroyed.

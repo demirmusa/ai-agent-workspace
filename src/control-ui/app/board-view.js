@@ -1,7 +1,7 @@
 'use strict';
 // The #board area: routes it to the page or view that fills it and keeps each column's scroll position across renders.
 let boardScrollContext='';
-const boardPageClasses=['session-board','workflow-board','project-sessions-board','project-terminal-board','project-editor-board','project-settings-board','settings-board','schedules-board','session-terminal-board','dashboard-board','workers-board'];
+const boardPageClasses=['session-board','project-sessions-board','project-terminal-board','project-editor-board','project-settings-board','settings-board','schedules-board','session-terminal-board','dashboard-board','workers-board'];
 /** Renders the task views: the overview, the timeline, the list or the status columns. */
 function renderTaskViews(){
   const board=$('#board'),timeline=view==='timeline'&&window.AIWSTimeline,overview=activeScreen==='overview',list=view==='list'&&!timeline;
@@ -22,7 +22,7 @@ function renderBoardPage(){
   if(tab==='sessions'){renderProjectSessions();return;}
   if(tab==='settings'){renderProjectSettings();return;}
   if(tab==='schedules'){renderProjectSchedules();return;}
-  if(activeScreen==='overview'&&overviewTab()==='sessions'){renderSessions();return;}if(activeScreen==='overview'&&overviewTab()==='terminal'){renderAllTerminals();return;}if(activeScreen==='dashboard'){renderDashboard();return;}if(activeScreen==='workers'){renderWorkersPage();return;}if(activeScreen==='workflows'){renderWorkflows();return;}if(activeScreen==='settings'){renderSettingsPage();return;}
+  if(activeScreen==='overview'&&overviewTab()==='sessions'){renderSessions();return;}if(activeScreen==='overview'&&overviewTab()==='terminal'){renderAllTerminals();return;}if(activeScreen==='dashboard'){renderDashboard();return;}if(activeScreen==='workers'){renderWorkersPage();return;}if(activeScreen==='settings'){renderSettingsPage();return;}
   // Plugin pages and project tabs render into the board through the plugin host (plugins.js), which marks the board while they show.
   $('#board').classList.remove('plugin-page-board');
   if(window.AIWSPlugins?.isPage(activeScreen)){window.AIWSPlugins.renderPage($('#board'),activeScreen);return;}

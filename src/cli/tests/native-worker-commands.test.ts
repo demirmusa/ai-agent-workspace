@@ -108,19 +108,11 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     expect(await aiws(['control', 'reply', 'x'], { ...env, AIWS_CONTROL_TOKEN: `${token.slice(0, -1)}x` })).toMatchObject({ code: 1, stderr: expect.stringMatching(/^✗ .+\n$/) });
   }, 60_000);
 
-  it('requests deployment of the run\'s task and organizes backlog tasks with only the tokens those workers get', async () => {
+  it('organizes backlog tasks with only the organizer token', async () => {
     const root = folder();
     const server = await startControlServer({ port: 0, dataDir: join(root, 'data'), token: 'master-control-token-for-tests' }); servers.push(server);
     const { service } = server; service.updateSettings({ autoSyncSeconds: 0 });
     const project = service.createProject({ name: 'Native tasks', repositoryPath: root });
-    const task = service.createTask({ projectId: project.id, title: 'Ship it' });
-    const run = { id: 'run_native_deploy', taskId: task.id, provider: 'claude', status: 'running', startedAt: new Date().toISOString(), finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0, terminalMode: 'stream' } as Run;
-    service.store.state.runs.push(run); service.store.scheduleSave({ runs: [run] });
-    const runToken = service.runTokens.issue({ subject: run.id, runId: run.id, taskIds: new Set([task.id]), routes: RUN_TOKEN_ROUTES, active: () => true });
-    const requested = await aiws(['control', 'request', 'deploy'], { AIWS_CONTROL_URL: server.url, AIWS_CONTROL_TOKEN: runToken, AIWS_RUN_ID: run.id });
-    expect([requested.code, requested.stderr, JSON.parse(requested.stdout).requestedActions]).toEqual([0, '', ['deploy']]);
-    expect(service.task(task.id).requestedActions).toEqual(['deploy']);
-
     const first = service.createTask({ projectId: project.id, title: 'Schema' }), second = service.createTask({ projectId: project.id, title: 'API' });
     const organizer = service.runTokens.issue({ subject: 'organize_test', taskIds: new Set([first.id, second.id]), routes: ORGANIZER_TOKEN_ROUTES, active: () => true });
     const env = { AIWS_CONTROL_URL: server.url, AIWS_CONTROL_TOKEN: organizer };
@@ -128,7 +120,8 @@ describe.skipIf(!hasNativeBinary)('native worker commands (needs the binary `npm
     expect([organized.code, organized.stderr]).toEqual([0, '']);
     expect(service.task(second.id)).toMatchObject({ dependsOn: [first.id], priority: 3, status: 'ready' });
     // The organizer's token changes only the tasks it was given, and a status it may set.
-    expect((await aiws(['control', 'organize', task.id, '--priority', '1'], env)).code).toBe(1);
+    const outside = service.createTask({ projectId: project.id, title: 'Outside the queue' });
+    expect((await aiws(['control', 'organize', outside.id, '--priority', '1'], env)).code).toBe(1);
     expect(await aiws(['control', 'organize', first.id, '--status', 'done'], env)).toMatchObject({ code: 1, stderr: expect.stringContaining('done') });
     expect(await aiws(['control', 'organize', first.id], env)).toEqual({ code: 1, stdout: '', stderr: '✗ Give --depends-on, --priority or --status.\n' });
   }, 60_000);

@@ -30,8 +30,8 @@ export const RUN_TOKEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export interface TokenRoute { method: 'GET' | 'POST' | 'PATCH'; path: string; fields?: Readonly<Record<string, true | readonly unknown[]>>; finishing?: true }
 
 /**
- * What a task run's worker may do: read its own run and input, ask, reply, record its session, complete, request
- * deployment, and move its workspace (service/run-transfer.ts): download its input and source, upload its result.
+ * What a task run's worker may do: read its own run and input, ask, reply, record its session, complete,
+ * and move its workspace (service/run-transfer.ts): download its input and source, upload its result.
  */
 export const RUN_TOKEN_ROUTES: readonly TokenRoute[] = [
   { method: 'GET', path: 'runs/:run' },
@@ -46,8 +46,6 @@ export const RUN_TOKEN_ROUTES: readonly TokenRoute[] = [
   { method: 'GET', path: 'questions/:question' },
   // `aiws control ask --image` uploads the image before it asks.
   { method: 'POST', path: 'attachments' },
-  // `aiws control request deploy`, which the run prompt names when a workflow has a deploy stage (it reads the run's task first).
-  { method: 'PATCH', path: 'tasks/:task', fields: { requestedActions: true } },
 ];
 /** What the task queue organizer's worker may do: reorder and release the backlog tasks it was given with `aiws control organize`, as its prompt says. */
 export const ORGANIZER_TOKEN_ROUTES: readonly TokenRoute[] = [

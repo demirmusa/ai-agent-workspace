@@ -37,7 +37,7 @@ aiws control workspaces delete <workspace>   # its projects move to the default 
 ```text
 aiws control tasks list --project <project-id> --status backlog
 aiws control tasks show <task-id>
-aiws control tasks create <project-id> "Fix login" --description "Reproduce and fix the reported error" --agent <agent-id>
+aiws control tasks create <project-id> "Fix login" --description "Reproduce and fix the reported error"
 aiws control tasks update <task-id> --status ready --priority 3
 aiws control tasks update <task-id> --blocked-by <dependency-task-id>
 aiws control tasks message <task-id> "Implementation and validation update"
@@ -52,7 +52,7 @@ aiws control runs worker <run-id>
 
 `tasks create` defaults to backlog with auto-start disabled; leave those defaults for a request to record work. Its description is passed with `--description` (there is no task `--description-file` option); use a PowerShell here-string variable for multiline instructions. Task and project commands accept IDs, not repository names or paths. Read the created task back with `tasks show`.
 
-`ready` with auto-start enabled can start execution. Priorities: 3 high, 2 medium, 1 low. Use `tasks search <query> --project <id>` to resolve dependencies. `--blocked-by` accepts local task IDs or linked GitHub issue numbers. `--workflow <id>`, `--skills <ids>` and `--requested-actions <names>` use comma-separated selections where applicable. Use `tasks update --help` for clearing and inheritance options.
+`ready` with auto-start enabled can start execution. Priorities: 3 high, 2 medium, 1 low. Use `tasks search <query> --project <id>` to resolve dependencies. `--blocked-by` accepts local task IDs or linked GitHub issue numbers. `--skills <ids>` takes comma-separated skill IDs. Use `tasks update --help` for clearing and inheritance options.
 
 `runs pause`, `resume`, `stop`, `send`, `terminal` and `attach` operate on real provider runs. `attach` connects an interactive PTY; Ctrl+] detaches. Prefer `events` for noninteractive observation. With Kubernetes workers, `runs worker <id>` shows the run's Job and pod and why it does not start (pending, image pull errors, recent events); `aiws control workers` lists every worker, leftover Jobs included, for system administrators. Only the authorized coordinator should use `runs complete <id>` or `control complete --run <id>` after verification; add `--failed` for unsuccessful work.
 
@@ -80,7 +80,7 @@ New tasks join the project's current milestone unless `--milestone` names anothe
 aiws control tasks create <project-id> "Nightly report" --status ready --scheduled-at 2026-10-20T09:00
 aiws control tasks update <task-id> --scheduled-at none
 aiws control schedules list --project <project-id>
-aiws control schedules create <project-id> "Dependency report" --daily 09:00 --weekdays mon-fri --timezone Europe/Istanbul --agent <agent-id>
+aiws control schedules create <project-id> "Dependency report" --daily 09:00 --weekdays mon-fri --timezone Europe/Istanbul
 aiws control schedules create <project-id> "Health check" --every 30m --overlap skip --catch-up skip
 aiws control schedules create <project-id> "Month end" --monthly 1,last --at 08:00 --max-runs 12
 aiws control schedules create general "Weekly digest" --cron "0 8 * * 1" --description-file /absolute/weekly.md
@@ -93,22 +93,15 @@ aiws control workspace
 
 A ready task with `--scheduled-at` does not start before that time; a past time (also after a restart) starts it at once, and backlog tasks never start. Each schedule occurrence creates a new Ready task with the schedule's task template; agent and provider are references resolved at each run. Times are read in the schedule time zone (IANA, defaults to the control service). `--overlap skip` (default) skips an occurrence while the previous task of the schedule is still open; `--catch-up once` (default) runs missed occurrences once after the service was closed or stopped, `skip` waits for the next time. `schedules run` creates an extra task without changing the timetable. Use `general` as the project ID for the general workspace: a folder in the control data directory with no Git or GitHub, listed under Agents in the UI. Deleting a schedule keeps the tasks it created.
 
-## Reusable agents, workflows and skills
+## Task skills
 
 ```text
-aiws control agents directory
-aiws control agents list
-aiws control agents show <agent-id>
-aiws control agents create "Reviewer" --provider codex --instructions-file /absolute/prompt.txt
-aiws control workflows list
-aiws control workflows show <workflow-id>
-aiws control workflows create "Review" --project <project-id> --steps-file /absolute/steps.json
 aiws control skills list
 aiws control skills create "Project rules" --file /absolute/SKILL.md
-aiws control agents update <agent-id> --skills <skill-id>
+aiws control tasks update <task-id> --skills <skill-id>
 ```
 
-Workflow steps files contain an ordered JSON array with `name`, `agentId`, `instructions`, and optional `condition`. Discover valid values with CLI help and existing workflows. `skills import <directory>` reads the directory on the backend host; `skills create --file` reads the file locally. These server-side catalog skills are separate from the Codex/Claude management skill installed with `aiws agent-skills install`.
+`skills import <directory>` reads the directory on the backend host; `skills create --file` reads the file locally. These server-side catalog skills are separate from the Codex/Claude management skill installed with `aiws agent-skills install`.
 
 ## Questions, history and settings
 
@@ -120,7 +113,6 @@ aiws control ask "Does this screen look right?" --run <own-run-id> --image shot1
 aiws control reply "Final answer for the requester" --run <own-run-id>
 aiws control session --run <own-run-id> [provider-session-id] [--model <own-model-id>]
 aiws control complete --run <own-run-id> --summary "Changes and tests" --reply "Final answer"
-aiws control request deploy --run <own-run-id>   # ask for the own task's deploy stage
 aiws control organize <task-id> --depends-on <ids> --priority <n> --status ready   # the task queue organizer only
 aiws control code-hosts list
 aiws control code-hosts status [host]      # default: the first code host, e.g. github

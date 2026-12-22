@@ -139,7 +139,7 @@ aiws agent-skills install
 aiws agent-skills status
 ```
 
-See [Agents, Skills and Workflows](Agents-Skills-and-Workflows).
+See [Skills](Skills).
 
 ## Updating
 

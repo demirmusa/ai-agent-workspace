@@ -23,7 +23,7 @@ async function setup() {
 }
 const at = (index: number) => new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString();
 const event = (id: string, taskId: string | null, extra: Partial<ControlEvent> = {}): ControlEvent => ({ id, runId: null, taskId, type: 'stdout', message: id, createdAt: at(0), ...extra });
-const message = (id: string, taskId: string): TaskMessage => ({ id, taskId, runId: null, agentId: null, authorType: 'agent', authorName: 'Agent', text: id, createdAt: at(0) });
+const message = (id: string, taskId: string): TaskMessage => ({ id, taskId, runId: null, authorType: 'agent', authorName: 'Agent', text: id, createdAt: at(0) });
 
 /** Reads server-sent events: each message's `id` and parsed data. */
 function sse(response: Response) {

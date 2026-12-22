@@ -30,8 +30,6 @@ const projectSettings: ProjectRule = { action: 'manage', system: async (request,
 } };
 /** A project action that needs a system administrator when the body asks to take over a repository another controller claims (service/code-host-claims.ts). */
 const takeOver = (action: ProjectAction): ProjectRule => ({ action, system: async (request) => await field(request, 'takeOver') === true });
-/** A workflow by id: one of a project needs the action in that project; one shared by every project is open to everyone signed in (a missing one is not found by the route). */
-const workflow = (action: ProjectAction): ProjectRule => ({ action, shared: async (request, lookup) => !lookup.workflowProject(request.args.workflow!), projects: async (request, lookup) => [lookup.workflowProject(request.args.workflow!) ?? undefined] });
 const generalWorkspace: ProjectRule = { action: 'view', projects: async () => [GENERAL_WORKSPACE_ID] };
 
 export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
@@ -79,7 +77,6 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'POST repository/branches': 'system',
   'POST repository/detect': 'system',
   'GET terminal-agents': 'signed-in',
-  'GET agent-templates': 'signed-in',
   'GET code-hosts': 'signed-in',
   // The organizations and accounts every project's sync watches, and their request budgets: service-wide, like the sync settings.
   'GET code-hosts/polling': 'system',
@@ -98,13 +95,7 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   // The voice dictation WebSocket (voice.ts), checked when it upgrades.
   'GET voice': 'signed-in',
 
-  // Workflows, schedules, agents and skills (http/routes/catalog.ts): shared by every project, so changed by system administrators.
-  // A workflow may belong to one project: only who sees that project reads it.
-  'GET workflows': 'signed-in',
-  'POST workflows': 'system',
-  'GET workflows/:workflow': workflow('view'),
-  'PATCH workflows/:workflow': 'system',
-  'DELETE workflows/:workflow': 'system',
+  // Schedules and skills (http/routes/catalog.ts): shared by every project, so changed by system administrators.
   'POST schedules/preview': 'signed-in',
   'POST schedules/:schedule/run': 'run',
   'GET schedules': 'signed-in',
@@ -112,11 +103,6 @@ export const ROUTE_PERMISSIONS: Readonly<Record<string, Permission>> = {
   'GET schedules/:schedule': 'view',
   'PATCH schedules/:schedule': 'run',
   'DELETE schedules/:schedule': 'run',
-  'GET agents': 'signed-in',
-  'POST agents': 'system',
-  'GET agents/:agent': 'signed-in',
-  'PATCH agents/:agent': 'system',
-  'DELETE agents/:agent': 'system',
   // Skill discovery walks the skill folders of the server and of every project.
   'GET skill-discovery': 'system',
   'POST skill-discovery/share': 'system',

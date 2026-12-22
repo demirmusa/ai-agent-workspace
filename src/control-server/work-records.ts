@@ -31,12 +31,9 @@ export interface TaskQuery {
   archived?: boolean | undefined;
   /** Tasks linked to this work item number of their project's code host. */
   workItemNumber?: number | undefined;
-  agentId?: string | undefined;
   skillId?: string | undefined;
   scheduleId?: string | undefined;
   milestoneId?: string | undefined;
-  /** Tasks whose workflow is this one, or whose running workflow progress is. */
-  workflowId?: string | undefined;
   /** Tasks that have this optional field set. */
   withField?: 'handoffRequest' | 'historyResume' | 'externalHistory' | 'usageTrigger' | 'worktree' | 'queuedContinuation' | 'queueOrder' | 'workItem' | undefined;
   /** Tasks that resume the specified provider session. */
@@ -78,16 +75,14 @@ const matchesTask = (task: Task, query: TaskQuery): boolean =>
   && (query.statuses === undefined || query.statuses.includes(task.status))
   && (query.archived === undefined || Boolean(task.archivedAt) === query.archived)
   && (query.workItemNumber === undefined || task.workItem?.number === query.workItemNumber)
-  && (query.agentId === undefined || task.agentId === query.agentId)
   && (query.skillId === undefined || Boolean(task.skillIds?.includes(query.skillId)))
   && (query.scheduleId === undefined || task.scheduleId === query.scheduleId)
   && (query.milestoneId === undefined || task.milestoneId === query.milestoneId)
-  && (query.workflowId === undefined || task.workflowId === query.workflowId || (task.workflowProgress?.definition.id === query.workflowId && task.workflowProgress.status === 'running'))
   && (query.withField === undefined || task[query.withField] !== undefined)
   && (!query.resumedSession || sameHistorySession(query.resumedSession, task.historyResume))
   && (query.dependsOnAny === undefined || task.dependsOn.some((id) => query.dependsOnAny!.includes(id)))
   && (query.withDependencies === undefined || task.dependsOn.length > 0)
-  && (query.inheritsProviderOtherThan === undefined || (!task.agentId && !task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
+  && (query.inheritsProviderOtherThan === undefined || (!task.providerOverride && !task.command && !task.currentRunId && !task.historyResume && !task.externalHistory && task.provider !== query.inheritsProviderOtherThan))
   && (query.awaitingDelivery === undefined || (hasMergeTarget(task) && !deliverySettled(task)))
   && (query.awaitingSlot === undefined || Boolean(task.queuedContinuation?.awaitingSlot));
 const matchesRun = (run: Run, query: RunQuery): boolean =>

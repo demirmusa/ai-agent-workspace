@@ -110,7 +110,7 @@ export class ProviderSessions {
       return deps.resumeTaskSession(previous.id, { message });
     }
     const title = text(value.title, 'title', 500, '').trim() || `Continue ${aiProviders.require(provider).name} session ${sessionId.slice(0, 8)}`;
-    const task = deps.createTask({ projectId, title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog', ...(account ? { account } : {}) });
+    const task = deps.createTask({ projectId, title, description: message, provider, terminalMode, autoMerge: false, status: 'backlog', ...(account ? { account } : {}) });
     const stored = ctx.task(task.id); stored.historyResume = { provider, sessionId, sourceId, initialMessage: message }; stored.sessionContinuation = true; stored.status = 'ready';
     ctx.changed({ tasks: [stored] });
     return deps.conversations.startOrQueue(stored);
@@ -138,7 +138,7 @@ export class ProviderSessions {
     const summarizer = `${summaryProvider}${summaryModel ? ` (${summaryModel})` : ''}`;
     const title = text(value.title, 'title', 500, '').trim() || `Continue: ${(session.title || session.sessionId).slice(0, 200)}`;
     const description = message || 'Continue the work from the compacted conversation summary: check the current state of the repository first, then finish what is left without repeating completed work.';
-    const task = deps.createTask({ projectId, title, description, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog', ...(model ? { model } : {}), ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) });
+    const task = deps.createTask({ projectId, title, description, provider, terminalMode, autoMerge: false, status: 'backlog', ...(model ? { model } : {}), ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) });
     const stored = ctx.task(task.id);
     stored.conversationContext = compactedContext(`CONTINUED SESSION: This task continues the ${aiProviders.require(session.provider).name} session ${session.sessionId}${session.cwd ? ` that worked in ${session.cwd}` : ''}. Its conversation is not included.`, summarizer, summary);
     stored.status = 'ready'; ctx.changed({ tasks: [stored] });

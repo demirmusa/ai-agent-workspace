@@ -1,8 +1,8 @@
 import { route, type Route, type RouteContext } from './context.js';
 
-/** Library API: workflows, schedules, agents, skills and skill discovery. */
+/** Library API: schedules, skills and skill discovery. */
 type Crud = { list(c: RouteContext): unknown; create(input: unknown): unknown; get(id: string): unknown; update(id: string, input: unknown): unknown; remove(id: string): void };
-/** The shared list/create/read/update/delete routes of a catalog resource, such as `workflows` and `workflows/:workflow`. */
+/** The shared list/create/read/update/delete routes of a catalog resource, such as `skills` and `skills/:skill`. */
 function crud(resource: string, item: string, items: (c: RouteContext) => Crud): Route[] {
   const id = (c: RouteContext): string => c.args[item]!;
   return [
@@ -15,11 +15,9 @@ function crud(resource: string, item: string, items: (c: RouteContext) => Crud):
 }
 
 export const catalogRoutes: readonly Route[] = [
-  ...crud('workflows', 'workflow', ({ service }) => ({ list: (c) => c.access.inProjects(service.publicState(false).workflows), create: (input) => service.workflows.create(input), get: (id) => service.workflows.workflow(id), update: (id, input) => service.workflows.update(id, input), remove: (id) => service.workflows.delete(id) })),
   route('POST', 'schedules/preview', async (c) => c.send(200, c.service.schedules.preview(await c.body(), Number(c.query.get('count') ?? '5')))),
   route('POST', 'schedules/:schedule/run', async (c) => { await c.body(); return c.send(201, c.service.schedules.runNow(c.args.schedule!)); }),
   ...crud('schedules', 'schedule', ({ service: { schedules } }) => ({ list: (c) => c.access.inProjects(schedules.list(c.query.get('projectId') ?? undefined)), create: (input) => schedules.create(input), get: (id) => schedules.schedule(id), update: (id, input) => schedules.update(id, input), remove: (id) => schedules.delete(id) })),
-  ...crud('agents', 'agent', ({ service }) => ({ list: () => service.publicState(false).agents, create: (input) => service.catalog.createAgent(input), get: (id) => service.catalog.agent(id), update: (id, input) => service.catalog.updateAgent(id, input), remove: (id) => service.catalog.deleteAgent(id) })),
   route('GET', 'skill-discovery', async (c) => {
     // A closed request cancels the scan instead of letting it walk every root for nobody.
     const aborted = new AbortController(), cancel = (): void => { if (!c.response.writableEnded) aborted.abort(); };

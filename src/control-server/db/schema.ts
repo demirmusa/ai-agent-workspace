@@ -4,7 +4,7 @@
  * are ISO-8601 text; nothing is JSON. A later controller in another language reads and writes these tables as they are.
  */
 import type { DatabaseSync } from 'node:sqlite';
-import { agents, skills, workflows } from './codecs/catalog.js';
+import { skills } from './codecs/catalog.js';
 import { changeFeed, codeHostWatch, ignoredWorkItems } from './codecs/code-host.js';
 import { audit, events, messages } from './codecs/journal.js';
 import { projects, workspaces } from './codecs/projects.js';
@@ -21,7 +21,7 @@ export const SCHEMA_VERSION = 2;
 
 /** Every mapped record type; their tables, in this order, make up most of the schema. */
 export const AGGREGATES: ReadonlyArray<Aggregate<never>> = [
-  workspaces, projects, agents, skills, workflows, tasks, runs, questions, plannerMessages, schedules,
+  workspaces, projects, skills, tasks, runs, questions, plannerMessages, schedules,
   codeHostWatch, ignoredWorkItems, changeFeed, providerCatalogs, taskDrafts, events, messages, audit,
 ] as ReadonlyArray<Aggregate<unknown>> as ReadonlyArray<Aggregate<never>>;
 

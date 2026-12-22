@@ -1,47 +1,8 @@
-//! `aiws control request` and `aiws control organize`: the two task changes a worker's token allows (`RUN_TOKEN_ROUTES`
-//! and `ORGANIZER_TOKEN_ROUTES` in `src/control-server/run-tokens.ts`). Each sends only the fields its token may change;
-//! the operator's `aiws control tasks update` (TypeScript) changes every other field.
+//! The task queue organizer can only change fields allowed by ORGANIZER_TOKEN_ROUTES.
 
 use crate::{Context, Error, js_number};
 use aiws_client::{Method, segment};
 use serde_json::{Map, Value};
-
-/// Ask for follow-up actions of the current run's task, such as deploy; a workflow with a matching stage runs them.
-#[derive(clap::Args, Debug)]
-pub struct Request {
-    /// the actions to request, such as deploy, as separate or comma-separated words (they replace the task's requested actions)
-    #[arg(required = true, value_name = "action")]
-    pub actions: Vec<String>,
-    /// run ID (default: AIWS_RUN_ID)
-    #[arg(long, value_name = "id", allow_hyphen_values = true)]
-    pub run: Option<String>,
-}
-
-impl Request {
-    pub fn run(self, context: &mut Context) -> Result<(), Error> {
-        let run = context.run_id(self.run.as_deref(), "Use --run or AIWS_RUN_ID.")?;
-        // As `tasks update --requested-actions` reads them: comma-separated lists are accepted too.
-        let actions = self
-            .actions
-            .iter()
-            .flat_map(|action| action.split(','))
-            .map(str::trim)
-            .filter(|action| !action.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if actions.is_empty() {
-            return Err("Name at least one action, such as deploy.".into());
-        }
-        let details = context.client.request(Method::Get, &format!("/api/runs/{}", segment(&run)), None)?;
-        let task =
-            details.get("taskId").and_then(Value::as_str).ok_or_else(|| Error(format!("Run {run} has no task.")))?;
-        let mut body = Map::new();
-        body.insert("requestedActions".into(), Value::from(actions));
-        let path = format!("/api/tasks/{}", segment(task));
-        let reply = context.client.request(Method::Patch, &path, Some(&Value::Object(body)))?;
-        context.print(&reply)
-    }
-}
 
 /// The statuses the organizer may give a backlog task.
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]

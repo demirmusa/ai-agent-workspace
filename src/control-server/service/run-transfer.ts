@@ -51,7 +51,7 @@ export class RunTransfer {
   private readonly receiving = new Set<string>();
   constructor(private readonly ctx: ControlContext, readonly limits: TransferLimits) {}
 
-  /** The run's input as a ZIP archive: `input/` (prompt.md, agents.json, images) and `skills/`. Symbolic links are refused. */
+  /** The run's input as a ZIP archive: `input/` (prompt.md, images) and `skills/`. Symbolic links are refused. */
   async input(runId: string): Promise<TransferFile> {
     const run = this.activeRun(runId), files: ArchiveSource[] = [], folders: Readonly<Record<string, string | undefined>> = { input: run.inputDirectory, skills: run.skillsDirectory };
     let total = 0;

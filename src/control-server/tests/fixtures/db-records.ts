@@ -3,7 +3,7 @@
  * relational storage tests. No value comes from a real database.
  */
 import type { AuditRecord } from '../../audit-log.js';
-import type { ControlEvent, Project, ProjectWorkspace, ProviderModelCatalog, Question, AgentDefinition, SkillDefinition, Task, TaskMessage, TaskSchedule, WorkflowDefinition, PlannerMessage, CodeHostWatch } from '../../types.js';
+import type { ControlEvent, Project, ProjectWorkspace, ProviderModelCatalog, Question, SkillDefinition, Task, TaskMessage, TaskSchedule, PlannerMessage, CodeHostWatch } from '../../types.js';
 import type { RunRecord } from '../../db/codecs/runs.js';
 
 const at = (minute: number): string => new Date(Date.UTC(2026, 11, 1, 9, minute)).toISOString();
@@ -48,31 +48,17 @@ export const minimalProject: Project = { id: 'project_min', name: 'Min', descrip
 
 export const workspace: ProjectWorkspace = { id: 'workspace_work', name: 'İş', createdAt: at(1), updatedAt: at(1), default: true };
 
-export const agent: AgentDefinition = {
-  id: 'agent_reviewer', name: 'İnceleyici', description: 'Reviews', provider: 'claude', model: 'opus', reasoningEffort: 'high',
-  command: { executable: 'claude', args: ['--print'] }, instructions: 'Dikkatli incele.', context: '', skillIds: ['skill_1', 'skill_2'], enabled: true,
-  capabilities: ['review', 'test'], terminalMode: 'pty', templateSource: { templateId: 'tpl', url: 'https://example.test/t', repository: 'example/templates', revision: 'abc', license: 'MIT' },
-  revision: 3, createdAt: at(11), updatedAt: at(12),
-};
-export const minimalAgent: AgentDefinition = { id: 'agent_min', name: 'Min', description: '', provider: 'command', instructions: '', context: '', skillIds: [], enabled: false, revision: 1, createdAt: at(13), updatedAt: at(13) };
 export const skill: SkillDefinition = {
   id: 'skill_1', name: 'Yazım', description: 'Türkçe yazım', content: `# Beceri\n${TURKISH}`, revision: 2, createdAt: at(14), updatedAt: at(15),
   files: [{ path: 'scripts/run.sh', content: '#!/bin/sh\necho ok\n', executable: true }, { path: 'img/logo.png', content: 'iVBORw0KGgo=', encoding: 'base64' }, { path: 'README.md', content: '', encoding: 'utf8', executable: false }],
 };
-export const workflow: WorkflowDefinition = {
-  id: 'workflow_1', name: 'Gözden geçir', description: '', projectId: 'project_full', enabled: true, trigger: 'requested', revision: 1, createdAt: at(16), updatedAt: at(16),
-  steps: [{ id: 'step_1', name: 'Yaz', agentId: 'agent_min', instructions: 'Yaz.', condition: 'always' }, { id: 'step_2', name: 'Dağıt', agentId: 'agent_reviewer', instructions: '', condition: 'deploy_requested' }],
-};
-export const globalWorkflow: WorkflowDefinition = { ...workflow, id: 'workflow_global', projectId: null, steps: [] };
 
 /** A task with every field, including a 183 KB conversation context and plugin data of every free-form shape. */
 export const fullTask: Task = {
   id: 'task_full', projectId: 'project_full', title: `Görev ${TURKISH}`, description: `Açıklama\n${'ş'.repeat(2000)}`, status: 'review',
   archivedAt: at(20), deliveryVerifiedAt: at(21), queueOrder: 1.5, priority: 3, provider: 'claude', model: 'opus', baseBranch: 'main', taskBranch: 'aiws/task-full',
-  command: { executable: 'claude', args: [] }, agentId: null, skillIds: ['skill_1'], providerOverride: 'codex', modelOverride: 'o3', reasoningEffort: 'medium', account: 'work',
-  attachedFiles: ['src/a.ts', 'docs/ö.md'], terminalMode: 'pty', tags: ['hata', 'ai'], milestoneId: 'milestone_1', autoMerge: null, workflowId: null, workflowRequested: false,
-  requestedActions: ['deploy'],
-  workflowProgress: { definition: workflow, stepIndex: 1, status: 'running' },
+  command: { executable: 'claude', args: [] }, skillIds: ['skill_1'], providerOverride: 'codex', reasoningEffort: 'medium', account: 'work',
+  attachedFiles: ['src/a.ts', 'docs/ö.md'], terminalMode: 'pty', tags: ['hata', 'ai'], milestoneId: 'milestone_1', autoMerge: null,
   pullRequest: { number: 42, url: 'https://example.test/pr/42', headSha: 'f'.repeat(40), merged: false, mergeRequested: true, mergeStatus: 'blocked' },
   worktree: { path: 'D:/wt/task-full', branch: 'aiws/task-full', mainBranch: 'main', repositoryPath: 'D:/repos/örnek', gitDirectory: 'D:/repos/örnek/.git/worktrees/x', gitCommonDirectory: 'D:/repos/örnek/.git', mergedSha: 'a'.repeat(40), mergeError: 'conflict', mergeRequested: false, cleanedAt: at(22), cleanupError: 'busy', cleanupWarning: 'kept', sourceBranch: 'feature/x' },
   queueReason: 'waiting for slot', freshStart: true,
@@ -81,8 +67,8 @@ export const fullTask: Task = {
   historyResume: { sourceId: 'claude:abc', sessionId: 'session_1', provider: 'claude', initialMessage: 'Merhaba', recorded: true },
   handoffRequest: { runId: 'run_full', provider: 'claude', agentName: 'İnceleyici', reason: 'usage limit', detectedAt: at(24), resetsAt: at(30), resumeAt: at(31) },
   sessions: [
-    { runId: 'run_full', provider: 'claude', sessionId: 'session_1', agentId: null, agentName: 'claude', model: 'opus', source: 'provider', recordedAt: at(25) },
-    { runId: 'run_full', provider: 'codex', sessionId: 'session_2', agentId: 'agent_reviewer', agentName: 'İnceleyici', source: 'agent', recordedAt: at(26) },
+    { runId: 'run_full', provider: 'claude', sessionId: 'session_1', agentName: 'claude', model: 'opus', source: 'provider', recordedAt: at(25) },
+    { runId: 'run_full', provider: 'codex', sessionId: 'session_2', agentName: 'İnceleyici', source: 'agent', recordedAt: at(26) },
   ],
   sessionContinuation: false,
   historyTransfer: { sourceTaskId: 'task_min', transcript: `Önceki konuşma\n${TURKISH}`, warnings: ['eksik', 'kısaltıldı'] },
@@ -100,40 +86,38 @@ export const fullTask: Task = {
   workItem: { number: 101, url: 'https://example.test/i/101', remoteId: 'I_1', boardItemId: 'PVTI_1', updatedAt: at(28), lastSyncedAt: at(29), baseline: { title: 'Eski başlık', description: '', status: 'ready', labels: ['hata'], milestone: null } },
   createdAt: at(17), updatedAt: at(18),
 };
-/** Only the required fields; agentId absent (not null), every list absent. */
+/** Only the required fields; every list absent. */
 export const minimalTask: Task = { id: 'task_min', projectId: 'project_min', title: '', description: '', status: 'backlog', priority: 2, provider: 'codex', dependsOn: [], autoStart: false, currentRunId: null, createdAt: at(19), updatedAt: at(19) };
 /** Present but empty lists and maps, false and zero values, and a work item without a baseline. */
 export const emptyTask: Task = {
-  ...minimalTask, id: 'task_empty', projectId: 'project_full', tags: [], skillIds: [], attachedFiles: [], requestedActions: [], sessions: [], remoteInstructions: [], pluginData: {},
-  autoMerge: true, workflowId: 'workflow_1', queueOrder: 0, priority: 0, agentId: 'agent_min', workItem: { number: 5, baseline: { title: 't', description: 'd', status: 'done', labels: [] } },
-  workflowProgress: { definition: globalWorkflow, stepIndex: 0, status: 'completed' }, historyTransfer: { sourceTaskId: 'task_min', transcript: '', warnings: [] }, conversationContext: '',
+  ...minimalTask, id: 'task_empty', projectId: 'project_full', tags: [], skillIds: [], attachedFiles: [], sessions: [], remoteInstructions: [], pluginData: {},
+  autoMerge: true, queueOrder: 0, priority: 0, workItem: { number: 5, baseline: { title: 't', description: 'd', status: 'done', labels: [] } },
+  historyTransfer: { sourceTaskId: 'task_min', transcript: '', warnings: [] }, conversationContext: '',
 };
 
-const snapshotAgent: AgentDefinition = agent;
-/** A finished run with a snapshot of an agent with skills, a directory of agents, usage and a hand-off. */
+/** A finished run with a snapshot with skills, usage and a hand-off. */
 export const fullRun: RunRecord = {
   id: 'run_full', taskId: 'task_full', status: 'completed', provider: 'claude', startedAt: at(30), finishedAt: at(35), exitCode: 0,
   workspacePath: 'D:/wt/task-full', executionMode: 'native', sessionId: 'session_1', pid: 4242, pendingCommands: ['continue', 'Ön test'], continuation: 2,
   historyResume: { sourceId: 'claude:abc', sessionId: 'session_1', provider: 'claude', initialMessage: '' },
   executionSnapshot: {
-    agent: snapshotAgent, skills: [skill, { ...skill, id: 'skill_2', files: [] }], provider: 'claude', model: 'opus', reasoningEffort: 'high', account: 'work',
+    skills: [skill, { ...skill, id: 'skill_2', files: [] }], provider: 'claude', model: 'opus', reasoningEffort: 'high', account: 'work',
     command: { executable: 'claude', args: ['--print', '--verbose'] }, instructions: TURKISH, context: 'x'.repeat(198_000), task: { title: 'Görev', description: 'Açıklama' },
     createdAt: at(30), terminalMode: 'pty',
-    directory: [{ id: 'agent_reviewer', name: 'İnceleyici', provider: 'claude', description: '', capabilities: ['review'] }, { id: 'agent_min', name: 'Min', provider: 'command', description: 'd' }],
   },
   skillsDirectory: 'D:/skills', terminalMode: 'pty', inputDirectory: 'D:/in', cols: 120, rows: 40, terminalLength: 123_456,
   terminalResizes: [{ offset: 0, cols: 100, rows: 30 }, { offset: 5000, cols: 120, rows: 40 }],
-  activeMs: 300_000, lastResumedAt: at(31), lastActivityAt: at(34), stageIndex: 1, workflowId: 'workflow_1', reply: `Bitti. ${TURKISH}`,
+  activeMs: 300_000, lastResumedAt: at(31), lastActivityAt: at(34), reply: `Bitti. ${TURKISH}`,
   executionInfo: { model: 'opus', reasoningEffort: 'high', modelSource: 'reported', branch: 'aiws/task-full', detached: false, worktreePath: 'D:/wt/task-full', cwd: 'D:/wt/task-full' },
   usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 50_000, cacheWriteTokens: 0, totalTokens: 51_200, costUsd: 0.4125, recordedAt: at(35) },
   credentialSource: { teamId: 'team_1', source: 'installation' }, pullRequest: { number: 42 },
   triggeredBy: { host: 'github', hostName: 'GitHub', account: 'octo' },
   handoff: { fromRunId: 'run_old', fromProvider: 'codex', fromAgentName: 'codex', mode: 'transcript', reason: 'limit', summaryModel: 'haiku' },
 };
-/** A run still going: no finish, no exit code, a snapshot without an agent, and an empty execution info. */
+/** A run still going: no finish, no exit code, a snapshot without skills, and an empty execution info. */
 export const liveRun: RunRecord = {
   id: 'run_live', taskId: 'task_min', status: 'running', provider: 'codex', startedAt: at(36), finishedAt: null, exitCode: null, executionMode: 'docker', pendingCommands: [], continuation: 0,
-  executionSnapshot: { agent: null, skills: [], provider: 'codex', instructions: '', context: '', task: { title: '', description: '' }, createdAt: at(36), directory: [] },
+  executionSnapshot: { skills: [], provider: 'codex', instructions: '', context: '', task: { title: '', description: '' }, createdAt: at(36) },
   executionInfo: {}, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, costUsd: null, recordedAt: at(36) }, terminalResizes: [],
 };
 /** A project terminal: no task (an empty taskId), a project and a terminal kind. */
@@ -154,7 +138,7 @@ export const plannerMessages: PlannerMessage[] = [
   { id: 'planner_3', projectId: 'project_full', role: 'system', text: '', createdAt: at(42), taskIds: [] },
 ];
 
-const template: TaskSchedule['task'] = { title: 'Günlük', description: '', agentId: null, skillIds: [], tags: [], priority: 2, workflowId: null, autoMerge: null };
+const template: TaskSchedule['task'] = { title: 'Günlük', description: '', skillIds: [], tags: [], priority: 2, autoMerge: null };
 const schedule = (id: string, recurrence: TaskSchedule['recurrence'], extra: Partial<TaskSchedule> = {}): TaskSchedule => ({
   id, projectId: 'project_full', name: `Takvim ${id}`, description: '', enabled: true, recurrence, timezone: 'Europe/Istanbul', startAt: at(0), endAt: null, maxRuns: null,
   overlap: 'skip', catchUp: 'once', task: template, nextRunAt: null, lastRunAt: null, lastTaskId: null, runCount: 0, revision: 1, createdAt: at(0), updatedAt: at(0), ...extra,
@@ -164,7 +148,7 @@ export const schedules: TaskSchedule[] = [
   schedule('schedule_interval', { kind: 'interval', every: 90, unit: 'minutes' }, { endAt: at(59), maxRuns: 10, enabled: false }),
   schedule('schedule_daily', { kind: 'daily', times: ['09:00', '17:30'], weekdays: [1, 2, 3, 4, 5] }, {
     nextRunAt: at(55), lastRunAt: at(54), lastTaskId: 'task_full', runCount: 4, lastOutcome: { at: at(54), status: 'created', message: 'Oluşturuldu', taskId: 'task_full', occurrence: at(54) },
-    task: { title: 'Rapor', description: 'Günlük rapor', agentId: 'agent_reviewer', provider: 'claude', model: 'opus', reasoningEffort: 'low', command: { executable: 'x', args: ['--a'] }, skillIds: ['skill_1'], tags: ['ai'], priority: 3, terminalMode: 'stream', preferNativeTerminal: false, workflowId: 'workflow_1', autoMerge: true, baseBranch: 'main' },
+    task: { title: 'Rapor', description: 'Günlük rapor', provider: 'claude', model: 'opus', reasoningEffort: 'low', command: { executable: 'x', args: ['--a'] }, skillIds: ['skill_1'], tags: ['ai'], priority: 3, terminalMode: 'stream', preferNativeTerminal: false, autoMerge: true, baseBranch: 'main' },
   }),
   schedule('schedule_monthly', { kind: 'monthly', times: ['08:00'], days: [1, 15, -1] }, { lastOutcome: { at: at(53), status: 'skipped', message: '' } }),
   schedule('schedule_daily_every_day', { kind: 'daily', times: [], weekdays: [] }),
@@ -183,9 +167,9 @@ export const events: ControlEvent[] = [
   { id: 'event_8', runId: 'run_live', taskId: 'task_min', type: 'question', message: 'Q', data: { questionId: 'question_2', sha: 'c'.repeat(40), requestId: 'r', scheduleId: 's', occurrence: at(1), scope: 'org', repository: 'a/b', action: 'run', source: 'discovery' }, createdAt: at(37) },
 ];
 export const messages: TaskMessage[] = [
-  { id: 'message_1', taskId: 'task_full', runId: 'run_full', agentId: 'agent_reviewer', authorType: 'agent', authorName: 'İnceleyici', text: TURKISH, createdAt: at(30) },
-  { id: 'message_2', taskId: 'task_full', runId: null, agentId: null, authorType: 'user', authorName: 'You', text: '', createdAt: at(31) },
-  { id: 'message_3', taskId: 'task_min', runId: 'run_live', agentId: null, authorType: 'system', authorName: 'System', text: 'Başladı', createdAt: at(32) },
+  { id: 'message_1', taskId: 'task_full', runId: 'run_full', authorType: 'agent', authorName: 'İnceleyici', text: TURKISH, createdAt: at(30) },
+  { id: 'message_2', taskId: 'task_full', runId: null, authorType: 'user', authorName: 'You', text: '', createdAt: at(31) },
+  { id: 'message_3', taskId: 'task_min', runId: 'run_live', authorType: 'system', authorName: 'System', text: 'Başladı', createdAt: at(32) },
 ];
 export const auditRecords: AuditRecord[] = [
   { id: 'audit_1', seq: 0, at: at(1), category: 'auth', type: 'auth.signin', source: 'ui', actor: { kind: 'user', name: 'Ayşe', userId: 'user_1' }, message: 'Ayşe signed in.', data: { method: 'oidc', groups: ['admins', 'dev'], claims: { email_verified: true } } },

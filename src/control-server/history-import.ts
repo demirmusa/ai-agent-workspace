@@ -107,8 +107,8 @@ export class HistoryTaskImporter {
           const timestamp = new Date().toISOString();
           const task: Task = {
             id: `task_${randomUUID()}`, projectId: project.id, title: session.title.slice(0, 500), description: firstUser.text,
-            status, priority: 0, provider: session.provider, agentId: null, skillIds: [], dependsOn: [], tags: [], requestedActions: [],
-            autoStart: false, autoMerge: false, workflowId: null, workflowRequested: false, terminalMode: 'pty', currentRunId: null,
+            status, priority: 0, provider: session.provider, skillIds: [], dependsOn: [], tags: [],
+            autoStart: false, autoMerge: false, terminalMode: 'pty', currentRunId: null,
             externalHistory: { sourceId: session.id, provider: session.provider, sessionId: session.sessionId, importedAt: timestamp, status: sourceStatus, syncedStatus: status },
             createdAt: session.createdAt, updatedAt: timestamp,
           };

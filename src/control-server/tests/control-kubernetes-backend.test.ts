@@ -159,7 +159,7 @@ describe('Kubernetes execution backend', () => {
     expect(agent!.securityContext).toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     expect(agent!.volumeMounts!.find((mount) => mount.name === 'input')).toMatchObject({ readOnly: true });
     const env = Object.fromEntries(agent!.env!.map((item) => [item.name, item.value ?? item.valueFrom?.secretKeyRef]));
-    expect(env).toMatchObject({ AIWS_RUN_ID: run.id, AIWS_TASK_ID: task.id, AIWS_SKILLS_DIR: '/run/aiws/skills', AIWS_AGENT_DIRECTORY_FILE: '/run/aiws/input/agents.json', [CONTROL_TOKEN_FILE_ENV]: '/run/aiws/token/token' });
+    expect(env).toMatchObject({ AIWS_RUN_ID: run.id, AIWS_TASK_ID: task.id, AIWS_SKILLS_DIR: '/run/aiws/skills', [CONTROL_TOKEN_FILE_ENV]: '/run/aiws/token/token' });
     expect(env.ANTHROPIC_API_KEY).toEqual({ name: 'team-keys', key: 'ANTHROPIC_API_KEY', optional: true });
     expect(env.AIWS_CONTROL_TOKEN).toBeUndefined();
     expect(JSON.stringify(job)).not.toMatch(/aiws_run_/);

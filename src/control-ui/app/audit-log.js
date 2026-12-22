@@ -5,7 +5,7 @@
 // Filters, pages of 100 and JSON or CSV export; the list itself is the account administration list (team-admin.css).
 const auditCategories=['auth','token','role','project','settings','credential','task','answer','merge','plugin','catalog','system'];
 const auditSources=['ui','cli','api','agent','code-host','schedule','service'];
-function auditCategoryLabel(category){const t=globalThis.AIWSI18n.text;return {auth:t('Oturum açma'),token:t('API anahtarları'),role:t('Roller ve ekipler'),project:t('Projeler'),settings:t('Ayarlar'),credential:t('Kimlik bilgileri'),task:t('Görevler'),answer:t('Yanıtlar'),merge:t('Birleştirme ve Git'),plugin:t('Eklentiler'),catalog:t('Agentlar, skill’ler ve zamanlamalar'),system:t('Sistem')}[category]||category;}
+function auditCategoryLabel(category){const t=globalThis.AIWSI18n.text;return {auth:t('Oturum açma'),token:t('API anahtarları'),role:t('Roller ve ekipler'),project:t('Projeler'),settings:t('Ayarlar'),credential:t('Kimlik bilgileri'),task:t('Görevler'),answer:t('Yanıtlar'),merge:t('Birleştirme ve Git'),plugin:t('Eklentiler'),catalog:t('Skiller ve zamanlamalar'),system:t('Sistem')}[category]||category;}
 function auditSourceLabel(source){const t=globalThis.AIWSI18n.text;return {ui:t('Uygulama'),cli:'CLI',api:'API',agent:t('Agent'),'code-host':t('Kod barındırma servisi'),schedule:t('Zamanlama'),service:t('Servis')}[source]||source;}
 let auditView={filter:{},items:[],nextCursor:null,sequence:0},auditSearchTimer=0;
 const auditQuery=(extra={})=>{const params=new URLSearchParams(Object.entries({...auditView.filter,...extra}).filter(([,value])=>value));return params.size?`?${params}`:'';};
