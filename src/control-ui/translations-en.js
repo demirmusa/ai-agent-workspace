@@ -2670,5 +2670,8 @@ window.AIWSTranslationsEn = {
   "{project}, {workspace} çalışma alanına taşındı": "{project} moved to the {workspace} workspace",
   "{name} çalışma alanında henüz proje yok.": "The {name} workspace has no projects yet.",
   "Yeni bir proje oluştur ya da başka bir çalışma alanındaki projeyi sağ tıklayıp buraya taşı.": "Create a project, or right-click a project in another workspace and move it here.",
-  "Her çalışma alanı kendi projelerini listeler; projeleri sağ tıklayıp başka bir çalışma alanına taşıyabilirsin.": "Each workspace lists its own projects; right-click a project to move it to another workspace."
+  "Her çalışma alanı kendi projelerini listeler; projeleri sağ tıklayıp başka bir çalışma alanına taşıyabilirsin.": "Each workspace lists its own projects; right-click a project to move it to another workspace.",
+  "Sabitlenmiş projeler": "Pinned projects",
+  "Yukarı taşı": "Move up",
+  "Aşağı taşı": "Move down"
 };

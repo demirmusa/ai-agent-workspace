@@ -56,11 +56,11 @@ function syncWorkspaceWithProject(){
   let current=project();
   if(!workspaceRestored){
     workspaceRestored=true;
-    if(!(windowWorkspaceId===''&&new URLSearchParams(location.search).get('project'))&&current&&!current.general&&workspaceOf(current)?.id!==currentWorkspace()?.id){showWorkspaceProject(workspaceStartProject(currentWorkspace()));current=project();}
+    if(!(windowWorkspaceId===''&&new URLSearchParams(location.search).get('project'))&&current&&!current.general&&!isProjectPinned(current.id)&&workspaceOf(current)?.id!==currentWorkspace()?.id){showWorkspaceProject(workspaceStartProject(currentWorkspace()));current=project();}
     workspaceShownProjectId=projectId;
   }
   if(!current||current.general)return;
-  if(projectId!==workspaceShownProjectId){workspaceShownProjectId=projectId;const owner=workspaceOf(current);if(owner&&owner.id!==currentWorkspace()?.id)rememberWorkspace(owner.id);}
+  if(projectId!==workspaceShownProjectId){workspaceShownProjectId=projectId;const owner=workspaceOf(current);if(!isProjectPinned(current.id)&&owner&&owner.id!==currentWorkspace()?.id)rememberWorkspace(owner.id);}
   const workspace=currentWorkspace();
   if(workspace&&workspaceOf(current)?.id===workspace.id&&workspaceLastProjects[workspace.id]!==current.id){workspaceLastProjects[workspace.id]=current.id;writeWorkspaceStorage('local',workspaceProjectsKey,workspaceLastProjects);}
 }
@@ -117,7 +117,7 @@ async function moveProjectToWorkspace(id,workspaceId){
   const target=workspaceList().find(item=>item.id===workspaceId),previous=workspaceOf(state.projects.find(item=>item.id===id));
   const moved=await api(`/workspaces/${encodeURIComponent(workspaceId)}/projects`,'POST',{projectIds:[id]});
   const byId=new Map(moved.map(item=>[item.id,item]));state.projects=state.projects.map(item=>byId.get(item.id)||item);
-  if(projectId===id&&workspaceOf(project())?.id!==currentWorkspace()?.id)showWorkspaceProject(workspaceStartProject(currentWorkspace()));
+  if(projectId===id&&!isProjectPinned(id)&&workspaceOf(project())?.id!==currentWorkspace()?.id)showWorkspaceProject(workspaceStartProject(currentWorkspace()));
   render();
   toast(globalThis.AIWSI18n.format('{project}, {workspace} çalışma alanına taşındı',{project:byId.get(id)?.name||'',workspace:workspaceName(target)}),previous&&undoAction(()=>api(`/workspaces/${encodeURIComponent(previous.id)}/projects`,'POST',{projectIds:[id]})));
 }

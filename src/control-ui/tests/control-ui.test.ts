@@ -3655,6 +3655,62 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.snapshot().tasks.find(task=>task.id===item.id)?.status).toBe('backlog'));
   });
 
+  it('pins projects across workspaces and reorders pinned projects up and down', async () => {
+    await createProject();const alpha=server.service.snapshot().projects[0]!;
+    const betaDir=join(directory,'beta-project'),gammaDir=join(directory,'gamma-project');await mkdir(betaDir);await mkdir(gammaDir);
+    const beta=server.service.createProject({name:'Beta project',repositoryPath:betaDir});
+    const gamma=server.service.createProject({name:'Gamma project',repositoryPath:gammaDir});
+    const personal=server.service.workspaces.create({name:'Kişisel'});
+    server.service.workspaces.moveProjects(personal.id,{projectIds:[gamma.id]});
+    const pinnedIds=()=>[...window.document.querySelectorAll('#project-pinned-list [data-project]')].map(item=>item.getAttribute('data-project'));
+    const sidebarProjects=()=>[...window.document.querySelectorAll('#project-list [data-project]')].map(item=>item.getAttribute('data-project'));
+    const openContextMenu=(id:string)=>element(`#project-list [data-project="${id}"]`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
+    const menuItem=(label:string)=>[...window.document.querySelectorAll<HTMLButtonElement>('.file-context-menu button')].find(button=>button.querySelector('.file-context-menu-label')?.textContent===label)!;
+    await wait(()=>expect(sidebarProjects()).toEqual([alpha.id,beta.id]));
+
+    // Pin two projects from the default workspace: they appear once at the top in pinned order.
+    openContextMenu(beta.id);menuItem('Sabitle').click();
+    openContextMenu(alpha.id);menuItem('Sabitle').click();
+    expect(pinnedIds()).toEqual([beta.id,alpha.id]);
+    expect(sidebarProjects()).toEqual([beta.id,alpha.id]);
+    expect(element('#project-list').firstElementChild?.id).toBe('project-pinned-list');
+
+    // Switch to another workspace: pinned projects stay at the top alongside that workspace's own projects.
+    click('#workspace-switcher');menuItem('Kişisel').click();
+    await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));
+    expect(pinnedIds()).toEqual([beta.id,alpha.id]);
+    expect(sidebarProjects()).toEqual([beta.id,alpha.id,gamma.id]);
+
+    // Clicking a pinned project from another workspace opens it without leaving the current workspace.
+    click(`#project-pinned-list [data-project="${alpha.id}"]`);
+    await wait(()=>expect(element('#breadcrumb-project').textContent).toBe(alpha.name));
+    expect(element('#workspace-switcher').textContent).toBe('Kişisel');
+
+    // Pin a third project and reorder pinned projects up/down via inline buttons, context menu and drag-and-drop.
+    openContextMenu(gamma.id);menuItem('Sabitle').click();
+    expect(pinnedIds()).toEqual([beta.id,alpha.id,gamma.id]);
+    click(`[data-pin-move="${gamma.id}"][data-pin-dir="up"]`);
+    expect(pinnedIds()).toEqual([beta.id,gamma.id,alpha.id]);
+    openContextMenu(beta.id);expect(menuItem('Yukarı taşı').disabled).toBe(true);menuItem('Aşağı taşı').click();
+    expect(pinnedIds()).toEqual([gamma.id,beta.id,alpha.id]);
+    dragEvent('dragstart',element(`#project-pinned-list [data-project="${alpha.id}"]`));
+    element(`#project-pinned-list [data-project="${gamma.id}"]`).dispatchEvent(Object.assign(new window.Event('drop',{bubbles:true,cancelable:true}),{clientY:-100}) as unknown as Event);
+    dragEvent('dragend',element('#project-list'));
+    expect(pinnedIds()).toEqual([alpha.id,gamma.id,beta.id]);
+    expect(server.service.snapshot().projects.map(item=>item.id)).toEqual([alpha.id,beta.id,gamma.id]);
+
+    // Pinned order and workspace stay intact across a reload.
+    await remountRenderer({'aiws.workspace':JSON.stringify(personal.id),'aiws.project':alpha.id,'aiws.project-pins':JSON.stringify([alpha.id,gamma.id,beta.id])});
+    await wait(()=>expect(pinnedIds()).toEqual([alpha.id,gamma.id,beta.id]));
+    expect(element('#workspace-switcher').textContent).toBe('Kişisel');
+    expect(element('#breadcrumb-project').textContent).toBe(alpha.name);
+
+    // Unpinning returns the project to its workspace list (or removes it from another workspace's sidebar).
+    openContextMenu(beta.id);menuItem('Sabitlemeyi kaldır').click();
+    expect(pinnedIds()).toEqual([alpha.id,gamma.id]);
+    expect(sidebarProjects()).toEqual([alpha.id,gamma.id]);
+  });
+
   it('archives sidebar projects by dragging them under the collapsible archive without touching the project', async () => {
     await createProject();const first=server.service.snapshot().projects[0]!;const other=join(directory,'archived-project');await mkdir(other);const second=server.service.createProject({name:'Archived project',repositoryPath:other});
     await wait(()=>expect(window.document.querySelector(`[data-project="${second.id}"]`)).not.toBeNull());
