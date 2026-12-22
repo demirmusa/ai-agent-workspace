@@ -94,7 +94,7 @@ describe('execution backends', () => {
     await vi.waitFor(() => expect(backend.launches).toHaveLength(1));
     const [{ spec, prepared, callbacks, handle }] = backend.launches as [typeof backend.launches[number]];
     expect(spec.paths.workspace).toBe('/remote/workspace');
-    expect(spec.env.AIWS_AGENT_DIRECTORY_FILE).toBe('/remote/input/agents.json');
+    expect(spec.env).not.toHaveProperty('AIWS_AGENT_DIRECTORY_FILE');
     expect(spec.env.AIWS_SKILLS_DIR).toBe('/remote/skills');
     expect(prepared.args.slice(0, 2)).toEqual(['submit', run.id]);
     // A worker outside the service's account gets a token for its own run, never the control token.
@@ -160,13 +160,13 @@ describe('execution backends', () => {
     const run = { id: 'run_1', taskId: 'task', provider: 'command', status: 'running', startedAt: '', finishedAt: null, exitCode: null, executionMode: 'native', pendingCommands: [], continuation: 0, terminalMode: 'stream', inputDirectory: join(root, 'input') } as Run;
     const native = prepareRuntime(project, task, run, 'prompt', { worker: defaultWorker('worker'), controlUrl: 'http://control' });
     expect(native).toMatchObject({ executable: 'tool', args: ['--flag'], input: 'prompt' });
-    expect(native.env.AIWS_AGENT_DIRECTORY_FILE).toBe(join(root, 'input', 'agents.json'));
+    expect(native.env).not.toHaveProperty('AIWS_AGENT_DIRECTORY_FILE');
     const docker = prepareRuntime(project, task, { ...run, executionMode: 'docker' }, 'prompt', { worker: defaultWorker('worker'), controlUrl: 'http://control', token: 'aiws_run_x' });
     expect(docker.executable).toBe('docker');
     expect(docker.args.slice(0, 4)).toEqual(['run', '--rm', '--init', '--name']);
-    expect(docker.args).toContain('AIWS_AGENT_DIRECTORY_FILE=/run/aiws/input/agents.json');
+    expect(docker.args).not.toContain('AIWS_AGENT_DIRECTORY_FILE=/run/aiws/input/agents.json');
     expect(docker.args.slice(-3)).toEqual(['worker', 'tool', '--flag']);
-    expect(docker.env.AIWS_AGENT_DIRECTORY_FILE).toBe('/run/aiws/input/agents.json');
+    expect(docker.env).not.toHaveProperty('AIWS_AGENT_DIRECTORY_FILE');
     expect(existsSync(join(root, 'input'))).toBe(false);
   });
 });

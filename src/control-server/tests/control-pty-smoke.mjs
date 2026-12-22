@@ -16,9 +16,8 @@ try {
   server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(directory, 'data'), token: randomUUID() });
   const service = server.service; service.updateSettings({ autoSyncSeconds: 0, executionMode: 'native' });
   const project = service.createProject({ name: 'Genuine native TUI proof', repositoryPath: workspace });
-  const agent = service.catalog.createAgent({ name: 'Native TUI proof agent', provider, terminalMode: 'pty',
-    instructions: `Write proof.txt in the current workspace with exactly ${marker}. Then post a task message saying NATIVE_TUI_PROOF_FINISHED and explicitly complete this run using aiws control complete --run $AIWS_RUN_ID --summary "Native TUI proof completed". Use your shell's environment variable syntax correctly. Do not change other files. This task requires no user decision and no external task API.`, context: 'This is a small isolated temporary workspace for validating a real interactive terminal.' });
-  const task = service.createTask({ projectId: project.id, title: 'Write the assigned native TUI proof artifact', description: 'Follow the configured agent instructions, then explicitly complete the work.', agentId: agent.id, provider: null, model: null, terminalMode: 'pty' });
+  const task = service.createTask({ projectId: project.id, title: 'Write a native TUI proof artifact', provider, terminalMode: 'pty',
+    description: `Write proof.txt in the current workspace with exactly ${marker}. Then post a task message saying NATIVE_TUI_PROOF_FINISHED and explicitly complete this run using aiws control complete --run $AIWS_RUN_ID --summary "Native TUI proof completed". Use your shell's environment variable syntax correctly. Do not change other files. This task requires no user decision and no external task API.` });
   run = service.startTask(task.id);
   const limit = Date.now() + Number(process.env.AIWS_SMOKE_TIMEOUT_MS ?? 180_000);
   let current;

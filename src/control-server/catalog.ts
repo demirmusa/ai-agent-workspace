@@ -3,14 +3,11 @@ import { lstat, opendir, readFile } from 'node:fs/promises';
 import { isAbsolute, join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { jsonObject } from './validation.js';
-import { ControlError, type AgentDefinition, type AgentTemplateSource, type SkillDefinition, type SkillFile, type Provider, type ExecutionSnapshot } from './types.js';
+import { ControlError, type SkillDefinition, type SkillFile, type ExecutionSnapshot } from './types.js';
 import type { ControlStore } from './store.js';
 import type { StateChange } from './state-changes.js';
-import { aiProviders } from './ai-providers/index.js';
-import { providerNotAdded } from './provider-args.js';
 
 export const SKILL_LIMITS = { files: 64, fileBytes: 256 * 1024, totalBytes: 1024 * 1024 };
-const own = (input: object, key: string): boolean => Object.prototype.hasOwnProperty.call(input, key);
 function text(value: unknown, name: string, max: number, fallback = ''): string {
   const result = value === undefined ? fallback : value;
   if (typeof result !== 'string' || result.length > max || result.includes('\u0000')) throw new ControlError(`${name} must be text, at most ${max} characters, without NUL bytes.`); return result;
@@ -45,9 +42,6 @@ export function validateSkillFiles(content: string, input: unknown): SkillFile[]
 
 export class ControlCatalog {
   constructor(private store: ControlStore, private changed: (change: StateChange) => void) {}
-  agent(agentId: string): AgentDefinition {
-    const item = this.store.state.agents.find((value) => value.id === agentId); if (!item) throw new ControlError('Agent profile not found.', 404); return item;
-  }
   skill(skillId: string): SkillDefinition {
     const item = this.store.state.skills.find((value) => value.id === skillId); if (!item) throw new ControlError('Skill not found.', 404); return item;
   }
@@ -55,57 +49,6 @@ export class ControlCatalog {
     if (!Array.isArray(value) || value.length > 32 || value.some((item) => typeof item !== 'string')) throw new ControlError('skillIds must contain at most 32 skill IDs.');
     for (const skillId of value as string[]) if (!this.store.state.skills.some((skill) => skill.id === skillId)) throw new ControlError(`Unknown skill: ${skillId}`);
     return [...new Set(value as string[])];
-  }
-  private agentFields(input: Record<string, unknown>, previous?: AgentDefinition): Omit<AgentDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'> {
-    const name = text(input.name, 'name', 200, previous?.name).trim(); if (!name) throw new ControlError('Agent name is required.');
-    const provider = input.provider ?? previous?.provider ?? this.store.state.settings.defaultProvider; if (provider !== 'command' && !aiProviders.has(provider)) throw new ControlError('Invalid agent provider.');
-    if (provider !== previous?.provider && providerNotAdded(this.store.state.settings, provider)) throw new ControlError(`${String(provider)} is not added in work settings. Add it under Settings → Providers or choose another provider.`);
-    const model = own(input, 'model') ? input.model === null ? undefined : text(input.model, 'model', 200) : previous?.model;
-    // A level kept from another provider is dropped when the provider changes; an explicit choice must fit the provider.
-    const efforts = provider === 'command' ? [] : aiProviders.require(String(provider)).reasoningEfforts;
-    const effortInput = own(input, 'reasoningEffort') ? input.reasoningEffort === null || input.reasoningEffort === '' ? undefined : input.reasoningEffort : previous?.reasoningEffort;
-    if (own(input, 'reasoningEffort') && effortInput !== undefined && (typeof effortInput !== 'string' || !efforts.includes(effortInput))) throw new ControlError(efforts.length ? `reasoningEffort must be one of ${efforts.join(', ')}.` : 'The selected provider has no reasoning levels.');
-    const reasoningEffort = typeof effortInput === 'string' && efforts.includes(effortInput) ? effortInput : undefined;
-    const command = own(input, 'command') ? input.command === null ? undefined : jsonObject(input.command) : previous?.command;
-    if (command && (typeof command.executable !== 'string' || !command.executable.trim() || command.executable.length > 4096 || !Array.isArray(command.args) || command.args.length > 200 || command.args.some((arg) => typeof arg !== 'string' || arg.length > 100_000))) throw new ControlError('Agent command requires executable and string args.');
-    if (provider === 'command' && !command) throw new ControlError('Command agent requires a command.');
-    const enabled = input.enabled ?? previous?.enabled ?? true; if (typeof enabled !== 'boolean') throw new ControlError('enabled must be a boolean.');
-    const capabilities = input.capabilities ?? previous?.capabilities ?? [];
-    if (!Array.isArray(capabilities) || capabilities.length > 32 || capabilities.some((item) => typeof item !== 'string' || item.length > 200)) throw new ControlError('capabilities must contain at most 32 text labels.');
-    const terminalMode = input.terminalMode ?? previous?.terminalMode ?? 'pty';
-    if (!['stream', 'pty'].includes(String(terminalMode))) throw new ControlError('terminalMode must be stream or pty.');
-    let templateSource = previous?.templateSource;
-    if (own(input, 'templateSource')) {
-      if (input.templateSource === null) templateSource = undefined;
-      else {
-        const source = jsonObject(input.templateSource);
-        const templateId = text(source.templateId, 'templateSource.templateId', 200);
-        const revision = text(source.revision, 'templateSource.revision', 40);
-        const repository = text(source.repository, 'templateSource.repository', 2048);
-        const url = text(source.url, 'templateSource.url', 2048);
-        const license = text(source.license, 'templateSource.license', 100);
-        if (!/^voltagent:[a-z0-9.-]+$/.test(templateId) || !/^[a-f0-9]{40}$/.test(revision) || repository !== 'https://github.com/VoltAgent/awesome-claude-code-subagents' || !url.startsWith(`${repository}/blob/${revision}/categories/`) || /[\u0000-\u0020\u007f]/.test(url) || license !== 'MIT') throw new ControlError('Invalid community template attribution.');
-        templateSource = { templateId, revision, repository, url, license } satisfies AgentTemplateSource;
-      }
-    }
-    return { name, description: text(input.description, 'description', 20_000, previous?.description), provider: provider as Provider,
-      instructions: text(input.instructions, 'instructions', 100_000, previous?.instructions), context: text(input.context, 'context', 100_000, previous?.context),
-      skillIds: this.skillIds(input.skillIds ?? previous?.skillIds ?? []), enabled, capabilities: [...new Set(capabilities as string[])], terminalMode: terminalMode as 'stream' | 'pty',
-      ...(model === undefined ? {} : { model }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }), ...(command === undefined ? {} : { command: command as AgentDefinition['command'] & {} }), ...(templateSource === undefined ? {} : { templateSource }) };
-  }
-  createAgent(input: unknown): AgentDefinition {
-    if (this.store.state.agents.length >= 200) throw new ControlError('Agent library limit is 200.');
-    const timestamp = new Date().toISOString(); const value = { id: `agent_${randomUUID()}`, ...this.agentFields(jsonObject(input)), revision: 1, createdAt: timestamp, updatedAt: timestamp };
-    this.store.state.agents.push(value); this.changed({}); return structuredClone(value);
-  }
-  updateAgent(agentId: string, input: unknown): AgentDefinition {
-    const value = this.agent(agentId); const fields = this.agentFields(jsonObject(input), value);
-    delete value.model; delete value.reasoningEffort; delete value.command; delete value.templateSource; Object.assign(value, fields, { revision: value.revision + 1, updatedAt: new Date().toISOString() }); this.changed({ agents: [value] }); return structuredClone(value);
-  }
-  deleteAgent(agentId: string): void {
-    this.agent(agentId); if (this.store.records.anyTask({ agentId })) throw new ControlError('Agent is assigned to tasks. Unassign those tasks first.', 409);
-    if (this.store.state.workflows.some((workflow) => workflow.steps.some((step) => step.agentId === agentId))) throw new ControlError('Agent is used by a workflow. Update that workflow first.', 409);
-    this.store.state.agents = this.store.state.agents.filter((item) => item.id !== agentId); this.changed({});
   }
   private skillFields(input: Record<string, unknown>, previous?: SkillDefinition): Omit<SkillDefinition, 'id' | 'revision' | 'createdAt' | 'updatedAt'> {
     const name = text(input.name, 'name', 200, previous?.name).trim(); if (!name) throw new ControlError('Skill name is required.');
@@ -123,7 +66,7 @@ export class ControlCatalog {
   }
   deleteSkill(skillId: string): void {
     this.skill(skillId);
-    if (this.store.state.agents.some((agent) => agent.skillIds.includes(skillId)) || this.store.records.anyTask({ skillId })) throw new ControlError('Skill is referenced by an agent or task. Remove those references first.', 409);
+    if (this.store.records.anyTask({ skillId })) throw new ControlError('Skill is referenced by a task. Remove those references first.', 409);
     this.store.state.skills = this.store.state.skills.filter((skill) => skill.id !== skillId); this.changed({});
   }
   /** Copies a skill folder of the server into the library, with the same limits as a skill written in the editor. */

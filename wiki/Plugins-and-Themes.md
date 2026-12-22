@@ -346,5 +346,5 @@ aiws agent-skills install --skill aiws-plugin-development [--provider codex|clau
 - [Configuration](Configuration)
 - [HTTP API](HTTP-API)
 - [Security](Security)
-- [Agents, Skills and Workflows](Agents-Skills-and-Workflows)
+- [Skills](Skills)
 - [Development](Development)

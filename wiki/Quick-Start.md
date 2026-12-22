@@ -77,7 +77,7 @@ See the [CLI Reference](CLI-Reference).
 | --- | --- |
 | Understand statuses, runs and the queue | [Core Concepts](Core-Concepts) |
 | Choose providers and models, use several accounts | [AI Providers](AI-Providers) |
-| Give agents a role, background knowledge and skills | [Agents, Skills and Workflows](Agents-Skills-and-Workflows) |
+| Attach skills to tasks | [Skills](Skills) |
 | Run something every morning | [Schedules and General Workspace](Schedules-and-General-Workspace) |
 | Add work from my phone | [GitHub Integration](GitHub-Integration) |
 | Fix a problem | [Troubleshooting](Troubleshooting) |

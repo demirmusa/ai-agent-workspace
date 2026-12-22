@@ -17,27 +17,25 @@ async function fixture(provider: Exclude<Provider, 'command'> = 'agy') {
   const workspace = join(root, 'workspace'); mkdirSync(workspace);
   const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')), history: { codexHome: join(root, 'codex'), claudeHome: join(root, 'claude') }, liveSessions: { evidence: async () => ({ processes: [], owners: {} }) } }); services.push(service);
   const project = service.createProject({ name: 'Sessions', repositoryPath: workspace });
-  const agent = service.catalog.createAgent({ name: 'Builder', provider, instructions: 'Build carefully.' });
-  const task = service.createTask({ projectId: project.id, title: 'Original', description: 'Original request', agentId: agent.id, terminalMode: 'pty' });
-  return { service, task, project, agent };
+  const task = service.createTask({ projectId: project.id, title: 'Original', description: 'Original request', provider, terminalMode: 'pty' });
+  return { service, task, project };
 }
 function end(service: ControlService, runId: string, code = 0) { const call = vi.mocked(launchRuntime).mock.calls.find(call => call[2].id === runId)!; call[5].close(code); }
 const launched = (runId: string) => vi.mocked(launchRuntime).mock.calls.find(call => call[2].id === runId)!;
 
 describe('task provider sessions', () => {
   it('keeps the agent-reported sessions as a list and resumes the latest one with the message itself', async () => {
-    const { service, task, project, agent } = await fixture('agy');
+    const { service, task, project } = await fixture('agy');
     const first = service.startTask(task.id);
     expect(launched(first.id)[3]).toContain(`aiws control session --run ${first.id}`);
     service.reportSession(first.id, { sessionId: 'conv-old' }); service.reportSession(first.id, { sessionId: 'conv-latest' });
-    expect(service.task(task.id).sessions).toMatchObject([{ sessionId: 'conv-old', runId: first.id, agentId: agent.id, agentName: 'Builder', source: 'agent' }, { sessionId: 'conv-latest', provider: 'agy' }]);
+    expect(service.task(task.id).sessions).toMatchObject([{ sessionId: 'conv-old', runId: first.id, agentName: 'agy', source: 'agent' }, { sessionId: 'conv-latest', provider: 'agy' }]);
     end(service, first.id);
 
     await service.sendTaskMessage(task.id, { text: 'Rename the button', continueSession: true });
     const resumed = service.run(service.task(task.id).currentRunId!);
     expect(resumed.id).not.toBe(first.id);
     expect(resumed.historyResume).toMatchObject({ provider: 'agy', sessionId: 'conv-latest', recorded: true, initialMessage: 'Rename the button' });
-    expect(resumed.executionSnapshot?.agent?.id).toBe(agent.id);
     // The resumed session gets the message directly; no prompt.md is prepared for it.
     const prompt = launched(resumed.id)[3];
     expect(prompt.startsWith('Rename the button')).toBe(true); expect(prompt).toContain(`aiws control complete --run ${resumed.id}`); expect(prompt).not.toContain('Original request');

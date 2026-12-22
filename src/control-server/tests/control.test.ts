@@ -127,25 +127,21 @@ describe('local control center', () => {
     expect(() => service.restartTask(task.id)).toThrow(/Only failed/);
   });
 
-  it('retries the failed workflow stage and restores its state when restart is blocked', async () => {
+  it('retries the failed task and restores its state when restart is blocked', async () => {
     const root = temp(); const service = await ControlService.open({ dataDir: everyProvider(join(root, 'data')) }); services.push(service);
-    const project = service.createProject({ name: 'Workflow retry', repositoryPath: workspace(root) });
+    const project = service.createProject({ name: 'Task retry', repositoryPath: workspace(root) });
     const command = { executable: process.execPath, args: ['-e', 'process.exit(0)'] };
-    const agent = service.catalog.createAgent({ name: 'Worker', provider: 'command', command });
-    const workflow = service.workflows.create({ name: 'Stages', steps: [{ name: 'First', agentId: agent.id }, { name: 'Second', agentId: agent.id }] });
-    const task = service.createTask({ projectId: project.id, title: 'Retry second stage', provider: 'command', command });
-    const previous: Run = { id: 'run_stage', taskId: task.id, provider: 'command', status: 'failed', executionMode: 'native', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), exitCode: 1, pendingCommands: [], continuation: 0, workflowId: workflow.id, stageIndex: 1 };
+    const task = service.createTask({ projectId: project.id, title: 'Retry task', provider: 'command', command });
+    const previous: Run = { id: 'run_stage', taskId: task.id, provider: 'command', status: 'failed', executionMode: 'native', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), exitCode: 1, pendingCommands: [], continuation: 0 };
     service.store.state.runs.push(previous);
     const current = service.task(task.id); current.currentRunId = previous.id; current.status = 'failed';
-    current.workflowProgress = { definition: workflow, stepIndex: 1, status: 'failed' };
     const dependency = service.createTask({ projectId: project.id, title: 'Blocked dependency' }); current.dependsOn = [dependency.id];
     const before = structuredClone(current);
     expect(() => service.restartTask(task.id)).toThrow(/dependencies/);
     expect(current).toEqual(before); expect(service.snapshot().runs).toHaveLength(1);
     current.dependsOn = [];
     vi.spyOn((service as any).launcher, 'launch').mockImplementation(() => {});
-    expect(service.restartTask(task.id)).toMatchObject({ stageIndex: 1, workflowId: workflow.id });
-    expect(current.workflowProgress?.status).toBe('running');
+    expect(service.restartTask(task.id)).toMatchObject({ taskId: task.id, status: 'running' });
   });
 
   it('persists projects/tasks, validates dependencies and excludes a second service owner', async () => {
@@ -173,7 +169,7 @@ describe('local control center', () => {
     const task = service.createTask({ projectId: project.id, title: 'Interrupted', provider: 'claude', terminalMode: 'pty' });
     const sessionId = '0c6a5f4e-1b2d-4c3e-9f8a-7b6c5d4e3f21', at = new Date().toISOString();
     const run: Run = { id: 'run_interrupted', taskId: task.id, status: 'running', provider: 'claude', sessionId, executionMode: 'native', terminalMode: 'pty', startedAt: at, finishedAt: null, exitCode: null, pendingCommands: [], continuation: 0 };
-    service.store.state.runs.push(run); Object.assign(service.task(task.id), { status: 'running', currentRunId: run.id, sessions: [{ runId: run.id, provider: 'claude', sessionId, agentId: null, agentName: 'Claude', source: 'agent', recordedAt: at }] }); service.store.save();
+    service.store.state.runs.push(run); Object.assign(service.task(task.id), { status: 'running', currentRunId: run.id, sessions: [{ runId: run.id, provider: 'claude', sessionId, agentName: 'Claude', source: 'agent', recordedAt: at }] }); service.store.save();
     service.store.close();
     // The provider process itself is not started here; what matters is the run it would start with.
     const launched: Run[] = []; vi.spyOn(RunLauncher.prototype, 'launch').mockImplementation((item: Run) => { launched.push(item); });

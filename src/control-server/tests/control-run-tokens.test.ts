@@ -81,7 +81,7 @@ describe('run tokens', () => {
       ['POST', '/api/tasks'], ['GET', '/api/plugins'], ['GET', '/api/projects'], ['GET', '/runs/run_a']] as const) {
       expect(await tokenAllows(own, request(method, path, {}, questions)), `${method} ${path}`).toBe(false);
     }
-    expect(await tokenAllows(own, request('PATCH', '/api/tasks/task_a', { requestedActions: ['deploy'] }))).toBe(true);
+    expect(await tokenAllows(own, request('PATCH', '/api/tasks/task_a', { requestedActions: ['deploy'] }))).toBe(false);
     expect(await tokenAllows(own, request('PATCH', '/api/tasks/task_a', { requestedActions: ['deploy'], command: { executable: 'x' } }))).toBe(false);
     expect(await tokenAllows(own, request('PATCH', '/api/tasks/task_b', { requestedActions: ['deploy'] }))).toBe(false);
     expect(await tokenAllows(own, request('PATCH', '/api/tasks/task_a', ['requestedActions']))).toBe(false);
@@ -151,11 +151,11 @@ describe('run tokens on the control server', () => {
       otherRun: 403, otherComplete: 403, otherQuestion: 403, ownInput: 403, ownStop: 403, tampered: 401,
       ownRun: 200, ownPrompt: 200, attachment: 201, ask: 201, ownQuestion: 200, answerOwn: 403,
       // A command run has no provider session: the request passed the token check and the service refused it.
-      session: 409, reply: 200, deploy: 200, rename: 403, complete: 200, afterEnd: 401,
+      session: 409, reply: 200, deploy: 403, rename: 403, complete: 200, afterEnd: 401,
     });
     await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'), { timeout: 10_000, interval: 50 });
     expect(service.run(otherRun.id).status).toBe('waiting'); expect(service.store.state.settings.systemEnabled).toBe(true);
-    expect(service.task(task.id)).toMatchObject({ title: 'Docker work', requestedActions: ['deploy'] });
+    expect(service.task(task.id)).toMatchObject({ title: 'Docker work' });
     // After the completion the token only lets the process upload a result; it goes when the process exits.
     await vi.waitFor(() => expect(service.runTokens.size).toBe(0), { timeout: 10_000, interval: 50 });
     // Neither token reaches the journal, the state or the data directory.
@@ -194,8 +194,7 @@ describe('run tokens on the control server', () => {
 
   it('gives the Docker task organizer a token for its backlog tasks only', async () => {
     const { root, service, project, proof } = await setup();
-    service.catalog.createAgent({ name: 'Unavailable worker', provider: 'codex', enabled: false });
-    const ready = service.createTask({ projectId: project.id, title: 'Queued API', status: 'ready' });
+    const ready = service.createTask({ projectId: project.id, title: 'Queued API', status: 'ready', scheduledAt: new Date(Date.now() + 3600000).toISOString() });
     const backlog = service.createTask({ projectId: project.id, title: 'UI on top of the API' });
     vi.stubEnv('AIWS_TEST_PROOF', proof);
     fakeDocker(root, `${WORKER_API}

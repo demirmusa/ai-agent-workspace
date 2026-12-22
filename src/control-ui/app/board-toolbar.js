@@ -4,7 +4,7 @@
 const boardViews=['board','list','timeline'];
 function renderProviderFilter(){
   const select=document.querySelector('#provider-filter');if(!select)return;const selected=select.value;
-  select.innerHTML=`<option value="">${esc(globalThis.AIWSI18n.text('Tüm agentlar'))}</option>${Object.entries(providers).map(([value,label])=>`<option value="${esc(value)}">${esc(value==='command'?globalThis.AIWSI18n.text('Komut'):label)}</option>`).join('')}`;
+  select.innerHTML=`<option value="">${esc(globalThis.AIWSI18n.text('Tüm sağlayıcılar'))}</option>${Object.entries(providers).map(([value,label])=>`<option value="${esc(value)}">${esc(value==='command'?globalThis.AIWSI18n.text('Komut'):label)}</option>`).join('')}`;
   select.value=Object.hasOwn(providers,selected)?selected:'';
 }
 /** Clears the board filters; the next board render picks the project's current milestone again unless showAll keeps every milestone shown. */

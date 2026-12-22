@@ -5,7 +5,6 @@ import { addTokens, readTranscriptUsage } from '../run-usage.js';
 import type { RunTokens } from '../run-tokens.js';
 import { ControlError, type Run, type RunUsage, type Task } from '../types.js';
 import { jsonObject } from '../validation.js';
-import { nextWorkflowStep, selectWorkflow, snapshotWorkflow } from '../workflows.js';
 import { accumulateTime, delay, now, runEnded, text } from './common.js';
 import type { ControlContext } from './context.js';
 import { readSessionPages, runSessionPointer } from './provider-history.js';
@@ -32,7 +31,7 @@ export interface RunCompletionDependencies {
   postRunReply(task: Task, run: Run, status: Run['status'], summary?: string): void;
 }
 
-/** Ends runs: their outcome, task status, workflow advance, usage, the last native answer and the process exit. */
+/** Ends runs: their outcome, task status, usage, the last native answer and the process exit. */
 export class RunCompletion {
   /** Explicitly completed runs whose provider is still producing its final answer. */
   private settling = new Map<string, NodeJS.Timeout>();
@@ -78,29 +77,14 @@ export class RunCompletion {
     this.ctx.store.scheduleSave({ runs: [run], tasks: [task] });
     this.deps.cancelQuestions(run.id);
     this.ctx.addMessage(task.id, 'system', message ?? `Execution ${status}.`, run);
-    if (status === 'completed' && !task.workflowProgress && task.requestedActions?.includes('deploy')) {
-      try {
-        const definition = selectWorkflow(task, this.ctx.project(task.projectId), this.ctx.state.workflows);
-        if (definition) {
-          task.workflowProgress = { definition: snapshotWorkflow(definition, task), stepIndex: definition.steps.findIndex((step) => step.agentId === run.executionSnapshot?.agent?.id), status: 'running' };
-        } else this.ctx.addMessage(task.id, 'system', 'Deployment was requested, but no configured delivery workflow is available. Configure one before deployment.', run);
-      } catch (error) { this.ctx.addMessage(task.id, 'system', `Delivery workflow needs configuration: ${(error as Error).message}`, run); }
-    }
-    if (task.workflowProgress?.status === 'running') {
-      if (status === 'completed') {
-        const next = nextWorkflowStep(task.workflowProgress.definition, task.workflowProgress.stepIndex, task);
-        if (next !== null) { task.workflowProgress.stepIndex = next; task.status = 'ready'; this.ctx.event(run.id, task.id, 'workflow.next', `Next stage: ${task.workflowProgress.definition.steps[next]!.name}`); }
-        else task.workflowProgress.status = 'completed';
-      } else task.workflowProgress.status = 'failed';
-    }
-    this.ctx.event(run.id, task.id, status, message ?? (status === 'completed' ? (task.status === 'ready' ? 'Provider finished. Continuing the workflow.' : autoMerge ? 'Provider finished. Finalizing merge and cleanup with automatic merge enabled.' : 'Provider finished. Review the workspace and results.') : `Execution ${status} (exit ${code}).`));
+    this.ctx.event(run.id, task.id, status, message ?? (status === 'completed' ? (autoMerge ? 'Provider finished. Finalizing merge and cleanup with automatic merge enabled.' : 'Provider finished. Review the workspace and results.') : `Execution ${status} (exit ${code}).`));
     if (status === 'completed' && autoMerge && task.status === 'done' && !this.deps.hasMergeTarget(task)) {
       this.ctx.event(run.id, task.id, 'merge.skipped', 'Task completed without merging: no task worktree, pull request or linked work item is available. Enable project Git worktrees for future local tasks, or link a task pull request for GitHub merging.');
     }
     this.ctx.changed({ tasks: [task] });
     this.deps.recheckRemote(task);
     this.deps.mergeIfDue(task);
-    if ((status === 'completed' || status === 'failed') && !this.ctx.closing && (run.reply || task.status !== 'ready')) this.deps.postRunReply(task, run, status, message);
+    if ((status === 'completed' || status === 'failed') && !this.ctx.closing) this.deps.postRunReply(task, run, status, message);
   }
   complete(runId: string, input: unknown): Run {
     const run = this.ctx.run(runId); if (runEnded(run)) throw new ControlError('Run has already ended.', 409);

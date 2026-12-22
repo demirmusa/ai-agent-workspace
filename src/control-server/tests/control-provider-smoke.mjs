@@ -31,11 +31,9 @@ try {
   service.updateSettings({ executionMode: 'native', autoSyncSeconds: 0 });
   const project = await post('/api/projects', { name: 'Isolated provider proof', repositoryPath: workspace });
   const skill = await post('/api/skills/import', { directory: source });
-  const agent = await post('/api/agents', { name: 'Provider proof agent', provider,
+  const task = await post('/api/tasks', { projectId: project.id, title: 'Verify the task and skill context', provider,
     ...(process.env.AIWS_SMOKE_MODEL ? { model: process.env.AIWS_SMOKE_MODEL } : {}),
-    instructions: 'Perform only the requested proof. Write proof.json in the current workspace. It must be a JSON object containing context_marker, skill_marker and resource_marker. Obtain their exact values from the assigned background context, assigned skill instructions and its supporting resource file, respectively. Actually read the resource file. Do not change other files or call external APIs. Report completion briefly.',
-    context: `The context_marker for this run is ${expected.context_marker}.`, skillIds: [skill.id], enabled: true });
-  const task = await post('/api/tasks', { projectId: project.id, title: 'Verify the assigned agent and skill context', description: 'Follow the assigned agent instructions and skill. Create the proof artifact in this workspace.', agentId: agent.id, provider: null, model: null });
+    description: `The context_marker for this run is ${expected.context_marker}. Perform only the requested proof. Write proof.json in the current workspace. It must be a JSON object containing context_marker, skill_marker and resource_marker. Obtain their exact values from the task description, assigned skill instructions and its supporting resource file, respectively. Actually read the resource file. Do not change other files or call external APIs. Report completion briefly.`, skillIds: [skill.id] });
   const run = await post(`/api/tasks/${task.id}/run`, {});
   const limit = Date.now() + timeoutMs;
   let current;
@@ -46,13 +44,11 @@ try {
   }
   assert.equal(current?.status, 'completed', `Provider run ${run.id} ended with ${current?.status ?? 'missing'}. Check provider authentication, model availability and the native CLI.`);
   const snapshot = current.executionSnapshot;
-  assert.equal(snapshot.agent.id, agent.id);
-  assert.equal(snapshot.context, agent.context);
   assert.equal(snapshot.skills[0].id, skill.id);
   assert.equal(snapshot.skills[0].files.some((file) => file.path === 'resources/proof.json'), true);
   const proof = JSON.parse(await readFile(join(workspace, 'proof.json'), 'utf8'));
   assert.deepEqual(proof, expected, 'The genuine model did not reproduce all three isolated instruction/resource values.');
-  console.log(JSON.stringify({ provider, genuineProviderRun: true, profileContextVerified: true, skillInstructionsVerified: true, supportingResourceVerified: true, executionSnapshotVerified: true, taskStatus: service.task(task.id).status, elapsedSeconds: Math.round((Date.now() - started) / 1000) }, null, 2));
+  console.log(JSON.stringify({ provider, genuineProviderRun: true, taskContextVerified: true, skillInstructionsVerified: true, supportingResourceVerified: true, executionSnapshotVerified: true, taskStatus: service.task(task.id).status, elapsedSeconds: Math.round((Date.now() - started) / 1000) }, null, 2));
 } catch (error) {
   const secrets = Object.entries(process.env).filter(([name, value]) => /TOKEN|KEY|PASSWORD|SECRET/i.test(name) && value && value.length >= 4).map(([, value]) => value);
   const redact = (value) => secrets.reduce((message, secret) => message.split(secret).join('[redacted]'), value).replace(/\b(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{25,})\b/g, '[redacted]');

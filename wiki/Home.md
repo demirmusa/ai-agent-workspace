@@ -15,7 +15,7 @@ New here? Follow these three pages in order:
 | [Board and Tasks](Board-and-Tasks) | Board, List and Timeline views; creating, ordering, selecting and archiving tasks; labels and milestones |
 | [Planning with AI](Planning-with-AI) | Turning a description into task drafts, and letting an agent order your backlog |
 | [AI Providers](AI-Providers) | Supported agent CLIs, models, auto mode, multiple Claude accounts, usage and quota |
-| [Agents, Skills and Workflows](Agents-Skills-and-Workflows) | Reusable agent profiles, skill packages, templates and multi-stage workflows |
+| [Skills](Skills) | Attach skill packages to tasks and manage AIWS from your CLI |
 | [Agent Console and Sessions](Agent-Console-and-Sessions) | Watching a run, answering questions, subagents, resuming and transferring sessions |
 | [Terminals, Files and Voice](Terminals-Files-and-Voice) | Project terminals, the file tree and editor, voice dictation |
 | [Git, Worktrees and Merging](Git-Worktrees-and-Merging) | Task branches, worktrees, automatic merge, conflicts, the Git panel |

@@ -5,11 +5,10 @@ import { join } from 'node:path';
 import { launchRuntime } from './runner.js';
 import { executionBackends, type RunCredentials, type RuntimeHandle } from './execution-backends/index.js';
 import { defaultWorker, type WorkerSpec } from './execution-backends/worker.js';
-import { materializeRunSkills } from './catalog.js';
 import { parsePlanningJson, providerFinalText } from './assistant-output.js';
 import { organizePrompt, planningPrompt, type PlanningMode } from './assistant-prompts.js';
 import { parsePlanOutput, validateIntakeDraft, validateWorkspaceDrafts, type IntakeResult, type PlanContext, type PlanResult, type WorkspaceDraftResult } from './assistant-validation.js';
-import { ControlError, type AgentDefinition, type DefaultProvider, type ExecutionMode, type ExecutionSnapshot, type PlannerMessage, type Project, type Provider, type ProviderArgs, type Run, type SkillDefinition, type Task } from './types.js';
+import { ControlError, type DefaultProvider, type ExecutionMode, type ExecutionSnapshot, type PlannerMessage, type Project, type Provider, type ProviderArgs, type Run, type Task } from './types.js';
 
 /** Bounded, non-interactive provider turns for planning, task intake, workspace drafting and queue organization. */
 export { planningActivity } from './assistant-output.js';
@@ -26,41 +25,37 @@ export interface PlanOptions extends PlanContext {
   providerArgs?: ProviderArgs;
   /** The provider credentials of the project's team (auth/provider-credentials.ts); without them, the installation's. */
   credentials?: RunCredentials;
-  /** The provider, model and reasoning level the human picked for this turn; empty fields fall back to the agent and settings. */
+  /** The provider, model and reasoning level the human picked for this turn; empty fields fall back to settings. */
   choice?: { provider?: Provider; model?: string; reasoningEffort?: string };
   currentDrafts?: Record<string, unknown>[];
 }
 /** A genuine, bounded provider turn. Only the explicit legacy plan endpoint commits its result. */
-export async function planTasks(project: Project, agent: AgentDefinition | null, skills: SkillDefinition[], messages: PlannerMessage[], options: PlanOptions): Promise<PlanResult> {
-  return parsePlanOutput(await planningTurn(project, agent, skills, messages, options), options, project.id);
+export async function planTasks(project: Project, messages: PlannerMessage[], options: PlanOptions): Promise<PlanResult> {
+  return parsePlanOutput(await planningTurn(project, messages, options));
 }
 
 /** Intake never persists tasks, messages or execution authorization. Saving belongs to the caller. */
-export async function draftTask(project: Project, agent: AgentDefinition | null, skills: SkillDefinition[], messages: PlannerMessage[], options: PlanOptions): Promise<IntakeResult> {
-  return validateIntakeDraft(parsePlanningJson(await planningTurn(project, agent, skills, messages, options, 'intake')), options, project);
+export async function draftTask(project: Project, messages: PlannerMessage[], options: PlanOptions): Promise<IntakeResult> {
+  return validateIntakeDraft(parsePlanningJson(await planningTurn(project, messages, options, 'intake')), options, project);
 }
 
 /** Workspace drafting proposes several editable tasks at once and, like intake, never persists anything. */
-export async function draftTasks(project: Project, agent: AgentDefinition | null, skills: SkillDefinition[], messages: PlannerMessage[], options: PlanOptions): Promise<WorkspaceDraftResult> {
-  return validateWorkspaceDrafts(parsePlanningJson(await planningTurn(project, agent, skills, messages, options, 'workspace')), options, project);
+export async function draftTasks(project: Project, messages: PlannerMessage[], options: PlanOptions): Promise<WorkspaceDraftResult> {
+  return validateWorkspaceDrafts(parsePlanningJson(await planningTurn(project, messages, options, 'workspace')), options, project);
 }
 
-async function planningTurn(project: Project, agent: AgentDefinition | null, skills: SkillDefinition[], messages: PlannerMessage[], options: PlanOptions, mode: PlanningMode = 'plan'): Promise<string> {
-  if (agent && !agent.enabled) throw new ControlError('Planning agent is disabled.', 409);
-  const backend = executionBackends.require(options.executionMode ?? 'native');
-  if (skills.length) backend.assertRunFiles?.(Boolean(options.dataDir));
+async function planningTurn(project: Project, messages: PlannerMessage[], options: PlanOptions, mode: PlanningMode = 'plan'): Promise<string> {
   const directory = options.dataDir ?? await mkdtemp(join(tmpdir(), 'aiws-planning-'));
   const timestamp = new Date().toISOString(); const runId = `planner_${randomUUID()}`;
-  const provider = options.choice?.provider ?? agent?.provider ?? options.defaultProvider ?? 'codex';
-  const model = (options.choice?.provider || options.choice?.model ? options.choice.model : agent?.model) ?? (provider !== 'command' ? options.defaultModels?.[provider] : undefined);
-  const reasoningEffort = options.choice?.provider || options.choice?.reasoningEffort ? options.choice.reasoningEffort : agent?.reasoningEffort;
-  const snapshot: ExecutionSnapshot = { agent, skills: structuredClone(skills), provider,
-    ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(agent?.command ? { command: agent.command } : {}),
-    instructions: agent?.instructions ?? '', context: agent?.context ?? '', task: { title: 'Project planning conversation', description: '' }, createdAt: timestamp, terminalMode: 'stream' };
+  const provider = options.choice?.provider ?? options.defaultProvider ?? 'codex';
+  const model = options.choice?.model ?? (provider !== 'command' ? options.defaultModels?.[provider] : undefined);
+  const reasoningEffort = options.choice?.reasoningEffort;
+  const snapshot: ExecutionSnapshot = { skills: [], provider,
+    ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}),
+    instructions: '', context: '', task: { title: 'Project planning conversation', description: '' }, createdAt: timestamp, terminalMode: 'stream' };
   const run: Run = { id: runId, taskId: runId, provider, status: 'running', startedAt: timestamp, finishedAt: null, exitCode: null, executionMode: options.executionMode ?? 'native', pendingCommands: [], continuation: 0, executionSnapshot: snapshot, terminalMode: 'stream' };
-  const root = materializeRunSkills(directory, run.id, snapshot); if (root) run.skillsDirectory = root;
   const task: Task = { id: runId, projectId: project.id, title: snapshot.task.title, description: '', provider, status: 'backlog', priority: 0, dependsOn: [], autoStart: false, currentRunId: runId, createdAt: timestamp, updatedAt: timestamp };
-  const selectedPrompt = planningPrompt(mode, project, agent, skills, messages, options, root && backend.agentPaths(run, project).skills);
+  const selectedPrompt = planningPrompt(mode, project, messages, options);
   return await providerTurn(project, task, run, selectedPrompt, options, { readOnly: true, controlUrl: '' }, { subject: 'Planning', timeoutNote: ' No tasks were created.', cleanup: options.dataDir ? join(directory, 'runs', run.id) : directory });
 }
 
@@ -102,7 +97,7 @@ export async function organizeTasks(project: Project, options: OrganizeOptions):
   const directory = options.dataDir ?? await mkdtemp(join(tmpdir(), 'aiws-organize-'));
   const timestamp = new Date().toISOString(); const runId = `organizer_${randomUUID()}`;
   const provider = options.defaultProvider ?? 'codex';
-  const snapshot: ExecutionSnapshot = { agent: null, skills: [], provider, ...(options.defaultModels?.[provider] ? { model: options.defaultModels[provider] } : {}), instructions: '', context: '', task: { title: 'Task queue organization', description: '' }, createdAt: timestamp, terminalMode: 'stream' };
+  const snapshot: ExecutionSnapshot = { skills: [], provider, ...(options.defaultModels?.[provider] ? { model: options.defaultModels[provider] } : {}), instructions: '', context: '', task: { title: 'Task queue organization', description: '' }, createdAt: timestamp, terminalMode: 'stream' };
   const run: Run = { id: runId, taskId: runId, provider, status: 'running', startedAt: timestamp, finishedAt: null, exitCode: null, executionMode: options.executionMode ?? 'native', pendingCommands: [], continuation: 0, executionSnapshot: snapshot, terminalMode: 'stream' };
   const task: Task = { id: runId, projectId: project.id, title: snapshot.task.title, description: '', provider, status: 'backlog', priority: 0, dependsOn: [], autoStart: false, currentRunId: runId, createdAt: timestamp, updatedAt: timestamp };
   const stdout = await providerTurn(project, task, run, organizePrompt(project, options.tasks), options, { readOnly: false, controlUrl: options.controlUrl, ...(options.token ? { token: options.token } : {}) },

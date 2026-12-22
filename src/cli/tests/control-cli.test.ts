@@ -151,7 +151,7 @@ describe('Control CLI', () => {
   it('registers a GitHub-independent project/task/run/question command surface', () => {
     const program = createProgram();
     const control = program.commands.find((command) => command.name() === 'control');
-    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'agents', 'skills', 'projects', 'tasks', 'runs', 'questions', 'maintenance']));
+    expect(control?.commands.map((command) => command.name())).toEqual(expect.arrayContaining(['serve', 'state', 'skills', 'projects', 'tasks', 'runs', 'questions', 'maintenance']));
   });
   it('leaves the native binary\'s commands to it and names them in the help of aiws control', () => {
     const control = createProgram().commands.find((command) => command.name() === 'control')!;
@@ -186,7 +186,7 @@ describe('Control CLI', () => {
     await expect(controlRequest(base, 'test-only', '/api/tasks', 'POST', { title: 'Task' })).resolves.toEqual({ authorization: 'Bearer test-only', method: 'POST', body: { title: 'Task' } });
     await expect(controlRequest(base, undefined, '/bad')).rejects.toThrow('Task already running');
   });
-  it('reads local profile/skill instructions and preserves profile inheritance and explicit task overrides', async () => {
+  it('reads local skills and preserves explicit provider choices', async () => {
     const calls: Array<{ path: string; body: any }> = [];
     const server = createServer((request, response) => {
       let body = ''; request.on('data', (chunk) => { body += chunk; });
@@ -198,11 +198,10 @@ describe('Control CLI', () => {
     const file = join(directory, 'SKILL.md'); await writeFile(file, '# Review skill\nRead the supporting resources.');
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
-    await run('agents', 'create', 'Reviewer', '--provider', 'codex', '--instructions-file', file, '--context', 'Project background', '--skills', 'skill_a,skill_b');
     await run('skills', 'create', 'Review', '--file', file);
     await run('skills', 'import', '/srv/skills/review');
-    await run('tasks', 'create', 'project_a', 'Inherited task', '--agent', 'agent_a', '--skills', 'skill_b');
-    await run('tasks', 'update', 'task_a', '--agent', 'agent_a', '--provider', 'claude', '--model', 'chosen-model');
+    await run('tasks', 'create', 'project_a', 'Inherited task', '--skills', 'skill_b');
+    await run('tasks', 'update', 'task_a', '--provider', 'claude', '--model', 'chosen-model');
     await run('settings', 'set', '--default-provider', 'claude', '--task-merge-mode', 'pull-request', '--review-slot', 'release');
     await run('projects', 'update', 'project_a', '--use-worktree', 'true', '--main-branch', 'develop');
     await run('projects', 'update', 'project_b', '--use-worktree', 'false');
@@ -210,18 +209,17 @@ describe('Control CLI', () => {
     await run('projects', 'update', 'project_c', '--auto-start-work-items', 'false', '--auto-start-label', 'none', '--linked-users-only', 'false');
     await run('projects', 'update', 'project_c', '--review-slot', 'keep');
     await run('projects', 'update', 'project_c', '--review-slot', 'inherit');
-    expect(calls[0]).toMatchObject({ path: '/api/agents', body: { name: 'Reviewer', provider: 'codex', instructions: '# Review skill\nRead the supporting resources.', context: 'Project background', skillIds: ['skill_a', 'skill_b'] } });
-    expect(calls[1]).toMatchObject({ path: '/api/skills', body: { name: 'Review', content: '# Review skill\nRead the supporting resources.' } });
-    expect(calls[2]).toMatchObject({ path: '/api/skills/import', body: { directory: '/srv/skills/review' } });
-    expect(calls[3]).toMatchObject({ path: '/api/tasks', body: { agentId: 'agent_a', provider: null, model: null, skillIds: ['skill_b'] } });
-    expect(calls[4]).toMatchObject({ path: '/api/tasks/task_a', body: { agentId: 'agent_a', provider: 'claude', model: 'chosen-model' } });
-    expect(calls[5]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request', reviewSlot: 'release' } });
-    expect(calls[6]).toEqual({ path: '/api/projects/project_a', body: { useWorktree: true, mainBranch: 'develop' } });
-    expect(calls[7]).toEqual({ path: '/api/projects/project_b', body: { useWorktree: false } });
-    expect(calls[8]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: true, autoStartLabel: 'ai-ready', linkedUsersOnly: true } });
-    expect(calls[9]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: false, autoStartLabel: null, linkedUsersOnly: false } });
-    expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
-    expect(calls[11]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
+    expect(calls[0]).toMatchObject({ path: '/api/skills', body: { name: 'Review', content: '# Review skill\nRead the supporting resources.' } });
+    expect(calls[1]).toMatchObject({ path: '/api/skills/import', body: { directory: '/srv/skills/review' } });
+    expect(calls[2]).toMatchObject({ path: '/api/tasks', body: { skillIds: ['skill_b'] } });
+    expect(calls[3]).toMatchObject({ path: '/api/tasks/task_a', body: { provider: 'claude', model: 'chosen-model' } });
+    expect(calls[4]).toEqual({ path: '/api/settings', body: { defaultProvider: 'claude', taskMergeMode: 'pull-request', reviewSlot: 'release' } });
+    expect(calls[5]).toEqual({ path: '/api/projects/project_a', body: { useWorktree: true, mainBranch: 'develop' } });
+    expect(calls[6]).toEqual({ path: '/api/projects/project_b', body: { useWorktree: false } });
+    expect(calls[7]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: true, autoStartLabel: 'ai-ready', linkedUsersOnly: true } });
+    expect(calls[8]).toEqual({ path: '/api/projects/project_c', body: { autoStartWorkItems: false, autoStartLabel: null, linkedUsersOnly: false } });
+    expect(calls[9]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: 'keep' } });
+    expect(calls[10]).toEqual({ path: '/api/projects/project_c', body: { reviewSlot: null } });
   });
   it('turns repository claims on and off, checks and takes over the claim of a project, and connects with a takeover', async () => {
     const calls: Array<{ path: string; method: string; body: any }> = [];
@@ -365,11 +363,11 @@ describe('Control CLI', () => {
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('No test server');
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
-    await run('projects', 'draft', 'project_a', 'Prepare a task, do not save it.', '--agent', 'agent_planner');
+    await run('projects', 'draft', 'project_a', 'Prepare a task, do not save it.');
     await run('tasks', 'search', '#123', '--project', 'project_a', '--exclude', 'task_a');
     await run('tasks', 'create', 'project_a', 'Edited title', '--blocked-by', 'task_dependency,#123', '--priority', '3');
     await run('tasks', 'delete', 'task_a');
-    expect(calls[0]).toEqual({ method: 'POST', path: '/api/projects/project_a/draft', body: { message: 'Prepare a task, do not save it.', agentId: 'agent_planner' } });
+    expect(calls[0]).toEqual({ method: 'POST', path: '/api/projects/project_a/draft', body: { message: 'Prepare a task, do not save it.' } });
     expect(calls[1]?.method).toBe('GET');
     const search = new URL(calls[1]!.path, 'http://localhost'); expect(search.pathname).toBe('/api/tasks/search'); expect(search.searchParams.get('q')).toBe('#123'); expect(search.searchParams.get('excludeTaskId')).toBe('task_a');
     expect(calls[2]).toMatchObject({ method: 'POST', path: '/api/tasks', body: { title: 'Edited title', dependencyRefs: ['task_dependency', '#123'], priority: 3 } });
@@ -430,7 +428,7 @@ describe('Control CLI', () => {
     const run = async (...args: string[]) => createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', `http://127.0.0.1:${address.port}`, ...args]);
     await run('tasks', 'create', 'project_a', 'Later', '--status', 'ready', '--scheduled-at', '2026-10-20T09:00');
     await run('tasks', 'update', 'task_a', '--scheduled-at', 'none');
-    await run('schedules', 'create', 'general', 'Weekday digest', '--daily', '09:00,17:30', '--weekdays', 'mon-fri', '--timezone', 'Europe/Istanbul', '--agent', 'agent_a', '--catch-up', 'skip', '--max-runs', '10');
+    await run('schedules', 'create', 'general', 'Weekday digest', '--daily', '09:00,17:30', '--weekdays', 'mon-fri', '--timezone', 'Europe/Istanbul', '--catch-up', 'skip', '--max-runs', '10');
     await run('schedules', 'create', 'project_a', 'Every half hour', '--every', '30m', '--overlap', 'allow');
     await run('schedules', 'update', 'schedule_a', '--monthly', '1,last', '--at', '08:00', '--provider', 'inherit', '--end-at', 'none');
     await run('schedules', 'disable', 'schedule_a');
@@ -439,7 +437,7 @@ describe('Control CLI', () => {
     await run('schedules', 'preview', '--cron', '0 9 * * 1', '--count', '3');
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/tasks', body: { projectId: 'project_a', status: 'ready', scheduledAt: '2026-10-20T09:00' } });
     expect(calls[1]).toMatchObject({ method: 'PATCH', path: '/api/tasks/task_a', body: { scheduledAt: null } });
-    expect(calls[2]).toEqual({ method: 'POST', path: '/api/schedules', body: { projectId: 'project_general', recurrence: { kind: 'daily', times: ['09:00', '17:30'], weekdays: [1, 2, 3, 4, 5] }, timezone: 'Europe/Istanbul', maxRuns: 10, catchUp: 'skip', task: { title: 'Weekday digest', agentId: 'agent_a' } } });
+    expect(calls[2]).toEqual({ method: 'POST', path: '/api/schedules', body: { projectId: 'project_general', recurrence: { kind: 'daily', times: ['09:00', '17:30'], weekdays: [1, 2, 3, 4, 5] }, timezone: 'Europe/Istanbul', maxRuns: 10, catchUp: 'skip', task: { title: 'Weekday digest' } } });
     expect(calls[3]?.body).toMatchObject({ projectId: 'project_a', recurrence: { kind: 'interval', every: 30, unit: 'minutes' }, overlap: 'allow' });
     expect(calls[4]).toEqual({ method: 'PATCH', path: '/api/schedules/schedule_a', body: { recurrence: { kind: 'monthly', days: [1, -1], times: ['08:00'] }, endAt: null, task: { provider: null } } });
     expect(calls[5]).toEqual({ method: 'PATCH', path: '/api/schedules/schedule_a', body: { enabled: false } });

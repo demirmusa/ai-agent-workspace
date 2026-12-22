@@ -88,18 +88,12 @@ export const ROUTE_AUDIT: Readonly<Record<string, AuditRule | null>> = {
   'POST questions/:question/answer': rule('answer', 'question.answered', 'answered a question of task'),
   'POST runs/:run/reply': rule('answer', 'run.replied', 'replied to the code host for task'),
 
-  // Workflows, schedules, agents and skills.
-  'POST workflows': rule('catalog', 'workflow.created', 'created workflow'),
-  'PATCH workflows/:workflow': rule('catalog', 'workflow.changed', 'changed workflow', { fields: true }),
-  'DELETE workflows/:workflow': rule('catalog', 'workflow.deleted', 'deleted workflow'),
+  // Schedules and skills.
   'POST schedules/preview': null,
   'POST schedules/:schedule/run': rule('task', 'schedule.run', 'ran schedule'),
   'POST schedules': rule('catalog', 'schedule.created', 'created schedule'),
   'PATCH schedules/:schedule': rule('catalog', 'schedule.changed', 'changed schedule', { fields: true, values: ['enabled'] }),
   'DELETE schedules/:schedule': rule('catalog', 'schedule.deleted', 'deleted schedule'),
-  'POST agents': rule('catalog', 'agent.created', 'created agent'),
-  'PATCH agents/:agent': rule('catalog', 'agent.changed', 'changed agent', { fields: true }),
-  'DELETE agents/:agent': rule('catalog', 'agent.deleted', 'deleted agent'),
   'POST skill-discovery/share': rule('catalog', 'skill.shared', 'shared a discovered skill'),
   'POST skill-discovery/remove': rule('catalog', 'skill.discovered-removed', 'removed a discovered skill'),
   'POST skill-discovery/import': rule('catalog', 'skill.imported', 'imported skill'),
@@ -234,8 +228,6 @@ export function auditSubject(state: ControlState, records: Pick<WorkRecords, 'ta
   }
   if (args.schedule !== undefined) { const schedule = state.schedules.find((item) => item.id === args.schedule); return schedule ? { projectId: schedule.projectId, name: schedule.name } : {}; }
   const named = (items: readonly { id: string; name: string }[], id: string): AuditSubject => ({ name: items.find((item) => item.id === id)?.name ?? id });
-  if (args.workflow !== undefined) { const workflow = state.workflows.find((item) => item.id === args.workflow); return { ...(workflow?.projectId ? { projectId: workflow.projectId } : {}), name: workflow?.name ?? args.workflow }; }
-  if (args.agent !== undefined) return named(state.agents, args.agent);
   if (args.skill !== undefined) return named(state.skills, args.skill);
   const id = args.plugin ?? args.provider ?? args.host;
   return id === undefined ? {} : { name: id };

@@ -52,13 +52,39 @@ type Item = { id: string };
 function record(row: LegacyRecord, name: string): Item {
   const value = parsed(row.data, `${name} ${row.id}`) as Item;
   if (value?.id !== row.id) throw new Error(`${name} ${row.id} has a different id in its data`);
+  retireProfileFields(name, value);
   return value;
+}
+
+// Both legacy JSON formats may still contain profile assignments. Keep task settings, skills,
+// provider sessions and historical authors. The original data remains in the pre-upgrade backup.
+const retiredCatalogs = ['agents', 'workflows'];
+function retireProfileFields(name: string, item: object): void {
+  const value = item as Record<string, unknown>;
+  if (name === 'tasks' || name === 'schedules') {
+    const task = name === 'tasks' ? value : value.task as Record<string, unknown> | undefined;
+    if (!task) return;
+    for (const key of ['agentId', 'modelOverride', 'workflowId', 'workflowRequested', 'workflowProgress', 'requestedActions']) delete task[key];
+    if (Array.isArray(task.sessions)) for (const session of task.sessions) delete session.agentId;
+  } else if (name === 'runs' || name === 'terminals') {
+    const snapshot = value.executionSnapshot as Record<string, unknown> | undefined;
+    if (snapshot) { delete snapshot.agent; delete snapshot.directory; }
+    delete value.stageIndex; delete value.workflowId;
+  } else if (name === 'message') delete value.agentId;
+}
+
+export function retireProfileCatalogs(state: ControlState): void {
+  for (const name of retiredCatalogs) Reflect.deleteProperty(state, name);
+  for (const name of ['tasks', 'runs', 'terminals', 'schedules', 'messages'] as const) {
+    for (const item of state[name] ?? []) retireProfileFields(name === 'messages' ? 'message' : name, item);
+  }
 }
 
 /** Only the catalogs and top-level values, as the old store read them (before normalizing). */
 export function readV1Catalog(db: DatabaseSync): Partial<ControlState> {
   const state: Record<string, unknown> = Object.create(null);
-  const unknown = db.prepare(`SELECT collection FROM records WHERE collection NOT IN (${parameters(RECORD_COLLECTIONS)}) LIMIT 1`).get(...RECORD_COLLECTIONS);
+  const known = [...RECORD_COLLECTIONS, ...retiredCatalogs];
+  const unknown = db.prepare(`SELECT collection FROM records WHERE collection NOT IN (${parameters(known)}) LIMIT 1`).get(...known);
   if (unknown) throw new Error(`unknown record collection ${unknown.collection as string}`);
   const statement = db.prepare('SELECT id, data FROM records WHERE collection = ? ORDER BY position');
   for (const name of RECORD_COLLECTIONS) {

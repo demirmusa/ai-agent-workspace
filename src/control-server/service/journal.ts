@@ -34,8 +34,7 @@ export class Journal {
     return entry;
   }
   message(taskId: string, authorType: TaskMessage['authorType'], text: string, run?: Run): TaskMessage {
-    const agent = run?.executionSnapshot?.agent;
-    const value: TaskMessage = { id: newId('message'), taskId, runId: run?.id ?? null, agentId: agent?.id ?? null, authorType, authorName: authorType === 'user' ? 'You' : authorType === 'system' ? 'System' : agent?.name ?? run?.provider ?? 'Agent', text: this.redact(text).slice(0, 30000), createdAt: now() };
+    const value: TaskMessage = { id: newId('message'), taskId, runId: run?.id ?? null, authorType, authorName: authorType === 'user' ? 'You' : authorType === 'system' ? 'System' : run?.provider ?? 'Agent', text: this.redact(text).slice(0, 30000), createdAt: now() };
     this.store.journal.appendMessage(value);
     return value;
   }

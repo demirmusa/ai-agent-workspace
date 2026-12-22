@@ -255,7 +255,7 @@ export class CodeHostSync {
     if (!project || !this.workHost(project)?.comments || !task.workItem?.number || task.externalDependency) return;
     const last = this.ctx.store.journal.messagesOf({ runId: run.id }).filter((message) => message.authorType === 'agent').at(-1)?.text;
     const body = run.reply?.trim() || last?.trim() || summary?.trim() || '';
-    const agent = run.executionSnapshot?.agent?.name ?? run.provider;
+    const agent = run.provider;
     const heading = status === 'completed' ? `✅ **AIWS · ${agent}** finished${task.status === 'review' ? ' — ready for review' : ''}.` : `❌ **AIWS · ${agent}** failed.`;
     this.postComment(project, task, `${heading}\n\n${body}`.trim(), run.id);
   }

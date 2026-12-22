@@ -72,7 +72,7 @@ describe('agent handoff after a usage limit', () => {
   });
   it('rejects an unknown target or a provider that is not added', async () => {
     const { service, task } = await fixture(); const run = service.startTask(task.id); callbacks(run.id).close(1);
-    await expect(service.handoffTask(task.id, { provider: 'nobody' })).rejects.toThrow('Select an agent or a provider');
+    await expect(service.handoffTask(task.id, { provider: 'nobody' })).rejects.toThrow('Select a provider to continue with.');
     await expect(service.handoffTask(task.id, { provider: 'codex', mode: 'copy' })).rejects.toThrow('mode must be fresh, transcript or summary');
     service.updateSettings({ defaultProvider: 'claude', addedProviders: ['claude'] });
     await expect(service.handoffTask(task.id, { provider: 'codex' })).rejects.toThrow('not added in work settings');

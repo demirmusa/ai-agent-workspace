@@ -141,7 +141,6 @@ export class ProjectManager {
     this.deps.connectionChanged(structuredClone(this.ctx.project(projectId)), null);
     const state = this.ctx.state;
     state.projects = state.projects.filter((project) => project.id !== projectId);
-    state.workflows = state.workflows.filter((workflow) => workflow.projectId !== projectId);
     state.plannerMessages = state.plannerMessages.filter((message) => message.projectId !== projectId);
     if (state.ignoredWorkItems) delete state.ignoredWorkItems[projectId];
     if (state.codeHostWatch) delete state.codeHostWatch[projectId];

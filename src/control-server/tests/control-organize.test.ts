@@ -42,9 +42,7 @@ describe('AI task queue organizer', () => {
 
   it('runs the organizer in the project with control access, applies its CLI changes and reports without creating a task', async () => {
     const { server, project, request, root, workspace } = await setup(); const service = server.service;
-    // Keep ready tasks queued: with only a disabled Codex agent the scheduler cannot start them.
-    service.catalog.createAgent({ name: 'Unavailable worker', provider: 'codex', enabled: false });
-    const ready = service.createTask({ projectId: project.id, title: 'Queued API', status: 'ready' });
+    const ready = service.createTask({ projectId: project.id, title: 'Queued API', status: 'ready', scheduledAt: new Date(Date.now() + 3600000).toISOString() });
     const backlog = service.createTask({ projectId: project.id, title: 'UI on top of the API' });
     const proof = join(root, 'organizer-proof.json');
     fakeCodex(root, `require('node:fs').writeFileSync(${JSON.stringify(proof)},JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),url:process.env.AIWS_CONTROL_URL,hasToken:process.env.AIWS_CONTROL_TOKEN==='organize-test-token',input}));

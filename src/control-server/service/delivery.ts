@@ -135,7 +135,7 @@ export class TaskDelivery {
   }
   /** Cheap checks come first: this runs for every task each second, and the last ones read Git. */
   shouldAutoMerge(task: Task): boolean {
-    if (task.archivedAt || !['review', 'completing', 'done'].includes(task.status) || this.deps.continuing(task.id) || !this.hasMergeTarget(task) || task.workflowProgress?.status === 'running') return false;
+    if (task.archivedAt || !['review', 'completing', 'done'].includes(task.status) || this.deps.continuing(task.id) || !this.hasMergeTarget(task)) return false;
     const run = task.currentRunId ? this.ctx.run(task.currentRunId) : undefined, requested = !!(task.worktree?.mergeRequested || task.pullRequest?.mergeRequested);
     if (run && !runEnded(run)) return false;
     if (!requested && run?.status !== 'completed') return false;

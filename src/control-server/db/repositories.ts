@@ -2,8 +2,8 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { StoredChangeFeed } from '../service/code-host-changes.js';
 import type { TaskDraft } from '../task-draft.js';
-import type { AgentDefinition, CodeHostWatch, PlannerMessage, Project, ProjectWorkspace, ProviderModelCatalog, Question, SkillDefinition, Task, TaskSchedule, WorkflowDefinition } from '../types.js';
-import { agents, skills, workflows } from './codecs/catalog.js';
+import type { CodeHostWatch, PlannerMessage, Project, ProjectWorkspace, ProviderModelCatalog, Question, SkillDefinition, Task, TaskSchedule } from '../types.js';
+import { skills } from './codecs/catalog.js';
 import { changeFeed, codeHostWatch, ignoredWorkItems, type IgnoredWorkItems } from './codecs/code-host.js';
 import { projects, workspaces } from './codecs/projects.js';
 import { PROJECT_TERMINALS, runs, TASK_RUNS, type RunRecord } from './codecs/runs.js';
@@ -22,7 +22,7 @@ export interface Repositories {
   /** Task runs and project terminals: one table, told apart by `terminal_kind`. */
   runs: Records<RunRecord>; terminals: Records<RunRecord>;
   questions: Records<Question>; plannerMessages: Records<PlannerMessage>; schedules: Records<TaskSchedule>;
-  agents: Records<AgentDefinition>; skills: Records<SkillDefinition>; workflows: Records<WorkflowDefinition>;
+  skills: Records<SkillDefinition>;
   /** Keyed by project id. */
   codeHostWatch: Records<CodeHostWatch>; ignoredWorkItems: Records<IgnoredWorkItems>;
   /** One record, keyed CHANGE_FEED. */
@@ -48,7 +48,7 @@ export function openRepositories(db: DatabaseSync): Repositories {
     projects: new Records(db, projects, 'general IS NOT 1'), generalWorkspace: new Records(db, projects, 'general = 1'), workspaces: new Records(db, workspaces),
     tasks: new Records(db, tasks), runs: new Records(db, runs, TASK_RUNS), terminals: new Records(db, runs, PROJECT_TERMINALS),
     questions: new Records(db, questions), plannerMessages: new Records(db, plannerMessages), schedules: new Records(db, schedules),
-    agents: new Records(db, agents), skills: new Records(db, skills), workflows: new Records(db, workflows),
+    skills: new Records(db, skills),
     codeHostWatch: new Records(db, codeHostWatch), ignoredWorkItems: new Records(db, ignoredWorkItems), changeFeed: new Records(db, changeFeed),
     providerCatalogs: new Records(db, providerCatalogs), taskDrafts: new Records(db, taskDrafts),
     events: openEvents(db), messages: openMessages(db), audit: new AuditTable(db),

@@ -2,18 +2,17 @@
 // The agent, provider, model and reasoning picker.
 const agentPickers=new WeakMap();
 /**
- * Opens one panel from the picker's trigger, or from `anchor` for a chip outside the markup: agent profiles and providers on the
+ * Opens one panel from the picker's trigger, or from `anchor` for a chip outside the markup: providers on the
  * left, the provider's models with speed, quality and cost meters on the right, a custom ID, then the reasoning level when the
  * chosen model takes one. Choices are written to the native fields with change events and reported once per change as an
  * `agentpickerchange` event on the host. The panel is fixed to the viewport so a scrolling dialog never clips it; it is at least as
  * wide as its trigger and grows to fit model names. Focus follows the pointer, so one row is active for the highlight, the meters
- * and the footer at a time. `inheritProvider` names the provider an empty choice runs, `refreshOn` lists outside fields (an agent
- * select) that change it.
+ * and the footer at a time. `inheritProvider` names the provider an empty choice runs.
  */
-function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inheritModel=()=>globalThis.AIWSI18n.text('Sağlayıcı varsayılanı'),anchor=null,refreshOn=[],onClose=null}={}) {
+function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inheritModel=()=>globalThis.AIWSI18n.text('Sağlayıcı varsayılanı'),anchor=null,onClose=null}={}) {
   const t=globalThis.AIWSI18n.text,ui=window.AIWSUI,field=name=>host.querySelector(`#${id}-${name}`);
-  const providerSelect=field('provider'),select=field('model-choice'),input=field('model'),reasoning=field('reasoningEffort'),agentSelect=field('agentId'),customLabel=host.querySelector(`label[for="${id}-model"]`),trigger=anchor||field('model-trigger'),menu=document.createElement('div');
-  for(const element of [providerSelect,agentSelect])if(element&&element.dataset.value!==undefined){element.value=element.dataset.value;delete element.dataset.value;}
+  const providerSelect=field('provider'),select=field('model-choice'),input=field('model'),reasoning=field('reasoningEffort'),customLabel=host.querySelector(`label[for="${id}-model"]`),trigger=anchor||field('model-trigger'),menu=document.createElement('div');
+  if(providerSelect.dataset.value!==undefined){providerSelect.value=providerSelect.dataset.value;delete providerSelect.dataset.value;}
   menu.className='model-menu popup-menu';menu.id=`${id}-model-menu`;menu.tabIndex=-1;menu.hidden=true;menu.setAttribute('role','dialog');menu.setAttribute('aria-label',t('Sağlayıcı ve model'));
   menu.innerHTML=globalThis.AIWSI18n.template`<div class="model-menu-body"><div class="model-providers" role="menu" aria-label="Sağlayıcı"></div><div class="model-menu-main"><div class="model-menu-head" aria-hidden="true"><span>Model</span><span class="model-meter-heads"><span>Hız</span><span>Kalite</span><span>Maliyet</span></span></div><div class="model-menu-list" role="menu" aria-label="Model"></div><div class="model-custom" hidden><input type="text" placeholder="Model ID" aria-label="Özel model ID" autocomplete="off" spellcheck="false"></div><div class="model-reasoning" hidden><label class="model-toggle"><span class="model-toggle-icon">${reasoningIcon}</span><span class="model-toggle-text">Düşünme seviyesi</span><input type="checkbox" class="ui-switch" role="switch"></label><div class="model-levels"><div><div class="model-levels-row"><span id="${id}-model-levels-label">Seviye</span><div class="view-tabs" role="radiogroup" aria-labelledby="${id}-model-levels-label"></div></div></div></div></div></div></div><div class="model-menu-foot"><span class="model-menu-hint"></span><span class="model-menu-keys" aria-hidden="true"><kbd>↑↓</kbd><kbd>↵</kbd></span></div>`;
   if(anchor)host.append(menu);
@@ -31,15 +30,15 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
   const variantLevel=()=>{const item=rowsData[chosenRow()];for(const [level,model] of item?.variants||[])if(model.id===select.value)return level;return '';};
   // Levels the chosen model takes: its variants where the level is in the ID, else what a separate option accepts for it.
   const levelsNow=()=>{const provider=effective();if(!listsModels(provider))return [];if(levelMode())return [...(rowsData[chosenRow()]?.variants?.keys()||[])];return reasoning?modelEfforts(provider,models.find(model=>model.id===input.value.trim())):[];};
-  const values=()=>({...(agentSelect?{agentId:agentSelect.value}:{}),provider:providerSelect.value,model:input.value.trim(),reasoningEffort:reasoning?.value||''});
+  const values=()=>({provider:providerSelect.value,model:input.value.trim(),reasoningEffort:reasoning?.value||''});
   const notify=()=>{if(pending)return;pending=true;queueMicrotask(()=>{pending=false;host.dispatchEvent(new CustomEvent('agentpickerchange',{bubbles:true,detail:values()}));});};
   const meters=profile=>`<span class="model-meters" aria-hidden="true">${['speed','quality','cost'].map(key=>`<span class="model-meter" style="--n:${Math.min(5,Math.max(1,Number(profile[key])||1))}"></span>`).join('')}</span><span class="sr-only">${esc(`${t('Hız')} ${profile.speed}/5, ${t('Kalite')} ${profile.quality}/5, ${t('Maliyet')} ${profile.cost}/5`)}</span>`;
   const row=(value,icon,name,note,extra='',mono=false,attrs='')=>`<button type="button" class="model-option" role="menuitemradio" aria-checked="false" tabindex="-1" data-model-value="${esc(value)}"${attrs}><span class="ui-icon-box" aria-hidden="true">${icon}</span><span class="model-option-text"><span class="model-option-name"><span>${esc(name)}</span><span class="model-check" aria-hidden="true">${ui.icon('check')}</span></span>${note?`<span class="model-option-note${mono?' is-mono':''}">${esc(note)}</span>`:''}</span>${extra}</button>`;
   const side=(attrs,icon,name,note,disabled=false)=>`<button type="button" class="model-provider" role="menuitemradio" aria-checked="false" tabindex="-1" ${attrs}${disabled?' disabled':''}>${icon}<span class="model-provider-text"><span>${esc(name)}</span>${note?`<small>${esc(note)}</small>`:''}</span><span class="model-check" aria-hidden="true">${ui.icon('check')}</span></button>`;
   const describe=element=>{
     const option=element?.closest?.('.model-option'),tab=element?.closest?.('.view-tab[data-level]'),entry=element?.closest?.('.model-provider');
-    if(option)return option.dataset.modelValue===''?[t('Model seçilmezse profilin veya sağlayıcının varsayılanı kullanılır.')]:option.dataset.modelValue==='__custom__'?[t("Listede olmayan bir model ID'si yaz; Enter ile uygula.")]:[option.dataset.modelValue,true];
-    if(entry)return entry.dataset.agentValue!==undefined?[t('Profilin talimatları, ön bilgileri ve varsayılan skilleri kullanılır.')]:entry.dataset.providerValue===''?[t('Agent profilinin veya varsayılan sağlayıcının modeli kullanılır.')]:[t('Sağlayıcıyı seç; modelleri yanda listelenir.')];
+    if(option)return option.dataset.modelValue===''?[t('Model seçilmezse sağlayıcının varsayılanı kullanılır.')]:option.dataset.modelValue==='__custom__'?[t("Listede olmayan bir model ID'si yaz; Enter ile uygula.")]:[option.dataset.modelValue,true];
+    if(entry)return entry.dataset.providerValue===''?[t('Varsayılan sağlayıcının modeli kullanılır.')]:[t('Sağlayıcıyı seç; modelleri yanda listelenir.')];
     if(element===customInput)return [t("Listede olmayan bir model ID'si yaz; Enter ile uygula.")];
     if(tab)return [reasoningHint(tab.dataset.level)];
     if(element===toggle)return [reasoning?.value?reasoningHint(reasoning.value):t('Kapalıyken sağlayıcının kendi düşünme seviyesi kullanılır.')];
@@ -61,7 +60,7 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
       option.setAttribute('aria-checked',String(checked));option.tabIndex=checked?0:-1;
     }
     if(!checkedRow())list.querySelector('.model-option')?.setAttribute('tabindex','0');
-    for(const entry of providerList.querySelectorAll('.model-provider')){const checked=entry.dataset.agentValue!==undefined?entry.dataset.agentValue===agentSelect?.value:entry.dataset.providerValue===providerSelect.value;entry.setAttribute('aria-checked',String(checked));entry.tabIndex=checked?0:-1;}
+    for(const entry of providerList.querySelectorAll('.model-provider')){const checked=entry.dataset.providerValue===providerSelect.value;entry.setAttribute('aria-checked',String(checked));entry.tabIndex=checked?0:-1;}
     const note=customRow()?.querySelector('.model-option-note'),customValue=choice==='__custom__'?value:'';
     if(note){note.textContent=customValue||t('Listede olmayan bir ID');note.classList.toggle('is-mono',Boolean(customValue));}
     const levels=levelsNow(),level=byModel?variantLevel():reasoning?.value||'';
@@ -82,12 +81,12 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
   const render=()=>{
     const provider=effective(),inherit=inheritModel(),listed=listsModels(provider),words=providerReasoningEfforts[provider]||[];
     models=listed?modelChoices(provider):[];
-    if(listed){const saved=[...state.agents.filter(item=>item.provider===provider).map(item=>item.model),...state.tasks.filter(item=>taskProvider(item)===provider).map(item=>taskModel(item)),input.value.trim()];for(const value of saved.filter(value=>value&&!modelDisabled(provider,value)))if(!models.some(model=>model.id===value))models.push({id:value});}
+    if(listed){const saved=[...state.tasks.filter(item=>taskProvider(item)===provider).map(item=>taskModel(item)),input.value.trim()];for(const value of saved.filter(value=>value&&!modelDisabled(provider,value)))if(!models.some(model=>model.id===value))models.push({id:value});}
     rowsData=modelRows(provider,models);
     select.innerHTML=`<option value="">${esc(inherit)}</option>${models.map(model=>`<option value="${esc(model.id)}">${esc(modelLabel(model))}</option>`).join('')}<option value="__custom__">${esc(t('Özel model…'))}</option>`;
     select.value=modelDisabled(provider,input.value.trim())?'__custom__':input.value.trim();input.hidden=select.value!=='__custom__';if(customLabel)customLabel.hidden=input.hidden;
     renderReasoning();
-    providerList.innerHTML=`${agentSelect&&state.agents.length?`<div class="model-menu-head" aria-hidden="true"><span>${esc(t('Agent profili'))}</span></div>${[...agentSelect.options].map(option=>{const agent=state.agents.find(item=>item.id===option.value);return side(`data-agent-value="${esc(option.value)}"`,agent?providerIcon(agent.provider):providerBadge(''),agent?agent.name:t('Otomatik'),agent?`${providers[agent.provider]||agent.provider}${agent.enabled?'':t(' (devre dışı)')}`:t('Uygun agent seçilir'));}).join('')}`:''}<div class="model-menu-head" aria-hidden="true"><span>${esc(t('Sağlayıcı'))}</span></div>${[...providerSelect.options].map(option=>{const value=option.value,builtin=Object.hasOwn(providers,value);return side(`data-provider-value="${esc(value)}"`,providerBadge(value),value===''?t('Varsayılan'):builtin?providers[value]:option.textContent.replace(t(' · özel'),''),value===''?providers[inheritProvider()]||'':option.disabled?t('Kapalı'):builtin?'':t('Özel'),option.disabled);}).join('')}`;
+    providerList.innerHTML=`<div class="model-menu-head" aria-hidden="true"><span>${esc(t('Sağlayıcı'))}</span></div>${[...providerSelect.options].map(option=>{const value=option.value,builtin=Object.hasOwn(providers,value);return side(`data-provider-value="${esc(value)}"`,providerBadge(value),value===''?t('Varsayılan'):builtin?providers[value]:option.textContent.replace(t(' · özel'),''),value===''?providers[inheritProvider()]||'':option.disabled?t('Kapalı'):builtin?'':t('Özel'),option.disabled);}).join('')}`;
     const rated=rowsData.some(item=>item.profile);heads.hidden=!rated;
     list.innerHTML=listed?[row('',ui.sparkle(),inherit,t('Varsayılanı kullanır'),rated?`<span class="model-option-varies">${esc(t('Değişir'))}</span>`:''),...rowsData.map((item,index)=>row(item.variants?item.fallback:item.id,esc(modelInitial(item,words)),item.name||item.id,item.profile?modelTagline(item.profile):item.name&&item.name!==item.id?item.id:'',item.profile?meters(item.profile):'',!item.profile,` data-row="${index}"`)),row('__custom__','+',t('Özel model…'),t('Listede olmayan bir ID'))].join(''):`<p class="model-menu-empty">${esc(t('Bu sağlayıcı model seçmez; komut ayarlarıyla çalışır.'))}</p>`;
     sync();if(open)place();
@@ -129,7 +128,6 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
   };
   // A provider is browsed in place: its models replace the list and the panel stays open for the model and level.
   const chooseProvider=value=>{if(providerSelect.value!==value){providerSelect.value=value;providerSelect.dispatchEvent(new Event('change',{bubbles:true}));}(checkedRow()||rows()[0])?.focus({preventScroll:true});};
-  const chooseAgent=value=>{if(agentSelect.value!==value){agentSelect.value=value;agentSelect.dispatchEvent(new Event('change',{bubbles:true}));}hide(true);};
   const setLevel=level=>{
     if(levelMode()){const model=rowsData[chosenRow()]?.variants?.get(level);if(model&&select.value!==model.id){select.value=model.id;select.dispatchEvent(new Event('change',{bubbles:true}));}return;}
     if(!reasoning||reasoning.value===level)return;reasoning.value=level;reasoning.dispatchEvent(new Event('change',{bubbles:true}));
@@ -165,7 +163,6 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
     event.stopPropagation();
     const option=event.target.closest('.model-option'),entry=event.target.closest('.model-provider:not(:disabled)'),tab=event.target.closest('.view-tab');
     if(option)choose(option.dataset.modelValue);
-    else if(entry?.dataset.agentValue!==undefined)chooseAgent(entry.dataset.agentValue);
     else if(entry)chooseProvider(entry.dataset.providerValue);
     else if(tab)setLevel(tab.dataset.level);
   });
@@ -177,15 +174,12 @@ function mountAgentPicker(host,{id='field',inheritProvider=defaultProvider,inher
   // The native fields drive the panel, so a form, a test or the panel itself changes them the same way.
   const refresh=()=>{const provider=effective();if(provider!==previousProvider)input.value='';previousProvider=provider;render();notify();};
   providerSelect.addEventListener('change',refresh);
-  for(const element of refreshOn)element?.addEventListener('change',refresh);
-  agentSelect?.addEventListener('change',()=>{providerSelect.value='';input.value='';refresh();});
   select.addEventListener('change',()=>{const custom=select.value==='__custom__';input.value=custom?'':select.value;input.hidden=!custom;if(customLabel)customLabel.hidden=!custom;renderReasoning();sync();notify();});
   input.addEventListener('input',()=>{if(input.hidden)render();else{renderReasoning();sync();}notify();});
   reasoning?.addEventListener('change',()=>{if(reasoning.value)lastLevel=reasoning.value;sync();notify();});
   (host.closest('form')||host).addEventListener('modalreset',()=>hide(false,true));
   /** Writes values without reporting them, for a activeScreen that re-renders from its own state. */
   const set=next=>{
-    if(next.agentId!==undefined&&agentSelect)agentSelect.value=next.agentId||'';
     if(next.provider!==undefined)providerSelect.value=next.provider||'';
     if(next.model!==undefined)input.value=next.model||'';
     if(next.reasoningEffort!==undefined&&reasoning){reasoning.value='';reasoning.dataset.value=next.reasoningEffort||'';}

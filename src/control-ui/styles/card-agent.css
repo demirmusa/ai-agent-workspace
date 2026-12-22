@@ -1,4 +1,4 @@
-/* The provider and agent chip of a board card, which opens the agent picker. */
+/* The provider chip on a board card opens the provider and model picker. */
 .provider{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;color:var(--muted);white-space:nowrap}
 .provider>.provider-icon{width:18px;height:18px;border-radius:5px}
 .provider>.provider-icon img{width:14px;height:14px}

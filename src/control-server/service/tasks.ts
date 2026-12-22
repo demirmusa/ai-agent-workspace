@@ -55,17 +55,17 @@ export class TaskManager {
     // A cancelled task restarts from scratch on the latest base branch, so its earlier sessions are not continued.
     const restart = fields.status === 'ready' && task.status === 'cancelled' && !task.externalHistory && !task.historyResume;
     // A task that already ran continues its original conversation when it returns to ready, from any status.
-    const requeue = fields.status === 'ready' && task.status !== 'ready' && !restart && !task.externalDependency && task.workflowProgress?.status !== 'running'
+    const requeue = fields.status === 'ready' && task.status !== 'ready' && !restart && !task.externalDependency
       && (['review', 'completing', 'done'].includes(task.status) ? Boolean(task.currentRunId || task.externalHistory) : !task.externalHistory && this.ctx.records.runs({ taskId: task.id }).some((run) => aiProviders.isHistoryProvider(run.provider)));
-    if (task.externalHistory && (fields.projectId !== task.projectId || fields.provider !== task.externalHistory.provider || fields.agentId || fields.model || fields.command || fields.workflowId || fields.skillIds?.length)) throw new ControlError('Imported sessions retain their original provider and project. Create a new task to use a different execution profile.', 409);
-    if (task.historyResume && (fields.projectId !== task.projectId || fields.provider !== task.historyResume.provider || fields.agentId || fields.model || fields.command || fields.workflowId || fields.skillIds?.length)) throw new ControlError('Historical sessions retain their original provider and project. Create a separate task to use another agent, model, workflow or skills.', 409);
+    if (task.externalHistory && (fields.projectId !== task.projectId || fields.provider !== task.externalHistory.provider || fields.model || fields.command || fields.skillIds?.length)) throw new ControlError('Imported sessions retain their original provider and project. Create a new task to use a different execution profile.', 409);
+    if (task.historyResume && (fields.projectId !== task.projectId || fields.provider !== task.historyResume.provider || fields.model || fields.command || fields.skillIds?.length)) throw new ControlError('Historical sessions retain their original provider and project. Create a separate task to use a different model or skills.', 409);
     const active = this.ctx.running(task);
-    const profileChanged = fields.provider !== task.provider || fields.agentId !== (task.agentId ?? null) || fields.model !== task.model || fields.reasoningEffort !== task.reasoningEffort || fields.account !== task.account || JSON.stringify(fields.skillIds) !== JSON.stringify(task.skillIds ?? []) || JSON.stringify(fields.command) !== JSON.stringify(task.command);
+    const profileChanged = fields.provider !== task.provider || fields.model !== task.model || fields.reasoningEffort !== task.reasoningEffort || fields.account !== task.account || JSON.stringify(fields.skillIds) !== JSON.stringify(task.skillIds ?? []) || JSON.stringify(fields.command) !== JSON.stringify(task.command);
     if (active && (fields.status !== task.status || fields.projectId !== task.projectId || profileChanged)) throw new ControlError('Use run controls to change an active execution.', 409);
-    // The execution profile (provider, model, agent...) is editable only while the task is in backlog or ready.
+    // The execution profile (provider, model, skills) is editable only while the task is in backlog or ready.
     if (!['backlog', 'ready'].includes(task.status) && profileChanged) throw new ControlError('The provider and model can only change while a task is in backlog or ready.', 409);
     if (!active && ACTIVE_TASK_STATUSES.includes(fields.status) && (!task.externalHistory || fields.status !== task.status)) throw new ControlError('Start a run to enter an active status.');
-    if (active && (fields.terminalMode !== task.terminalMode || fields.workflowId !== (task.workflowId ?? null))) throw new ControlError('Stop the run before changing its terminal or workflow.', 409);
+    if (active && fields.terminalMode !== task.terminalMode) throw new ControlError('Stop the run before changing its terminal mode.', 409);
     if (task.worktree && fields.projectId !== task.projectId) throw new ControlError('A task with a worktree cannot move to another project.', 409);
     if (restart) { discardTaskWorktree(task); task.freshStart = true; }
     // Any move to done merges the task branch into main and removes its worktree and branch.
@@ -81,7 +81,7 @@ export class TaskManager {
       if (task.status === 'completing' || task.status === 'failed') return structuredClone(task);
     }
     const descriptionChanged = fields.description !== task.description;
-    delete task.model; delete task.command; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.account; delete task.pullRequest; delete task.terminalMode; delete task.scheduledAt; delete task.usageTrigger; delete task.attachedFiles; delete task.pluginData; delete task.milestoneId;
+    delete task.model; delete task.command; delete task.providerOverride; delete task.reasoningEffort; delete task.account; delete task.pullRequest; delete task.terminalMode; delete task.scheduledAt; delete task.usageTrigger; delete task.attachedFiles; delete task.pluginData; delete task.milestoneId;
     Object.assign(task, fields, { updatedAt: now() });
     if (requeue) task.queuedContinuation = { instruction: (descriptionChanged && fields.description) || 'Continue the task from its current state. Review the conversation history and perform the requested remaining work.', confirmationRequired: false, queuedAt: continuationQueuedAt(this.ctx.records) };
     else if (fields.status !== 'ready') delete task.queuedContinuation;

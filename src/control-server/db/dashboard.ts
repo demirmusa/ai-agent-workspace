@@ -82,12 +82,12 @@ export function dashboard(db: DatabaseSync, query: DashboardQuery, labels: reado
   const names = labels.map(({ id, name }, i) => `WHEN ${bind('$id' + i, id)} THEN ${bind('$name' + i, name)}`).join(' ');
   const label = names ? `CASE r.provider ${names} ELSE r.provider END` : 'r.provider';
   const candidates = (where: string) => `SELECT r.position, r.provider, r.status = 'completed' AS succeeded,
-    r.status = 'failed' AS failed, r.${ACTIVE_RUN} AS active, COALESCE(NULLIF(s.agent_name, ''), ${label}) AS agent,
+    r.status = 'failed' AS failed, r.${ACTIVE_RUN} AS active, ${label} AS agent,
     ${instant('r.started_at')} AS started, ${instant('r.finished_at')} AS finished,
     r.u_total_tokens AS tokens, r.u_cost_usd AS cost, t.project_id AS project
-    FROM runs r CROSS JOIN tasks t ON t.id = r.task_id LEFT JOIN run_snapshots s ON s.run_id = r.id
+    FROM runs r CROSS JOIN tasks t ON t.id = r.task_id
     WHERE r.${TASK_RUNS} AND ${where}${visible}`;
-  // Prior-period totals need no snapshots or agent groups. Read just their counters in a
+  // Prior-period totals need no agent groups. Read just their counters in a
   // separate index range, keeping older runs out of the temporary chart rows. The rolling
   // week can start before the first chart day, and a live run can be older than both.
   const sql = `WITH prior AS (

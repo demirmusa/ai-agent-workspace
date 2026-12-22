@@ -57,7 +57,7 @@ export interface RunCredentials {
 export interface AgentPaths {
   /** The project folder or task worktree the agent works in. */
   workspace: string;
-  /** The run's input folder: prompt.md, agents.json and images/. Empty when the run has none. */
+  /** The run's input folder: prompt.md and images/. Empty when the run has none. */
   input: string;
   /** The run's skills folder. Empty when the run has none. */
   skills: string;

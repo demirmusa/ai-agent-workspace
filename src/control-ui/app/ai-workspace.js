@@ -1,16 +1,16 @@
 'use strict';
 // AI preparation workspaces per project: drafts and planner messages that live only in this browser until the user creates them,
 // the tasks the canvas mirrors (terminal-created tasks, the organizer's review) and the open/fullscreen state of the sheet.
-const aiDraftFields=['title','description','priority','agentId','provider','model','terminalMode','tags','skillIds','workflowId','workflowRequested','requestedActions','autoMerge','dependsOn','dependencyRefs','dependsOnDrafts'];
+const aiDraftFields=['title','description','priority','provider','model','terminalMode','tags','skillIds','autoMerge','dependsOn','dependencyRefs','dependsOnDrafts'];
 const aiWorkspaces=new Map();
 let aiSheetOpen=false,aiFullscreen=false;try{aiFullscreen=localStorage.getItem('aiws.ai-fullscreen')==='1';}catch{/* Storage can be disabled. */}
 function aiWorkspace(id){
   let workspace=aiWorkspaces.get(id);if(workspace)return workspace;
   let saved={};try{saved=JSON.parse(localStorage.getItem(`aiws.ai-workspace.${id}`)||'{}')||{};}catch{saved={};}
-  workspace={projectId:id,messages:Array.isArray(saved.messages)?saved.messages:[],drafts:Array.isArray(saved.drafts)?saved.drafts.filter(draft=>draft?.key&&draft.values).map(draft=>({...draft,edited:Array.isArray(draft.edited)?draft.edited:[]})):[],agentId:saved.agentId||'',choice:saved.choice&&typeof saved.choice==='object'?saved.choice:{},retry:saved.retry||'',turn:saved.turn||0,busy:false,organizing:null,requestId:null,controller:null,startedAt:0,activity:[],activityOpen:false,creating:new Set(),element:null,cards:new Map(),skeletons:[],layout:null,layoutKey:'',links:new Map(),ports:new Map(),linkFrame:0,linksSettle:false,resize:null,camera:null,free:true,focusKey:'',easeTimer:0};
+  workspace={projectId:id,messages:Array.isArray(saved.messages)?saved.messages:[],drafts:Array.isArray(saved.drafts)?saved.drafts.filter(draft=>draft?.key&&draft.values).map(draft=>({...draft,edited:Array.isArray(draft.edited)?draft.edited:[]})):[],choice:saved.choice&&typeof saved.choice==='object'?saved.choice:{},retry:saved.retry||'',turn:saved.turn||0,busy:false,organizing:null,requestId:null,controller:null,startedAt:0,activity:[],activityOpen:false,creating:new Set(),element:null,cards:new Map(),skeletons:[],layout:null,layoutKey:'',links:new Map(),ports:new Map(),linkFrame:0,linksSettle:false,resize:null,camera:null,free:true,focusKey:'',easeTimer:0};
   aiWorkspaces.set(id,workspace);return workspace;
 }
-function saveAIWorkspace(workspace){try{localStorage.setItem(`aiws.ai-workspace.${workspace.projectId}`,JSON.stringify({messages:workspace.messages.slice(-80),drafts:workspace.drafts.filter(draft=>!draft.mirror).map(({key,values,edited,createdTaskId,turn,offset})=>({key,values,edited,createdTaskId,turn,offset})),agentId:workspace.agentId,choice:workspace.choice,retry:workspace.retry,turn:workspace.turn}));}catch{/* Storage can be full or disabled; the in-memory workspace keeps working. */}}
+function saveAIWorkspace(workspace){try{localStorage.setItem(`aiws.ai-workspace.${workspace.projectId}`,JSON.stringify({messages:workspace.messages.slice(-80),drafts:workspace.drafts.filter(draft=>!draft.mirror).map(({key,values,edited,createdTaskId,turn,offset})=>({key,values,edited,createdTaskId,turn,offset})),choice:workspace.choice,retry:workspace.retry,turn:workspace.turn}));}catch{/* Storage can be full or disabled; the in-memory workspace keeps working. */}}
 const aiVisibleFor=id=>aiSheetOpen&&projectId===id;
 const aiVisible=workspace=>aiSheetOpen&&projectId===workspace.projectId&&Boolean(workspace.element?.isConnected);
 const aiOpenDrafts=workspace=>workspace.drafts.filter(draft=>!draft.createdTaskId);

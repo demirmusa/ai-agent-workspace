@@ -56,7 +56,7 @@ describe('provider-scoped literal CLI argument settings', () => {
     // A level the provider does not offer leaves the work settings in charge.
     expect(effectiveProviderArgs('claude', map, undefined, false, 'minimal')).toEqual(['--effort', 'low']);
     expect(providerExecutionInfo('codex', map, 'task-model', 'xhigh')).toEqual({ model: 'task-model', modelSource: 'configured', reasoningEffort: 'xhigh' });
-    const codex = prepareRuntime(project, task, { ...run, executionSnapshot: { agent: null, skills: [], provider: 'codex', model: 'task-model', reasoningEffort: 'low', instructions: '', context: '', task: { title: 'Task', description: '' }, createdAt: task.createdAt } }, 'Work', { worker: defaultWorker('worker'), controlUrl: '', providerArgs: map });
+    const codex = prepareRuntime(project, task, { ...run, executionSnapshot: { skills: [], provider: 'codex', model: 'task-model', reasoningEffort: 'low', instructions: '', context: '', task: { title: 'Task', description: '' }, createdAt: task.createdAt } }, 'Work', { worker: defaultWorker('worker'), controlUrl: '', providerArgs: map });
     expect(codex.args).toContain('model_reasoning_effort="low"'); expect(codex.args).not.toContain('model_reasoning_effort="high"');
     const claude = prepareRuntime(project, { ...task, provider: 'claude', reasoningEffort: 'high' }, { ...run, provider: 'claude', terminalMode: 'pty' }, 'Work', { worker: defaultWorker('worker'), controlUrl: '' });
     expect(claude.args.slice(claude.args.indexOf('--effort'), claude.args.indexOf('--effort') + 2)).toEqual(['--effort', 'high']); expect(claude.args.indexOf('--effort')).toBeLessThan(claude.args.indexOf('--'));
@@ -76,21 +76,12 @@ describe('provider-scoped literal CLI argument settings', () => {
     expect(service.updateTask(item.id, { reasoningEffort: null }).reasoningEffort).toBeUndefined();
   });
 
-  it('keeps a reasoning level on agent profiles and schedules and applies it where the task does not choose one', () => {
+  it('keeps a reasoning level on tasks and schedules', () => {
     const directory = mkdtempSync(join(tmpdir(), 'aiws-agent-reasoning-')); roots.push(directory);
     const service = new ControlService({ dataDir: everyProvider(join(directory, 'data')) }); services.push(service); service.updateSettings({ autoSyncSeconds: 0 });
     const created = service.createProject({ name: 'Reasoning', repositoryPath: directory });
-    const agent = service.catalog.createAgent({ name: 'Thinker', provider: 'claude', reasoningEffort: 'high' });
-    expect(agent.reasoningEffort).toBe('high');
-    expect(() => service.catalog.updateAgent(agent.id, { reasoningEffort: 'minimal' })).toThrow(/low, medium, high, xhigh, max/);
-    const inherited = service.createTask({ projectId: created.id, title: 'Inherit', agentId: agent.id });
-    expect((service as any).execution.resolve(inherited)).toMatchObject({ provider: 'claude', reasoningEffort: 'high' });
-    const chosen = service.createTask({ projectId: created.id, title: 'Choose', agentId: agent.id, reasoningEffort: 'low' });
+    const chosen = service.createTask({ projectId: created.id, title: 'Choose', provider: 'claude', reasoningEffort: 'low' });
     expect((service as any).execution.resolve(chosen)).toMatchObject({ reasoningEffort: 'low' });
-    // Another provider does not inherit the profile's level.
-    expect((service as any).execution.resolve(service.updateTask(inherited.id, { provider: 'codex' })).reasoningEffort).toBeUndefined();
-    expect(service.catalog.updateAgent(agent.id, { provider: 'copilot' }).reasoningEffort).toBe('high');
-    expect(service.catalog.updateAgent(agent.id, { provider: 'agy', reasoningEffort: null }).reasoningEffort).toBeUndefined();
     const schedule = service.schedules.create({ projectId: created.id, recurrence: { kind: 'daily', times: ['09:00'] }, task: { title: 'Nightly', provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'xhigh' } });
     expect(schedule.task.reasoningEffort).toBe('xhigh');
     expect(service.schedules.runNow(schedule.id)).toMatchObject({ provider: 'codex', model: 'gpt-6.1-sol', reasoningEffort: 'xhigh' });

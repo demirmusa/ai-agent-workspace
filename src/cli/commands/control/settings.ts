@@ -11,7 +11,7 @@ export function registerSettingsCommands(control: Command): void {
   const set = settings.command('set').description('Change settings; --worker-* options set the worker defaults of every project that sets none.').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))
     .addOption(new Option('--execution-mode <mode>').choices(executionBackends.ids()))
     .addOption(new Option('--default-provider <provider>').choices(aiProviders.ids()))
-    .option('--add-provider <ids>', `comma-separated providers to add (${aiProviders.ids().join(', ')} or a custom provider id): task, agent and workflow pickers offer them and token usage shows them`)
+    .option('--add-provider <ids>', `comma-separated providers to add (${aiProviders.ids().join(', ')} or a custom provider id): task pickers offer them and token usage shows them`)
     .option('--remove-provider <ids>', 'comma-separated providers to remove; the default provider cannot be removed')
     .addOption(new Option('--review-slot <mode>', 'whether a task waiting in review keeps its execution slot (keep) or frees it for the next task (release)').choices(['keep', 'release']))
     .option('--docker-image <image>').option('--max-concurrent <count>').option('--auto-sync-seconds <seconds>')

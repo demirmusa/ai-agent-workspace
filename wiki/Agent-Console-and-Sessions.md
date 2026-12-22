@@ -38,7 +38,7 @@ The mode of a running task cannot be changed. A PTY run ends when the agent call
 | Send instruction, stream | Queued and applied in a follow-up turn after the current one finishes. |
 | Send instruction, PTY | Typed into the real terminal's stdin. |
 
-Tasks with a failed, interrupted or stopped run show **Restart**: a new run in the same workspace with the same settings. Earlier runs and their output are kept. In a workflow only the failed stage is retried.
+Tasks with a failed, interrupted or stopped run show **Restart**: a new run in the same workspace with the same settings. Earlier runs and their output are kept.
 
 ```powershell
 aiws control runs pause run_ID

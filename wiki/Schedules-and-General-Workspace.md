@@ -26,7 +26,7 @@ Times are local time; ISO 8601 is also accepted.
 
 Recurring schedules belong to a project and are defined on its **Scheduled tasks** tab.
 
-Each time a schedule fires it creates a new **Ready** task in the project with the same title, instructions, agent profile, provider and model, skills, tags, priority, terminal mode and workflow. From there the task follows the usual queue, agent selection, worktree and merge rules. The agent profile and provider are stored as references, so each run uses the profile as it is at that moment.
+Each occurrence creates a **Ready** task with the scheduled title, instructions, provider, model, skills, tags, priority and terminal mode. The usual queue, worktree and merge rules apply.
 
 ### Recurrence types
 
@@ -65,7 +65,7 @@ No tasks are created while the system is set to **System stopped**; the missed-r
 - Tasks created by a schedule are marked on the card with the schedule's name. The agent prompt states which schedule and run time the task was created for, and that it runs unattended.
 - The tab also lists one-time scheduled tasks in the project that are waiting for their time.
 
-Because scheduled tasks run unattended, give them an agent profile with clear instructions, and consider enabling [Auto mode](AI-Providers#auto-mode) only for providers and projects you trust.
+Because scheduled tasks run unattended, give them clear instructions, and consider enabling [Auto mode](AI-Providers#auto-mode) only for providers and projects you trust.
 
 ## General workspace
 
@@ -85,7 +85,7 @@ Agents run in that shared folder and files persist between runs. The agent promp
 
 ```powershell
 # Project schedules: every run creates a Ready task.
-aiws control schedules create project_ID "Dependency report" --daily 09:00 --weekdays mon-fri --timezone Europe/Istanbul --agent agent_ID --description "List outdated packages."
+aiws control schedules create project_ID "Dependency report" --daily 09:00 --weekdays mon-fri --timezone Europe/Istanbul --description "List outdated packages."
 aiws control schedules create project_ID "Half-hourly check" --every 30m --overlap skip --catch-up skip
 aiws control schedules create project_ID "Month end" --monthly 1,last --at 08:00 --max-runs 12
 aiws control schedules create project_ID "Cron" --cron "0 9 * * 1-5" --end-at 2027-01-01T00:00
@@ -111,7 +111,7 @@ aiws control schedules delete schedule_ID
 
 - [Core Concepts](Core-Concepts)
 - [Board and Tasks](Board-and-Tasks)
-- [Agents, Skills and Workflows](Agents-Skills-and-Workflows)
+- [Skills](Skills)
 - [AI Providers](AI-Providers)
 - [CLI Reference](CLI-Reference)
 - [HTTP API](HTTP-API)

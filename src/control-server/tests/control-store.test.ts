@@ -108,7 +108,7 @@ describe('SQLite control store', () => {
     expect(journal.summariesFor(Array.from({ length: 520 }, (_, i) => String(i))).size).toBe(520);
     append('unknown', 'new');
     expect(journal.summariesFor(['unknown']).get('unknown')?.events[0]?.id).toBe('new');
-    journal.appendMessage({ id: 'm', taskId: 'unknown', runId: null, agentId: null, authorType: 'user', authorName: 'user', text: 'Hello', createdAt: at });
+    journal.appendMessage({ id: 'm', taskId: 'unknown', runId: null, authorType: 'user', authorName: 'user', text: 'Hello', createdAt: at });
     expect(journal.summariesFor(['unknown']).get('unknown')?.messages).toBe(1);
     expect(journal.pending).toBe(true);
     journal.flush();
@@ -185,7 +185,7 @@ describe('SQLite control store', () => {
     const root = directory(); let store = open(root);
     store.state.settings.maxConcurrent = 7;
     for (let index = 0; index < 20_050; index++) store.journal.appendEvent({ id: `event_${index}`, runId: null, taskId: index % 2 ? 'task_odd' : null, type: 'info', message: 'x', createdAt: at });
-    store.journal.appendMessage({ id: 'message_1', taskId: 'task_odd', runId: null, agentId: null, authorType: 'user', authorName: 'You', text: 'merhaba', createdAt: at });
+    store.journal.appendMessage({ id: 'message_1', taskId: 'task_odd', runId: null, authorType: 'user', authorName: 'You', text: 'merhaba', createdAt: at });
     // A read writes what waits first, so a page holds everything appended before it.
     expect(store.journal.events({ limit: 1 }).items.map((item) => item.id)).toEqual(['event_20049']);
     store.save();
@@ -305,11 +305,11 @@ describe('control store on the relational tables', () => {
     Object.assign(state, {
       projects: [copy(fixtures.fullProject), { ...copy(fixtures.minimalProject), labels: [], mainBranch: 'main', useWorktree: false }], tasks: [copy(fixtures.fullTask), copy(fixtures.minimalTask), copy(fixtures.emptyTask)],
       runs: [copy(fixtures.fullRun), copy(fixtures.liveRun)], terminals: [copy(fixtures.terminal)], questions: [copy(fixtures.question), copy(fixtures.pendingQuestion)],
-      agents: [copy(fixtures.agent), copy(fixtures.minimalAgent)], skills: [copy(fixtures.skill)], workflows: [copy(fixtures.workflow), copy(fixtures.globalWorkflow)],
+      skills: [copy(fixtures.skill)],
       plannerMessages: copy(fixtures.plannerMessages), schedules: copy(fixtures.schedules),
     });
   };
-  const collections = (store: ControlStore): unknown => { const { state } = store, work = everyRecord(store); return JSON.parse(JSON.stringify([state.projects, work.tasks, work.runs, state.terminals, work.questions, state.agents, state.skills, state.workflows, state.plannerMessages, state.schedules])) as unknown; };
+  const collections = (store: ControlStore): unknown => { const { state } = store, work = everyRecord(store); return JSON.parse(JSON.stringify([state.projects, work.tasks, work.runs, state.terminals, work.questions, state.skills, state.plannerMessages, state.schedules])) as unknown; };
   /** Rows the store's connection inserted, updated or deleted since it opened. */
   const changes = (store: ControlStore): number => Number(connection(store).prepare('SELECT total_changes() AS n').get()!.n);
   /** Rows of any table that name `id` in a column `column` (task_id, run_id, project_id). */
@@ -342,7 +342,7 @@ describe('control store on the relational tables', () => {
     const state = store.state;
     state.projects = state.projects.filter((item) => item.id !== 'project_full');
     store.records.removeTasks(new Set(store.records.tasks({ projectId: 'project_full' }).map((item) => item.id)));
-    state.terminals = []; state.workflows = state.workflows.filter((item) => item.projectId !== 'project_full');
+    state.terminals = [];
     state.plannerMessages = []; state.schedules = [];
     store.save();
     for (const [column, id] of [['task_id', 'task_full'], ['task_id', 'task_empty'], ['run_id', 'run_full'], ['run_id', 'shell_1'], ['project_id', 'project_full']]) expect(referencing(store.path, column!, id!), `${column} ${id}`).toEqual([]);
@@ -394,7 +394,7 @@ describe('control store on the relational tables', () => {
       expect(stored().find((item) => item.id === task.id)!.priority).toBe(1);
 
       // A journal entry the tables refuse waits alone; the entries after it are stored, and it keeps its place.
-      const bad = { id: 'message_bad', taskId: task.id, runId: null, agentId: null, authorType: 'user' as const, authorName: 'Ayşe', text: 5 as unknown as string, createdAt: at };
+      const bad = { id: 'message_bad', taskId: task.id, runId: null, authorType: 'user' as const, authorName: 'Ayşe', text: 5 as unknown as string, createdAt: at };
       store.journal.appendMessage(bad);
       store.journal.appendMessage({ ...bad, id: 'message_after', text: 'sonra' });
       store.save(); store.save();

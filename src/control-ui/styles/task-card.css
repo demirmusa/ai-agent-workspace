@@ -12,7 +12,6 @@
 .activity-pulse.is-live{background:var(--success);box-shadow:none}
 .card-counts{display:flex;justify-content:flex-end;align-items:center;gap:8px;color:var(--muted);font-size:12px;white-space:nowrap}
 .card-counts time,.card-usage{font-variant-numeric:tabular-nums}
-.card-workflow{margin-top:11px;font-size:12px;color:var(--muted);padding-top:0;border-top:0}
 .card-question{color:var(--warning);font-size:12px;margin-top:10px}
 body .task-card .task-drag-handle{cursor:grab;flex:none;padding:0 5px 0 0;-webkit-user-select:none;user-select:none}
 .task-drag-handle:active{cursor:grabbing}

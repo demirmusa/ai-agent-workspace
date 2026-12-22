@@ -58,18 +58,11 @@ describe('provider settings', () => {
     const inherited = service.createTask({ projectId: project.id, title: 'Inherited' });
     expect(inherited.provider).toBe('claude');
     expect(service.updateTask(inherited.id, { title: 'Renamed' }).provider).toBe('claude');
-    // Agent profiles take only added providers; one kept from before stays editable.
-    expect(() => service.catalog.createAgent({ name: 'Codex agent', provider: 'codex' })).toThrow('not added in work settings');
-    const agent = service.catalog.createAgent({ name: 'Copilot agent', provider: 'copilot' });
     service.updateSettings({ addedProviders: ['claude'] });
-    expect(service.catalog.updateAgent(agent.id, { name: 'Still copilot' })).toMatchObject({ name: 'Still copilot', provider: 'copilot' });
-    expect(() => service.catalog.updateAgent(agent.id, { provider: 'agy' })).toThrow('not added in work settings');
     // A project may add its own providers; its default always counts as added there.
     const local = service.updateProject(project.id, { providerSettings: { addedProviders: ['claude', 'codex'] } });
     expect(service.snapshot().resolvedProviderSettings[local.id]).toMatchObject({ addedProviders: ['codex', 'claude'] });
     expect(service.createTask({ projectId: project.id, title: 'Project codex', provider: 'codex' }).provider).toBe('codex');
-    // Agent profiles belong to every project, so they follow the work settings, as the agent editor does.
-    expect(() => service.catalog.createAgent({ name: 'Project codex agent', provider: 'codex' })).toThrow('not added in work settings');
     expect(() => service.updateProject(project.id, { providerSettings: { defaultProvider: 'agy', addedProviders: ['claude'] } })).toThrow('cannot be removed');
     service.updateProject(project.id, { providerSettings: { defaultProvider: 'agy' } });
     expect(service.snapshot().resolvedProviderSettings[local.id]).toMatchObject({ defaultProvider: 'agy', addedProviders: ['claude', 'agy'] });

@@ -36,7 +36,7 @@ function renderContextPanel(selected){
   // Every session of the task is a choice; the subagents of the selected one follow it, indented under their parents.
   const agents=[];
   for(const value of contextRuns(item)){
-    agents.push({id:`${value.id}|`,name:value.executionSnapshot?.agent?.name||providers[value.provider]||value.provider,provider:value.provider,detail:[value.executionInfo?.model,relative(value.startedAt)].filter(Boolean).join(' · '),depth:0,window:contextWindowSizes.get(`${value.id}|`)});
+    agents.push({id:`${value.id}|`,name:providers[value.provider]||value.provider,provider:value.provider,detail:[value.executionInfo?.model,relative(value.startedAt)].filter(Boolean).join(' · '),depth:0,window:contextWindowSizes.get(`${value.id}|`)});
     if(value.id!==selected.runId)continue;
     const tree=(contextEntry(value.id).data||data)?.agents||[],byId=new Map(tree.map(agent=>[agent.id,agent]));
     const depth=agent=>{let level=0,current=agent;while(current?.parentId&&level<4){level++;current=byId.get(current.parentId);}return level;};

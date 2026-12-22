@@ -29,7 +29,7 @@ Callbacks receive a context object. **App context** (`ctx`):
 |---|---|
 | `plugin` | This plugin's `aiws` API object. |
 | `state` | The live application state (read only; see "State" below). |
-| `screen` | Current screen: `board`, `overview`, `sessions`, `settings`, `agents`, `skills`, `workflows` or `plugin:<id>/<page>`. |
+| `screen` | Current screen: `board`, `overview`, `sessions`, `settings`, `skills` or `plugin:<id>/<page>`. |
 | `project` | Selected project object or `null`. |
 | `task` | Task open in the detail panel or `null`. |
 
@@ -136,7 +136,7 @@ every board render.
 | `setData(id, values)` | Replace your data on the task (`null` deletes it). |
 | `sendMessage(id, text)` | Send a chat message to the task's agent. |
 
-Task fields you may read: `id, projectId, title, description, status (backlog|ready|running|waiting|paused|review|completing|done|failed|cancelled), priority (0-3), tags, agentId, provider, model, createdAt, updatedAt, archivedAt, currentRunId, dependsOn, pluginData`.
+Task fields you may read: `id, projectId, title, description, status (backlog|ready|running|waiting|paused|review|completing|done|failed|cancelled), priority (0-3), tags, provider, model, createdAt, updatedAt, archivedAt, currentRunId, dependsOn, pluginData`.
 
 ## Look and feel
 
@@ -182,8 +182,8 @@ Server-side JSON storage per plugin, shared by all windows and visible to `serve
 | `theme:changed` | `{ theme, mode }` (`mode` is `dark` or `light`) |
 
 ### State and navigation
-`aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, agents, skills,
-workflows, schedules, settings, generalWorkspace, codeHosts, projectStats`. Treat it as read-only and change data
+`aiws.state()` returns the live state object: `projects, tasks, runs, events, messages, questions, skills,
+schedules, settings, generalWorkspace, codeHosts, projectStats`. Treat it as read-only and change data
 through the API. `tasks`, `runs` and `questions` hold the live work (active tasks, live runs, pending questions) plus the
 records the page loaded; `projectStats[projectId]` counts every task (`{ open, statuses, archived, latestUpdatedAt,
 runningAgents, milestones, labels }`), and a task's `runUsage` sums the usage of all its runs. Read other records with `aiws.tasks.query()` or `aiws.http.api('/runs?taskId=<id>')`.

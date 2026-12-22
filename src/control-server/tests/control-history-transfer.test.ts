@@ -82,7 +82,7 @@ describe('conversation transfer', () => {
     service.task(task.id).externalHistory = { sourceId: session.id, provider: 'codex', sessionId: session.sessionId, importedAt: task.createdAt, status: 'completed', syncedStatus: 'done' };
     vi.spyOn(service.history, 'resolve').mockResolvedValue({ session, path: 'unused' } as any);
     vi.spyOn(service.liveSessions, 'activity').mockResolvedValue(null);
-    const read = vi.spyOn(service.history, 'readPointer').mockResolvedValueOnce({ session, events: [], messages: [{ id: 'first', taskId: '', runId: null, agentId: null, authorType: 'user', authorName: 'User', text: 'First page', createdAt: task.createdAt }], nextCursor: '200', truncated: false, warnings: [] }).mockResolvedValueOnce({ session, events: [{ id: 'last', taskId: null, runId: null, type: 'stdout', message: JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Last page' }, { type: 'thinking', thinking: 'PRIVATE REASONING' }] } }), createdAt: task.updatedAt }], messages: [], nextCursor: null, truncated: true, warnings: ['Shortened record'] });
+    const read = vi.spyOn(service.history, 'readPointer').mockResolvedValueOnce({ session, events: [], messages: [{ id: 'first', taskId: '', runId: null, authorType: 'user', authorName: 'User', text: 'First page', createdAt: task.createdAt }], nextCursor: '200', truncated: false, warnings: [] }).mockResolvedValueOnce({ session, events: [{ id: 'last', taskId: null, runId: null, type: 'stdout', message: JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Last page' }, { type: 'thinking', thinking: 'PRIVATE REASONING' }] } }), createdAt: task.updatedAt }], messages: [], nextCursor: null, truncated: true, warnings: ['Shortened record'] });
     const result = await service.transferTaskSession(task.id, { provider: 'claude', message: 'Next' });
     expect(read).toHaveBeenCalledTimes(2); expect(read.mock.calls[1]?.[1]).toEqual({ limit: 200, cursor: '200' });
     expect(result.task.historyTransfer?.transcript).toContain('First page'); expect(result.task.historyTransfer?.transcript).toContain('Last page');
@@ -129,12 +129,10 @@ describe('conversation transfer', () => {
     expect(transcript).toContain('Public answer'); expect(transcript).toContain('app.ts'); expect(transcript).not.toContain('secret');
   });
 
-  it('does not apply an automatic workflow or change the chosen provider', async () => {
+  it('keeps the chosen provider', async () => {
     const { task } = await setup();
-    const agent = service.catalog.createAgent({ name: 'Automatic worker', provider: 'codex' });
-    service.workflows.create({ name: 'Automatic workflow', trigger: 'always', steps: [{ name: 'First', agentId: agent.id }] });
     const result = await service.transferTaskSession(task.id, { provider: 'claude', message: 'Continue' });
-    expect(result.run?.provider).toBe('claude'); expect(result.run?.workflowId).toBeUndefined(); expect(result.run?.executionSnapshot?.agent).toBeNull();
+    expect(result.run?.provider).toBe('claude'); expect(result.run?.executionSnapshot?.provider).toBe('claude');
   });
 
   it('does not create a partial transfer when history exceeds the context limit', async () => {

@@ -1,7 +1,6 @@
 import { compactedContext, handoffBrief, handoffTranscript, validateHandoffMode } from '../agent-handoff.js';
 import { aiProviders } from '../ai-providers/index.js';
 import { executionBackends } from '../execution-backends/index.js';
-import type { ControlCatalog } from '../catalog.js';
 import type { HistoryPointer, SessionHistory } from '../history.js';
 import type { GitAuthLookup } from '../git.js';
 import { compactConversation } from '../history-compact.js';
@@ -24,7 +23,6 @@ const CONVERSATION_EVENTS = new Set(['stdout', 'stderr', 'command', 'answer', 'c
 export interface ConversationDependencies {
   history: SessionHistory;
   liveSessions: LiveSessions;
-  catalog: ControlCatalog;
   signals: RunSignals;
   /** Public entry points used for nested calls, so service overrides apply to them as well. */
   startTask(taskId: string): Run;
@@ -63,13 +61,11 @@ export class Conversations {
     const authorType = value.authorType ?? 'user'; if (!['user', 'agent'].includes(String(authorType))) throw new ControlError('authorType must be user or agent.');
     const run = typeof value.runId === 'string' ? ctx.run(value.runId) : task.currentRunId ? ctx.run(task.currentRunId) : undefined;
     if (run && run.taskId !== taskId) throw new ControlError('Message run belongs to another task.');
-    const agent = value.agentId !== undefined && value.agentId !== null ? this.deps.catalog.agent(String(value.agentId)) : undefined;
     const open = authorType === 'user' && run && !runEnded(run) ? ctx.records.questions({ runId: run.id, status: 'pending' }).filter((question) => question.source !== 'terminal') : [];
     // A reply typed in the conversation answers the agent's open question; otherwise the card keeps waiting.
     if (open.length) for (const question of open) this.deps.answer(question.id, { answer: message });
     else if (authorType === 'user' && run && !runEnded(run)) this.deps.command(run.id, { message });
     const result = ctx.addMessage(taskId, authorType as 'user' | 'agent', message, run);
-    if (agent) { result.agentId = agent.id; if (authorType === 'agent') result.authorName = agent.name; }
     ctx.changed({ tasks: [task] }); return structuredClone(result);
   }
   /**
@@ -156,7 +152,7 @@ export class Conversations {
       // A resumed session needs this machine's provider history.
       const host = executionBackends.capabilities(ctx.state.settings.executionMode).host;
       const resumeSupported = aiProviders.isHistoryProvider(provider) && host;
-      if (task.provider !== provider || task.providerOverride && task.providerOverride !== provider || task.agentId && deps.catalog.agent(task.agentId).provider !== provider) throw new ControlError('The selected agent/provider differs from the original conversation. Restore its original provider before continuing.', 409);
+      if (task.provider !== provider || task.providerOverride && task.providerOverride !== provider) throw new ControlError('The selected provider differs from the original conversation. Restore its original provider before continuing.', 409);
       // The latest session recorded for the task is the one to continue; earlier runs are fallbacks.
       const latest = task.sessions?.filter((entry) => entry.provider === provider).at(-1);
       const sessionId = latest?.sessionId ?? previousRun?.sessionId;
@@ -173,8 +169,7 @@ export class Conversations {
         if (value.allowHistoryFallback !== true) throw new ControlError('HISTORY_FALLBACK_CONFIRMATION: The original provider session could not be verified or its resume failed. Start a new conversation with the available chat history?', 409);
         const context = await this.conversationHistory(task);
         this.assertUnchanged(task, previousRun, queuedContinuation, 'Task changed while its history was being read.');
-        delete task.historyResume; delete task.externalHistory; delete task.workflowProgress;
-        if (aiProviders.isHistoryProvider(provider)) task.agentId = null;
+        delete task.historyResume; delete task.externalHistory;
         task.provider = provider; task.providerOverride = provider;
         task.conversationContext = context; task.description = message;
         const run = deps.startTask(taskId);
@@ -187,7 +182,7 @@ export class Conversations {
       this.assertUnchanged(task, previousRun, queuedContinuation, 'Task changed while its session was being verified. Retry from the current task.');
       task.historyResume = pointer ? { provider: pointer.session.provider, sessionId: pointer.session.sessionId, sourceId: pointer.session.id, initialMessage: message } : { provider: provider as TaskSession['provider'], sessionId: resumeId, sourceId: '', initialMessage: message, recorded: true };
       task.terminalMode = task.terminalMode ?? previousRun?.terminalMode ?? 'pty';
-      task.agentId = null; delete task.command; delete task.model; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort; delete task.workflowProgress;
+      delete task.command; delete task.model; delete task.providerOverride; delete task.reasoningEffort;
       const run = deps.startTask(taskId); deps.liveSessions.invalidate();
       const result = ctx.addMessage(taskId, author, message, ctx.run(run.id)); ctx.changed({ tasks: [task] }); return structuredClone(result);
     } catch (error) {
@@ -205,7 +200,7 @@ export class Conversations {
     const message = text(value.text, 'text', 30000).trim(); if (!message) throw new ControlError('A fork instruction is required.');
     if (source.externalDependency) throw new ControlError('An external dependency has no agent conversation.', 409);
     const context = await this.conversationHistory(source);
-    const task = this.deps.createTask({ projectId: source.projectId, title: `Fork: ${source.title}`.slice(0, 240), description: message, provider: source.provider, model: source.model, command: source.command, agentId: source.agentId ?? null, skillIds: source.skillIds ?? [], terminalMode: source.terminalMode ?? 'pty', status: 'backlog', workflowId: null, autoMerge: false });
+    const task = this.deps.createTask({ projectId: source.projectId, title: `Fork: ${source.title}`.slice(0, 240), description: message, provider: source.provider, model: source.model, command: source.command, skillIds: source.skillIds ?? [], terminalMode: source.terminalMode ?? 'pty', status: 'backlog', autoMerge: false });
     const stored = ctx.task(task.id); stored.conversationContext = context; stored.forkedFromTaskId = source.id;
     ctx.addMessage(stored.id, 'user', message); ctx.changed({ tasks: [stored] }); return structuredClone(stored);
   }
@@ -275,7 +270,7 @@ export class Conversations {
       const transcript = [source.historyTransfer?.transcript, `[Original task]\n${source.title}\n${source.description}`, ...providerTranscripts, transferTranscript(messages, events), answers].filter(Boolean).join('\n\n');
       if (transcript.length > 2_000_000) throw new ControlError('Conversation history exceeds the transfer limit (2000000 characters). No new session was created.', 409);
       if (ctx.closing || JSON.stringify(ctx.task(taskId)) !== sourceVersion || ctx.project(source.projectId).repositoryPath !== repositoryPath || (() => { const now = ctx.records.runs({ taskId }); return runs.length !== now.length || now.some((run) => ctx.busy(run)); })()) throw new ControlError('Source conversation changed while reading history. Retry the transfer.', 409);
-      const task = deps.createTask({ projectId: source.projectId, title: source.title, description: message, provider, agentId: null, terminalMode, workflowId: null, autoMerge: false, status: 'backlog' });
+      const task = deps.createTask({ projectId: source.projectId, title: source.title, description: message, provider, terminalMode, autoMerge: false, status: 'backlog' });
       const stored = ctx.task(task.id); stored.historyTransfer = { sourceTaskId: taskId, transcript, warnings: [...warnings] }; stored.status = 'ready';
       ctx.changed({ tasks: [stored, taskId] });
       const started = this.startOrQueue(stored);
@@ -296,24 +291,21 @@ export class Conversations {
     if (task.externalDependency) throw new ControlError('This record only tracks an external dependency on the code host and cannot run an agent.', 409);
     const previous = ctx.lastRun(task);
     if (!previous) throw new ControlError('This task has no agent run to hand off.', 409);
-    const agentId = value.agentId === undefined || value.agentId === null || value.agentId === '' ? null : text(value.agentId, 'agentId', 200);
-    const agent = agentId ? deps.catalog.agent(agentId) : null;
-    if (agent && !agent.enabled) throw new ControlError('The selected agent profile is disabled.', 409);
-    const provider = agent?.provider ?? value.provider;
-    if (!agent && !aiProviders.has(provider)) throw new ControlError('Select an agent or a provider to continue with.');
-    if (!agent && providerNotAdded(ctx.providerSettings(task.projectId), provider)) throw new ControlError('The selected provider is not added in work settings.', 409);
+    const provider = value.provider;
+    if (!aiProviders.has(provider)) throw new ControlError('Select a provider to continue with.');
+    if (providerNotAdded(ctx.providerSettings(task.projectId), provider)) throw new ControlError('The selected provider is not added in work settings.', 409);
     const mode: AgentHandoffMode = value.mode === undefined ? project.agentHandoffMode ?? 'fresh' : validateHandoffMode(value.mode, 'mode');
     const model = value.model === undefined || value.model === null || value.model === '' ? undefined : text(value.model, 'model', 200).trim() || undefined;
-    const efforts = (agent?.provider ?? provider) === 'command' ? [] : aiProviders.require(String(agent?.provider ?? provider)).reasoningEfforts;
+    const efforts = aiProviders.require(provider).reasoningEfforts;
     const reasoningEffort = value.reasoningEffort === undefined || value.reasoningEffort === null || value.reasoningEffort === '' ? undefined : String(value.reasoningEffort);
     if (reasoningEffort !== undefined && !efforts.includes(reasoningEffort)) throw new ControlError(efforts.length ? `reasoningEffort must be one of ${efforts.join(', ')}.` : 'The selected provider has no reasoning levels.');
     if (ctx.closing || this.continuingTasks.has(taskId)) throw new ControlError('A session operation is already in progress or the service is shutting down.', 409);
     const summaryModel = value.summaryModel === undefined || value.summaryModel === null || value.summaryModel === '' ? undefined : text(value.summaryModel, 'summaryModel', 200).trim() || undefined;
-    const summaryProvider = String(agent?.provider ?? provider);
+    const summaryProvider = String(provider);
     if (mode === 'summary' && summaryProvider === 'command') throw new ControlError('Summary handoff needs an AI provider to write the summary.');
     const reason = task.handoffRequest?.runId === previous.id ? task.handoffRequest.reason : undefined;
-    const previousAgent = previous.executionSnapshot?.agent?.name ?? previous.provider;
-    const target = agent?.name ?? String(provider);
+    const previousAgent = previous.provider;
+    const target = String(provider);
     const before = structuredClone(task);
     this.continuingTasks.add(taskId);
     try {
@@ -335,10 +327,10 @@ export class Conversations {
       const context = mode === 'transcript' ? handoffTranscript(previousAgent, previous.provider, reason, await this.conversationHistory(task))
         : mode === 'summary' ? compactedContext(brief, summarizer, summary) : brief;
       if (!ctx.records.has(task) || (task.currentRunId && task.currentRunId !== previous.id)) throw new ControlError('Task changed while the handoff was being prepared.', 409);
-      delete task.historyResume; delete task.externalHistory; delete task.workflowProgress; delete task.queuedContinuation; delete task.handoffRequest; delete task.historyTransfer;
-      delete task.command; delete task.model; delete task.providerOverride; delete task.modelOverride; delete task.reasoningEffort;
-      task.agentId = agent?.id ?? null; if (!agent) task.provider = provider as Task['provider'];
-      if (model) { if (agent) task.modelOverride = model; task.model = model; }
+      delete task.historyResume; delete task.externalHistory; delete task.queuedContinuation; delete task.handoffRequest; delete task.historyTransfer;
+      delete task.command; delete task.model; delete task.providerOverride; delete task.reasoningEffort;
+      task.provider = provider as Task['provider'];
+      if (model) task.model = model;
       if (reasoningEffort) task.reasoningEffort = reasoningEffort;
       task.conversationContext = context;
       const run = deps.startTask(taskId);

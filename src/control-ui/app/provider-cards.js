@@ -5,7 +5,7 @@ function providerAutoModeMarkup(provider,values){
   const checked=values.autoModeProviders.includes(provider),id=`provider-auto-${provider}`;
   return `<div class="settings-switch-row provider-auto-mode"><div class="settings-row-text"><label for="${id}">${globalThis.AIWSI18n.text('Auto mode')}</label><small id="${id}-hint">${globalThis.AIWSI18n.text('Agent onay sormadan çalışır:')} <code>${esc(providerAutoModeFlags[provider])}</code></small></div><input type="checkbox" class="ui-switch" role="switch" id="${id}" data-provider-auto="${provider}" ${checked?'checked':''} aria-describedby="${id}-hint"></div>`;
 }
-const providerHint=isDefault=>globalThis.AIWSI18n.text(isDefault?'Varsayılan sağlayıcı kaldırılamaz; önce başka bir varsayılan seç.':'Görev, agent ve iş akışı seçicilerinde sunulur; token ve kota kullanımında görünür.');
+const providerHint=isDefault=>globalThis.AIWSI18n.text(isDefault?'Varsayılan sağlayıcı kaldırılamaz; önce başka bir varsayılan seç.':'Görevlerde sunulur; token ve kota kullanımında görünür.');
 const providerDefaultLocked=(provider,values)=>values.defaultProvider===provider&&!values.defaultProviderInherited;
 /** An added built-in provider's card; providers that are not added have no card and are added from the Add provider menu. */
 function builtinProviderCard(provider,values){

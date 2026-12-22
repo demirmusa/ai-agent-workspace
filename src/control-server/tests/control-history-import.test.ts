@@ -74,7 +74,7 @@ describe('explicit provider history to task import', () => {
     expect(result).toMatchObject({ imported: 135, skipped: 0, errors: [], warnings: [] }); expect(result.taskIds).toHaveLength(135);
     expect(history.list.mock.calls.map(([, query]) => query?.cursor ?? null)).toEqual([null, '100']); expect(changed).toHaveBeenCalledTimes(1);
     for (const [index, task] of store.records.tasks().entries()) {
-      expect(task).toMatchObject({ title: items[index]!.title, description: items[index]!.firstUserMessage, status: index === 0 ? 'running' : 'done', autoStart: false, currentRunId: null, autoMerge: false, workflowId: null });
+      expect(task).toMatchObject({ title: items[index]!.title, description: items[index]!.firstUserMessage, status: index === 0 ? 'running' : 'done', autoStart: false, currentRunId: null, autoMerge: false });
       expect(task.externalHistory).toMatchObject({ sourceId: items[index]!.id, provider: items[index]!.provider, sessionId: items[index]!.sessionId }); expect(task.historyResume).toBeUndefined();
     }
     expect(store.records.runs()).toEqual([]); expect(history.detail).not.toHaveBeenCalled();
@@ -120,7 +120,7 @@ describe('explicit provider history to task import', () => {
 
   it('uses only the shared public transcript adapter as compatibility fallback and persists no transcript or tool events', async () => {
     const { project, store, changed } = fixture(); const item = session(0); delete item.firstUserMessage; const history = fakeHistory([item]);
-    history.detail.mockResolvedValue({ session: item, messages: [{ id: 'public-user', taskId: '', runId: item.id, agentId: null, authorType: 'user', authorName: 'User', text: 'The first real public user request.', createdAt: at }], events: [{ id: 'private-unused', message: 'SHOULD_NOT_COPY_TRANSCRIPT', data: { secret: 'PRIVATE_UNUSED_TOOL' } }] as any, nextCursor: null, warnings: [], truncated: false });
+    history.detail.mockResolvedValue({ session: item, messages: [{ id: 'public-user', taskId: '', runId: item.id, authorType: 'user', authorName: 'User', text: 'The first real public user request.', createdAt: at }], events: [{ id: 'private-unused', message: 'SHOULD_NOT_COPY_TRANSCRIPT', data: { secret: 'PRIVATE_UNUSED_TOOL' } }] as any, nextCursor: null, warnings: [], truncated: false });
     const result = await new HistoryTaskImporter(history.value, store, changed).import(project);
     expect(result.imported).toBe(1); expect(store.records.tasks()[0]!.description).toBe('The first real public user request.');
     expect(store.persistedSnapshot()).not.toMatch(/SHOULD_NOT_COPY_TRANSCRIPT|PRIVATE_UNUSED_TOOL/); expect(storedEvents(store)).toEqual([]); expect(storedMessages(store)).toEqual([]);

@@ -9,7 +9,7 @@ import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
  */
 const transfer = NATIVE_CONTRACT.transfer;
 
-/** The run input archive: prompt.md, agents.json, images and the run's skills. Workers read it with the same limits. */
+/** The run input archive: prompt.md, images and the run's skills. Workers read it with the same limits. */
 export const RUN_INPUT_LIMITS: Readonly<ArchiveLimits> = transfer.runInputLimits;
 /** The top folders of the run input archive and the run folders they come from. */
 export const RUN_INPUT_FOLDERS: readonly string[] = transfer.runInputFolders;

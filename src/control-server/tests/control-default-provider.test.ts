@@ -45,18 +45,13 @@ afterEach(async () => {
 });
 
 describe('global default provider', () => {
-  it('migrates old settings, persists the choice, validates it and preserves explicit task/profile choices', async () => {
+  it('migrates old settings, persists the choice, validates it and preserves explicit task choices', async () => {
     const { dataDir, service, project } = await setup();
     const inherited = service.createTask({ projectId: project.id, title: 'Inherited' });
     const explicit = service.createTask({ projectId: project.id, title: 'Explicit', provider: 'opencode' });
-    const agent = service.catalog.createAgent({ name: 'Existing Codex profile', provider: 'codex' });
-    const assigned = service.createTask({ projectId: project.id, title: 'Assigned', agentId: agent.id });
     service.updateSettings({ defaultProvider: 'claude' });
     expect(service.task(inherited.id).provider).toBe('claude');
     expect(service.task(explicit.id).provider).toBe('opencode');
-    expect(service.task(assigned.id).provider).toBe('codex');
-    expect(service.catalog.createAgent({ name: 'New profile' }).provider).toBe('claude');
-    expect(service.catalog.updateAgent(agent.id, { description: 'Keep existing provider' }).provider).toBe('codex');
     expect(service.updateTask(explicit.id, { provider: null }).provider).toBe('claude');
     expect(service.task(explicit.id).providerOverride).toBeUndefined();
     expect(() => service.updateSettings({ defaultProvider: 'command' })).toThrow('defaultProvider');
@@ -74,14 +69,13 @@ describe('global default provider', () => {
     expect(migrated.snapshot().settings.defaultProvider).toBe('codex');
   });
 
-  it.each<DefaultProvider>(['codex', 'claude', 'opencode', 'agy'])('uses %s for automatic planning, drafts and execution even when another provider has a profile', async provider => {
+  it.each<DefaultProvider>(['codex', 'claude', 'opencode', 'agy'])('uses %s for automatic planning, drafts and execution', async provider => {
     const { root, service, project } = await setup(); const proof = installProviders(root);
-    service.catalog.createAgent({ name: 'Other provider first', provider: provider === 'codex' ? 'claude' : 'codex' });
     service.updateSettings({ defaultProvider: provider });
     expect((await service.plan(project.id, { message: 'Plan this task.', createTasks: false })).reply).toBe(`Prepared by ${provider}`);
     expect((await service.draft(project.id, { message: 'Prepare the form.' })).draft?.title).toBe(`Draft by ${provider}`);
     const task = service.createTask({ projectId: project.id, title: 'Run with default provider', terminalMode: 'stream' });
-    const run = service.startTask(task.id); expect(run.provider).toBe(provider); expect(run.executionSnapshot?.agent).toBeNull();
+    const run = service.startTask(task.id); expect(run.provider).toBe(provider); expect(run.executionSnapshot).not.toHaveProperty('agent');
     await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'), { timeout: 10000 });
     const calls = readFileSync(proof, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls.map(call => call.provider)).toEqual([provider, provider, provider]);
@@ -95,23 +89,20 @@ describe('global default provider', () => {
     expect(service.task(task.id).provider).toBe(provider);
   }, 20000);
 
-  it('selects a matching profile for automatic work and honors explicitly selected profiles and providers', async () => {
+  it('runs tasks and planning turns with the default provider unless explicitly overridden', async () => {
     const { root, service, project } = await setup(); const proof = installProviders(root);
-    const codex = service.catalog.createAgent({ name: 'Codex first', provider: 'codex' });
-    const claude = service.catalog.createAgent({ name: 'Claude default', provider: 'claude' });
     service.updateSettings({ defaultProvider: 'claude' });
     const runTask = async (fields: Record<string, unknown>) => {
-      const task = service.createTask({ projectId: project.id, title: 'Profile selection', terminalMode: 'stream', ...fields });
+      const task = service.createTask({ projectId: project.id, title: 'Provider selection', terminalMode: 'stream', ...fields });
       const run = service.startTask(task.id);
       await vi.waitFor(() => expect(service.run(run.id).status).toBe('completed'), { timeout: 10000 });
       return run;
     };
-    expect((await runTask({})).executionSnapshot?.agent?.id).toBe(claude.id);
-    expect((await runTask({ agentId: codex.id })).provider).toBe('codex');
-    expect((await runTask({ provider: 'codex' })).executionSnapshot?.agent?.id).toBe(codex.id);
-    await service.draft(project.id, { message: 'Automatic profile' });
-    await service.plan(project.id, { message: 'Explicit profile', agentId: codex.id, createTasks: false });
-    expect(readFileSync(proof, 'utf8').trim().split('\n').map(line => JSON.parse(line).provider)).toEqual(['claude', 'codex', 'codex', 'claude', 'codex']);
+    expect((await runTask({})).provider).toBe('claude');
+    expect((await runTask({ provider: 'codex' })).provider).toBe('codex');
+    await service.draft(project.id, { message: 'Automatic draft' });
+    await service.plan(project.id, { message: 'Automatic plan', createTasks: false });
+    expect(readFileSync(proof, 'utf8').trim().split('\n').map(line => JSON.parse(line).provider)).toEqual(['claude', 'codex', 'claude', 'claude']);
   }, 20000);
   it('inherits sparse project provider settings, persists overrides and restores global defaults', async () => {
     const { service, project, workspace, dataDir } = await setup();

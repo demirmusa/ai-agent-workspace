@@ -58,21 +58,6 @@ describe('automatic agent orchestration', () => {
     expect(value.snapshot().systemStatus).toBe('draining');
   });
 
-  it('finishes the active workflow while leaving other ready tasks queued during shutdown', async () => {
-    const root = temp(); const value = await service(root);
-    const project = value.createProject({ name: 'Workflow drain', repositoryPath: directory(root, 'workflow-drain') });
-    const agent = value.catalog.createAgent({ name: 'Worker', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.stdin.resume();setTimeout(()=>process.exit(0),150)'] } });
-    const workflow = value.workflows.create({ name: 'Two stages', steps: [{ name: 'First', agentId: agent.id }, { name: 'Second', agentId: agent.id }] });
-    const active = value.createTask({ projectId: project.id, title: 'Active workflow', workflowId: workflow.id });
-    value.startTask(active.id);
-    value.updateSettings({ systemEnabled: false });
-    const queued = value.createTask({ projectId: project.id, title: 'Next workflow', workflowId: workflow.id, status: 'ready' });
-    await waitFor(() => value.snapshot().systemStatus, status => status === 'stopped');
-    expect(value.task(active.id).workflowProgress?.status).toBe('completed');
-    expect(value.snapshot().runs.filter(run => run.taskId === active.id)).toHaveLength(2);
-    expect(value.task(queued.id).currentRunId).toBeNull();
-  }, 15000);
-
   it('automatically releases a ready dependency chain after successful local runs reach review', async () => {
     const root = temp(); const value = await service(root);
     value.updateSettings({ maxConcurrent: 1 });
@@ -122,13 +107,6 @@ describe('automatic agent orchestration', () => {
     value.task(blocker.id).workItem = { number: 42 } as Task['workItem'];
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
     delete value.task(blocker.id).workItem;
-    const agent = value.catalog.createAgent({ name: 'Workflow agent', provider: 'command', command });
-    const definition = value.workflows.create({ name: 'Unfinished workflow', steps: [{ name: 'Next stage', agentId: agent.id }] });
-    for (const status of ['running', 'failed'] as const) {
-      value.task(blocker.id).workflowProgress = { definition, stepIndex: 0, status };
-      expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
-    }
-    value.task(blocker.id).workflowProgress!.status = 'completed';
     value.run(run.id).status = 'failed';
     expect(() => value.startTask(dependent.id)).toThrow(/dependencies/);
     value.run(run.id).status = 'completed';
@@ -138,66 +116,27 @@ describe('automatic agent orchestration', () => {
     expect(value.startTask(dependent.id).status).toBe('running');
   });
 
-  it('dispatches ready tasks without autoStart, respects assigned command profiles and exposes actual wait reasons', async () => {
+  it('dispatches ready tasks without autoStart, exposes actual wait reasons', async () => {
     const root = temp(); const value = await service(root);
     const command = { executable: process.execPath, args: ['-e', 'console.log("working");setInterval(()=>{},1000)'] };
-    const frontend = value.catalog.createAgent({ name: 'Frontend', provider: 'command', capabilities: ['frontend'], command });
-    const backend = value.catalog.createAgent({ name: 'Backend', provider: 'command', capabilities: ['backend'], command });
     const firstProject = value.createProject({ useWorktree: false, name: 'Front one', repositoryPath: directory(root, 'front-one') });
-    const secondProject = value.createProject({ useWorktree: false, name: 'Front two', repositoryPath: directory(root, 'front-two') });
     const backProject = value.createProject({ useWorktree: false, name: 'Back', repositoryPath: directory(root, 'back') });
-    const front = value.createTask({ projectId: firstProject.id, title: 'Frontend layout', provider: 'command', agentId: frontend.id, tags: ['frontend'], status: 'ready', autoStart: false });
+    const front = value.createTask({ projectId: firstProject.id, title: 'Frontend layout', provider: 'command', command, tags: ['frontend'], status: 'ready', autoStart: false });
     await waitFor(() => value.task(front.id), (task) => task.status === 'running');
-    expect(value.task(front.id).agentId).toBe(frontend.id);
-    const waiting = value.createTask({ projectId: secondProject.id, title: 'Frontend navigation', provider: 'command', agentId: frontend.id, tags: ['frontend'], status: 'ready' });
-    const back = value.createTask({ projectId: backProject.id, title: 'Backend API', provider: 'command', agentId: backend.id, tags: ['backend'], status: 'ready' });
-    await waitFor(() => value.task(back.id), (task) => task.status === 'running'); expect(value.task(back.id).agentId).toBe(backend.id);
-    await waitFor(() => value.task(waiting.id), (task) => !!task.queueReason);
-    expect(value.task(waiting.id).queueReason).toContain('busy');
+    const back = value.createTask({ projectId: backProject.id, title: 'Backend API', provider: 'command', command, tags: ['backend'], status: 'ready' });
+    await waitFor(() => value.task(back.id), (task) => task.status === 'running');
     const workspaceLock = value.createTask({ projectId: firstProject.id, title: 'Same directory', provider: 'command', command, status: 'ready' });
     await waitFor(() => value.task(workspaceLock.id), (task) => !!task.queueReason); expect(value.task(workspaceLock.id).queueReason).toContain('workspace');
     const dependency = value.createTask({ projectId: firstProject.id, title: 'Prerequisite' });
     const blocked = value.createTask({ projectId: firstProject.id, title: 'Depends', dependsOn: [dependency.id], status: 'ready' });
     await waitFor(() => value.task(blocked.id), (task) => !!task.queueReason); expect(value.task(blocked.id).queueReason).toContain('dependencies');
-    expect(value.snapshot().agentAvailability?.[frontend.id]?.available).toBe(false);
-    expect(() => value.updateTask(front.id, { agentId: backend.id, provider: null, model: null })).toThrow(/run controls/);
+    expect(() => value.updateTask(front.id, { provider: 'codex', command: null })).toThrow(/run controls/);
     await value.stop(value.task(front.id).currentRunId!);
     // The execution profile stays locked once the task has left backlog and ready.
-    expect(() => value.updateTask(front.id, { agentId: null, provider: 'command', command })).toThrow(/backlog or ready/);
+    expect(() => value.updateTask(front.id, { provider: 'codex', command: null })).toThrow(/backlog or ready/);
     value.updateTask(front.id, { title: 'Edited', description: 'New instructions', priority: 10, tags: [], autoMerge: false, terminalMode: 'stream' });
     expect(value.task(front.id).title).toBe('Edited');
   }, 20000);
-
-  it('runs mandatory ordered named stages, conditionally deploys, freezes workflow order and stops on failure', async () => {
-    const root = temp(); const value = await service(root); const workspace = directory(root, 'workflow');
-    const script = join(root, 'stage.cjs');
-    writeFileSync(script, `let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{const fs=require('node:fs');fs.appendFileSync('stages.txt',process.argv[2]+'\\n');const directory=JSON.parse(fs.readFileSync(process.env.AIWS_AGENT_DIRECTORY_FILE,'utf8'));fs.writeFileSync(process.argv[2]+'-proof.json',JSON.stringify({input,directory}));setTimeout(()=>process.exit(process.argv[2]==='bad'?7:0),process.argv[2]==='front'?350:10)});`);
-    const make = (name: string) => value.catalog.createAgent({ name, provider: 'command', capabilities: [name], command: { executable: process.execPath, args: [script, name] } });
-    const front = make('front'); const build = make('build'); const deploy = make('deploy'); const bad = make('bad');
-    value.catalog.updateAgent(deploy.id, { context: 'PRIVATE-DEPLOY-CONTEXT', instructions: 'PRIVATE-DEPLOY-INSTRUCTIONS' });
-    const project = value.createProject({ name: 'Workflow project', repositoryPath: workspace });
-    const workflow = value.workflows.create({ name: 'Frontend to delivery', projectId: project.id, trigger: 'always', steps: [
-      { name: 'Implement', agentId: front.id, instructions: 'FIRST-STAGE' }, { name: 'Build', agentId: build.id, instructions: 'SECOND-STAGE' }, { name: 'Deploy', agentId: deploy.id, instructions: 'DEPLOY-STAGE', condition: 'deploy_requested' },
-    ] });
-    const task = value.createTask({ projectId: project.id, title: 'Build without deploy', status: 'ready', terminalMode: 'stream' });
-    await waitFor(() => value.task(task.id), (item) => item.status === 'running');
-    value.workflows.update(workflow.id, { steps: [{ name: 'Changed configuration', agentId: bad.id }] });
-    await waitFor(() => value.task(task.id), (item) => item.status === 'review');
-    expect(readFileSync(join(workspace, 'stages.txt'), 'utf8')).toBe('front\nbuild\n');
-    const proof = JSON.parse(readFileSync(join(workspace, 'build-proof.json'), 'utf8'));
-    expect(proof.input).toContain('SECOND-STAGE'); expect(proof.input).toContain('Configured agent directory'); expect(proof.directory.some((agent: any) => agent.id === deploy.id && agent.capabilities.includes('deploy'))).toBe(true);
-    expect(proof.input).not.toContain('PRIVATE-DEPLOY-CONTEXT'); expect(proof.input).not.toContain('PRIVATE-DEPLOY-INSTRUCTIONS'); expect(proof.input).not.toContain('DEPLOY-STAGE');
-    expect(value.task(task.id).workflowProgress?.status).toBe('completed');
-    value.workflows.update(workflow.id, { steps: workflow.steps });
-    const withDeploy = value.createTask({ projectId: project.id, title: 'Build and ship', requestedActions: ['deploy'], status: 'ready', terminalMode: 'stream' });
-    await waitFor(() => value.task(withDeploy.id), (item) => item.status === 'review');
-    expect(readFileSync(join(workspace, 'stages.txt'), 'utf8')).toBe('front\nbuild\nfront\nbuild\ndeploy\n');
-    const runs = value.snapshot().runs.filter((run) => run.taskId === withDeploy.id); expect(runs.map((run) => run.stageIndex)).toEqual([0, 1, 2]);
-    value.workflows.update(workflow.id, { steps: [{ name: 'Fails', agentId: bad.id }, { name: 'Must not run', agentId: deploy.id }] });
-    const failed = value.createTask({ projectId: project.id, title: 'Failure stops chain', status: 'ready', terminalMode: 'stream' });
-    await waitFor(() => value.task(failed.id), (item) => item.status === 'failed');
-    expect(value.snapshot().runs.filter((run) => run.taskId === failed.id)).toHaveLength(1); expect(value.task(failed.id).workflowProgress?.status).toBe('failed');
-  }, 30000);
 
   it('persists card conversations and routes user messages to actual provider continuations', async () => {
     const root = temp(); const value = await service(root); const workspace = directory(root, 'messages'); const script = join(root, 'messages.cjs');
@@ -211,22 +150,6 @@ describe('automatic agent orchestration', () => {
     expect(value.run(run.id).activeMs).toBeGreaterThan(0); expect(value.run(run.id).lastActivityAt).toBeTruthy();
     const messages = value.snapshot().messages.filter((message) => message.taskId === task.id); expect(messages.some((message) => message.authorType === 'user')).toBe(true);
     expect(messages.some((message) => message.authorType === 'system')).toBe(true);
-  }, 20000);
-
-  it('activates a configured delivery workflow when the working agent records semantic deployment intent', async () => {
-    const root = temp(); const value = await service(root); const workspace = directory(root, 'delivery'); const script = join(root, 'delivery.cjs');
-    writeFileSync(script, `process.stdin.resume();require('node:fs').appendFileSync('delivery.txt',process.argv[2]+'\\n');console.log('stage-started');setTimeout(()=>process.exit(0),process.argv[2]==='front'?500:10);`);
-    const front = value.catalog.createAgent({ name: 'Implementer', provider: 'command', command: { executable: process.execPath, args: [script, 'front'] } });
-    const deploy = value.catalog.createAgent({ name: 'Configured delivery', provider: 'command', command: { executable: process.execPath, args: [script, 'deploy'] } });
-    const project = value.createProject({ name: 'Delivery', repositoryPath: workspace });
-    value.workflows.create({ name: 'Requested delivery', trigger: 'requested', projectId: project.id, steps: [{ name: 'Implement', agentId: front.id }, { name: 'Configured deployment', agentId: deploy.id, condition: 'deploy_requested' }] });
-    const task = value.createTask({ projectId: project.id, title: 'Implement and send to the server', agentId: front.id, terminalMode: 'stream' });
-    const run = value.startTask(task.id);
-    await waitFor(() => value.snapshot().events, (events) => events.some((event) => event.runId === run.id && event.message.includes('stage-started')));
-    value.updateTask(task.id, { requestedActions: ['deploy'] });
-    await waitFor(() => value.task(task.id), (item) => item.status === 'review');
-    expect(readFileSync(join(workspace, 'delivery.txt'), 'utf8')).toBe('front\ndeploy\n');
-    expect(value.task(task.id).workflowProgress?.status).toBe('completed');
   }, 20000);
 
   it.each([false, true])('skips GitHub merge for a local task without a PR or issue (linked project: %s)', async (linked) => {
@@ -289,26 +212,6 @@ describe('automatic agent orchestration', () => {
     if (status === 'done') expect(observed).not.toContain('review');
     await Promise.resolve();
     expect(value.task(task.id).status).toBe(status);
-  });
-
-  it('finishes all workflow stages before completing an auto-merge task', async () => {
-    const root = temp(); const value = await service(root);
-    const project = value.createProject({ name: 'Workflow', repositoryPath: directory(root, 'auto-workflow'), autoMerge: true });
-    const agent = value.catalog.createAgent({ name: 'Worker', provider: 'command', command: { executable: process.execPath, args: ['-e', 'process.exit(0)'] } });
-    const workflow = value.workflows.create({ name: 'Two stages', steps: [{ name: 'First', agentId: agent.id }, { name: 'Last', agentId: agent.id }] });
-    vi.spyOn((value as any).launcher, 'launch').mockImplementation(() => {});
-    const merge = vi.spyOn(ControlGitHub.prototype, 'mergePullRequest').mockResolvedValue({ number: 42, merged: false, message: 'Pending' });
-    const task = value.createTask({ projectId: project.id, title: 'Workflow completion', workflowId: workflow.id, pullRequest: { number: 42 } });
-    const first = value.startTask(task.id);
-    const observed: string[] = [];
-    value.on('change', () => observed.push(value.task(task.id).status));
-    value.complete(first.id, {});
-    expect(value.task(task.id).status).toBe('ready');
-    expect(observed).not.toContain('done'); expect(merge).not.toHaveBeenCalled();
-    const last = value.startTask(task.id); value.complete(last.id, {});
-    expect(value.task(task.id).status).toBe('completing');
-    expect(value.task(task.id).workflowProgress?.status).toBe('completed');
-    expect(observed).not.toContain('review'); expect(merge).toHaveBeenCalledTimes(1);
   });
 
   it('exposes a true PTY with ANSI output, keyboard input, resize and explicit task completion', async () => {

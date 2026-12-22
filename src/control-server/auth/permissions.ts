@@ -44,8 +44,6 @@ export interface PermissionRequest { method: string; parts: readonly string[]; a
 export interface ProjectLookup {
   project(id: string): Project | undefined;
   taskProject(taskId: string): string | undefined;
-  /** The project that owns a workflow; null for a workflow shared by every project, undefined when there is no such workflow. */
-  workflowProject(workflowId: string): string | null | undefined;
   /** The global settings, for rules that depend on what a system administrator allows. */
   settings(): ControlSettings;
 }
@@ -57,8 +55,6 @@ export interface ProjectRule {
   projects?(request: PermissionRequest, lookup: ProjectLookup): Promise<readonly (string | undefined)[]>;
   /** Whether this request also needs a system administrator, such as one that moves a project to another folder. */
   system?(request: PermissionRequest, lookup: ProjectLookup): Promise<boolean>;
-  /** Whether the request acts on a record no project owns (shared by every project, such as a workflow for every project): then anyone signed in may make it. */
-  shared?(request: PermissionRequest, lookup: ProjectLookup): Promise<boolean>;
 }
 /**
  * Who may call a route:
@@ -113,7 +109,7 @@ export class Access {
   role(projectId: string): TeamRole | undefined { return this.roles ? this.roles.get(projectId) : 'admin'; }
   sees(projectId: string | null | undefined): boolean { return !this.roles || (typeof projectId === 'string' && this.roles.has(projectId)); }
   can(action: ProjectAction, projectId: string): boolean { return roleAtLeast(this.role(projectId), PROJECT_ACTIONS[action]) && this.allows(ACTION_SCOPES[action]); }
-  /** The records of visible projects; a record without a project (a workflow for every project) is shared. */
+  /** The records of visible projects; a record without a project is shared. */
   inProjects<T extends { projectId?: string | null }>(items: readonly T[]): T[] { return this.roles ? items.filter((item) => item.projectId == null || this.sees(item.projectId)) : [...items]; }
   /** Listeners with the same key see the same state, so they share one patch baseline. */
   get key(): string { return `${this.roles ? JSON.stringify([...this.roles].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : GLOBAL}${this.scopes ? ` ${[...this.scopes].join(',')}` : ''}`; }
@@ -223,7 +219,6 @@ export class Permissions implements ProjectLookup {
     if (permission === 'system') { if (access.system) return; throw new ControlError('Only a system administrator may do this.', 403); }
     const rule: ProjectRule = typeof permission === 'string' ? { action: permission } : permission;
     if (!access.unrestricted) {
-      if (rule.shared && await rule.shared(request, this)) return;
       const projects = rule.projects ? await rule.projects(request, this) : [this.projectOfPath(request.args)];
       if (!projects.length) throw new ControlError('The request names no project.', 400);
       for (const projectId of projects) {
@@ -239,7 +234,6 @@ export class Permissions implements ProjectLookup {
     return state.projects.find((project) => project.id === id) ?? (state.generalWorkspace?.id === id ? state.generalWorkspace : undefined);
   }
   taskProject(taskId: string): string | undefined { return this.deps.records().task(taskId)?.projectId; }
-  workflowProject(workflowId: string): string | null | undefined { return this.deps.state().workflows.find((workflow) => workflow.id === workflowId)?.projectId; }
   settings(): ControlSettings { return this.deps.state().settings; }
   /** The project of the first record the path names (PROJECT_ARGS); undefined when that record does not exist. */
   projectOfPath(args: Readonly<Record<string, string>>): string | undefined {
@@ -297,12 +291,12 @@ class ProjectScope implements VisibleScope {
     const change = changes.of(kind).get(id);
     if (!change || change.created) return false;
     if (kind === 'projects') return this.access.sees(id);
-    if (kind === 'agents' || kind === 'skills') return true;
+    if (kind === 'skills') return true;
     if (change.oldTaskId) {
       const task = changes.of('tasks').get(change.oldTaskId);
       return task?.oldProjectId ? this.access.sees(task.oldProjectId) : this.task(change.oldTaskId);
     }
-    return (kind === 'workflows' && change.oldProjectId === '') || this.access.sees(change.oldProjectId);
+    return this.access.sees(change.oldProjectId);
   }
   state(view: ControlState): ControlState {
     const { access } = this, filtered: Record<string, unknown> = { ...view };
@@ -316,9 +310,7 @@ class ProjectScope implements VisibleScope {
     set('messages', (messages) => messages.filter(this.taskMessage));
     set('plannerMessages', (messages) => messages.filter((message) => access.sees(message.projectId)));
     set('schedules', (schedules) => access.inProjects(schedules));
-    set('workflows', (workflows) => access.inProjects(workflows));
     for (const key of ['resolvedProviderSettings', 'projectStats', 'projectTeams', 'projectClaims', 'organizations', 'ignoredWorkItems', 'codeHostWatch'] as const) set(key, (record) => this.keyed(record as Record<string, unknown>));
-    set('agentAvailability', (availability) => Object.fromEntries(Object.entries(availability).map(([agentId, entry]) => [agentId, entry.runId && !this.run(entry.runId) ? { ...entry, runId: null } : entry])));
     if (view.generalWorkspace && !access.sees(view.generalWorkspace.id)) delete filtered.generalWorkspace;
     filtered.access = access.view();
     return filtered as unknown as ControlState;

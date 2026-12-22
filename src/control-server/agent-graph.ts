@@ -342,9 +342,9 @@ function conversationTranscript(run: Run, conversation: SessionConversation, war
   const start = tail ? Math.max(0, end - count) : 0;
   for (const entry of tail ? conversation.entries.slice(start, end) : conversation.entries) {
     const at = entry.at || run.startedAt;
-    if (entry.kind === 'user') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, agentId: null, authorType: 'user', authorName: 'User', text: entry.text, createdAt: at });
+    if (entry.kind === 'user') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, authorType: 'user', authorName: 'User', text: entry.text, createdAt: at });
     else if (entry.kind === 'agent' || entry.kind === 'summary') emit(entry.id, at, { type: 'assistant', message: { id: entry.id, content: [{ type: 'text', text: entry.text }] } });
-    else if (entry.kind === 'notice') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, agentId: null, authorType: 'system', authorName: 'System', text: entry.text, createdAt: at });
+    else if (entry.kind === 'notice') messages.push({ id: `${runId}:${entry.id}`, taskId: '', runId, authorType: 'system', authorName: 'System', text: entry.text, createdAt: at });
     else if (entry.kind === 'tool_use') emit(entry.id, at, { type: 'assistant', message: { id: entry.id, content: [{ type: 'tool_use', id: entry.callId, name: entry.name, input: entry.input }] } });
     else if (entry.kind === 'tool_result') emit(entry.id, at, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: entry.callId, content: entry.text, is_error: entry.isError }] } });
   }

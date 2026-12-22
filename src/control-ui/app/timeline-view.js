@@ -1,6 +1,6 @@
 'use strict';
 // The timeline view.
-// Timeline view: one row per agent (its profile, else its provider and model) and one bar per run of the tasks the toolbar shows,
+// Timeline view: one row per provider and model and one bar per run of the tasks the toolbar shows,
 // within the longest range. AIWSTimeline keeps its DOM between renders; this gathers the data and hands it the app's actions.
 let timelineView=null,timelineHistory=null;
 function releaseTimeline(){
@@ -27,9 +27,8 @@ function loadTimelineWindow(shown,from,to,live){
           if(timelineHistory!==entry||epoch!==recordCacheEpoch)return;
           for(const {id,taskId,startedAt,finishedAt,status,provider,executionInfo,executionSnapshot} of page){
             if(runById(id)&&!taskRecordLoads.get(taskId)?.extra.runs.has(id))continue;
-            // A bar never needs the prompt, reply, command queue or the full agent definition.
-            const agent=executionSnapshot?.agent,model=executionInfo?.model||executionSnapshot?.model;
-            entry.runs.set(id,{id,taskId,startedAt,finishedAt,status,provider,executionSnapshot:{model,agent:agent&&{id:agent.id,name:agent.name}}});
+            const model=executionInfo?.model||executionSnapshot?.model;
+            entry.runs.set(id,{id,taskId,startedAt,finishedAt,status,provider,executionSnapshot:{model}});
           }
         }
         if(timelineHistory!==entry||epoch!==recordCacheEpoch)return;
@@ -50,8 +49,8 @@ function renderTimeline(){
   runs.sort((a,b)=>a.startedAt.localeCompare(b.startedAt));
   const allProjects=activeScreen==='overview',requests=new Map(activeInputRequests().map(question=>[question.runId,question])),byTask=groupByTask(runs),rows=new Map();
   const bars=runs.map(run=>{
-    const item=shown.get(run.taskId),agent=run.executionSnapshot?.agent,model=run.executionInfo?.model||run.executionSnapshot?.model||'',row=agent?`agent:${agent.id}`:`provider:${run.provider}:${model}`,request=requests.get(run.id);
-    rows.set(row,{key:row,name:agent?state.agents.find(value=>value.id===agent.id)?.name||agent.name:providers[run.provider]||run.provider,model:model||(agent?providers[run.provider]||run.provider:t('Varsayılan model')),icon:providerIconPaths[run.provider]||''});
+    const item=shown.get(run.taskId),model=run.executionInfo?.model||run.executionSnapshot?.model||'',row=`provider:${run.provider}:${model}`,request=requests.get(run.id);
+    rows.set(row,{key:row,name:providers[run.provider]||run.provider,model:model||t('Varsayılan model'),icon:providerIconPaths[run.provider]||''});
     return {id:run.id,row,task:item.id,project:allProjects?projectName(taskProject(item)):'',title:item.title,start:Date.parse(run.startedAt),end:run.finishedAt?Date.parse(run.finishedAt):null,tone:request?'needs':window.AIWSUI.tone(run.status),label:request?t('Seni bekliyor'):runStatusLabel(run.status),startText:clock(run.startedAt),endText:run.finishedAt?clock(run.finishedAt):'',request:request?{id:request.id,kind:request.kind==='approval'?'approval':'question',terminal:request.source==='terminal',excerpt:requestExcerpt(request.text,180)}:null};
   });
   // A dependency joins the blocking task's last run started before the dependent task's latest run.

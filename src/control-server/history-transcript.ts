@@ -85,7 +85,7 @@ export async function readTranscriptPage(pointer: HistoryPointer, query: Transcr
       if (!pointer.related && !pointer.managed && typeof cwd === 'string' && !await insideSession(cwd)) return;
       const at = stamp(row.timestamp, pointer.session.createdAt); const uid = `history_${sourceId}_${start}`;
       const emit = (value: unknown): void => { events.push({ id: uid, runId: sourceId, taskId: null, type: 'stdout', message: `${JSON.stringify(value)}\n`, createdAt: at }); };
-      const user = (value: string, source = ''): void => { const output = typedCommand(value) || publicUserText(value); if (!output.trim()) return; if (pointer.session.provider === 'codex' && lastUser.text === output && lastUser.source !== source) return; messages.push({ id: `${uid}_user`, taskId: '', runId: sourceId, agentId: null, authorType: 'user', authorName: 'User', text: output.slice(0, 16000), createdAt: at }); lastUser = { text: output, source }; };
+      const user = (value: string, source = ''): void => { const output = typedCommand(value) || publicUserText(value); if (!output.trim()) return; if (pointer.session.provider === 'codex' && lastUser.text === output && lastUser.source !== source) return; messages.push({ id: `${uid}_user`, taskId: '', runId: sourceId, authorType: 'user', authorName: 'User', text: output.slice(0, 16000), createdAt: at }); lastUser = { text: output, source }; };
       if (pointer.session.provider === 'claude') {
         if (!pointer.related && row.isSidechain) return;
         // A message typed while the agent works is not a user record: it waits in a queue and reaches the agent as an attachment.

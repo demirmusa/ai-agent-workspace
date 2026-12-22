@@ -1,7 +1,7 @@
 'use strict';
 // The top-level render: draws every part of the shell for the current state, at most once per frame for server pushes.
 function renderScreen(current){
-  if(['agents','skills'].includes(activeScreen)){$('#run-control').hidden=true;renderLibrary();return;}
+  if(activeScreen==='skills'){$('#run-control').hidden=true;renderLibrary();return;}
   renderRunControl(current);
   // Screens other than a project board need a project only while the service has none: an empty workspace (app/workspaces.js) keeps them.
   if(current||activeScreen==='settings'||activeScreen!=='board'&&state.projects.length||window.AIWSPlugins?.isPage(activeScreen))renderBoard();

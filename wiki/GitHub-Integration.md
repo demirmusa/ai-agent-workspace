@@ -368,7 +368,6 @@ Labels are defined per project in **Project settings** and follow GitHub's rules
 - Later, import updates color and description of labels with the same name; export creates missing repository labels and never deletes labels that exist only on GitHub.
 - During sync, task labels and issue labels follow each other in both directions.
 
-A label restricts agent selection only if an agent declares it as a capability.
 
 ### Milestones
 

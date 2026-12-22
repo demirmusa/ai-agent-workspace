@@ -40,9 +40,9 @@ export const schedules = aggregate<TaskSchedule>({
     }).prefix('rec_'),
     timezone: text(), startAt: text(), endAt: text().nullable(), maxRuns: integer().nullable(), overlap: text(), catchUp: text(),
     task: struct<ScheduleTaskTemplate>({
-      title: text(), description: text(), agentId: text().nullable(), provider: text().optional(), model: text().optional(), reasoningEffort: text().optional(),
+      title: text(), description: text(), provider: text().optional(), model: text().optional(), reasoningEffort: text().optional(),
       command: command.optional(), skillIds: list(text('skill_id')), tags: list(text('name')), priority: integer(), terminalMode: text().optional(),
-      preferNativeTerminal: boolean().optional(), workflowId: text().nullable(), autoMerge: boolean().nullable(), baseBranch: text().optional(),
+      preferNativeTerminal: boolean().optional(), autoMerge: boolean().nullable(), baseBranch: text().optional(),
     }).prefix('t_'),
     nextRunAt: text().nullable(), lastRunAt: text().nullable(), lastTaskId: text().nullable(), runCount: integer(),
     lastOutcome: struct<ScheduleOutcome>({ at: text(), status: text(), message: text(), taskId: text().optional(), occurrence: text().optional() }).optional().prefix('lo_'),

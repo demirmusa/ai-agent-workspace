@@ -23,9 +23,7 @@ function seed(repos: Repositories): void {
   repos.workspaces.put(fixtures.workspace);
   repos.generalWorkspace.put(fixtures.generalWorkspace);
   [fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject].forEach((project, position) => repos.projects.put(project, { position }));
-  [fixtures.agent, fixtures.minimalAgent].forEach((item, position) => repos.agents.put(item, { position }));
   repos.skills.put(fixtures.skill);
-  [fixtures.workflow, fixtures.globalWorkflow].forEach((item, position) => repos.workflows.put(item, { position }));
   [fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask].forEach((task, position) => repos.tasks.put(task, { position }));
   [fixtures.fullRun, fixtures.liveRun].forEach((run, position) => repos.runs.put(run, { position }));
   repos.terminals.put(fixtures.terminal);
@@ -82,7 +80,7 @@ describe('relational records', () => {
       expect(page.previous).toEqual({ total: 1, usage: { totalTokens: 51_200, costUsd: 0.4125, costComplete: true } });
       expect(page.recent).toEqual({ done: 3, usage: { totalTokens: 5, costUsd: null, costComplete: false } });
       expect(page.projects).toEqual([{ projectId, live: 2, done: 1, total: 3, usage: page.chartUsage, chartTotal: 3, chartTokens: 51_205 }]);
-      expect(page.agents).toMatchObject([{ name: 'Codex', total: 3, live: 2, failed: 1 }, { name: fixtures.agent.name, total: 1, done: 1 }]);
+      expect(page.agents).toMatchObject([{ name: 'Codex', total: 3, live: 2, failed: 1 }, { name: 'claude', total: 1, done: 1 }]);
       expect(page.providers.find((provider) => provider.provider === 'codex')?.total).toBe(2);
       expect(page.medianSeconds).toBe(60);
       expect(page.nextExpiry).toBe(Date.parse(updatedAt) + 86_400_001);
@@ -193,9 +191,7 @@ describe('relational records', () => {
     expect(repos.projects.all()).toEqual([fixtures.fullProject, fixtures.azureProject, fixtures.minimalProject]);
     expect(repos.generalWorkspace.all()).toEqual([fixtures.generalWorkspace]);
     expect(repos.workspaces.all()).toEqual([fixtures.workspace]);
-    expect(repos.agents.all()).toEqual([fixtures.agent, fixtures.minimalAgent]);
     expect(repos.skills.all()).toEqual([fixtures.skill]);
-    expect(repos.workflows.all()).toEqual([fixtures.workflow, fixtures.globalWorkflow]);
     expect(repos.tasks.all()).toEqual([fixtures.fullTask, fixtures.minimalTask, fixtures.emptyTask]);
     expect(repos.runs.all()).toEqual([fixtures.fullRun, fixtures.liveRun]);
     expect(repos.terminals.all()).toEqual([fixtures.terminal]);
@@ -205,8 +201,6 @@ describe('relational records', () => {
     // toEqual ignores undefined keys; the key sets must match too.
     const task = repos.tasks.get('task_min')!;
     expect(Object.keys(task).sort()).toEqual(Object.keys(fixtures.minimalTask).sort());
-    expect('agentId' in task).toBe(false);
-    expect(repos.tasks.get('task_full')!.agentId).toBeNull();
     expect(repos.tasks.get('task_empty')).toStrictEqual(fixtures.emptyTask);
     expect(repos.projects.get('project_full')).toStrictEqual(fixtures.fullProject);
     expect(repos.runs.get('run_live')).toStrictEqual(fixtures.liveRun);
@@ -282,7 +276,6 @@ describe('relational records', () => {
     expect(repos.terminals.all()).toEqual([]);
     expect(repos.schedules.all()).toEqual([]);
     expect(repos.plannerMessages.all()).toEqual([]);
-    expect(repos.workflows.keys()).toEqual(['workflow_global']);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 

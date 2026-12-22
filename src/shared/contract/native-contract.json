@@ -127,5 +127,5 @@
     "controlOptions": { "--url": "value", "--json": "flag" }
   },
   "inspection": { "historyCommand": "history", "historyBytes": 2097152, "diffCommand": "diff", "totalsCommand": "totals", "gitBytes": 16777216 },
-  "nativeCommands": ["control ask", "control reply", "control session", "control ui", "control complete", "control request", "control organize", "control transfer", "control inspect", "control runs complete"]
+  "nativeCommands": ["control ask", "control reply", "control session", "control ui", "control complete", "control organize", "control transfer", "control inspect", "control runs complete"]
 }

@@ -12,7 +12,6 @@ const aiProviderInfo = aiProviders.info();
 
 export interface StateViewSources {
   handles: ReadonlyMap<string, RuntimeHandle>;
-  planningAgents: ReadonlySet<string>;
   organizations: ReadonlyMap<string, TaskOrganization>;
   draining: () => boolean;
   /** Registered code hosts and whether their plugin is on; the interface hides a host's sync controls while it is off. */
@@ -29,16 +28,6 @@ export interface StateViewSources {
   runUsage: (taskIds?: readonly string[]) => ReadonlyMap<string, TaskRunUsage>;
   /** Every task, run and question, read from the database without bringing them into memory (`all`). */
   allRecords: () => Pick<ControlState, 'tasks' | 'runs' | 'questions'>;
-}
-
-/** Whether each agent profile can take work now, and the run or planning request that holds it. */
-export function agentAvailability(state: ControlState, sources: Pick<StateViewSources, 'handles' | 'planningAgents'>): NonNullable<ControlState['agentAvailability']> {
-  const busyAgents = new Map<string, Run>();
-  for (const run of state.runs) { const agentId = run.executionSnapshot?.agent?.id; if (agentId && !busyAgents.has(agentId) && (!runEnded(run) || sources.handles.has(run.id))) busyAgents.set(agentId, run); }
-  return Object.fromEntries(state.agents.map((agent) => {
-    const run = busyAgents.get(agent.id), planning = sources.planningAgents.has(agent.id);
-    return [agent.id, { available: agent.enabled && !run && !planning, runId: run?.id ?? null, status: !agent.enabled ? 'disabled' : run?.status ?? (planning ? 'planning' : 'available') }];
-  }));
 }
 
 /** `projectTeams` of the view: each project's team, or nothing without sign-in. */
@@ -145,7 +134,7 @@ export function stateView(state: ControlState, sources: StateViewSources, includ
   // Project terminals are listed per project (GET /api/projects/:id/terminals), not as part of the state.
   const { terminals, ...rest } = state, claims = sources.claims();
   const projectTerminalStatus = projectTerminalStatuses(terminals);
-  return { ...rest, projectTerminalStatus, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, agentAvailability: agentAvailability(state, sources), projectStats: sources.projectStats(),
+  return { ...rest, projectTerminalStatus, ...(includeJournal ? sources.journal.newest() : {}), tasks, runs, questions: records.questions, projectStats: sources.projectStats(),
     resolvedProviderSettings: Object.fromEntries([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])].filter((project) => project.providerSettings).map((project) => [project.id, effectiveProviderSettings(state.settings, project)])),
     ...projectTeams([...state.projects, ...(state.generalWorkspace ? [state.generalWorkspace] : [])], sources.projectTeam),
     controllerId: claims.controller, projectClaims: claims.projects, organizations: Object.fromEntries(sources.organizations), aiProviders: aiProviderInfo, executionBackends: executionBackends.info(), codeHosts: sources.codeHosts(),

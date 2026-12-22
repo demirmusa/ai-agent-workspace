@@ -38,7 +38,7 @@ export const events = aggregate<ControlEvent>({
 
 export const messages = aggregate<TaskMessage>({
   table: 'messages', owner: 'message_id', prefix: 'message', key: { field: 'id' }, order: 'seq',
-  fields: { id: text(), taskId: text(), runId: text().nullable(), agentId: text().nullable(), authorType: text(), authorName: text(), text: text(), createdAt: text() },
+  fields: { id: text(), taskId: text(), runId: text().nullable(), authorType: text(), authorName: text(), text: text(), createdAt: text() },
   indexes: [{ name: 'messages_task', columns: ['task_id', 'seq'] }, { name: 'messages_run', columns: ['run_id', 'seq'], where: 'run_id IS NOT NULL' }],
 });
 

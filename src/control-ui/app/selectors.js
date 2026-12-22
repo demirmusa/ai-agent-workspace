@@ -47,18 +47,17 @@ const taskRuns=taskId=>derived('taskRuns',stateVersion,()=>groupByTask(state.run
 /** Pending questions and approvals of active runs, in state order. */
 const activeInputRequests=()=>derived('requests',stateVersion,()=>state.questions.filter(item=>item.status==='pending'&&activeRun(runById(item.runId))));
 const pending = taskId => derived('pending',stateVersion,()=>groupByTask(activeInputRequests())).get(taskId)||[];
-const taskAgent = item => state.agents.find(agent=>agent.id===item.agentId);
 // The agent a run executed as, or its provider when it ran without one.
-const runAgentName = run => run.executionSnapshot?.agent?.name||providers[run.provider]||run.provider;
+const runAgentName = run => providers[run.provider]||run.provider;
 const projectProviderSettings=(item=project())=>state.resolvedProviderSettings?.[item?.id]||state.settings;
 const defaultProvider = () => projectProviderSettings().defaultProvider || 'codex';
 // The latest agent run of each task (command runs excluded).
 const taskLastRun = item => derived('lastRun',stateVersion,()=>{const latest=new Map();for(const run of state.runs){if(run.provider==='command'||!run.taskId)continue;const current=latest.get(run.taskId);if(!current||Date.parse(run.startedAt)>Date.parse(current.startedAt))latest.set(run.taskId,run);}return latest;}).get(item.id);
-const taskProvider = item => item.providerOverride || taskAgent(item)?.provider || (!item.agentId&&taskLastRun(item)?.provider) || item.provider || defaultProvider();
-const taskAgentLabel = item => {const agent=taskAgent(item);if(agent)return agent.name;const custom=item.providerOverride||item.modelOverride,run=custom?null:taskLastRun(item),provider=item.providerOverride||run?.provider,model=item.modelOverride||run?.executionInfo?.model;return model||(provider&&providers[provider])||'';};
-const taskModel = item => item.modelOverride || taskAgent(item)?.model || item.model;
+const taskProvider = item => item.providerOverride || taskLastRun(item)?.provider || item.provider || defaultProvider();
+const taskAgentLabel = item => {const custom=item.providerOverride,run=custom?null:taskLastRun(item),provider=item.providerOverride||run?.provider,model=run?.executionInfo?.model;return model||(provider&&providers[provider])||'';};
+const taskModel = item => item.model;
 // Cards name the model next to the agent: the running run's reported model first, then the configured one.
-const taskCardLabel = (item,run) => {const label=taskAgentLabel(item)||globalThis.AIWSI18n.text('Otomatik agent'),last=run||taskLastRun(item),model=item.modelOverride||(last?.provider===taskProvider(item)?last.executionInfo?.model:'')||taskModel(item);return model&&!label.includes(model)?`${label} · ${model}`:label;};
+const taskCardLabel = (item,run) => {const label=taskAgentLabel(item)||globalThis.AIWSI18n.text('Otomatik agent'),last=run||taskLastRun(item),model=(last?.provider===taskProvider(item)?last.executionInfo?.model:'')||taskModel(item);return model&&!label.includes(model)?`${label} · ${model}`:label;};
 // Session continuations started from history belong to the sessions tab, not the board. All projects shows the open workspace's tasks (app/workspaces.js).
 const tasks = () => {const shown=activeScreen==='overview'?openWorkspaceFilter():null;return state.tasks.filter(item => !item.sessionContinuation&&(shown?shown(item.projectId):item.projectId === projectId));};
 /** Search text folded the same way on both sides: Turkish lower case, with dotted and dotless i treated alike (AIWS matches aiws). */

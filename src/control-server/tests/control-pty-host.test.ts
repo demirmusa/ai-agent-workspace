@@ -252,7 +252,7 @@ host.send({type:'start',id:'pty_1',executable:process.execPath,args:[program,fil
     await waitFor(() => service.terminal(run.id).output, (value) => value.includes('CLAUDE-TUI-READY'));
     // The agent confirmed its session, as a real one does through aiws control.
     const sessionId = service.run(run.id).sessionId!, at = new Date().toISOString();
-    service.task(task.id).sessions = [{ runId: run.id, provider: 'claude', sessionId, agentId: null, agentName: 'Claude', source: 'agent', recordedAt: at }];
+    service.task(task.id).sessions = [{ runId: run.id, provider: 'claude', sessionId, agentName: 'Claude', source: 'agent', recordedAt: at }];
     const first = JSON.parse(readFileSync(await waitFor(() => proof('claude'), Boolean), 'utf8')) as { pid: number };
     rmSync(proof('claude'));
     process.kill(service.run(run.id).pid!);

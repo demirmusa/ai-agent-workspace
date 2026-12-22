@@ -940,8 +940,7 @@ describe('control center renderer with the real local API', () => {
     await createProject();await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));element('#create-task').dispatchEvent(new window.KeyboardEvent('keydown',{key:'n',bubbles:true}));
     expect(element('#modal').hasAttribute('open')).toBe(true);expect(window.document.querySelector('#field-title')).not.toBeNull();
   });
-  it('filters task model dropdowns by provider and inherited agent, clears stale choices and saves the selection', async () => {
-    const agent=server.service.catalog.createAgent({name:'Claude profile',provider:'claude',model:'sonnet'});
+  it('filters task model dropdowns by provider, clears stale choices and saves the selection', async () => {
     await createProject();click('#create-task');
     const change=(selector:string,value:string)=>{input(selector,value);element(selector).dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);};
     const options=()=>[...element<HTMLSelectElement>('#field-model-choice').options].map(option=>option.value);
@@ -949,25 +948,9 @@ describe('control center renderer with the real local API', () => {
     expect(options()).toContain('gpt-6.1-sol');expect(options()).not.toContain('claude-sonnet-5-5');
     change('#field-model-choice','gpt-6.1-sol');expect(element<HTMLInputElement>('#field-model').value).toBe('gpt-6.1-sol');
     change('#field-provider','claude');expect(options()).toContain('claude-sonnet-5-5');expect(options()).not.toContain('gpt-6.1-sol');expect(element<HTMLInputElement>('#field-model').value).toBe('');
-    change('#field-agentId',agent.id);expect(element('#field-model-choice').textContent).toContain('Agenttan · sonnet');expect(options()).toContain('claude-opus-5-5');
     change('#field-model-choice','claude-opus-5-5');input('#field-title','Selected model');submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));
-    expect(server.service.snapshot().tasks[0]).toMatchObject({agentId:agent.id,modelOverride:'claude-opus-5-5'});
-  });
-  it('supports custom agent model IDs, preserves saved IDs and updates provider model lists', async () => {
-    click('#agents-nav');click('#create-task');
-    const change=(selector:string,value:string)=>{input(selector,value);element(selector).dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);};
-    change('#field-provider','opencode');
-    expect(element('#field-model-choice').textContent).toContain('openai/gpt-5');
-    change('#field-model-choice','__custom__');expect(element<HTMLInputElement>('#field-model').hidden).toBe(false);
-    input('#field-model','gateway/private-model');input('#field-name','Custom model profile');submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().agents).toHaveLength(1));
-    const agent=server.service.snapshot().agents[0]!;expect(agent.model).toBe('gateway/private-model');
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click(`[data-edit-agent="${agent.id}"]`);
-    expect(element<HTMLSelectElement>('#field-model-choice').value).toBe('gateway/private-model');
-    change('#field-provider','claude');expect(element<HTMLInputElement>('#field-model').value).toBe('');expect(element('#field-model-choice').textContent).not.toContain('gateway/private-model');
-    change('#field-model-choice','claude-haiku-5-5');submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().agents[0]).toMatchObject({provider:'claude',model:'claude-haiku-5-5'}));
+    expect(server.service.snapshot().tasks[0]).toMatchObject({provider:'claude',model:'claude-opus-5-5'});
   });
   it('uses the one provider, model and reasoning picker on every screen', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const item=server.service.createTask({projectId:project.id,title:'Shared picker'});
@@ -976,7 +959,6 @@ describe('control center renderer with the real local API', () => {
     const panel=(trigger:string)=>{const button=element(trigger);expect(button.classList.contains('model-trigger')).toBe(true);button.click();const menu=element(`#${button.getAttribute('aria-controls')}`);expect(menu.hidden).toBe(false);for(const part of ['.model-providers','.model-menu-list','.model-reasoning'])expect(menu.querySelector(part),part).not.toBeNull();return menu;};
     const closeModal=async()=>{click('#close-modal');await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));};
     click('#create-task');panel('#field-model-trigger');await closeModal();
-    click('#agents-nav');click('#create-task');panel('#field-model-trigger');await closeModal();
     click('[data-project]');click('#project-tab-schedules');click('[data-action="new-schedule"]');panel('.schedule-composer-bar .model-trigger');await closeModal();
     click('#project-tab-board');await wait(()=>expect(window.document.querySelector(`[data-card-agent="${item.id}"]`)).not.toBeNull());
     click(`[data-card-agent="${item.id}"]`);for(const part of ['.model-providers','.model-menu-list','.model-reasoning'])expect(element(`.card-agent-picker .model-menu ${part}`)).toBeTruthy();click(`[data-card-agent="${item.id}"]`);expect(window.document.querySelector('.card-agent-picker')).toBeNull();
@@ -1315,7 +1297,7 @@ describe('control center renderer with the real local API', () => {
     const append=(i:number)=>{
       const base={taskId:task.id,runId:null,createdAt:new Date(Date.UTC(2026,0,1,0,0,i)).toISOString()};
       journal.appendEvent({...base,id:'e'+i,type:i===0?'completed':'stdout',message:'event '+i});
-      journal.appendMessage({...base,id:'m'+i,agentId:null,authorType:i===0?'agent':i<3?'system':'user',authorName:'Agent',text:i===1?'event 0':'message '+i});
+      journal.appendMessage({...base,id:'m'+i,authorType:i===0?'agent':i<3?'system':'user',authorName:'Agent',text:i===1?'event 0':'message '+i});
     };
     for(let i=0;i<309;i++)append(i);
     await server.service.store.flush();
@@ -1393,7 +1375,7 @@ describe('control center renderer with the real local API', () => {
   it('closes a finished task with its reply or completion summary, not the agent\'s last chat line', async () => {
     await createProject();await createTask('Final status');click('[data-detail-tab="info"]');
     const task=server.service.snapshot().tasks[0]!,state=server.service.store.state as any,journal=server.service.store.journal,createdAt=new Date().toISOString();
-    const message=(id:string,authorType:string,text:string,runId:string)=>({id,taskId:task.id,agentId:null,authorName:authorType,authorType,text,runId,createdAt});
+    const message=(id:string,authorType:string,text:string,runId:string)=>({id,taskId:task.id,authorName:authorType,authorType,text,runId,createdAt});
     const completed=(id:string,text:string,runId:string)=>({id,taskId:task.id,type:'completed',message:text,createdAt,runId});
     const finalStatus=()=>window.document.querySelector('.task-final-status .task-description')?.textContent?.trim();
     const refresh=(priority:number)=>{state.tasks.find((item:any)=>item.id===task.id).status='done';server.service.updateTask(task.id,{priority});};
@@ -1508,11 +1490,11 @@ describe('control center renderer with the real local API', () => {
   });
   it('edits every task field inline from the Bilgiler tab and persists each through the API', async () => {
     await withLibrary();
-    const skill=server.service.catalog.createSkill({name:'Inline skill',content:'# Skill',files:[]});const agent=server.service.catalog.createAgent({name:'Inline agent',provider:'claude',model:'sonnet'});
-    await createProject();const project=server.service.snapshot().projects[0]!;const workflow=server.service.workflows.create({name:'Inline workflow',steps:[{id:'one',name:'Implement',agentId:agent.id,instructions:'',condition:'always'}]});
+    const skill=server.service.catalog.createSkill({name:'Inline skill',content:'# Skill',files:[]});
+    await createProject();const project=server.service.snapshot().projects[0]!;
     await createTask('Inline fields');const id=server.service.snapshot().tasks[0]!.id,saved=()=>server.service.task(id);
     click('[data-detail-tab="info"]');
-    for(const selector of ['#info-title','#info-priority','#detail-status','#info-agentId','#info-model-trigger','#info-provider','#info-model-choice','#info-tags','#info-blocked-search','#info-workflowId','#info-workflowRequested','#info-baseBranch','#info-deployRequested','#info-autoMerge','input[name="info-skillIds"]'])expect(window.document.querySelector(selector),selector).not.toBeNull();
+    for(const selector of ['#info-title','#info-priority','#detail-status','#info-model-trigger','#info-provider','#info-model-choice','#info-tags','#info-blocked-search','#info-baseBranch','#info-autoMerge','input[name="info-skillIds"]'])expect(window.document.querySelector(selector),selector).not.toBeNull();
     expect(element('.issue-sidebar').textContent).toContain('Ayrıntılar');expect(element('.issue-timestamps').textContent).toContain(id);
     // The interface comes from the run itself; the info tab no longer offers a picker.
     expect(window.document.querySelector('#info-terminalMode')).toBeNull();
@@ -1526,12 +1508,7 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect([...element<HTMLSelectElement>('#info-model-choice').options].map(option=>option.value)).toContain('claude-opus-5-5'));commit('#info-model-choice','claude-opus-5-5');await wait(()=>expect(saved().model).toBe('claude-opus-5-5'));
     await wait(()=>expect(element<HTMLInputElement>('#info-model').value).toBe('claude-opus-5-5'));commit('#info-reasoningEffort','high');await wait(()=>expect(saved()).toMatchObject({model:'claude-opus-5-5',reasoningEffort:'high'}));
     commit('#info-model-choice','__custom__');expect(element<HTMLInputElement>('#info-model').hidden).toBe(false);edit('#info-model','gateway/custom');await wait(()=>expect(saved().model).toBe('gateway/custom'));
-    commit('#info-agentId',agent.id);await wait(()=>expect(saved()).toMatchObject({agentId:agent.id,provider:'claude'}));expect(saved().providerOverride).toBeUndefined();
-    await wait(()=>expect(element('#info-model-choice option[value=""]').textContent).toContain('sonnet'));
     element<HTMLInputElement>(`input[name="info-skillIds"][value="${skill.id}"]`).checked=true;commit(`input[name="info-skillIds"][value="${skill.id}"]`);await wait(()=>expect(saved().skillIds).toEqual([skill.id]));
-    commit('#info-workflowId',workflow.id);await wait(()=>expect(saved().workflowId).toBe(workflow.id));
-    element<HTMLInputElement>('#info-workflowRequested').checked=true;commit('#info-workflowRequested');await wait(()=>expect(saved().workflowRequested).toBe(true));
-    element<HTMLInputElement>('#info-deployRequested').checked=true;commit('#info-deployRequested');await wait(()=>expect(saved().requestedActions).toEqual(['deploy']));
     element<HTMLInputElement>('#info-autoMerge').checked=true;commit('#info-autoMerge');await wait(()=>expect(saved().autoMerge).toBe(true));
     commit('#info-priority','1');await wait(()=>expect(saved().priority).toBe(1));
     commit('#detail-status','review');await wait(()=>expect(saved().status).toBe('review'));commit('#detail-status','backlog');await wait(()=>expect(saved().status).toBe('backlog'));
@@ -1783,7 +1760,7 @@ describe('control center renderer with the real local API', () => {
   async function remountRenderer(preferences: Record<string,string> = {}): Promise<void> {
     await closeWindow(window, pageIdle);await mountRenderer(preferences);
   }
-  // Agents, skills and workflows are off by default; tests of those features turn the library back on.
+  // Skills are off by default; tests of those features turn the library back on.
   const withLibrary = () => remountRenderer({'aiws.library':'on'});
   beforeEach(async () => {
     nativeEvidence={processes:[],owners:{}};
@@ -1841,7 +1818,7 @@ describe('control center renderer with the real local API', () => {
   it('creates tasks in the selected backlog or ready column and hides other creation buttons', async () => {
     await createProject();
     // Keep ready tasks queued so persistence can be checked without starting a provider.
-    server.service.catalog.createAgent({name:'Unavailable worker',provider:'codex',enabled:false});
+    server.service.updateSettings({systemEnabled:false});
     for(const status of ['running','review','done']) {
       expect(window.document.querySelector(`[data-drop-status="${status}"] [data-new-status]`)).toBeNull();
     }
@@ -1974,7 +1951,7 @@ describe('control center renderer with the real local API', () => {
     const base={taskId:task.id,executionMode:'native',pendingCommands:[],continuation:0,terminalMode:'stream'} as const;
     server.service.store.state.runs.push({...base,id:'run_first_agent',provider:'claude',status:'cancelled',startedAt:at(-60_000),finishedAt:at(-30_000),exitCode:130,sessionId:'claude-session'} as never,
       {...base,id:'run_second_agent',provider:'codex',status:'running',startedAt:at(-20_000),finishedAt:null,exitCode:null,handoff:{fromRunId:'run_first_agent',fromProvider:'claude',fromAgentName:'claude',mode:'fresh',reason:'5-hour limit reached'}} as never);
-    const message=(id:string,runId:string,text:string,offset:number)=>({id,taskId:task.id,runId,agentId:null,authorType:'agent',authorName:'Agent',text,createdAt:at(offset)});
+    const message=(id:string,runId:string,text:string,offset:number)=>({id,taskId:task.id,runId,authorType:'agent',authorName:'Agent',text,createdAt:at(offset)});
     for(const entry of [message('m1','run_first_agent','FIRST_AGENT_WORK',-50_000) as never,message('m2','run_second_agent','SECOND_AGENT_WORK',-10_000) as never])server.service.store.journal.appendMessage(entry as never);
     Object.assign(server.service.store.state.tasks[0]!,{currentRunId:'run_second_agent',status:'running',provider:'codex'});
     broadcastEdits();click('#detail-tab-console');
@@ -2016,14 +1993,13 @@ describe('control center renderer with the real local API', () => {
     expect(element<HTMLSelectElement>('#settings-field-agentHandoffMode').value).toBe('transcript');
   });
 
-  it('shows run model, effort, branch and worktree independently of later profile changes', async () => {
+  it('shows run model, effort, branch and worktree independently of later task changes', async () => {
     await createProject(); await createTask('Execution details');
     const task=server.service.snapshot().tasks[0]!;
-    const agent=server.service.catalog.createAgent({name:'Original agent',provider:'codex',model:'future-model'});
     const run: import('../../control-server/types.js').Run={id:'execution-details',taskId:task.id,status:'running',provider:'codex',startedAt:new Date().toISOString(),finishedAt:null,exitCode:null,executionMode:'native',pendingCommands:[],continuation:0,
-      executionSnapshot:{agent:{...agent,model:'gpt-6.1-sol'},skills:[],provider:'codex',model:'gpt-6.1-sol',instructions:'',context:'',task:{title:task.title,description:''},createdAt:new Date().toISOString()},
+      executionSnapshot:{skills:[],provider:'codex',model:'gpt-6.1-sol',instructions:'',context:'',task:{title:task.title,description:''},createdAt:new Date().toISOString()},
       executionInfo:{model:'gpt-6.1-sol',modelSource:'reported',reasoningEffort:'medium',branch:'feature/<details>',worktreePath:directory,cwd:directory}};
-    server.service.store.state.runs.push(run);Object.assign(server.service.store.state.tasks[0]!,{currentRunId:run.id,status:'running',agentId:agent.id});
+    server.service.store.state.runs.push(run);Object.assign(server.service.store.state.tasks[0]!,{currentRunId:run.id,status:'running',model:'future-model'});
     broadcastEdits();
     click('#detail-tab-info');
     await wait(()=>expect(element('[data-execution-model]').textContent).toContain('gpt-6.1-sol'));
@@ -2044,11 +2020,8 @@ describe('control center renderer with the real local API', () => {
     click('#project-tab-settings');click('#settings-tab-danger');click('[data-action="delete-project"]');assertModalShell();expect(window.document.activeElement?.textContent).toBe('Vazgeç');click('#close-modal');click('#project-tab-board');
     click('#create-task');assertModalShell();expect(element('#modal').getAttribute('data-size')).toBe('wide');click('#close-modal');await createTask('Modal task');click('.panel-actions [data-action="delete-task"]');assertModalShell();click('#close-modal');click('#close-panel');
     window.eval('showAccessTokenDialog()');assertModalShell();expect(window.document.activeElement?.id).toBe('field-token');click('#close-modal');
-    const agent=server.service.catalog.createAgent({name:'Modal agent',provider:'codex'}),skill=server.service.catalog.createSkill({name:'Modal skill',content:'# Skill instructions',files:[]});const workflow=server.service.workflows.create({name:'Modal workflow',steps:[{id:'first',name:'Implement',agentId:agent.id,instructions:'Do the task',condition:'always'}]});
-    click('#agents-nav');click('#create-task');assertModalShell();click('#close-modal');await wait(()=>expect(window.document.querySelector('[data-edit-agent="'+agent.id+'"]')).not.toBeNull());click('[data-edit-agent="'+agent.id+'"]');assertModalShell();click('[data-delete-agent]');assertModalShell();click('#close-modal');
-    click('[data-agent-library="templates"]');await wait(()=>expect(window.document.querySelector('[data-preview-template]')).not.toBeNull());element('[data-preview-template]').focus();click('[data-preview-template]');assertModalShell();expect(element('.modal-footer').textContent).toContain('Kapat');click('#clone-agent-template');assertModalShell();expect(window.document.activeElement?.id).toBe('field-name');click('#close-modal');
-    click('#skills-nav');click('#create-task');assertModalShell();input('#field-content','# Long editor\n'+('Useful instructions\n'.repeat(1000)));expect(element('#field-content').closest('.modal-body')).not.toBeNull();click('#close-modal');click('[data-edit-skill="'+skill.id+'"]');assertModalShell();click('[data-delete-skill]');assertModalShell();click('#close-modal');click('[data-action="import-skill-folder"]');assertModalShell();click('#close-modal');
-    click('#workflows-nav');click('#create-task');assertModalShell();click('#close-modal');click('[data-edit-workflow="'+workflow.id+'"]');assertModalShell();click('[data-delete-workflow]');assertModalShell();click('#close-modal');
+    const skill=server.service.catalog.createSkill({name:'Modal skill',content:'# Skill instructions',files:[]});
+    click('#skills-nav');await wait(()=>expect(window.document.querySelector(`[data-edit-skill="${skill.id}"]`)).not.toBeNull());click('#create-task');assertModalShell();input('#field-content','# Long editor\n'+('Useful instructions\n'.repeat(1000)));expect(element('#field-content').closest('.modal-body')).not.toBeNull();click('#close-modal');click('[data-edit-skill="'+skill.id+'"]');assertModalShell();click('[data-delete-skill]');assertModalShell();click('#close-modal');click('[data-action="import-skill-folder"]');assertModalShell();click('#close-modal');
     const css=await uiStyleSource();expect(css).toContain('.app-modal .modal-body{flex:1;min-height:0;overflow-y:auto');expect(css).toContain('.app-modal .modal-footer{display:flex;flex:none');expect(css).toContain('.app-modal[data-size=wide]');
   });
   it('shows a multi-user service\'s sign-in choices and the account menu, and signs out with the session\'s CSRF token', async () => {
@@ -2804,10 +2777,8 @@ describe('control center renderer with the real local API', () => {
   });
 
 
-  it('leaves the task interface to the profile or the PTY default and keeps the agent profile terminal choice', async () => {
+  it('leaves the task interface to the PTY default', async () => {
     await createProject();click('#create-task');expect(window.document.querySelector('#field-terminalMode')).toBeNull();input('#field-title','Native preference');submit('#modal form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));const first=server.service.snapshot().tasks[0]!;expect(first.terminalMode).toBeUndefined();expect(server.service.snapshot().runs).toHaveLength(0);
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));const legacy=server.service.catalog.createAgent({name:'Explicit stream profile',provider:'codex',terminalMode:'stream'});await wait(()=>expect(element('#agents-count').textContent).toBe('1'));click('#create-task');input('#field-title','Keep explicit profile stream');input('#field-agentId',legacy.id);element('#field-agentId').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);submit('#modal form');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));expect(server.service.snapshot().tasks[1]).toMatchObject({agentId:legacy.id});expect(server.service.snapshot().tasks[1]?.terminalMode).toBeUndefined();expect(server.service.snapshot().agents[0]?.terminalMode).toBe('stream');
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click('#agents-nav');click('#create-task');expect(element<HTMLSelectElement>('#field-terminalMode').value).toBe('pty');input('#field-provider','command');element('#field-provider').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);expect(element<HTMLSelectElement>('#field-terminalMode').value).toBe('stream');input('#field-terminalMode','pty');element('#field-terminalMode').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);input('#field-provider','codex');element('#field-provider').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);expect(element<HTMLSelectElement>('#field-terminalMode').value).toBe('pty');click('#close-modal');click('[data-edit-agent="'+legacy.id+'"]');expect(element<HTMLSelectElement>('#field-terminalMode').value).toBe('stream');
   });
 
 
@@ -2902,7 +2873,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('#task-advanced').hasAttribute('open')).toBe(false);
     expect(window.document.querySelector('#task-ai-intake')).toBeNull();expect(window.document.querySelector('#task-ai-message')).toBeNull();expect(element('#task-open-ai').hidden).toBe(false);
     expect(element('#field-title').closest('#task-advanced')).toBeNull();expect(element('#field-description').closest('#task-advanced')).toBeNull();
-    expect(element('#field-agentId').closest('#task-execution')).not.toBeNull();expect(element('#field-agentId').closest('#task-advanced')).toBeNull();
+    expect(element('#field-provider').closest('#task-execution')).not.toBeNull();expect(element('#field-provider').closest('#task-advanced')).toBeNull();
     for(const selector of ['#field-priority','#blocked-by-search','#field-status','#field-usageProvider','#field-tags','#field-baseBranch'])expect(element(selector).closest('#task-advanced')).not.toBeNull();
     expect(element('.modal-header').closest('.task-editor-scroll')).toBeNull();expect(element('.modal-footer').closest('.task-editor-scroll')).toBeNull();
     expect(element('#modal').classList.contains('task-editor-modal')).toBe(true);
@@ -2923,7 +2894,7 @@ describe('control center renderer with the real local API', () => {
       expect(element(selector!).closest('.task-option-panel')?.id).toBe(`task-options-${id}`);
     }
     for(const selector of ['#field-workflowId','input[name="deployRequested"]','input[name="skillIds"]'])expect(window.document.querySelector(selector),selector).toBeNull();
-    expect(element('#field-title').closest('.form-field')?.nextElementSibling?.id).toBe('task-execution');expect(element('#field-agentId').closest('#task-execution')).not.toBeNull();
+    expect(element('#field-title').closest('.form-field')?.nextElementSibling?.id).toBe('task-execution');expect(element('#field-provider').closest('#task-execution')).not.toBeNull();
     (element('#task-advanced') as HTMLDetailsElement).open=true;
     expect(element('#task-options-planning').hidden).toBe(false);expect(element('#task-options-labels').hidden).toBe(true);
     click('#task-tab-labels');expect(element('#task-options-labels').hidden).toBe(false);expect(element('#task-options-planning').hidden).toBe(true);expect(element('#task-tab-labels').getAttribute('aria-selected')).toBe('true');
@@ -2987,19 +2958,14 @@ describe('control center renderer with the real local API', () => {
     expect(window.document.querySelectorAll('[data-info-row="usageTrigger"]')).toHaveLength(1);expect(infoRows()).not.toContain('usageTrigger');
     expect(element('#info-save-status').textContent).not.toBe('');
   });
-  it('hides the agent library, skills and workflows until the library is turned on', async () => {
+  it('keeps profiles and workflows absent when the skill library is turned on', async () => {
     expect(element('.library-nav').hidden).toBe(true);
     await createProject();await createTask('Plain task');click('[data-detail-tab="info"]');
     for(const selector of ['#info-agentId','input[name="info-skillIds"]','#info-workflowId','#info-deployRequested','#issue-workflow-title','#info-terminalMode'])expect(window.document.querySelector(selector),selector).toBeNull();
     expect(element('#issue-git-title').textContent).toBe('Git');expect(element('#issue-git-title').closest('.issue-panel')?.querySelector('#info-baseBranch')).not.toBeNull();
-    const agent=server.service.catalog.createAgent({name:'Visible agent',provider:'codex'});server.service.workflows.create({name:'Visible workflow',steps:[{id:'one',name:'Implement',agentId:agent.id,instructions:'',condition:'always'}]});
-    await wait(()=>expect(window.document.querySelector('#info-agentId')).not.toBeNull());
-    expect(window.document.querySelector('#issue-workflow-title')).toBeNull();
-    await withLibrary();expect(element('.library-nav').hidden).toBe(false);
+    await withLibrary();expect(element('.library-nav').hidden).toBe(false);expect(window.document.querySelector('#agents-nav,#workflows-nav')).toBeNull();
     click(`[data-open-task="${server.service.snapshot().tasks[0]!.id}"]`);click('[data-detail-tab="info"]');
-    await wait(()=>expect(element('#issue-workflow-title').closest('.issue-panel')?.querySelector('#info-workflowId')).not.toBeNull());
-    expect(element('#issue-workflow-title').closest('.issue-panel')?.querySelector('#info-baseBranch')).toBeNull();
-    const id=server.service.snapshot().tasks[0]!.id;server.service.updateTask(id,{provider:'command',agentId:null,command:{executable:process.execPath,args:['-e','setTimeout(()=>{},200)']},terminalMode:'stream'});
+    const id=server.service.snapshot().tasks[0]!.id;server.service.updateTask(id,{provider:'command',command:{executable:process.execPath,args:['-e','setTimeout(()=>{},200)']},terminalMode:'stream'});
     const run=server.service.startTask(id);await wait(()=>expect(element(`#issue-run-title`).closest('.issue-panel')?.querySelector(`[data-run-summary="${run.id}"]`)).not.toBeNull());await server.service.stop(run.id);
   });
   it('refreshes provider models only on request and offers them in model pickers', async () => {
@@ -3009,7 +2975,7 @@ describe('control center renderer with the real local API', () => {
     click('[data-provider-models-refresh="claude"]');
     await wait(()=>expect(element('[data-provider-models="claude"]').textContent).toContain('Claude Code model catalog'));
     expect(list).toHaveBeenCalledTimes(1);expect(list).toHaveBeenCalledWith('claude');expect(server.service.snapshot().providerModels?.claude?.models).toEqual([{id:'claude-next-1',name:'Next 1'}]);
-    click('#agents-nav');click('#create-task');const field=element<HTMLSelectElement>('#field-provider');field.value='claude';field.dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
+    click('[data-project]');click('#create-task');const field=element<HTMLSelectElement>('#field-provider');field.value='claude';field.dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
     const options=[...element<HTMLSelectElement>('#field-model-choice').options];expect(options.map(option=>option.value)).toContain('claude-next-1');expect(options.map(option=>option.value)).not.toContain('claude-opus-5-5');
     expect(options.find(option=>option.value==='claude-next-1')?.textContent).toBe('Next 1 · claude-next-1');expect(list).toHaveBeenCalledTimes(1);
   });
@@ -3049,10 +3015,9 @@ describe('control center renderer with the real local API', () => {
     server.service.updateSettings({defaultProvider:'claude'});
     expect(server.service.createTask({projectId:project.id,title:'Explicit project default stays'}).provider).toBe('codex');
   });
-  it('keeps disabled models out of new pickers even when other tasks and agents used them', async () => {
+  it('keeps disabled models out of new pickers even when other tasks used them', async () => {
     server.service.store.state.providerModels={codex:{models:[{id:'gpt-6-luna',name:'GPT-6-Luna'},{id:'gpt-6.1-sol',name:'GPT-6.1-Sol'}],refreshedAt:new Date().toISOString(),source:'test'}};
     await createProject();const project=server.service.snapshot().projects[0]!;
-    server.service.catalog.createAgent({name:'Old Luna profile',provider:'codex',model:'gpt-6-luna'});
     server.service.createTask({projectId:project.id,title:'Old Luna task',provider:'codex',model:'gpt-6-luna'});
     server.service.updateSettings({disabledModels:{codex:['gpt-6-luna']}});
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));
@@ -3060,8 +3025,6 @@ describe('control center renderer with the real local API', () => {
     expect(window.document.querySelector('#field-model-menu [data-model-value="gpt-6-luna"]')).toBeNull();
     expect([...element<HTMLSelectElement>('#field-model-choice').options].map(option=>option.value)).not.toContain('gpt-6-luna');
     expect(element('#field-model-menu').textContent).toContain('GPT-6.1-Sol');click('#close-modal');
-    click('#agents-nav');click('#create-task');click('#field-model-trigger');
-    expect(window.document.querySelector('#field-model-menu [data-model-value="gpt-6-luna"]')).toBeNull();click('#close-modal');
     click('#settings-button');click('#settings-tab-providers');
     expect(window.document.querySelector('[name^="providerEnv-"]')).toBeNull();
     click('[data-provider-models-manage="codex"]');
@@ -3361,37 +3324,28 @@ describe('control center renderer with the real local API', () => {
   it('opens the shared agent picker from the card agent chip and saves the chosen provider and model', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;const item=server.service.createTask({projectId:project.id,title:'Pick an agent'});
     // Profiles are listed only once at least one exists.
-    server.service.catalog.createAgent({name:'Card profile',provider:'claude'});await wait(()=>expect(element('#agents-count').textContent).toBe('1'));
     await wait(()=>expect(window.document.querySelectorAll('.task-card')).toHaveLength(1));
     click(`[data-card-agent="${item.id}"]`);expect(element('#modal').hasAttribute('open')).toBe(false);expect(element('#task-panel').hidden).toBe(true);expect(element('.card-agent-picker .model-menu').classList.contains('popup-menu')).toBe(true);
-    expect(element('.card-agent-picker .model-providers').textContent).toContain('Agent profili');
+    expect(element('.card-agent-picker .model-providers').textContent).not.toContain('Agent profili');
     click('.card-agent-picker [data-provider-value="codex"]');expect(window.document.querySelector('.card-agent-picker')).not.toBeNull();expect(server.service.snapshot().tasks[0]!.providerOverride).toBeUndefined();
     const value=element('.card-agent-picker .model-option[data-row]').dataset.modelValue!;click(`.card-agent-picker .model-option[data-model-value="${value}"]`);
     await wait(()=>expect(server.service.snapshot().tasks[0]).toMatchObject({provider:'codex',model:value}));
     expect(window.document.querySelector('.card-agent-picker')).toBeNull();
   });
-  it('previews a bundled community template and creates an editable attributed profile only on Save', async () => {
-    click('#agents-nav');click('[data-agent-library="templates"]');await wait(()=>expect(window.document.querySelectorAll('.template-card').length).toBeGreaterThan(100));expect(server.service.snapshot().agents).toHaveLength(0);
-    input('#agent-template-search','.NET');element('#agent-template-search').dispatchEvent(new window.Event('input',{bubbles:true}) as unknown as Event);expect(window.document.querySelectorAll('.template-card').length).toBeGreaterThan(0);expect(element('#board').textContent).toContain('MIT');
-    click('[data-preview-template]');expect(element('.template-preview pre').textContent?.length).toBeGreaterThan(100);expect(element('.template-preview').textContent).toContain('Revizyon:');click('#clone-agent-template');expect(server.service.snapshot().agents).toHaveLength(0);expect(element<HTMLInputElement>('#field-provider').value).toBe('codex');input('#field-name','My .NET specialist');input('#field-provider','codex');input('#field-instructions','User customized template instructions');submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().agents).toHaveLength(1));const agent=server.service.snapshot().agents[0]!;expect(agent.name).toBe('My .NET specialist');expect(agent.provider).toBe('codex');expect(agent.instructions).toBe('User customized template instructions');expect(agent.templateSource?.license).toBe('MIT');click('[data-agent-library="mine"]');expect(element('.library-list').textContent).toContain('My .NET specialist');
-  });
-
-
   it('keeps user edits while AI refines workspace drafts, offers retry, and creates only on explicit action', async () => {
-    await createProject();const profile=server.service.catalog.createAgent({name:'Draft profile',provider:'codex',instructions:'Keep useful context',context:'Project context',skillIds:[],enabled:true});
+    await createProject();
     let resolveDraft!: (value: unknown) => void;const draft=vi.spyOn(server.service,'draft').mockImplementation(()=>new Promise(resolve=>{resolveDraft=resolve;}) as never);
-    await wait(()=>expect(element('#agents-count').textContent).toBe('1'));click('#ai-create-task');sendAI('Prepare a frontend task');await wait(()=>expect(draft).toHaveBeenCalledTimes(1));
+    click('#ai-create-task');sendAI('Prepare a frontend task');await wait(()=>expect(draft).toHaveBeenCalledTimes(1));
     resolveDraft({reply:'First proposal',drafts:[{key:'d1',title:'AI title',description:'AI criteria',status:'backlog',priority:2,dependsOn:[],dependsOnDrafts:[]}]});
     await wait(()=>expect(element('[data-ai-draft="d1"] [data-ai-title]').textContent).toBe('AI title'));
-    expect(element('[data-ai-draft="d1"] [data-ai-agent-field]').hidden).toBe(false);expect(element('[data-ai-draft="d1"] [data-ai-labels]').hidden).toBe(true);expect(element('[data-ai-draft="d1"] [data-ai-dependencies]').hidden).toBe(true);expect(element('[data-ai-draft="d1"] [data-ai-extra]').hidden).toBe(true);
+    expect(element('[data-ai-draft="d1"] [data-ai-labels]').hidden).toBe(true);expect(element('[data-ai-draft="d1"] [data-ai-dependencies]').hidden).toBe(true);expect(element('[data-ai-draft="d1"] [data-ai-extra]').hidden).toBe(true);
     expect(element<HTMLSelectElement>('[data-ai-draft="d1"] [id$="-model-choice"]').options.length).toBeGreaterThan(1);expect(element('[data-ai-draft="d1"] .model-trigger').classList.contains('ai-select-chip')).toBe(true);
     edit('[data-ai-draft="d1"] [data-field="priority"]','1');expect(element('[data-ai-draft="d1"] [data-ai-badges]').textContent).toContain('1');
     sendAI('Make it high priority with Claude');await wait(()=>expect(draft).toHaveBeenCalledTimes(2));
     expect(draft.mock.calls[1]![1]).toMatchObject({mode:'workspace',messages:[{role:'user',text:'Prepare a frontend task'},{role:'assistant',text:'First proposal'}],drafts:[{key:'d1',title:'AI title',description:'AI criteria',priority:1,userEdited:['priority']}]});
-    resolveDraft({reply:'Refined',drafts:[{key:'d1',title:'AI title 2',description:'AI criteria 2',status:'backlog',priority:3,agentId:profile.id,provider:'claude',model:'my-model',tags:['frontend'],dependsOn:[],dependsOnDrafts:[]}]});
+    resolveDraft({reply:'Refined',drafts:[{key:'d1',title:'AI title 2',description:'AI criteria 2',status:'backlog',priority:3,provider:'claude',model:'my-model',tags:['frontend'],dependsOn:[],dependsOnDrafts:[]}]});
     await wait(()=>expect(element('[data-ai-draft="d1"] [data-ai-title]').textContent).toBe('AI title 2'));
-    expect(element<HTMLSelectElement>('[data-ai-draft="d1"] [data-field="priority"]').value).toBe('1');expect(element<HTMLSelectElement>('[data-ai-draft="d1"] [data-field="agentId"]').value).toBe(profile.id);
+    expect(element<HTMLSelectElement>('[data-ai-draft="d1"] [data-field="priority"]').value).toBe('1');
     expect(element<HTMLInputElement>('[data-ai-draft="d1"] input[name="model"]').value).toBe('my-model');expect(element('[data-ai-draft="d1"] .model-trigger').title).toContain('Claude Code');expect(element('[data-ai-draft="d1"] [data-ai-labels]').textContent).toContain('frontend');
     expect(element('[data-ai-draft="d1"] [data-ai-badges]').textContent).toContain('AI güncelledi');expect(server.service.snapshot().tasks).toHaveLength(0);expect(server.service.snapshot().runs).toHaveLength(0);
     draft.mockRejectedValueOnce(new Error('Provider is temporarily unavailable'));sendAI('Refine again');await wait(()=>expect(element('#ai-chat-log').textContent).toContain('temporarily unavailable'));
@@ -3401,7 +3355,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-ai-draft="d1"] [data-ai-title]').textContent).toBe('Retried title');expect(element<HTMLSelectElement>('[data-ai-draft="d1"] [data-field="priority"]').value).toBe('1');
     click('[data-ai-draft="d1"] [data-ai-remove-tag="frontend"]');expect(element('[data-ai-draft="d1"] [data-ai-labels]').hidden).toBe(true);
     click('[data-ai-draft="d1"] [data-ai-create]');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));
-    expect(server.service.snapshot().tasks[0]).toMatchObject({title:'Retried title',description:'Retried description',priority:1,status:'backlog',agentId:profile.id,tags:[]});
+    expect(server.service.snapshot().tasks[0]).toMatchObject({title:'Retried title',description:'Retried description',priority:1,status:'backlog',tags:[]});
     await wait(()=>expect(element('[data-ai-draft="d1"]').classList.contains('created')).toBe(true));expect(element('#project-tab-ai-count').hidden).toBe(true);expect(server.service.snapshot().runs).toHaveLength(0);
     expect(window.document.querySelector('[data-ai-draft="d1"] [data-ai-create]')).toBeNull();expect(element('[data-ai-draft="d1"]').textContent).toContain('Retried title');
   });
@@ -3419,7 +3373,7 @@ describe('control center renderer with the real local API', () => {
     await createProject();const draft=vi.spyOn(server.service,'draft').mockResolvedValueOnce({reply:'Three tasks',drafts:[{key:'api',title:'Build API',description:'API work',status:'backlog',dependsOn:[],dependsOnDrafts:[]},{key:'ui',title:'Build UI',description:'UI work',status:'backlog',dependsOn:[],dependsOnDrafts:['api']},{key:'docs',title:'Write docs',description:'Docs',status:'backlog',dependsOn:[],dependsOnDrafts:[]}]} as never);
     click('#ai-create-task');sendAI('Split the feature');await wait(()=>expect(window.document.querySelectorAll('[data-ai-draft]')).toHaveLength(3));
     expect(element<HTMLButtonElement>('[data-ai-draft="ui"] [data-ai-create]').disabled).toBe(true);expect(element('[data-ai-draft="ui"] [data-ai-dependencies]').textContent).toContain('Build API');expect(element('#ai-draft-count').textContent).toBe('3');
-    expect(element('[data-ai-draft="api"] [data-ai-agent-field]').hidden).toBe(true);expect(element('[data-ai-draft="ui"] [data-ai-status]').textContent).toContain('Önce bağlı olduğu taslağı oluştur');
+    expect(element('[data-ai-draft="ui"] [data-ai-status]').textContent).toContain('Önce bağlı olduğu taslağı oluştur');
     click('[data-ai-draft="docs"] [data-ai-discard]');expect(window.document.querySelector('[data-ai-draft="docs"]')).toBeNull();await new Promise(resolve=>setTimeout(resolve,50));expect(server.service.snapshot().tasks).toHaveLength(0);
     click('#ai-create-all');await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(2));
     const tasks=server.service.snapshot().tasks,api=tasks.find(task=>task.title==='Build API')!,ui=tasks.find(task=>task.title==='Build UI')!;expect(ui.dependsOn).toEqual([api.id]);expect(tasks.every(task=>task.status==='backlog')).toBe(true);
@@ -3436,7 +3390,7 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(window.eval(`state.projects.find(item=>item.id===${JSON.stringify(project.id)})?.labels?.length`)).toBe(2));
     vi.spyOn(server.service,'draft').mockResolvedValueOnce({reply:'One task',drafts:[{key:'one',title:'Merged task',description:'## Goal\nDo both things.',status:'backlog',priority:3,tags:['bug'],dependsOn:[],dependsOnDrafts:[]}]} as never);
     click('#ai-create-task');sendAI('Tümünü tek task olarak aç');await wait(()=>expect(window.document.querySelector('[data-ai-draft="one"]')).not.toBeNull());
-    expect(element('[data-ai-draft="one"] [data-ai-agent-field]').hidden).toBe(true);expect(element('[data-ai-draft="one"] [data-ai-labels]').textContent).toContain('bug');
+    expect(element('[data-ai-draft="one"] [data-ai-labels]').textContent).toContain('bug');
     edit('[data-ai-draft="one"] [data-ai-add-tag]','frontend');expect(element('[data-ai-draft="one"] [data-ai-labels]').textContent).toContain('frontend');expect(window.document.querySelector('[data-ai-draft="one"] [data-ai-add-tag]')).toBeNull();
     click('[data-ai-draft="one"] .ai-card-body');
     expect(element('#modal').hasAttribute('open')).toBe(true);expect(element('#ai-sheet').hidden).toBe(false);expect(element('[data-ai-draft="one"]').isConnected).toBe(true);
@@ -3517,8 +3471,6 @@ describe('control center renderer with the real local API', () => {
     expect(element('#modal').hasAttribute('open')).toBe(false);expect(element('#board').querySelector('#project-settings-form')).not.toBeNull();
     expect(element('#board-toolbar').hidden).toBe(true);expect(element('#create-task').hidden).toBe(false);
     click('#overview-nav');expect(element('#breadcrumb-project').textContent).toBe('Tüm projeler');expect(element('#breadcrumb').hidden).toBe(false);expect(element('#page-summary').hidden).toBe(true);expect(element('#project-view-tabs').hidden).toBe(false);expect(element('#overview-tab-board').getAttribute('aria-selected')).toBe('true');expect(element('#project-tab-board').hidden).toBe(true);
-    click('#workflows-nav');expect(element('#breadcrumb-project').textContent).toBe('İş akışları');expect(element('#page-summary').textContent).toContain('Agentları sırayla çalıştır');
-    click('#agents-nav');expect(element('#breadcrumb-project').textContent).toBe('Agentlar');expect(element('#page-summary').hidden).toBe(false);
   });
   it('shows board view controls only on task board pages across navigation and rerenders', async () => {
     expect(element('#board-toolbar').hidden).toBe(true);
@@ -3535,7 +3487,7 @@ describe('control center renderer with the real local API', () => {
       click('#project-tab-board');assertToolbar(true);
     }
     click('#list-view');
-    for(const nav of ['dashboard-nav','workflows-nav','agents-nav','skills-nav','settings-button']){
+    for(const nav of ['dashboard-nav','skills-nav','settings-button']){
       click('#'+nav);assertToolbar(false);
       window.eval('render()');assertToolbar(false);
       click('[data-project="'+project.id+'"]');assertToolbar(true);
@@ -4548,7 +4500,7 @@ describe('control center renderer with the real local API', () => {
     expect(panel.dataset.state).toBeUndefined();
     expect(enterReached).toBe(true);
   });
-  it('applies the global provider to inherited tasks, new profiles and template clones without pinning an edited inherited task', async () => {
+  it('applies the global provider to inherited tasks without pinning an edited inherited task', async () => {
     await createProject(); await createTask('Inherited task');
     const task=server.service.snapshot().tasks[0]!;
     click('#settings-button');input('#field-defaultProvider','opencode');submit('#settings-form');
@@ -4564,13 +4516,6 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(server.service.task(task.id).title).toBe('Still inherited'));
     expect(server.service.task(task.id).providerOverride).toBeUndefined();
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
-    click('#agents-nav');click('#create-task');
-    expect(element<HTMLSelectElement>('#field-provider').value).toBe('opencode');
-    expect(element<HTMLSelectElement>('#field-terminalMode').value).toBe('stream');
-    click('#close-modal');click('[data-agent-library="templates"]');
-    await wait(()=>expect(window.document.querySelectorAll('.template-card').length).toBeGreaterThan(0));
-    click('[data-preview-template]');click('#clone-agent-template');
-    expect(element<HTMLSelectElement>('#field-provider').value).toBe('opencode');
   });
   it('saves provider CLI arguments one per line, preserves argv boundaries, and restores independent values on the settings page', async () => {
     const update=vi.spyOn(server.service,'updateSettings');click('#settings-button');click('#settings-tab-providers');
@@ -4699,7 +4644,7 @@ describe('control center renderer with the real local API', () => {
     expect(element('[data-code-host-take-over]').hidden).toBe(true);
     click('#project-tab-board');
   });
-  it('creates reusable agent instructions and skills in UI and executes the inherited frozen configuration', async () => {
+  it('creates reusable skills in the skill library', async () => {
     await withLibrary();
     click('#skills-nav'); click('#create-task'); input('#field-name', 'API review'); input('#field-description', 'Check contracts');
     input('#field-content', '# API review\nAlways verify compatibility.');
@@ -4707,37 +4652,6 @@ describe('control center renderer with the real local API', () => {
     await wait(() => expect(server.service.snapshot().skills).toHaveLength(1));
     const skill = server.service.snapshot().skills[0]!;
     await wait(() => expect(window.document.querySelector(`[data-edit-skill="${skill.id}"]`)).not.toBeNull());
-    click('#agents-nav'); click('#create-task'); input('#field-name', 'Backend specialist'); input('#field-description', 'Owns API changes');
-    input('#field-provider', 'command'); element('#field-provider').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
-    input('#field-model', 'profile-model'); input('#field-executable', process.execPath);
-    const script = 'const fs=require("fs"),path=require("path");let prompt="";process.stdin.on("data",v=>prompt+=v);process.stdin.on("end",()=>{const root=process.env.AIWS_SKILLS_DIR;const id=fs.readdirSync(root)[0];console.log(JSON.stringify({prompt,agent:process.env.AIWS_AGENT_ID,resource:fs.readFileSync(path.join(root,id,"references/checklist.md"),"utf8")}))})';
-    input('#field-args', JSON.stringify(['-e', script])); input('#field-instructions', 'Inspect first, then change.'); input('#field-context', 'The API supports v1 clients.');
-    (element(`input[name="skillIds"][value="${skill.id}"]`) as HTMLInputElement).checked = true; submit('#modal form');
-    await wait(() => expect(server.service.snapshot().agents).toHaveLength(1));
-    const agent = server.service.snapshot().agents[0]!;
-    await createProject(); click('#create-task'); input('#field-title', 'Use the reusable profile'); input('#field-agentId', agent.id);
-    element('#field-agentId').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
-    expect((element('#field-provider') as HTMLSelectElement).value).toBe('');
-    expect((element('#field-model') as HTMLInputElement).value).toBe('');
-    (element(`input[name="skillIds"][value="${skill.id}"]`) as HTMLInputElement).checked = true;
-    submit('#modal form');
-    await wait(() => expect(server.service.snapshot().tasks).toHaveLength(1));
-    const task = server.service.snapshot().tasks[0]!;
-    expect(task.providerOverride).toBeUndefined(); expect(task.modelOverride).toBeUndefined(); expect(task.provider).toBe('command');
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click(`[data-open-task="${task.id}"]`);
-    server.service.startTask(server.service.snapshot().tasks[0]!.id);
-    await wait(() => expect(server.service.snapshot().runs[0]?.status).toBe('completed'));
-    const run = server.service.snapshot().runs[0]!;
-    expect(run.executionSnapshot).toMatchObject({ provider: 'command', model: 'profile-model', instructions: 'Inspect first, then change.', context: 'The API supports v1 clients.', agent: { id: agent.id, revision: 1 } });
-    expect(run.executionSnapshot?.skills.map(value => value.id)).toEqual([skill.id]);
-    const output = server.service.snapshot().events.filter(value => value.type === 'stdout').map(value => value.message).join('');
-    expect(output).toContain('Inspect first, then change.'); expect(output).toContain('The API supports v1 clients.'); expect(output).toContain('Always verify compatibility.'); expect(output).toContain('Check response shape.');
-        click('#agents-nav'); click(`[data-edit-agent="${agent.id}"]`); input('#field-instructions', 'New instructions for future runs.'); submit('#modal form');
-    await wait(() => expect(server.service.snapshot().agents[0]?.revision).toBe(2));
-    expect(server.service.snapshot().runs[0]?.executionSnapshot?.instructions).toBe('Inspect first, then change.');
-    click(`[data-project="${task.projectId}"]`); click(`[data-open-task="${task.id}"]`);
-    expect(element('[data-detail-tab="console"]').getAttribute('aria-selected')).toBe('true');click('[data-detail-tab="info"]');
-    expect(window.document.querySelector('.snapshot-details')).toBeNull();
   });
   it('lists the claude-swap accounts in the terminal menu only when there are several and follows changes', async () => {
     const accounts=aiProviders.require('claude').accounts!,account=(id:string,label:string,active:boolean)=>({id,email:`${label}@example.com`,label,active,disabled:false,status:'ok',short:null,weekly:null,updatedAt:null});
@@ -4937,7 +4851,7 @@ describe('control center renderer with the real local API', () => {
     expect(server.service.snapshot().skills[0]?.files.map((file) => file.path)).toEqual(['references/list.md']);
     await wait(() => expect(element('[data-skill-key="delta"]').textContent).toContain('Katalogda'));
   });
-  it('keeps rejected skill drafts and missing-reference errors visible and protects assigned profiles', async () => {
+  it('keeps rejected skill drafts visible', async () => {
     await withLibrary();
     click('#skills-nav'); click('#create-task'); input('#field-name', 'Draft skill'); input('#field-content', '# Keep this draft');
     click('#add-text-resource'); input('#skill-files input', '../outside.txt'); input('#skill-files textarea', 'draft resource'); submit('#modal form');
@@ -4945,60 +4859,27 @@ describe('control center renderer with the real local API', () => {
     expect((element('#field-content') as HTMLTextAreaElement).value).toBe('# Keep this draft');
     input('#skill-files input', 'references/safe.txt'); submit('#modal form');
     await wait(() => expect(server.service.snapshot().skills).toHaveLength(1));
-    const skill = server.service.snapshot().skills[0]!;
-    click('#agents-nav'); click('#create-task'); input('#field-name', 'Persistent profile');
-    const choice = element(`input[name="skillIds"][value="${skill.id}"]`) as HTMLInputElement; choice.checked = true;
-    server.service.catalog.deleteSkill(skill.id); submit('#modal form');
-    await wait(() => expect(element('.form-error').textContent).toContain('Unknown skill'));
-    expect((element('#field-name') as HTMLInputElement).value).toBe('Persistent profile');
-    choice.checked = false; submit('#modal form');
-    await wait(() => expect(server.service.snapshot().agents).toHaveLength(1));
-    const agent = server.service.snapshot().agents[0]!;
-    await createProject();
-    server.service.createTask({ projectId: server.service.snapshot().projects[0]!.id, title: 'Assigned task', agentId: agent.id });
-    click('#agents-nav'); click(`[data-edit-agent="${agent.id}"]`); click(`[data-delete-agent="${agent.id}"]`); submit('#modal form');
-    await wait(() => expect(element('.form-error').textContent).toContain('assigned'));
-    expect(server.service.snapshot().agents).toHaveLength(1);
   });
-  it('applies explicit task provider/model/command choices ahead of an agent profile', async () => {
-    const agent = server.service.catalog.createAgent({ name: 'Command default', provider: 'command', terminalMode: 'stream', model: 'profile-model', instructions: 'Profile instruction', context: 'Profile context', command: { executable: process.execPath, args: ['-e', 'console.log("profile command")'] } });
-    await createProject(); click('#create-task'); input('#field-title', 'Explicit task override'); input('#field-agentId', agent.id);
-    element('#field-agentId').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
+  it('applies explicit task provider/model/command choices', async () => {
+    await createProject(); click('#create-task'); input('#field-title', 'Explicit task override');
     input('#field-provider', 'command'); element('#field-provider').dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event);
     input('#field-model', 'task-model'); input('#field-executable', process.execPath); input('#field-args', JSON.stringify(['-e', 'console.log("task override")'])); submit('#modal form');
     await wait(() => expect(server.service.snapshot().tasks).toHaveLength(1));
-    expect(server.service.snapshot().tasks[0]).toMatchObject({ providerOverride: 'command', modelOverride: 'task-model' });
+    expect(server.service.snapshot().tasks[0]).toMatchObject({ providerOverride: 'command', model: 'task-model' });
     await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));await wait(()=>element('[data-open-task]'));click('[data-open-task]');
-    server.service.startTask(server.service.snapshot().tasks[0]!.id);
+    const task=server.service.snapshot().tasks[0]!;server.service.updateTask(task.id,{terminalMode:'stream'});server.service.startTask(task.id);
     await wait(() => expect(server.service.snapshot().runs[0]?.status).toBe('completed'));
-    expect(server.service.snapshot().runs[0]?.executionSnapshot).toMatchObject({ provider: 'command', model: 'task-model', instructions: 'Profile instruction' });
+    expect(server.service.snapshot().runs[0]?.executionSnapshot).toMatchObject({ provider: 'command', model: 'task-model' });
     const output = server.service.snapshot().events.filter(value => value.type === 'stdout').map(value => value.message).join('');
-    expect(output).toContain('task override'); expect(output).not.toContain('profile command');
+    expect(output).toContain('task override');
   });
-  it('starts ready tasks with an explicitly selected command profile and shows the real reason for queued work', async () => {
-    const agent=server.service.catalog.createAgent({name:'Available worker',provider:'command',capabilities:['backend'],command:{executable:process.execPath,args:['-e','console.log("working");setInterval(()=>{},1000)']}});
-    await createProject();click('#create-task');input('#field-title','Ready without extra checkboxes');input('#field-agentId',agent.id);element('#field-agentId').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);input('#field-status','ready');input('#field-tags','backend');submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().runs).toHaveLength(1));
-    const first=server.service.snapshot().tasks[0]!;expect(first.agentId).toBe(agent.id);expect(first.status).toBe('running');
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click(`[data-open-task="${first.id}"]`);
-    expect(window.document.querySelector('input[name="autoStart"]')).toBeNull();
-    await wait(()=>expect(element('.task-card').textContent).toContain('Çalışıyor'));
-    const queued=server.service.createTask({projectId:first.projectId,title:'Wait for the workspace',agentId:agent.id,status:'ready',tags:['backend']});
-    await wait(()=>expect(server.service.snapshot().tasks.find(task=>task.id===queued.id)?.queueReason).toBeTruthy());
-    await wait(()=>expect(element(`[data-open-task="${queued.id}"]`).textContent).toContain(server.service.snapshot().tasks.find(task=>task.id===queued.id)!.queueReason!));
-    expect(window.document.querySelector('[data-run-timer]')).not.toBeNull();
-    await server.service.stop(first.currentRunId!);
-    await wait(()=>expect(server.service.snapshot().runs).toHaveLength(2));
-    await server.service.stop(server.service.snapshot().tasks.find(task=>task.id===queued.id)!.currentRunId!);
-  },20000);
   it('fills the AI workspace with a read-only provider draft and creates only on explicit action, keeping edit drafts', async () => {
     const reply={reply:'İsteğini görev taslağına dönüştürdüm.',drafts:[{key:'feature',title:'Build the requested feature',description:'Implement the feature and verify its acceptance criteria.',status:'ready'}]};
     // A local Codex protocol fixture exercises the real provider invocation and read-only flags without a cloud account.
     const bin=join(directory,'fixture-bin');await mkdir(bin);const script=`if(!process.argv.includes('read-only'))throw new Error('read-only planning is required');let p='';process.stdin.on('data',v=>p+=v);process.stdin.on('end',()=>console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify(reply))}}})));`;
     if(process.platform==='win32'){const shim=join(bin,'codex-fixture.cjs');await writeFile(shim,script);await writeFile(join(bin,'codex.cmd'),`@echo off\r\n"${process.execPath}" "${shim}" %*\r\n`);}else await writeFile(join(bin,'codex'),`#!/usr/bin/env node\n${script}`,{mode:0o755});
     vi.stubEnv('PATH',`${bin}${delimiter}${process.env.PATH||''}`);
-    const planner=server.service.catalog.createAgent({name:'Planning fixture',provider:'codex'});
-    await createProject();expect(window.document.querySelector('#planner-form')).toBeNull();click('#ai-create-task');input('#ai-agent',planner.id);element('#ai-agent').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);sendAI('Yeni özelliği planla ve görev taslağını doldur.');
+    await createProject();expect(window.document.querySelector('#planner-form')).toBeNull();click('#ai-create-task');sendAI('Yeni özelliği planla ve görev taslağını doldur.');
     await wait(()=>expect(element('#ai-chat-log').textContent).toContain(reply.reply));
     expect(server.service.snapshot().tasks).toHaveLength(0);expect(server.service.snapshot().runs).toHaveLength(0);expect(server.service.snapshot().plannerMessages).toHaveLength(0);
     expect(element('[data-ai-draft="feature"] [data-ai-title]').textContent).toBe(reply.drafts[0]!.title);
@@ -5007,7 +4888,7 @@ describe('control center renderer with the real local API', () => {
     const task=server.service.snapshot().tasks[0]!;await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);click('#detail-tab-console');await consoleMounted();
     input('#task-message-input','Bir sonraki adım için notum.');submit('#task-message-form');
     await wait(()=>expect(server.service.snapshot().messages.some(message=>message.text==='Bir sonraki adım için notum.')).toBe(true));
-    server.service.postMessage(task.id,{authorType:'agent',agentId:planner.id,text:'Notunu aldım; önce testleri inceleyeceğim.'});
+    server.service.postMessage(task.id,{authorType:'agent',text:'Notunu aldım; önce testleri inceleyeceğim.'});
     await wait(()=>expect(element('.conversation-history').textContent).toContain('Notunu aldım'));
     input('#task-message-input','SSE sırasında kaybolmayan taslak');element('#task-message-input').focus();
     server.service.updateTask(task.id,{priority:7});
@@ -5020,9 +4901,8 @@ describe('control center renderer with the real local API', () => {
     click('[data-detail-tab="console"]');click('[data-action="fullscreen-session"]');expect(element('.app-shell').classList.contains('session-fullscreen')).toBe(true);
     click('[data-action="fullscreen-session"]');expect((element('#task-message-input') as HTMLTextAreaElement).value).toBe('SSE sırasında kaybolmayan taslak');
   },20000);
-  it('hides providers that are not added from the task, agent and workflow pickers and from token usage', async () => {
+  it('hides providers that are not added from the task picker and from token usage', async () => {
     await withLibrary();
-    const codexAgent=server.service.catalog.createAgent({name:'Codex reviewer',provider:'codex'}),claudeAgent=server.service.catalog.createAgent({name:'Claude reviewer',provider:'claude'});
     // A custom provider that is not added is not offered either.
     server.service.updateSettings({customProviders:[{name:'Echo tool',executable:process.execPath}]});
     server.service.updateSettings({addedProviders:['codex','copilot']});
@@ -5032,48 +4912,14 @@ describe('control center renderer with the real local API', () => {
     click('#token-countdown');await wait(()=>expect(window.document.querySelector('[data-token-provider="codex"]')).not.toBeNull());
     await wait(()=>expect([...window.document.querySelectorAll<HTMLElement>('[data-token-provider]')].map(item=>item.dataset.tokenProvider)).toEqual(['codex','copilot']));
     await closeModal();
-    // The project adds Claude Code for itself: its tasks may use it, but agent profiles are global and follow the work settings.
     server.service.updateProject(server.service.snapshot().projects[0]!.id,{providerSettings:{addedProviders:['codex','copilot','claude']}});
     await wait(()=>expect(window.document.querySelector('#create-task')).not.toBeNull());await new Promise(resolve=>setTimeout(resolve,200));
-    click('#create-task');expect(values('#field-provider')).toEqual(['','codex','claude','copilot','command']);expect(values('#field-agentId')).toEqual(['',codexAgent.id,claudeAgent.id]);
+    click('#create-task');expect(values('#field-provider')).toEqual(['','codex','claude','copilot','command']);
     const menuProviders=[...window.document.querySelectorAll<HTMLElement>('#field-model-menu [data-provider-value]')].map(item=>item.dataset.providerValue);expect(menuProviders).toContain('claude');expect(menuProviders).not.toContain('agy');
     await closeModal();
-    click('#agents-nav');click('#create-task');expect(values('#field-provider')).toEqual(['codex','copilot','command']);await closeModal();
     // Dictation offers only added providers that have it: Codex here, although Claude Code is the saved choice.
     click('#settings-button');click('#settings-tab-voice');expect(values('#field-voiceProvider')).toEqual(['codex']);click('#settings-back');
-    // A profile kept from before still shows its own provider, marked as not added.
-    await wait(()=>expect(window.document.querySelector(`[data-edit-agent="${claudeAgent.id}"]`)).not.toBeNull());click(`[data-edit-agent="${claudeAgent.id}"]`);
-    expect(values('#field-provider')).toEqual(['codex','claude','copilot','command']);expect(element('#field-provider option[value="claude"]').textContent).toBe('Claude Code · eklenmedi');await closeModal();
-    // A workflow for every project follows the work settings; one for the project follows the project's providers.
-    click('#workflows-nav');click('#create-task');click('#add-workflow-step');expect(values('[data-step-agent]')).toEqual(['',codexAgent.id]);
-    const owner=element<HTMLSelectElement>('#modal [name="projectId"]');owner.value=server.service.snapshot().projects[0]!.id;owner.dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);expect(values('[data-step-agent]')).toEqual(['',codexAgent.id,claudeAgent.id]);await closeModal();
   });
-  it('creates an ordered named workflow in UI and runs the requested deployment agent after implementation', async () => {
-    await withLibrary();
-    const frontend=server.service.catalog.createAgent({name:'Frontend worker',provider:'command',capabilities:['frontend'],command:{executable:process.execPath,args:['-e','require("fs").appendFileSync("order.txt","frontend\\n")']}});
-    const deploy=server.service.catalog.createAgent({name:'Deploy worker',provider:'command',capabilities:['deploy'],command:{executable:process.execPath,args:['-e','require("fs").appendFileSync("order.txt","deploy\\n")']}});
-    await createProject();click('#workflows-nav');click('#create-task');input('#field-name','Frontend then deploy');
-    click('#add-workflow-step');input('[data-step-name]','Implement');input('[data-step-agent]',frontend.id);
-    click('#add-workflow-step');const rows=window.document.querySelectorAll('[data-workflow-step]');
-    (rows[1]!.querySelector('[data-step-name]') as unknown as HTMLInputElement).value='Deploy';(rows[1]!.querySelector('[data-step-agent]') as unknown as HTMLSelectElement).value=deploy.id;(rows[1]!.querySelector('[data-step-condition]') as unknown as HTMLSelectElement).value='deploy_requested';submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().workflows).toHaveLength(1));
-    const workflow=server.service.snapshot().workflows[0]!;expect(workflow.steps.map(step=>step.agentId)).toEqual([frontend.id,deploy.id]);
-    // The form lists workflows from renderer state, which can trail the server snapshot.
-    await wait(()=>expect(window.document.querySelector('#modal')?.hasAttribute('open')).toBe(false));
-    click(`[data-project="${server.service.snapshot().projects[0]!.id}"]`);click('#create-task');
-    await wait(()=>expect(window.document.querySelector(`#field-workflowId option[value="${workflow.id}"]`)).not.toBeNull());
-    input('#field-title','Implement and deploy');input('#field-workflowId',workflow.id);input('#field-status','ready');
-    (element('input[name="workflowRequested"]') as HTMLInputElement).checked=true;(element('input[name="deployRequested"]') as HTMLInputElement).checked=true;
-    (element('input[name="autoMergeInherit"]') as HTMLInputElement).checked=false;(element('input[name="autoMerge"]') as HTMLInputElement).checked=true;submit('#modal form');
-    await wait(()=>expect(server.service.snapshot().tasks[0]?.workflowProgress?.status).toBe('completed'));
-    expect((await readFile(join(directory,'order.txt'),'utf8')).trim().split('\n')).toEqual(['frontend','deploy']);
-    expect(server.service.snapshot().runs.map(run=>run.executionSnapshot?.agent?.id)).toEqual([frontend.id,deploy.id]);
-    expect(server.service.snapshot().tasks[0]).toMatchObject({status:'done',workflowId:workflow.id,requestedActions:['deploy'],autoMerge:true});
-    await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));click('[data-open-task]');
-    await wait(()=>expect(window.document.querySelector('[data-detail-tab="info"]')).not.toBeNull());click('[data-detail-tab="info"]');
-    expect((element('#info-workflowId') as HTMLSelectElement).value).toBe(workflow.id);expect((element('#info-workflowRequested') as HTMLInputElement).checked).toBe(true);expect((element('#info-deployRequested') as HTMLInputElement).checked).toBe(true);expect((element('#info-autoMerge') as HTMLInputElement).checked).toBe(true);
-    element<HTMLInputElement>('#info-autoMerge').checked=false;commit('#info-autoMerge');await wait(()=>expect(server.service.snapshot().tasks[0]?.autoMerge).toBe(false));expect(server.service.snapshot().tasks[0]?.requestedActions).toEqual(['deploy']);
-  },20000);
   it('opens a running task session from the project terminal menu in a pane with its title and task status', async () => {
     await createProject();const project=server.service.snapshot().projects[0]!;
     const task=server.service.createTask({projectId:project.id,title:'Menu session task',provider:'command',terminalMode:'stream',command:{executable:process.execPath,args:['-e','setInterval(()=>{},1000)']}});
@@ -5864,8 +5710,7 @@ describe('control center renderer with the real local API', () => {
     (window as unknown as {Terminal:unknown}).Terminal=TerminalProbe;
     (window as unknown as {FitAddon:unknown}).FitAddon={FitAddon:class{fit(){fits++;}}};
     (TerminalProbe.prototype as unknown as {loadAddon:()=>void}).loadAddon=()=>{};
-    const agent=server.service.catalog.createAgent({name:'Interactive profile',provider:'command',terminalMode:'pty',command:{executable:process.execPath,args:['-e','process.stdin.setRawMode(true);console.log("PTY_READY");process.stdin.on("data",d=>{if(d.toString().includes("unique-input-42"))console.log("PTY_ACK_42")});setInterval(()=>{},1000)']}});
-    await createProject();click('#create-task');input('#field-title','Interactive terminal fixture');input('#field-agentId',agent.id);element('#field-agentId').dispatchEvent(new window.Event('change',{bubbles:true}) as unknown as Event);
+    await createProject();click('#create-task');input('#field-title','Interactive terminal fixture');edit('#field-provider','command');input('#field-executable',process.execPath);input('#field-args',JSON.stringify(['-e','process.stdin.setRawMode(true);console.log("PTY_READY");process.stdin.on("data",d=>{if(d.toString().includes("unique-input-42"))console.log("PTY_ACK_42")});setInterval(()=>{},1000)']));
     submit('#modal form');
     await wait(()=>expect(server.service.snapshot().tasks).toHaveLength(1));const task=server.service.snapshot().tasks[0]!;
     expect(task.terminalMode).toBeUndefined();await wait(()=>expect(element('#modal').hasAttribute('open')).toBe(false));
@@ -5890,7 +5735,7 @@ describe('control center renderer with the real local API', () => {
     const run=server.service.startTask(task.id);await wait(()=>expect(window.document.querySelector(`[data-open-task="${task.id}"]`)).not.toBeNull());click(`[data-open-task="${task.id}"]`);click('[data-detail-tab="console"]');
     await wait(()=>expect(element('.cv-timeline').textContent).toContain('initial output'));
     const instance=element('[data-agent-console]'),now=new Date().toISOString();
-    const delta={events:[{id:'delta-event',runId:run.id,taskId:task.id,type:'stdout',message:'bounded new activity',createdAt:now}],messages:[{id:'delta-message',taskId:task.id,runId:run.id,agentId:null,authorType:'agent',authorName:'Fixture worker',text:'Incremental progress message',createdAt:now}],runs:[{id:run.id,status:'running',lastActivityAt:now,activeMs:72000}]};
+    const delta={events:[{id:'delta-event',runId:run.id,taskId:task.id,type:'stdout',message:'bounded new activity',createdAt:now}],messages:[{id:'delta-message',taskId:task.id,runId:run.id,authorType:'agent',authorName:'Fixture worker',text:'Incremental progress message',createdAt:now}],runs:[{id:run.id,status:'running',lastActivityAt:now,activeMs:72000}]};
     server.service.emit('update',delta);server.service.emit('update',delta);
     await wait(()=>expect(element('.card-activity').textContent).toContain('bounded new activity'));
     expect(element('[data-agent-console]')).toBe(instance);
@@ -5989,10 +5834,10 @@ describe('control center renderer with the real local API', () => {
     expect(element('#create-task').textContent).toContain('Yeni zamanlama');
     click('[data-action="new-schedule"]'); assertModalShell();
     // The essentials stay in view: name, instructions with compact agent pickers, repeat and time; the rest is under Advanced.
-    for (const id of ['#field-agentId', '#field-provider', '#field-model-choice']) expect(element(`.schedule-composer-bar ${id}`)).toBeTruthy();
+    for (const id of ['#field-provider', '#field-model-choice']) expect(element(`.schedule-composer-bar ${id}`)).toBeTruthy();
     expect(element('.schedule-when-row #field-scheduleKind')).toBeTruthy(); expect(element('.schedule-when-row #field-times')).toBeTruthy();
     expect(element<HTMLDetailsElement>('.schedule-advanced').open).toBe(false);
-    for (const id of ['#field-timezone', '#field-startAt', '#field-overlap', '#field-catchUp', '#field-terminalMode', '#field-workflowId']) expect(element(`.schedule-advanced ${id}`)).toBeTruthy();
+    for (const id of ['#field-timezone', '#field-startAt', '#field-overlap', '#field-catchUp', '#field-terminalMode']) expect(element(`.schedule-advanced ${id}`)).toBeTruthy();
     expect(element('.modal-footer .schedule-enabled input[name="enabled"]')).toBeTruthy();
     expect(window.document.querySelector('#field-name')).toBeNull();
     input('#field-title', 'Haftalık rapor'); input('#field-description', 'Rapor yaz');

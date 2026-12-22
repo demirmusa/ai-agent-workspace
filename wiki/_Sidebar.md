@@ -9,7 +9,7 @@
 - [Board and Tasks](Board-and-Tasks)
 - [Planning with AI](Planning-with-AI)
 - [AI Providers](AI-Providers)
-- [Agents, Skills and Workflows](Agents-Skills-and-Workflows)
+- [Skills](Skills)
 - [Agent Console and Sessions](Agent-Console-and-Sessions)
 - [Terminals, Files and Voice](Terminals-Files-and-Voice)
 - [Git, Worktrees and Merging](Git-Worktrees-and-Merging)

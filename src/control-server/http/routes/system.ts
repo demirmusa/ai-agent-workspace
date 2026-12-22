@@ -2,7 +2,6 @@ import { ControlError } from '../../types.js';
 import { QUESTION_POLL_QUERY } from '../../service/questions.js';
 import { dashboardQuery, questionPageQuery } from '../page-query.js';
 import { aiProviders } from '../../ai-providers/index.js';
-import { listAgentTemplates } from '../../agent-templates.js';
 import { browseDirectories } from '../../directories.js';
 import { MAX_ATTACHMENT_BODY } from '../../attachments.js';
 import { GENERAL_WORKSPACE_ID } from '../../service/common.js';
@@ -74,7 +73,6 @@ export const systemRoutes: readonly Route[] = [
   route('GET', 'live-sessions/:session/agents/:agent/transcript', async (c) => { const source = await c.service.liveSessions.scope(c.args.session!); return c.send(200, await c.service.agentGraph.transcript(source.project, { sourceId: c.args.session! }, c.args.agent!, c.params())); }),
   route('GET', 'directories', async (c) => c.send(200, await browseDirectories(c.service.store.state.projects.map((project) => project.repositoryPath), c.params()))),
   route('GET', 'terminal-agents', async (c) => c.send(200, await c.service.projectTerminals.agents(refresh(c)))),
-  route('GET', 'agent-templates', async (c) => c.send(200, await listAgentTemplates())),
   route('POST', 'repository/branches', async (c) => c.send(200, c.service.repositoryBranches(await c.body()))),
   route('POST', 'repository/detect', async (c) => c.send(200, await c.service.detectRepository(await c.body()))),
   /** Registered code hosts, and the sign-in of one. */

@@ -8,7 +8,7 @@ Git is optional. A plain folder works as a project; it just has no branches, wor
 
 1. **Source branch.** A new task starts from the project's **Default main branch** (default `main`). The task form's **Source branch** field lists local and `origin` branches if one task should start elsewhere.
 2. **Task branch.** When the task starts, AIWS creates `aiws/<task-id>` from that source and works there. A branch that exists only on the remote is taken from its `origin` tracking ref. Fetch first if you need the latest remote state.
-3. **Same branch for the whole task.** Retries, workflow stages and follow-up instructions reuse the task's branch and workspace.
+3. **Same branch for the whole task.** Retries and follow-up instructions reuse the task's branch and workspace.
 
 ```powershell
 aiws control projects update project_ID --default-branch release
@@ -57,7 +57,7 @@ For a direct merge the target workspace must be clean and the task process must 
 
 The **Automatic merge** setting exists per project and can be overridden per task.
 
-- **On:** a successful task moves straight to **Done** after its last workflow stage, and the merge runs in the background.
+- **On:** a successful task moves straight to **Done**, and the merge runs in the background.
 - **Off:** the task waits in review. Moving it to **Done** yourself requests the merge.
 
 With pull requests, GitHub's own checks, reviews and branch protection are never bypassed. The pull request is merged once they pass, using GitHub auto-merge when the repository supports it.

@@ -59,26 +59,26 @@ describe('visible state', () => {
     questions: [{ id: 'qa', runId: 'ra', taskId: 'ta' }, { id: 'qb', runId: 'rb', taskId: 'tb' }],
     events: [{ id: 'ea', taskId: 'ta', runId: null }, { id: 'eb', taskId: null, runId: 'rb' }, { id: 'ec', taskId: null, runId: null, data: { projectId: 'pb' } }, { id: 'ed', taskId: null, runId: null, type: 'auth.sign-in' }],
     messages: [{ id: 'ma', taskId: 'ta' }, { id: 'mb', taskId: 'tb' }], plannerMessages: [{ id: 'pma', projectId: 'pa' }, { id: 'pmb', projectId: 'pb' }],
-    schedules: [{ id: 'sa', projectId: 'pa' }, { id: 'sb', projectId: 'pb' }], workflows: [{ id: 'wa', projectId: 'pa' }, { id: 'wb', projectId: 'pb' }, { id: 'wall', projectId: null }],
+    schedules: [{ id: 'sa', projectId: 'pa' }, { id: 'sb', projectId: 'pb' }],
     terminals: [{ id: 'shell_a', projectId: 'pa' }, { id: 'shell_b', projectId: 'pb' }],
     projectTerminalStatus: { pa: true, pb: false },
-    resolvedProviderSettings: { pa: {}, pb: {} }, organizations: { pb: {} }, agentAvailability: { agent: { available: false, runId: 'rb', status: 'running' } }, settings: { systemEnabled: true },
+    resolvedProviderSettings: { pa: {}, pb: {} }, organizations: { pb: {} }, settings: { systemEnabled: true },
   } as unknown as ControlState;
   const directory = { memberships: () => [{ teamId: 'team_a', role: 'viewer' }], teamOf: (project: { teamId?: string }) => project.teamId ?? 'default' };
   const permissions = new Permissions({ state: () => state, records: () => new WorkRecords(() => state), directory: directory as never });
   const viewer = { kind: 'user', user: { id: 'u', admin: false }, session: {} } as never;
 
-  it('shows a viewer of team A nothing of team B: projects, tasks, runs, questions, journal, schedules, workflows and keyed records', () => {
+  it('shows a viewer of team A nothing of team B: projects, tasks, runs, questions, journal, schedules and keyed records', () => {
     const access = permissions.access(viewer), view = permissions.visibleState(state, access) as any, ids = (items: { id: string }[]) => items.map((item) => item.id);
     expect(access.role('pa')).toBe('viewer'); expect(access.sees('pb')).toBe(false); expect(access.sees('project_general')).toBe(false);
-    expect([ids(view.projects), ids(view.tasks), ids(view.runs), ids(view.questions), ids(view.events), ids(view.messages), ids(view.plannerMessages), ids(view.schedules), ids(view.workflows)])
-      .toEqual([['pa'], ['ta'], ['ra'], ['qa'], ['ea'], ['ma'], ['pma'], ['sa'], ['wa', 'wall']]);
+    expect([ids(view.projects), ids(view.tasks), ids(view.runs), ids(view.questions), ids(view.events), ids(view.messages), ids(view.plannerMessages), ids(view.schedules)])
+      .toEqual([['pa'], ['ta'], ['ra'], ['qa'], ['ea'], ['ma'], ['pma'], ['sa']]);
     expect(Object.keys(view.resolvedProviderSettings)).toEqual(['pa']); expect(view.organizations).toEqual({});
     expect(view.projectTerminalStatus).toEqual({});
     expect(permissions.visibleState(state, Access.of(undefined, ['read'])).projectTerminalStatus).toEqual({});
     expect(permissions.visibleState(state, Access.of(new Map([['pa', 'member']]))).projectTerminalStatus).toEqual({ pa: true });
     expect(permissions.visibleState(state, Access.of(new Map([['pb', 'member']]))).projectTerminalStatus).toEqual({ pb: false });
-    expect(view.agentAvailability.agent.runId).toBeNull(); expect(view.generalWorkspace).toBeUndefined();
+    expect(view.generalWorkspace).toBeUndefined();
     expect(view.access).toEqual({ roles: { pa: 'viewer' }, actions: expect.objectContaining({ view: 'viewer', run: 'member', manage: 'admin' }) });
     // A state without the journal stays without it, so the stream keeps sending patches.
     const { events: _events, messages: _messages, ...compact } = state as any;
@@ -173,7 +173,7 @@ describe('authorization on a multi-user service', () => {
     expect(await status(call(server, carl, `/tasks/${created.id}`, 'PATCH', { projectId: pb }))).toBe(404);
     expect(await status(call(server, mia, `/projects/${pa}`, 'PATCH', { name: 'x' }))).toBe(403);
     // Service-wide changes are for system administrators.
-    for (const [path, method, body] of [['/settings', 'PATCH', {}], ['/plugins', 'POST', {}], ['/system/metrics', 'GET'], ['/system/workers', 'GET'], ['/live-sessions', 'GET'], ['/directories', 'GET'], ['/projects', 'POST', { name: 'x', repositoryPath: folder('x') }], ['/agents', 'POST', {}]] as const) {
+    for (const [path, method, body] of [['/settings', 'PATCH', {}], ['/plugins', 'POST', {}], ['/system/metrics', 'GET'], ['/system/workers', 'GET'], ['/live-sessions', 'GET'], ['/directories', 'GET'], ['/projects', 'POST', { name: 'x', repositoryPath: folder('x') }], ['/skills', 'POST', {}]] as const) {
       expect(await status(call(server, mia, path, method, body)), `${method} ${path}`).toBe(403);
     }
     // Plugin routes run with the service's rights, so they are for system administrators too.
@@ -255,26 +255,6 @@ describe('authorization on a multi-user service', () => {
     await ok(call(server, vic, '/auth/logout', 'POST', {}));
     server.service.createTask({ projectId: pb, title: 'After sign-out' });
     await mine.ended;
-  });
-
-  it('shows a workflow of a project only to who sees that project; a shared workflow to everyone signed in', async () => {
-    const { server, pa, pb, vic, carl } = await teams();
-    const agent = server.service.catalog.createAgent({ name: 'Worker' });
-    const workflow = (projectId: string | null) => server.service.workflows.create({ name: `Flow ${projectId}`, projectId, steps: [{ name: 'Work', agentId: agent.id }] });
-    const alpha = workflow(pa), beta = workflow(pb), shared = workflow(null);
-    expect((await ok(call(server, vic, `/workflows/${alpha.id}`))).id).toBe(alpha.id);
-    expect((await ok(call(server, vic, `/workflows/${shared.id}`))).id).toBe(shared.id);
-    expect((await ok(call(server, carl, `/workflows/${beta.id}`))).id).toBe(beta.id);
-    // Team A cannot read team B's project workflow, nor tell it from a missing one.
-    expect(await status(call(server, vic, `/workflows/${beta.id}`))).toBe(404);
-    expect(await status(call(server, carl, `/workflows/${alpha.id}`))).toBe(404);
-    expect(await status(call(server, vic, '/workflows/workflow_missing'))).toBe(404);
-    expect((await ok(call(server, vic, '/workflows'))).map((item: any) => item.id).sort()).toEqual([alpha.id, shared.id].sort());
-    // Changing or removing a workflow stays with system administrators, also in the person's own project.
-    for (const [path, method, body] of [[`/workflows/${alpha.id}`, 'PATCH', { name: 'x' }], [`/workflows/${alpha.id}`, 'DELETE'], [`/workflows/${beta.id}`, 'PATCH', { name: 'x' }], [`/workflows/${shared.id}`, 'DELETE']] as const) {
-      expect(await status(call(server, vic, path, method, body)), `${method} ${path}`).toBe(403);
-    }
-    expect((await ok(call(server, 'token', `/workflows/${beta.id}`))).id).toBe(beta.id);
   });
 
   it('keeps each person\'s unsaved task form apart', async () => {

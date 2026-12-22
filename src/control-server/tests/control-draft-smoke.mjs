@@ -17,12 +17,11 @@ try {
   server = await startControlServer({ host: '127.0.0.1', port: 0, dataDir: join(directory, 'data'), token });
   const service = server.service; service.updateSettings({ executionMode: 'native', autoSyncSeconds: 0 });
   const project = service.createProject({ name: 'Isolated AI intake', repositoryPath: workspace });
-  const planner = service.catalog.createAgent({ name: 'Read-only draft assistant', provider, instructions: 'Only fill the task draft. Do not execute code, change files, create tasks or call any control endpoint.' });
   const before = service.snapshot();
   const persistedBefore = await readFile(service.store.path, 'utf8');
   const response = await fetch(`${server.url}/api/projects/${project.id}/draft`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ agentId: planner.id, draft: { priority: 2, tags: ['accessibility'] }, messages: [{ role: 'user', text: 'Arama kutusuna klavyeyle erişebilmek için bir görev taslağı hazırlamak istiyorum.' }], message: 'Başlık ve açıklamayı Türkçe doldur; açıklamada Tab ile odaklanma ve Enter ile arama kabul ölçütleri bulunsun. Öncelik High olsun. Henüz kaydetme, başlatma veya dosya değiştirme; yalnız formu doldur.' }),
+    body: JSON.stringify({ provider, draft: { priority: 2, tags: ['accessibility'] }, messages: [{ role: 'user', text: 'Arama kutusuna klavyeyle erişebilmek için bir görev taslağı hazırlamak istiyorum.' }], message: 'Başlık ve açıklamayı Türkçe doldur; açıklamada Tab ile odaklanma ve Enter ile arama kabul ölçütleri bulunsun. Öncelik High olsun. Henüz kaydetme, başlatma veya dosya değiştirme; yalnız formu doldur.' }),
   });
   const result = await response.json(); assert.equal(response.ok, true, result.error);
   assert.ok(result.draft.title.trim()); assert.ok(result.draft.description.trim());

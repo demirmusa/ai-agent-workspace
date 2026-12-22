@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { CONTROL_DATA_DIR_ENV, CONTROL_DATA_ENV, CONTROL_TOKEN_ENV, DEFAULT_CONTROL_PORT, DEFAULT_CONTROL_URL } from '../../shared/core/control-endpoint.js';
 import { defaultControlDataDir } from '../../shared/core/paths.js';
 import { NATIVE_CONTRACT } from '../../shared/contract/native-contract.js';
-import { registerAgentCommands } from './control/agents.js';
 import { registerAuditCommands } from './control/audit.js';
 import { print, request } from './control/client.js';
 import { registerDirectoryCommands } from './control/directory.js';
@@ -18,7 +17,6 @@ import { registerSettingsCommands } from './control/settings.js';
 import { registerSkillCommands } from './control/skills.js';
 import { registerTaskCommands } from './control/tasks.js';
 import { registerTokenCommands } from './control/tokens.js';
-import { registerWorkflowCommands } from './control/workflows.js';
 import { registerWorkspaceCommands } from './control/workspaces.js';
 
 export { controlRequest } from './control/client.js';
@@ -55,8 +53,6 @@ export function registerControlCommands(program: Command): void {
     });
   control.command('state').description('The live state: active tasks, live runs and pending questions. --all adds every task, run and question.').option('--all', 'every task, run and question as well', false)
     .action(async (options, command) => print(await request(command, `/api/state${options.all ? '?all=1' : ''}`)));
-  registerAgentCommands(control);
-  registerWorkflowCommands(control);
   registerSkillCommands(control);
   registerSettingsCommands(control);
   registerMaintenanceCommands(control);

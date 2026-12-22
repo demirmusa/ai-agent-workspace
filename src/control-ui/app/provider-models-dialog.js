@@ -19,7 +19,7 @@ function manageProviderModels(provider){
     const off=models.map(model=>model.id).filter(id=>!keep.has(id)&&id!==next);
     if(off.length)draft.disabledModels[provider]=off;else delete draft.disabledModels[provider];
     renderProviderEditor();
-  },{description:t.text('Kapalı modeller görev ve agent seçicilerinde görünmez. Varsayılan model, görevde model seçilmediğinde kullanılır.')+' '+t.text('Otomatik merge kapalı olan modelin çalışması incelemede bekler. Projedeki model tercihi genel tercihten önceliklidir.')});
+  },{description:t.text('Kapalı modeller model listelerinde görünmez. Varsayılan model, görevde model seçilmediğinde kullanılır.')+' '+t.text('Otomatik merge kapalı olan modelin çalışması incelemede bekler. Projedeki model tercihi genel tercihten önceliklidir.')});
   const form=$('#modal .provider-models-form'),resetButton=$('[data-reset-model-merge]',form);
   form.addEventListener('change',event=>{if(event.target.name==='modelAutoMerge')changedMerge.add(event.target.value);});
   if(resetButton)resetButton.onclick=()=>{changedMerge.clear();form.dataset.resetModelMerge='true';for(const input of form.querySelectorAll('[name="modelAutoMerge"]')){const checked=state.settings.modelAutoMerge?.[provider]?.[input.value]??project()?.autoMerge??false;input.checked=checked;initialMerge.set(input.value,checked);}resetButton.disabled=true;};

@@ -127,7 +127,7 @@ export class KubernetesBackend implements ExecutionBackend {
   prepare({ run, options, invocation, env, providerEnv }: LaunchSpec): PreparedLaunch {
     // Planning, drafting and organizing turns are not runs of the state: the transfer API cannot serve them.
     if (!run.inputDirectory || !options.token || options.readOnly) throw new ControlError('Kubernetes workers run task runs only, which move their workspace through the run transfer API. Planning, drafting and organizing need the native or Docker execution mode.', 409);
-    const names = [RUN_ID_ENV, 'AIWS_TASK_ID', 'AIWS_AGENT_ID', 'AIWS_SKILLS_DIR', 'AIWS_AGENT_DIRECTORY_FILE', CONTROL_URL_ENV, ...Object.keys(providerEnv)];
+    const names = [RUN_ID_ENV, 'AIWS_TASK_ID', 'AIWS_SKILLS_DIR', CONTROL_URL_ENV, ...Object.keys(providerEnv)];
     const values: Record<string, string> = Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]!]));
     return { executable: 'sh', args: ['-c', AGENT_SCRIPT, 'aiws-agent', invocation.executable, ...invocation.args], input: invocation.input,
       env: { ...values, ...workerEnv() } };
