@@ -6,6 +6,13 @@
   const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   /** Escapes text for HTML content and attribute values. */
   const esc = (value = '') => String(value).replace(/[&<>"']/g, char => entities[char]);
+  /** Normalized http(s) URL without embedded credentials, or null for any other input. */
+  function safeHttpUrl(value) {
+    try {
+      const parsed = new URL(String(value));
+      return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password ? parsed.href : null;
+    } catch { return null; }
+  }
   /** Copies text to the clipboard, falling back to a hidden textarea where the Clipboard API is refused; resolves whether it worked. */
   async function copyText(value) {
     try { await Promise.race([navigator.clipboard.writeText(value), new Promise((_, reject) => setTimeout(reject, 1500))]); return true; }
@@ -133,5 +140,5 @@
   document.addEventListener('visibilitychange', syncIntervals);
   global.addEventListener('pageshow', syncIntervals);
   global.addEventListener('pagehide', () => { for (const group of intervals.values()) setIntervalVisibility(group, false); });
-  global.AIWSUI = Object.freeze({ visibleInterval, loadVendors, installAmd, loadAsset, configureFloatingConsole, floatConsole, closeFloatingConsole, esc, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
+  global.AIWSUI = Object.freeze({ visibleInterval, loadVendors, installAmd, loadAsset, configureFloatingConsole, floatConsole, closeFloatingConsole, esc, safeHttpUrl, taskTitle, copyText, menuNavigate, tabStep, tokenCount, number });
 })(window);

@@ -183,7 +183,8 @@ async function createWindow(projectId?: string): Promise<void> {
   window.webContents.setWindowOpenHandler(({ url: destination }) => {
     try {
       const external = new URL(destination);
-      if (external.protocol === 'https:' && !external.username && !external.password) void shell.openExternal(external.href);
+      if ((external.protocol === 'https:' || external.protocol === 'http:') && !external.username && !external.password) void shell.openExternal(external.href);
+      else if (external.protocol === 'mailto:' && external.pathname.trim().length > 0) void shell.openExternal(external.href);
     } catch { /* Invalid destinations are blocked. */ }
     return { action: 'deny' };
   });

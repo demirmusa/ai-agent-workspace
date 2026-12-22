@@ -165,6 +165,58 @@
   watchPixelRatio();
   window.document?.fonts?.addEventListener?.('loadingdone', () => gpu.refresh());
   const ANSI_COLORS = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+  // Plain http(s) URLs in terminal output, including ones wrapped across multiple rows.
+  const TERMINAL_URL_RE = /\bhttps?:\/\/[^\s<>"'`\u0000-\u001f]+/gi;
+  const URL_BRACKET_PAIRS = { ')': '(', ']': '[', '}': '{' };
+  function trimTerminalUrl(raw) {
+    let url = raw;
+    while (url.length) {
+      const last = url[url.length - 1];
+      if ('.,;:!?\'"<>'.includes(last)) { url = url.slice(0, -1); continue; }
+      const opener = URL_BRACKET_PAIRS[last];
+      if (opener && url.split(opener).length < url.split(last).length) { url = url.slice(0, -1); continue; }
+      break;
+    }
+    return url;
+  }
+  function terminalLineLinks(buffer, lineNumber, activate) {
+    const rowIndex = lineNumber - 1;
+    if (!buffer || !buffer.getLine?.(rowIndex)) return undefined;
+    let startRow = rowIndex, endRow = rowIndex;
+    while (startRow > 0 && buffer.getLine(startRow)?.isWrapped) startRow--;
+    while (endRow + 1 < buffer.length && buffer.getLine(endRow + 1)?.isWrapped) endRow++;
+    let text = '';
+    const coords = [];
+    for (let row = startRow; row <= endRow; row++) {
+      const line = buffer.getLine(row);
+      if (!line) continue;
+      if (typeof line.getCell === 'function') {
+        const limit = row === endRow ? (line.getTrimmedLength?.() ?? line.length) : line.length;
+        for (let col = 0; col < limit; col++) {
+          const cell = line.getCell(col);
+          if (!cell) continue;
+          const width = cell.getWidth();
+          if (width === 0) continue;
+          const chars = cell.getChars() || ' ';
+          for (let i = 0; i < chars.length; i++) { text += chars[i]; coords.push({ x: col + 1, y: row + 1, endX: col + width }); }
+        }
+      } else {
+        const chars = line.translateToString(row === endRow);
+        for (let i = 0; i < chars.length; i++) { text += chars[i]; coords.push({ x: i + 1, y: row + 1, endX: i + 1 }); }
+      }
+    }
+    const links = [];
+    TERMINAL_URL_RE.lastIndex = 0;
+    for (let match; (match = TERMINAL_URL_RE.exec(text));) {
+      const trimmed = trimTerminalUrl(match[0]);
+      const href = trimmed && window.AIWSUI?.safeHttpUrl?.(trimmed);
+      if (!href) continue;
+      const start = coords[match.index], end = coords[match.index + trimmed.length - 1];
+      if (!start || !end || start.y > lineNumber || end.y < lineNumber) continue;
+      links.push({ range: { start: { x: start.x, y: start.y }, end: { x: end.endX, y: end.y } }, text: href, activate });
+    }
+    return links.length ? links : undefined;
+  }
   // The xterm options that follow the terminal tokens of the application theme (styles.css).
   function themeOptions(host) {
     const style = window.getComputedStyle?.(host);
@@ -338,9 +390,19 @@
     const openTerminal = () => {
       if (destroyed || !window.Terminal) return;
       element.replaceChildren();
+      // Opens OSC 8 hyperlinks and plain http(s) URLs directly with target _blank so browsers open a new tab and
+      // Electron's setWindowOpenHandler hands the URL to the system browser (xterm's default calls window.open() with
+      // no URL, which Electron denies before location.href can be set).
+      const activateLink = (event, text) => {
+        if (event?.button && event.button !== 0) return;
+        if (terminal?.hasSelection?.()) return;
+        const href = window.AIWSUI?.safeHttpUrl?.(text);
+        if (href) window.open(href, '_blank', 'noopener,noreferrer');
+      };
       terminal = new window.Terminal({
         cursorBlink: true, convertEol: run.terminalMode !== 'pty',
         fontFamily: 'Cascadia Code, Cascadia Mono, Consolas, monospace', fontSize: 12, scrollback: 5000,
+        linkHandler: { activate: activateLink },
         ...themeOptions(host),
       });
       themeObserver = window.MutationObserver ? new window.MutationObserver(applyTheme) : null;
@@ -358,6 +420,7 @@
         if (key === 'v') return false;
         return !(key === 'c' && terminal.hasSelection?.());
       });
+      subscriptions.push(terminal.registerLinkProvider?.({ provideLinks: (lineNumber, callback) => callback(terminalLineLinks(terminal?.buffer?.active, lineNumber, activateLink)) }));
       subscriptions.push(terminal.onData(fromXterm));
       subscriptions.push(terminal.onResize(size => {
         markScrollback();
