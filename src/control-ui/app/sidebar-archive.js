@@ -7,7 +7,7 @@ let projectArchiveCollapsed=(()=>{try{return localStorage.getItem(projectArchive
 function isProjectArchived(id){return archivedProjects.has(id);}
 // Moves a project in or out of the archive; ids of projects that no longer exist are dropped on the way.
 function setProjectArchived(id,archived){
-  if(archived)archivedProjects.add(id);else archivedProjects.delete(id);
+  if(archived){archivedProjects.add(id);if(typeof isProjectPinned==='function'&&isProjectPinned(id))setProjectPinned(id,false);}else archivedProjects.delete(id);
   const known=new Set(state.projects.map(item=>item.id));for(const entry of archivedProjects)if(!known.has(entry))archivedProjects.delete(entry);
   try{localStorage.setItem(projectArchiveKey,JSON.stringify([...archivedProjects]));}catch{/* Storage may be disabled; the archive then lasts for this page. */}
 }

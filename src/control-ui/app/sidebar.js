@@ -12,16 +12,23 @@ function projectStatusDotsHtml(id){
   const html=(projectsWithRunningAgents().has(id)?dot(true,'running',t.text('Agent çalışıyor')):'')+(projectTerminalsRunning(id)?dot(false,'done',t.text('Terminal çalışıyor')):'');
   return html?`<span class="project-dots">${html}</span>`:'';
 }
-function projectNavHtml(item,active,count){
-  return `<button class="nav-item ${active?'active':''}" data-project="${esc(item.id)}" draggable="true" ${active?'aria-current="page"':''}><span class="project-icon" aria-hidden="true">${esc(item.name.slice(0,2).toUpperCase())}</span><span class="project-name">${esc(item.name)}</span>${projectStatusDotsHtml(item.id)}<span class="nav-count">${count}</span></button>`;
+function projectNavHtml(item,active,count,pinned=false){
+  return `<button class="nav-item ${pinned?'is-pinned ':''}${active?'active':''}" data-project="${esc(item.id)}" draggable="true" ${active?'aria-current="page"':''}><span class="project-icon" aria-hidden="true">${esc(item.name.slice(0,2).toUpperCase())}</span><span class="project-name">${esc(item.name)}</span>${projectStatusDotsHtml(item.id)}${pinned?`<span class="project-pin-icon" aria-hidden="true">${window.AIWSUI.icon('pin')}</span>`:''}<span class="nav-count">${count}</span></button>`;
+}
+function pinnedProjectRowHtml(item,active,count,index,total){
+  const t=globalThis.AIWSI18n,ui=window.AIWSUI,up=t.text('Yukarı taşı'),down=t.text('Aşağı taşı');
+  const controls=total>1?`<span class="project-pin-order"><button type="button" class="project-pin-move" data-pin-move="${esc(item.id)}" data-pin-dir="up" ${index===0?'disabled':''} aria-label="${esc(`${item.name} · ${up}`)}" title="${esc(up)}">${ui.icon('chevron')}</button><button type="button" class="project-pin-move" data-pin-move="${esc(item.id)}" data-pin-dir="down" ${index===total-1?'disabled':''} aria-label="${esc(`${item.name} · ${down}`)}" title="${esc(down)}">${ui.icon('chevron')}</button></span>`:'';
+  return `<div class="project-pinned-row">${projectNavHtml(item,active,count,true)}${controls}</div>`;
 }
 function renderSidebar(){
   renderWorkspaceSwitcher();
   const current=project(),counts=openTaskCounts(),general=state.generalWorkspace;
   // A project is the active entry only on its own board; other screens mark their own entry.
   const onBoard=activeScreen==='board',generalItem=general?generalWorkspaceNavHtml(general,onBoard&&Boolean(current?.general),counts.get(general.id)||0):'';
-  const listed=[],archived=[];for(const item of workspaceProjects())(isProjectArchived(item.id)?archived:listed).push(projectNavHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0));
-  setHtml($('#project-list'),generalItem+listed.join('')+projectArchiveHtml(archived));
+  const pinned=pinnedProjects(),pinnedIds=new Set(pinned.map(item=>item.id));
+  const pinnedHtml=projectPinnedHtml(pinned.map((item,index)=>pinnedProjectRowHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0,index,pinned.length)));
+  const listed=[],archived=[];for(const item of workspaceProjects())if(!pinnedIds.has(item.id))(isProjectArchived(item.id)?archived:listed).push(projectNavHtml(item,onBoard&&item.id===projectId,counts.get(item.id)||0));
+  setHtml($('#project-list'),pinnedHtml+generalItem+listed.join('')+projectArchiveHtml(archived));
   // The Workers entry shows only where its screen can; a screen that went away (access, execution mode, a 409) falls back to the dashboard.
   const workers=workersScreenAvailable();$('#workers-nav').hidden=!workers;if(!workers&&activeScreen==='workers')activeScreen='dashboard';
   $('#agents-count').textContent=state.agents.length; $('#skills-count').textContent=state.skills.length; $('#workflows-count').textContent=(state.workflows||[]).length;
@@ -46,7 +53,13 @@ document.addEventListener('click',event=>{if(event.target.closest('#workspace-na
 // The desktop app offers a native context menu for projects.
 // A workspace row's context menu: reveal its folder, copy its path and, in the desktop app, open it in another window.
 document.addEventListener('contextmenu',event=>{const item=event.target.closest?.('[data-project]');if(!item)return;event.preventDefault();const id=item.dataset.project,{showMenu,revealLabel}=window.AIWSFiles,t=globalThis.AIWSI18n,path=state.projects.find(entry=>entry.id===id)?.repositoryPath;
+  const pinned=isProjectPinned(id),pinnedList=pinned?pinnedProjects().map(entry=>entry.id):[],pinIndex=pinned?pinnedList.indexOf(id):-1;
   showMenu(event.clientX,event.clientY,[...(window.aiwsDesktop?.openProjectWindow?[{label:t.text('Yeni pencerede aç'),run:()=>window.aiwsDesktop.openProjectWindow(id).catch(()=>{})}]:[]),
+    {label:t.text(pinned?'Sabitlemeyi kaldır':'Sabitle'),run:()=>{setProjectPinned(id,!pinned);renderSidebar();}},
+    ...(pinned&&pinnedList.length>1?[
+      {label:t.text('Yukarı taşı'),disabled:pinIndex<=0,run:()=>{movePinnedProject(id,-1);renderSidebar();}},
+      {label:t.text('Aşağı taşı'),disabled:pinIndex<0||pinIndex>=pinnedList.length-1,run:()=>{movePinnedProject(id,1);renderSidebar();}},
+    ]:[]),
     {label:revealLabel(),run:()=>api(`/projects/${encodeURIComponent(id)}/files/open`,'POST',{path:'',action:'reveal'}).catch(error=>toast(error.message))},
     {label:t.text(isProjectArchived(id)?'Arşivden çıkar':'Arşive taşı'),run:()=>{setProjectArchived(id,!isProjectArchived(id));renderSidebar();}},
     ...(canAdministerService()?[{label:`${t.text('Çalışma alanına taşı')}…`,run:()=>projectWorkspaceMenu(id,event.clientX,event.clientY,item)}]:[]),

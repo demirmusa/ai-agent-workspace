@@ -15,8 +15,12 @@ document.addEventListener('drop',async event=>{
   const moved=draggedProject,place=projectDropPlace(target,event),before=state.projects.map(item=>item.id),ids=before.filter(id=>id!==moved);draggedProject=null;
   // Dropping on the archive header only archives; the server order changes only when the project moves within the list.
   if(place==='into'){setProjectArchived(moved,true);render();return;}
-  const at=ids.indexOf(target.dataset.project);if(at<0)return;ids.splice(at+(place==='after'?1:0),0,moved);
-  if(isProjectArchived(target.dataset.project)!==isProjectArchived(moved))setProjectArchived(moved,isProjectArchived(target.dataset.project));
+  const targetId=target.dataset.project;
+  // Dropping beside a pinned project keeps or moves the project in the pinned group without touching the server order.
+  if(isProjectPinned(targetId)){reorderPinnedProject(moved,targetId,place);renderSidebar();return;}
+  if(isProjectPinned(moved))setProjectPinned(moved,false);
+  const at=ids.indexOf(targetId);if(at<0)return;ids.splice(at+(place==='after'?1:0),0,moved);
+  if(isProjectArchived(targetId)!==isProjectArchived(moved))setProjectArchived(moved,isProjectArchived(targetId));
   if(ids.join()===before.join()){render();return;}
   const byId=new Map(state.projects.map(item=>[item.id,item]));state.projects=ids.map(id=>byId.get(id));render();
   try{await api('/projects/reorder','POST',{projectIds:ids});}catch(error){toast(error.message||String(error));void refresh();}
