@@ -166,7 +166,7 @@ describe('image description editor', () => {
       Object.defineProperty(event, 'clipboardData', { value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => new window.File(['image'], 'test.png', { type: 'image/png' }) }] } });
       expect(host.dispatchEvent(event)).toBe(false);
       // The image is uploaded right away and its quoted path typed without submitting.
-      await vi.waitFor(() => expect(onInput).toHaveBeenCalledWith('"C:\\run\\images\\test.png" '));
+      await vi.waitFor(() => expect(onInput).toHaveBeenCalledWith('"C:\\run\\images\\test.png" ', undefined, expect.anything()));
       expect(onImage).toHaveBeenCalledTimes(1); expect(onError).not.toHaveBeenCalled();
       expect(host.dispatchEvent(new window.Event('paste', { bubbles: true, cancelable: true }))).toBe(true);
       view.destroy();

@@ -131,7 +131,7 @@ it('types the absolute path of a file dropped from the files panel, quoted when 
   expect(drag('drop', 'C:\\repo\\a.ts').defaultPrevented).toBe(true);
   expect(view.element.classList.contains('path-drop-target')).toBe(false);
   drag('drop', 'C:\\my repo\\b.ts');
-  await vi.waitFor(() => expect(onInput.mock.calls).toEqual([['C:\\repo\\a.ts '], ['"C:\\my repo\\b.ts" ']]));
+  await vi.waitFor(() => expect(onInput.mock.calls.map(call => [call[0]])).toEqual([['C:\\repo\\a.ts '], ['"C:\\my repo\\b.ts" ']]));
   view.update({ id: 'drop-test', terminalMode: 'pty', status: 'completed' });
   expect(drag('drop', 'C:\\repo\\c.ts').defaultPrevented).toBe(false);
   view.destroy();await window.happyDOM.abort();await window.happyDOM.close();

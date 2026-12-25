@@ -36,6 +36,8 @@
   const sizeOwners = new Map();
   // The server accepts at most 65536 characters of input per request.
   const INPUT_BATCH = 32768;
+  // One input request: how long it waits for an answer, and how often it is tried before the keys are given up.
+  const INPUT_TIMEOUT_MS = 10000, INPUT_ATTEMPTS = 3, INPUT_RETRY_MS = 300;
   // Output held for a hidden terminal; beyond this the terminal reloads its replay when it is shown again.
   const HELD_LIMIT = 4_000_000;
   // xterm parses everything it has been given in slices of up to 12 ms, and no other terminal's key or echo is handled
@@ -305,6 +307,16 @@
       if (sizeOwners.get(current.id) !== api) { sizeOwners.set(current.id, api); sentSize = ''; }
       if (lastSize && lastSize !== sentSize) scheduleSize(0);
     };
+    // A request that gets no answer (a dropped or stalled connection) is sent again under the same id, which the service
+    // writes once (terminal-input.ts). An answered error is final.
+    const deliver = async (data, reply) => {
+      const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      for (let attempt = 1; ; attempt++) {
+        try { return await onInput(data, reply, { id, signal: AbortSignal.timeout(INPUT_TIMEOUT_MS) }); }
+        catch (error) { if (error?.status || attempt >= INPUT_ATTEMPTS || destroyed) throw error; }
+        await new Promise(resolve => setTimeout(resolve, INPUT_RETRY_MS));
+      }
+    };
     // HTTP requests can complete out of order. Keep keystrokes and escape
     // sequences in the order in which they were produced. Keys typed while a
     // request is in flight go out together in the next one instead of one round trip each.
@@ -323,7 +335,7 @@
           const item = outgoing[0], next = item.data.slice(0, INPUT_BATCH);
           item.data = item.data.slice(next.length);
           if (!item.data) outgoing.shift();
-          await (item.reply === undefined ? onInput(next) : onInput(next, item.reply));
+          await deliver(next, item.reply);
         }
       }).catch(error => onError(error)).finally(() => { outgoing = []; sending = false; });
     };
@@ -363,7 +375,7 @@
       inputQueue = inputQueue.then(async () => {
         for (const file of files) {
           const path = await onImage(file);
-          if (!destroyed && interactive()) await onInput('"' + path.replace(/[\r\n\x00-\x1f\x7f]/g, '') + '" ');
+          if (!destroyed && interactive()) await deliver('"' + path.replace(/[\r\n\x00-\x1f\x7f]/g, '') + '" ');
         }
       }).catch(onError);
     };
@@ -384,7 +396,7 @@
       if (!path) return;
       claimSize(); terminal?.focus();
       const text = (/[\s"'`$&|;<>()[\]{}^%!,]/.test(path) ? `"${path}"` : path) + ' ';
-      inputQueue = inputQueue.then(() => { if (!destroyed && interactive()) return onInput(text); }).catch(onError);
+      inputQueue = inputQueue.then(() => { if (!destroyed && interactive()) return deliver(text); }).catch(onError);
     };
     host.addEventListener('dragover', dragOver, true); host.addEventListener('dragleave', dragLeave, true); host.addEventListener('drop', dropPath, true);
     const openTerminal = () => {

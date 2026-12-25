@@ -124,7 +124,7 @@ describe('terminal GPU rendering', () => {
     // The two beyond the limit still work, on the DOM renderer.
     terminals[13]!.view.write('beyond the limit');
     terminals[13]!.view.terminal.input('x');
-    await vi.waitFor(() => expect(terminals[13]!.onInput).toHaveBeenCalledWith('x'));
+    await vi.waitFor(() => expect(terminals[13]!.onInput).toHaveBeenCalledWith('x', undefined, expect.anything()));
 
     // Hiding a terminal frees its context at once and the oldest waiting terminal takes it.
     const hidden = gpuOf(terminals[2]!.view)!;
@@ -176,7 +176,7 @@ describe('terminal GPU rendering', () => {
     view.write('still drawn');
     expect(writes).toContain('still drawn');
     view.terminal.input('y');
-    await vi.waitFor(() => expect(onInput).toHaveBeenCalledWith('y'));
+    await vi.waitFor(() => expect(onInput).toHaveBeenCalledWith('y', undefined, expect.anything()));
     // Another terminal still tries once on its own.
     state.supported = true;
     const other = open('webgl'); show(other.host);
@@ -198,7 +198,7 @@ describe('terminal GPU rendering', () => {
     terminals[0]!.view.write('after the loss');
     expect(writes).toContain('after the loss');
     terminals[0]!.view.terminal.input('z');
-    await vi.waitFor(() => expect(terminals[0]!.onInput).toHaveBeenCalledWith('z'));
+    await vi.waitFor(() => expect(terminals[0]!.onInput).toHaveBeenCalledWith('z', undefined, expect.anything()));
     // Hidden and shown again, or offered a free context, it stays on the DOM renderer.
     const created = addons.length;
     hide(terminals[0]!.host); show(terminals[0]!.host);

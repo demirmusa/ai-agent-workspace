@@ -39,7 +39,7 @@ async function mount(snapshot: { output: string; end: number }) {
   /** Resolves once xterm has parsed everything written so far. */
   const parsed = () => new Promise<void>(resolve => view.terminal.write('', resolve));
   const text = () => { const buffer = view.terminal.buffer.active; return Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)?.translateToString(true)).join('\n'); };
-  return { view, host, sent, requests, parsed, text, type: (data: string) => view.terminal.input(data, true), later: (ms: number) => { skew += ms; } };
+  return { view, host, onInput, sent, requests, parsed, text, type: (data: string) => view.terminal.input(data, true), later: (ms: number) => { skew += ms; } };
 }
 
 it('does not send the answers to queries in replayed output to the PTY, but answers live queries', async () => {
@@ -130,3 +130,20 @@ it('answers in a page in the background while it parses in time, and not once it
   expect(sent()).toBe(DA_ANSWER);
   view.destroy();
 });
+
+it('sends unanswered input again under the same id and drops it after an answered error', async () => {
+  const { view, onInput, type } = await mount({ output: '', end: 0 });
+  onInput.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  type('a');
+  await vi.waitFor(() => expect(onInput).toHaveBeenCalledTimes(2));
+  const calls = onInput.mock.calls as unknown as [string, number | undefined, { id: string }][];
+  expect(calls[1]![0]).toBe('a');
+  expect(calls[1]![2].id).toBe(calls[0]![2].id);
+  onInput.mockRejectedValueOnce(Object.assign(new Error('gone'), { status: 409 }));
+  type('b');
+  await vi.waitFor(() => expect(onInput).toHaveBeenCalledTimes(3));
+  await new Promise(resolve => setTimeout(resolve, 500));
+  expect(onInput).toHaveBeenCalledTimes(3);
+  view.destroy();
+});
+

@@ -52,6 +52,11 @@ function secureSession(session: Session, target: ConnectionTarget): void {
   if (securedSessions.has(session)) return;
   securedSessions.add(session);
   applyConnection(session, target);
+  // The page only learns "Failed to fetch"; Chromium's reason is known here. Requests the page cancels itself are not failures.
+  session.webRequest.onErrorOccurred(details => {
+    if (details.error === 'net::ERR_ABORTED' || !sameOrigin(details.url)) return;
+    errorLog.write({ source: 'desktop', message: `Request failed: ${details.error}`, context: `${details.method} ${new URL(details.url).pathname}` });
+  });
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = permission === 'media' && (details as { mediaTypes?: string[] } | undefined)?.mediaTypes?.every(type => type === 'audio') === true;
     // Full screen is what a video's own button asks for.

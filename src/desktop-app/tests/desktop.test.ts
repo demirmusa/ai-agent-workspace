@@ -50,7 +50,7 @@ vi.mock('electron', () => ({
       session: {
         setPermissionRequestHandler: (handler: unknown) => { (this.webContents as any).permission = handler; },
         setPermissionCheckHandler: (handler: unknown) => { (this.webContents as any).permissionCheck = handler; },
-        webRequest: { onBeforeSendHeaders: (filter: unknown, handler: unknown) => { (this.webContents as any).sendHeaders = filter === null ? null : { filter, handler }; } },
+        webRequest: { onBeforeSendHeaders: (filter: unknown, handler: unknown) => { (this.webContents as any).sendHeaders = filter === null ? null : { filter, handler }; }, onErrorOccurred: (handler: unknown) => { (this.webContents as any).requestFailed = handler; } },
         closeAllConnections: vi.fn().mockResolvedValue(undefined),
       },
     };
@@ -107,6 +107,12 @@ describe('Electron control center boundary', () => {
     expect(window.webContents.permissionCheck({}, 'clipboard-sanitized-write', 'http://127.0.0.1:4319')).toBe(true);
     expect(window.webContents.permissionCheck({}, 'geolocation', 'http://127.0.0.1:4319')).toBe(false);
     expect(window.webContents.permissionCheck({}, 'media', 'https://example.com')).toBe(false);
+    // Why a page's request failed goes to errors.log; a request the page cancelled does not.
+    for (const error of ['net::ERR_NETWORK_CHANGED', 'net::ERR_ABORTED']) window.webContents.requestFailed({ error, method: 'POST', url: 'http://127.0.0.1:4319/api/probe?secret=1' });
+    const logged = readFileSync(join(dataDirectory, 'logs', 'errors.log'), 'utf8');
+    expect(logged).toContain('Request failed: net::ERR_NETWORK_CHANGED');
+    expect(logged).toContain('POST /api/probe');
+    expect(logged).not.toMatch(/ERR_ABORTED|secret/);
     expect(window.webContents.open({ url: 'file:///etc/passwd' })).toEqual({ action: 'deny' });
     expect(window.webContents.open({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' });
     expect(window.webContents.open({ url: 'https://user:pass@example.com/' })).toEqual({ action: 'deny' });

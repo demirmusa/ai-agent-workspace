@@ -75,6 +75,7 @@ To rebuild without opening the app: `.\run.ps1 -NoDesktop`.
 | What | Where |
 |---|---|
 | Service errors with stack traces | `<data dir>/logs/errors.log` (default `~/.aiws/control/logs/errors.log`) |
+| Why the desktop app showed `Failed to fetch` | The same file: a `desktop Request failed: net::ERR_…` line with the method and path |
 | Run output and events | The task's **Chat** and **Agent Console** tabs, or `aiws control runs events <id>` |
 | Prompt given to the agent | `<data dir>/runs/<runId>/input/prompt.md` |
 | Plugin errors | **Settings → Plugins**, the plugin card; `aiws control plugins logs <id>` |
