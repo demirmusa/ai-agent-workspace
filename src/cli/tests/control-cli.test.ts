@@ -17,6 +17,36 @@ const servers: ReturnType<typeof createServer>[] = [];
 const directories: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(servers.splice(0).map((server) => new Promise<void>((done) => server.close(() => done())))); await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))); });
 describe('Control CLI', () => {
+  it('reports remaining quotas and refreshes only the selected provider', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'aiws-quotas-')); directories.push(home);
+    const resetsAt = new Date(Date.now() + 3600000).toISOString();
+    await writeFile(join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'test-secret' } }));
+    const remote = vi.fn(async () => Response.json({
+      five_hour: { utilization: 100, resets_at: resetsAt }, seven_day: { utilization: 0 },
+      seven_day_opus: { utilization: 32.5, resets_at: resetsAt },
+    }));
+    const running = await startControlServer({ port: 0, dataDir: home, tokenUsage: { home, claudeDir: home, env: {}, fetch: remote } });
+    try {
+      running.service.updateSettings({ addedProviders: ['codex', 'claude'] });
+      let printed = ''; vi.spyOn(process.stdout, 'write').mockImplementation((value) => { printed = String(value); return true; });
+      const quotas = async (...args: string[]) => {
+        await createProgram().exitOverride().parseAsync(['node', 'aiws', 'control', '--url', running.url, 'quotas', ...args]);
+        return JSON.parse(printed);
+      };
+      const local = await quotas();
+      expect(remote).not.toHaveBeenCalled();
+      expect(local.providers).toHaveLength(2);
+      expect(local.providers).toContainEqual(expect.objectContaining({ key: 'codex', short: expect.objectContaining({ remainingPercent: null }) }));
+      expect(await quotas('--provider', 'claude', '--refresh')).toMatchObject({
+        timestamp: expect.any(String), providers: [{
+          key: 'claude', source: 'api', short: { usedPercent: 100, remainingPercent: 0, resetsAt },
+          weekly: { remainingPercent: 100 }, buckets: [{ window: { remainingPercent: 67.5, resetsAt } }],
+        }],
+      });
+      expect(remote).toHaveBeenCalledTimes(1);
+      expect(printed).not.toContain('test-secret');
+    } finally { await running.close(); }
+  }, 30000);
   it('finds the running service on any port without --url, and names the address when it cannot connect', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'aiws-discovery-')); directories.push(directory);
     vi.stubEnv('AIWS_CONTROL_URL', ''); vi.stubEnv('AIWS_CONTROL_TOKEN', ''); vi.stubEnv('AIWS_CONTROL_DATA', ''); vi.stubEnv('AIWS_CONTROL_DATA_DIR', directory);
