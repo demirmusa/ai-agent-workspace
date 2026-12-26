@@ -43,8 +43,16 @@ aiws control serve --worktrees-root /srv/projects/.aiws-worktrees   # where new 
 aiws control serve --no-ui               # the API alone, without the web UI
 aiws control ui --controller http://127.0.0.1:4317 --port 4318   # the web UI alone, in front of a running service
 aiws control state                       # live state (active tasks, live runs, pending questions); --all adds every record
+aiws control quotas                      # local and cached readings for added providers and accounts
+aiws control quotas --provider codex --refresh  # allow a remote check for Codex, respecting cooldowns
 aiws control workspace                   # the general workspace (folder outside any repository)
 ```
+
+Before delegating work, check the JSON `providers` array for the provider or account `key`. Each `short`, `weekly`
+and `buckets[].window` reading includes `remainingPercent`, `usedPercent`, `resetsAt` and `windowMinutes`.
+A remaining percentage of `0` means exhausted. Treat `null` or a missing provider as unknown. Check `source`
+and `updatedAt` for freshness. The top-level `timestamp` records the scan time. This command requires access
+to server-wide usage. [Run tokens](Security#run-tokens) do not grant that access.
 
 With [sign-in](Configuration#sign-in) configured (`AIWS_AUTH_*`), `serve` also prints the sign-in methods and, until the first administrator has signed in, the path of the bootstrap token file (never the token). `aiws control` commands keep using `AIWS_CONTROL_TOKEN` as a bearer (the control token, or a personal or service API token); browser sessions are for the UI. `serve` refuses to start when `AIWS_CONTROL_TOKEN` holds an API token: unset it in the shell that runs the service.
 

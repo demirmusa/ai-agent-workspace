@@ -1,11 +1,29 @@
 import { Option, type Command } from 'commander';
-import { aiProviders } from '../../../control-server/ai-providers/index.js';
+import { aiProviders, type ProviderUsage, type UsageWindow } from '../../../control-server/ai-providers/index.js';
 import { executionBackends } from '../../../control-server/execution-backends/index.js';
 import { CHANGE_DETECTION_MODES } from '../../../control-server/types.js';
 import { addWorkerOptions, booleanOption, codeHostId, print, request, segment, workerOptions } from './client.js';
 
-/** Control-service settings, the code host accounts it uses and the general workspace. */
+function withRemaining(window: UsageWindow) {
+  return { ...window, remainingPercent: window.usedPercent === null ? null : 100 - window.usedPercent };
+}
+
+/** Control-service settings, provider quotas, code host accounts and the general workspace. */
 export function registerSettingsCommands(control: Command): void {
+  control.command('quotas').description('Show remaining quota percentages and reset times for added providers and their accounts.')
+    .addOption(new Option('--provider <id>', 'check only this provider').choices(aiProviders.ids()))
+    .option('--refresh', 'allow a remote check subject to provider cooldowns')
+    .action(async (options, command) => {
+      const query = new URLSearchParams();
+      if (options.provider) query.set('provider', options.provider);
+      if (options.refresh) query.set('refresh', '1');
+      const { timestamp, providers }: { timestamp: string; providers: ProviderUsage[] } =
+        await request(command, `/api/token-usage${query.size ? `?${query}` : ''}`);
+      print({ timestamp, providers: providers.map((card) => ({
+        ...card, short: withRemaining(card.short), weekly: withRemaining(card.weekly),
+        buckets: card.buckets?.map((bucket) => ({ ...bucket, window: withRemaining(bucket.window) })),
+      })) });
+    });
   const settings = control.command('settings').description('Configure worker execution and code host polling.');
   settings.command('show').action(async (_options, command) => print((await request(command, '/api/state')).settings));
   const set = settings.command('set').description('Change settings; --worker-* options set the worker defaults of every project that sets none.').addOption(new Option('--task-merge-mode <mode>').choices(['pull-request', 'branch']))

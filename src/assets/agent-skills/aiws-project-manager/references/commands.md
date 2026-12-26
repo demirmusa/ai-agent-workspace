@@ -120,7 +120,12 @@ aiws control code-hosts authorize [host]
 aiws control projects sessions <project-id> --provider codex
 aiws control projects session <project-id> <session-id>
 aiws control settings show
+aiws control quotas [--provider <id>] [--refresh]
 ```
+
+Before delegating, check `providers[].short.remainingPercent`, `weekly.remainingPercent` and any
+`buckets[].window.remainingPercent` for the selected provider or account. Zero means exhausted, while
+`null` means unknown. Use `--refresh` to allow a remote check. Run tokens cannot read server-wide quotas.
 
 `ask` waits for the operator unless `--no-wait` is given. `projects resume <project-id> <session-id>` explicitly continues that provider session. `settings set` affects the whole server; inspect its help and obtain the necessary scope from the user's request.
 
