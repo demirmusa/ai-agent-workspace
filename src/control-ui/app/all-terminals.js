@@ -2,7 +2,7 @@
 // The Terminal tab of All projects: the project Terminal tab's workspace showing the terminals of every project and the
 // task sessions opened here. Project terminals stay owned by their project (project-terminals.js); this workspace shows
 // them in panes of its own and sends their actions to the owner. A project terminal is shown here only once the user picks
-// it from the + menu (or opens it here); hiding its pane keeps it running and leaves its project untouched. Closing a
+// it from the + menu, drops its project here or opens it here; hiding its pane keeps it running and leaves its project untouched. Closing a
 // session's pane only hides it.
 const allTerminalsVisible=()=>activeScreen==='overview'&&overviewTab()==='terminal';
 function terminalOwnerId(runId){for(const [id,entry] of projectShells)if(entry.items.some(item=>item.id===runId&&!item.taskId))return id;return null;}
@@ -39,6 +39,11 @@ function sessionTerminals(){
     if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setTerminalMenu(entry,false);element.querySelector('[data-terminal-menu]').focus();return;}
     window.AIWSUI.menuNavigate(event,event.currentTarget);
   });
+  for(const type of ['dragover','drop'])element.addEventListener(type,event=>{
+    if(!draggedProject||!allTerminalsVisible())return;
+    event.preventDefault();
+    if(type==='drop')void showProjectTerminals(draggedProject);
+  },true);
   sessionWorkspace=entry;return entry;
 }
 // Panes name their project, as terminals of different projects sit side by side.
@@ -68,6 +73,29 @@ function showAllProjectTerminal(runId){
   const entry=sessionTerminals();if(!terminalOwnerId(runId))return;
   if(!entry.shown.includes(runId)){entry.shown.push(runId);saveShownTerminals(entry);insertTerminalPane(entry,runId);}
   updateSessionTerminals();selectTerminal(entry,runId,{focus:true});
+}
+// A sidebar drop takes a snapshot of the project's panes, including task sessions opened in its Terminal tab.
+async function showProjectTerminals(id){
+  if(!canDo('terminal',id))return;
+  const source=shellEntry(id);
+  if(!source.loading&&(!source.loaded||source.error))await loadProjectShells(id);
+  if(source.loading)await source.read;
+  if(!allTerminalsVisible()||projectShells.get(id)!==source||!canDo('terminal',id)||!workspaceProjects().some(project=>project.id===id))return;
+  if(source.error){toast(source.error);return;}
+  syncProjectSessions(id,source);
+  if(!source.items.length){toast(globalThis.AIWSI18n.text('Bu projede açık terminal yok'));return;}
+  const entry=sessionTerminals(),added=[];
+  for(const item of source.items){
+    const list=item.taskId?entry.open:entry.shown;
+    if(list.includes(item.id))continue;
+    list.push(item.id);added.push(item.id);
+  }
+  if(added.length){
+    appendProjectLayout(entry,source,added);
+    saveShownTerminals(entry);saveSessionTerminals(entry);
+    updateSessionTerminals();
+  }
+  selectTerminal(entry,added[0]||source.selected||source.items[0].id,{focus:true});
 }
 // Hides a project terminal from All projects only: the terminal keeps running and its project's workspace is not touched.
 function hideAllProjectTerminal(runId){
@@ -102,7 +130,7 @@ function updateSessionTerminals(){
   syncTerminalQuick(entry);
   syncTerminalMenu(entry,allTerminalMenuHtml);
   const minimized=terminalStageMinimized(entry),empty=element.querySelector('[data-terminal-empty]'),showEmpty=!entry.items.length&&entry.loaded||minimized;empty.hidden=!showEmpty;
-  if(showEmpty){const html=minimized?terminalEmptyHtml('minimized'):t.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div><h2>Açık terminal yok</h2><p>Terminaller burada kendiliğinden açılmaz. + ile bir projenin terminalini ya da canlı bir oturumu buraya getir veya yeni terminal aç.</p><div class="terminal-empty-actions"><button type="button" class="button" data-overview-tab="sessions">Canlı oturumlar</button></div></div>`;if(entry.emptyHtml!==html){empty.innerHTML=html;entry.emptyHtml=html;}}
+  if(showEmpty){const html=minimized?terminalEmptyHtml('minimized'):t.template`<div class="terminal-empty-card"><div class="terminal-empty-glyph" aria-hidden="true">&gt;_</div><h2>Açık terminal yok</h2><p>Açık terminallerini görmek için kenar çubuğundan bir projeyi buraya sürükle. + ile tek bir terminal veya canlı oturum seçebilir ya da yeni terminal açabilirsin.</p><div class="terminal-empty-actions"><button type="button" class="button" data-overview-tab="sessions">Canlı oturumlar</button></div></div>`;if(entry.emptyHtml!==html){empty.innerHTML=html;entry.emptyHtml=html;}}
 }
 // Opens a task session in a pane and shows the tab.
 function openSessionTerminal(runId){

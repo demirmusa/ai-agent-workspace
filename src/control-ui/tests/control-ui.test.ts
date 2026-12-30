@@ -5392,14 +5392,44 @@ describe('control center renderer with the real local API', () => {
     await wait(()=>expect(element('[data-shell-status]').textContent).toContain('Çıkış kodu: 0'));
   },30000);
 
+  class PaneProbe {
+    target:HTMLElement|null=null;options={disableStdin:false};
+    open(target:HTMLElement){this.target=target;}
+    write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;}
+    reset(){if(this.target)this.target.textContent='';}
+    onData(){} onResize(){} dispose(){} focus(){}
+  }
+
+  it('copies a dropped project terminal layout once and keeps subsequent changes independent', async () => {
+    (window as unknown as {Terminal:unknown}).Terminal=PaneProbe;
+    await createProject();
+    const project=server.service.snapshot().projects[0]!;
+    const ids:string[]=[];
+    try {
+      for(let i=0;i<3;i++)ids.push((await server.service.projectTerminals.create(project,{kind:'shell'})).id);
+      click('#overview-nav');click('#overview-tab-terminal');
+      const source=`shellEntry('${project.id}')`;
+      await wait(()=>expect(window.eval(source+'.items.length')).toBe(3));
+      const layout={dir:'column',sizes:[.4,.6],children:[{id:ids[0]},{dir:'row',sizes:[.25,.75],children:[{id:ids[1]},{id:ids[2]}]}]};
+      window.eval(`${source}.layout=${JSON.stringify(layout)}`);
+      const drop=()=>{
+        const row=element(`#project-list [data-project="${project.id}"]`),stage=element('.session-terminal [data-terminal-stage]');
+        dragEvent('dragstart',row);
+        expect(dragEvent('dragover',stage).defaultPrevented).toBe(true);
+        dragEvent('drop',stage);dragEvent('dragend',row);
+      };
+      drop();
+      await wait(()=>expect(window.document.querySelectorAll('.session-terminal [data-terminal-pane]')).toHaveLength(3));
+      expect(window.eval('sessionWorkspace.layout')).toEqual(layout);
+      window.eval(`swapTerminals(sessionWorkspace,'${ids[1]}','${ids[2]}');sessionWorkspace.update()`);
+      drop();
+      expect(window.eval('placedTerminals(sessionWorkspace)')).toEqual([ids[0],ids[2],ids[1]]);
+      expect(window.eval(source+'.layout')).toEqual(layout);
+      expect(JSON.parse(window.localStorage.getItem('aiws.session-terminals-shown')!)).toHaveLength(3);
+    } finally {for(const id of ids)await server.service.projectTerminals.remove(project.id,id);}
+  },30000);
+
   it('shows a project terminal in All projects only when picked from the + menu and hides it there without touching its project', async () => {
-    class PaneProbe {
-      target:HTMLElement|null=null;options={disableStdin:false};
-      open(target:HTMLElement){this.target=target;}
-      write(value:string){if(this.target)this.target.textContent=(this.target.textContent||'')+value;}
-      reset(){if(this.target)this.target.textContent='';}
-      onData(){} onResize(){} dispose(){} focus(){}
-    }
     (window as unknown as {Terminal:unknown}).Terminal=PaneProbe;
     await createProject();const project=server.service.snapshot().projects[0]!;click('#project-tab-terminal');
     click('[data-terminal-menu]');click('[data-terminal-open="shell"]');
