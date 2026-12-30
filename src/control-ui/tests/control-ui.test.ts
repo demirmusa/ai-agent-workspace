@@ -3723,8 +3723,15 @@ describe('control center renderer with the real local API', () => {
     click('#overview-nav');await wait(()=>expect(element('#board').textContent).toContain('Work task'));
     expect(window.document.querySelectorAll('[data-lane]')).toHaveLength(1);expect(element('#board').textContent).not.toContain('Blog task');
     // The switcher lists the workspaces with their project counts and opens one; the choice is kept for the window and the device.
-    click('#workspace-switcher');expect(menuLabels()).toEqual(['Varsayılan','Kişisel','Yeni çalışma alanı…','Yeniden adlandır…']);
+    click('#workspace-switcher');expect(menuLabels()).toEqual(['Tümü','Varsayılan','Kişisel','Yeni çalışma alanı…','Yeniden adlandır…']);
     expect(window.document.querySelector('.file-context-menu [aria-checked="true"]')?.textContent).toBe('Varsayılan1');
+    menuItem('Tümü').click();
+    await wait(()=>expect(window.document.querySelectorAll('[data-lane]')).toHaveLength(2));
+    expect(sidebarProjects()).toEqual([work.id,blog.id]);
+    click(`[data-project="${blog.id}"]`);
+    expect(element('#workspace-switcher').textContent).toBe('Tümü');
+    click('#overview-nav');click('#workspace-switcher');
+    expect(menuLabels()).toEqual(['Tümü','Varsayılan','Kişisel','Yeni çalışma alanı…']);
     menuItem('Kişisel').click();
     await wait(()=>expect(sidebarProjects()).toEqual([blog.id]));expect(element('#workspace-switcher').textContent).toBe('Kişisel');
     expect(element('[data-lane]').getAttribute('data-lane')).toBe(blog.id);expect(element('#board').textContent).toContain('Blog task');expect(element('#board').textContent).not.toContain('Work task');
@@ -3736,8 +3743,9 @@ describe('control center renderer with the real local API', () => {
     expect(element(`.dashboard-projects [data-project="${blog.id}"]`)).not.toBeNull();expect(element('.dashboard-distribution').textContent).toContain('1');click('#overview-nav');
     expect(window.sessionStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));expect(window.localStorage.getItem('aiws.workspace')).toBe(JSON.stringify(personal.id));
     // Ctrl+Alt+arrows step through the workspaces, wrapping around.
+    step('ArrowRight');expect(element('#workspace-switcher').textContent).toBe('Tümü');
     step('ArrowRight');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Varsayılan'));expect(sidebarProjects()).toEqual([work.id]);
-    step('ArrowLeft');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));
+    step('ArrowLeft');step('ArrowLeft');await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));
     // After a reload the remembered workspace wins over the project another window opened last on this device.
     await remountRenderer({'aiws.workspace':JSON.stringify(personal.id),'aiws.project':work.id});
     await wait(()=>expect(element('#workspace-switcher').textContent).toBe('Kişisel'));expect(sidebarProjects()).toEqual([blog.id]);expect(element('#breadcrumb-project').textContent).toBe('Personal blog');

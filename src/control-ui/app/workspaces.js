@@ -15,12 +15,16 @@ const workspaceLastProjects=readWorkspaceStorage('local',workspaceProjectsKey,{}
 function workspaceList(){return state.workspaces||[];}
 function defaultWorkspace(){const list=workspaceList();return list.find(item=>item.default)||list[0]||null;}
 /** The name a workspace shows: the default one is named in the interface's language until someone renames it. */
-function workspaceName(item){return item?.default&&item.name==='Default'?globalThis.AIWSI18n.text('Varsayılan'):item?.name||'';}
+function workspaceName(item){return item===allWorkspaces?globalThis.AIWSI18n.text('Tümü'):item?.default&&item.name==='Default'?globalThis.AIWSI18n.text('Varsayılan'):item?.name||'';}
 /** The workspace a project is listed in; a project that names none, or one that is gone, is in the default workspace. */
 function workspaceOf(item){return workspaceList().find(entry=>entry.id===item?.workspaceId)||defaultWorkspace();}
-function currentWorkspace(){return workspaceList().find(item=>item.id===openWorkspaceId)||defaultWorkspace();}
+// All is a view only. It never appears in the list of destinations for project moves.
+const allWorkspaces={id:'*'};
+const workspaceChoices=()=>[allWorkspaces,...workspaceList()];
+const workspaceIncludes=(workspace,item)=>workspace===allWorkspaces||workspaceOf(item)?.id===workspace?.id;
+function currentWorkspace(){return workspaceChoices().find(item=>item.id===openWorkspaceId)||defaultWorkspace();}
 /** The projects of a workspace in the sidebar's order; every project while the service has no workspaces. */
-function workspaceProjects(workspace=currentWorkspace()){return workspace?state.projects.filter(item=>workspaceOf(item)?.id===workspace.id):state.projects;}
+function workspaceProjects(workspace=currentWorkspace()){return workspace?state.projects.filter(item=>workspaceIncludes(workspace,item)):state.projects;}
 /** Workspace-wide statistics and sessions also include the general workspace. */
 function workspaceProjectIds(projects=workspaceProjects()){
   const ids=projects.map(item=>item.id);if(state.generalWorkspace)ids.push(state.generalWorkspace.id);
@@ -31,7 +35,7 @@ function workspaceProjectIds(projects=workspaceProjects()){
  * workspace (it is in every workspace) and an id that names no project (a provider session outside every project).
  */
 function openWorkspaceFilter(){
-  const current=currentWorkspace();if(!current)return ()=>true;
+  const current=currentWorkspace();if(!current||current===allWorkspaces)return ()=>true;
   const hidden=new Set(state.projects.filter(item=>workspaceOf(item)?.id!==current.id).map(item=>item.id));
   return id=>!hidden.has(id);
 }
@@ -56,24 +60,24 @@ function syncWorkspaceWithProject(){
   let current=project();
   if(!workspaceRestored){
     workspaceRestored=true;
-    if(!(windowWorkspaceId===''&&new URLSearchParams(location.search).get('project'))&&current&&!current.general&&!isProjectPinned(current.id)&&workspaceOf(current)?.id!==currentWorkspace()?.id){showWorkspaceProject(workspaceStartProject(currentWorkspace()));current=project();}
+    if(!(windowWorkspaceId===''&&new URLSearchParams(location.search).get('project'))&&current&&!current.general&&!isProjectPinned(current.id)&&!workspaceIncludes(currentWorkspace(),current)){showWorkspaceProject(workspaceStartProject(currentWorkspace()));current=project();}
     workspaceShownProjectId=projectId;
   }
   if(!current||current.general)return;
-  if(projectId!==workspaceShownProjectId){workspaceShownProjectId=projectId;const owner=workspaceOf(current);if(!isProjectPinned(current.id)&&owner&&owner.id!==currentWorkspace()?.id)rememberWorkspace(owner.id);}
+  if(projectId!==workspaceShownProjectId){workspaceShownProjectId=projectId;const owner=workspaceOf(current);if(!isProjectPinned(current.id)&&owner&&!workspaceIncludes(currentWorkspace(),current))rememberWorkspace(owner.id);}
   const workspace=currentWorkspace();
-  if(workspace&&workspaceOf(current)?.id===workspace.id&&workspaceLastProjects[workspace.id]!==current.id){workspaceLastProjects[workspace.id]=current.id;writeWorkspaceStorage('local',workspaceProjectsKey,workspaceLastProjects);}
+  if(workspace&&workspaceIncludes(workspace,current)&&workspaceLastProjects[workspace.id]!==current.id){workspaceLastProjects[workspace.id]=current.id;writeWorkspaceStorage('local',workspaceProjectsKey,workspaceLastProjects);}
 }
 /** Opens a workspace. The open project stays when it is listed there (the general workspace is in every one); otherwise the workspace's own project opens. */
 function switchWorkspace(id,{announce=false}={}){
-  const target=workspaceList().find(item=>item.id===id);if(!target)return;
+  const target=workspaceChoices().find(item=>item.id===id);if(!target)return;
   rememberWorkspace(target.id);
-  const current=project();if(!current||!current.general&&workspaceOf(current)?.id!==target.id)showWorkspaceProject(workspaceStartProject(target));
+  const current=project();if(!current||!current.general&&!workspaceIncludes(target,current))showWorkspaceProject(workspaceStartProject(target));
   render();
   if(announce)toast(globalThis.AIWSI18n.format('Çalışma alanı: {name}',{name:workspaceName(target)}));
 }
 /** The next or previous workspace, wrapping around. */
-function stepWorkspace(delta){const list=workspaceList();if(list.length<2)return;const at=list.indexOf(currentWorkspace());switchWorkspace(list[(at+delta+list.length)%list.length].id,{announce:true});}
+function stepWorkspace(delta){const list=workspaceChoices();if(list.length<2)return;const at=list.indexOf(currentWorkspace());switchWorkspace(list[(at+delta+list.length)%list.length].id,{announce:true});}
 /** The sidebar header: the open workspace's name, which opens the workspace menu. */
 function renderWorkspaceSwitcher(){
   const button=$('#workspace-switcher'),workspace=currentWorkspace();if(!button)return;
@@ -84,10 +88,10 @@ function renderWorkspaceSwitcher(){
 }
 function workspaceMenu(){
   const button=$('#workspace-switcher'),box=button.getBoundingClientRect(),current=currentWorkspace(),t=globalThis.AIWSI18n.text;
-  const items=workspaceList().map(item=>({label:workspaceName(item),checked:item.id===current?.id,hint:String(workspaceProjects(item).length),run:()=>switchWorkspace(item.id)}));
+  const items=workspaceChoices().map(item=>({label:workspaceName(item),checked:item.id===current?.id,hint:String(workspaceProjects(item).length),run:()=>switchWorkspace(item.id)}));
   if(canAdministerService())items.push('-',{label:`${t('Yeni çalışma alanı')}…`,run:()=>workspaceDialog()},
-    ...(current?[{label:`${t('Yeniden adlandır')}…`,run:()=>workspaceDialog(current)}]:[]),
-    ...(current&&!current.default?[{label:`${t('Çalışma alanını sil')}…`,run:()=>confirmDeleteWorkspace(current)}]:[]));
+    ...(current&&current!==allWorkspaces?[{label:`${t('Yeniden adlandır')}…`,run:()=>workspaceDialog(current)}]:[]),
+    ...(current&&current!==allWorkspaces&&!current.default?[{label:`${t('Çalışma alanını sil')}…`,run:()=>confirmDeleteWorkspace(current)}]:[]));
   window.AIWSFiles.showMenu(box.left,box.bottom+4,items,button);
 }
 /** Creates a workspace, or renames `item`. A new workspace opens at once, or with `moveProjectId` receives that project instead. */
@@ -117,7 +121,7 @@ async function moveProjectToWorkspace(id,workspaceId){
   const target=workspaceList().find(item=>item.id===workspaceId),previous=workspaceOf(state.projects.find(item=>item.id===id));
   const moved=await api(`/workspaces/${encodeURIComponent(workspaceId)}/projects`,'POST',{projectIds:[id]});
   const byId=new Map(moved.map(item=>[item.id,item]));state.projects=state.projects.map(item=>byId.get(item.id)||item);
-  if(projectId===id&&!isProjectPinned(id)&&workspaceOf(project())?.id!==currentWorkspace()?.id)showWorkspaceProject(workspaceStartProject(currentWorkspace()));
+  if(projectId===id&&!isProjectPinned(id)&&!workspaceIncludes(currentWorkspace(),project()))showWorkspaceProject(workspaceStartProject(currentWorkspace()));
   render();
   toast(globalThis.AIWSI18n.format('{project}, {workspace} çalışma alanına taşındı',{project:byId.get(id)?.name||'',workspace:workspaceName(target)}),previous&&undoAction(()=>api(`/workspaces/${encodeURIComponent(previous.id)}/projects`,'POST',{projectIds:[id]})));
 }
