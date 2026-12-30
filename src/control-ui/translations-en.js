@@ -43,7 +43,7 @@ window.AIWSTranslationsEn = {
   "Çalışma alanının projelerinden toplanan iş, agent ve kullanım verileri.": "Work, agent and usage data gathered from the open workspace's projects.",
   "Tüm proje terminalleri": "All project terminals",
   "Açık terminal yok": "No open terminals",
-  "Terminaller burada kendiliğinden açılmaz. + ile bir projenin terminalini ya da canlı bir oturumu buraya getir veya yeni terminal aç.": "Terminals do not open here by themselves. Use + to bring a project terminal or a live session here, or open a new terminal.",
+  "Açık terminallerini görmek için kenar çubuğundan bir projeyi buraya sürükle. + ile tek bir terminal veya canlı oturum seçebilir ya da yeni terminal açabilirsin.": "Drag a project here from the sidebar to show its open terminals. Use + to choose a single terminal or live session, or open a new terminal.",
   "Projelerde açık terminal yok.": "No terminals are open in your projects.",
   "Terminali gizle · Projesinde çalışmaya devam eder": "Hide terminal · It keeps running in its project",
   "terminalini gizle": "hide terminal",

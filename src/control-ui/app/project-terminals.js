@@ -234,7 +234,11 @@ async function loadProjectShells(id){
   if(document.hidden){deferredShellReads.add(id);return;}
   const entry=shellEntry(id);
   // A shell may open or exit between requesting a list and drawing its response.
-  if(entry.loading){entry.again=true;return;}
+  if(entry.loading){entry.again=true;return entry.read;}
+  entry.read=readProjectShells(id,entry);
+  return entry.read;
+}
+async function readProjectShells(id,entry){
   entry.loading=true;const version=entry.version;
   if(terminalVisible(id))updateShell(id);
   try{

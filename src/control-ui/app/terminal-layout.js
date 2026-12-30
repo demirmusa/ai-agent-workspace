@@ -68,6 +68,15 @@ function placeTerminal(entry,runId,area,target=null,side=terminalAreaSide(area))
   setTerminalAreaTree(entry,area,splitLayout.insert(terminalAreaTree(entry,area),runId,target,side));
   saveTerminalLayout(entry);return true;
 }
+// Copy only new panes. Parsing clones the splits and their sizes so neither workspace can resize the other.
+function appendProjectLayout(entry,source,ids){
+  const seen=new Set(placedTerminals(source).filter(id=>!ids.includes(id)));
+  const copy=area=>splitLayout.parse(terminalAreaTree(source,area),seen);
+  const row=splitLayout.normalize({dir:'row',children:[copy('left'),copy('center'),copy('right')]});
+  const group=splitLayout.normalize({dir:'column',children:[row,copy('bottom'),splitLayout.grid(ids.filter(id=>!seen.has(id)))]});
+  entry.layout=splitLayout.normalize({dir:'row',children:[entry.layout,group]});
+  entry.zoomed=null;
+}
 /** Exchanges two terminals, also across areas. */
 function swapTerminals(entry,a,b){for(const area of workspaceAreas(entry))setTerminalAreaTree(entry,area,splitLayout.swap(terminalAreaTree(entry,area),a,b));saveTerminalLayout(entry);}
 /**
