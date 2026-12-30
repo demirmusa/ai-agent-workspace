@@ -539,7 +539,7 @@ describe('control center renderer with the real local API', () => {
     expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(["Dosya Gezgini'nde göster",'Yeni dosya…','Yolu kopyala','Göreli yolu kopyala']);
     window.document.body.dispatchEvent(new window.Event('pointerdown',{bubbles:true}) as unknown as Event);
     element(`[data-project="${project.id}"]`).dispatchEvent(new window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:20,clientY:20}) as unknown as Event);
-    expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(["Dosya Gezgini'nde göster",'Arşive taşı','Çalışma alanına taşı…','Proje yolunu kopyala']);
+    expect([...window.document.querySelectorAll('.file-context-menu button')].map(button=>button.textContent)).toEqual(['Sabitle',"Dosya Gezgini'nde göster",'Arşive taşı','Çalışma alanına taşı…','Proje yolunu kopyala']);
     window.document.body.dispatchEvent(new window.Event('pointerdown',{bubbles:true}) as unknown as Event);
     await expect(window.eval(`api('/projects/${project.id}/files?path=..')`)).rejects.toThrow(/inside the project/);
     click('[data-files-collapse]');expect(window.document.querySelector('[data-file-path="src/nested"]')).toBeNull();
@@ -554,6 +554,37 @@ describe('control center renderer with the real local API', () => {
     element<HTMLButtonElement>('#close-modal').click();
     await wait(()=>expect(element('#files-panel').parentElement?.classList.contains('app-shell')).toBe(true));
     click('[data-files-close]');expect(element('#files-panel').hidden).toBe(true);expect(element('.app-shell').classList.contains('files-open')).toBe(false);
+  });
+  it('bounds explorer requests during file storms and stops refreshing hidden projects', async () => {
+    const reads: Array<() => void> = [];
+    const watch = vi.fn((_options: unknown) => new Promise(() => {}));
+    const api = (path: string, method: string, body: unknown, options: unknown) => {
+      if (path.endsWith('/git/changes')) return new Promise(resolve => reads.push(() => resolve({ files: [] })));
+      if (path.endsWith('/files/watch')) return watch(options);
+      return { root: directory, items: [] };
+    };
+    const view = window.eval('AIWSFiles').create({ projectId: 'busy', api });
+    window.document.body.append(view.element);
+    try {
+      view.show();
+      for (let i = 0; i < 500; i++) view.changed({ folders: [] });
+      view.refresh();
+      expect(watch).toHaveBeenCalledTimes(1);
+      expect(watch).toHaveBeenCalledWith(expect.objectContaining({ quiet: true }));
+      expect(reads).toHaveLength(1);
+      reads[0]!();
+      await wait(() => expect(reads).toHaveLength(2));
+      view.changed({ folders: [] });
+      view.element.hidden = true;
+      reads[1]!();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      view.changed({ folders: [] });
+      expect(reads).toHaveLength(2);
+      view.element.hidden = false;
+      view.show();
+      expect(reads).toHaveLength(3);
+      reads[2]!();
+    } finally { view.destroy(); }
   });
   it('filters project files by part of their name and shows created, renamed and deleted files without a refresh', async () => {
     await mkdir(join(directory,'src','nested'),{recursive:true});await writeFile(join(directory,'src','nested','deep-report.txt'),'x');await writeFile(join(directory,'README.md'),'x');

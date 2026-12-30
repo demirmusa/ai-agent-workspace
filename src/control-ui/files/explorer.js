@@ -29,12 +29,24 @@
     // Search: the typed text, its matches (null while they load) and a counter that drops answers to older keystrokes.
     let query = '', matches = null, searchError = '', searchRound = 0, searchTimer = 0;
     // Watching: when the server's lease ends, its renewal, and whether the open folders reload on a timer instead.
-    let watchUntil = 0, watchTimer = 0, polling = false;
+    let watchUntil = 0, watchTimer = 0, polling = false, renewing = false;
+    const visible = () => element.isConnected && !element.closest('[hidden]');
+    // A busy folder can change faster than Git can read it. Keep only one trailing read for the whole burst.
+    let readingChanges = false, changesPending = false;
 
     async function loadChanges() {
-      try { changes = changeIndex((await api(`/projects/${encodeURIComponent(projectId)}/git/changes`)).files); }
-      catch { changes = changeIndex([]); }
-      draw();
+      if (!visible()) return;
+      if (readingChanges) { changesPending = true; return; }
+      readingChanges = true;
+      try {
+        do {
+          changesPending = false;
+          try { changes = changeIndex((await api(`/projects/${encodeURIComponent(projectId)}/git/changes`, 'GET', undefined, { signal: AbortSignal.timeout(30000) })).files); }
+          catch { changes = changeIndex([]); }
+          if (!visible()) return;
+          draw();
+        } while (changesPending);
+      } finally { readingChanges = false; }
     }
 
     async function load(path, force = false) {
@@ -272,28 +284,31 @@
     });
 
     // The files panel hides with the `hidden` attribute; a detached or hidden explorer lets its lease lapse.
-    const visible = () => element.isConnected && !element.closest('[hidden]');
     /** Asks the server to watch the project folder while the panel is shown, renewing the lease before it ends. */
     async function watch() {
+      if (renewing) return;
       clearTimeout(watchTimer);
       if (!visible()) { watchUntil = 0; return; }
+      renewing = true;
       let next = pollMs;
       try {
-        const lease = await api(`/projects/${encodeURIComponent(projectId)}/files/watch`, 'POST', {});
+        const lease = await api(`/projects/${encodeURIComponent(projectId)}/files/watch`, 'POST', {}, { quiet: true, signal: AbortSignal.timeout(pollMs) });
         if (!visible()) { watchUntil = 0; return; }
         if (polling && !lease.watching) refresh(false);
         polling = !lease.watching; watchUntil = Date.now() + lease.leaseMs;
         if (lease.watching) next = lease.leaseMs / 2;
       } catch { polling = false; watchUntil = 0; }
+      finally { renewing = false; }
       if (visible()) watchTimer = setTimeout(() => void watch(), next);
     }
     function ensureWatch() { if (Date.now() >= watchUntil) void watch(); }
     /** A `files` event: reloads the open folders whose entries were created, deleted or renamed, the Git markers and the search. */
     function changed(change) {
+      if (!visible()) return;
       if (change.all) { refresh(false); return; }
       for (const folder of change.folders || []) if (expanded.has(folder)) void load(folder, true); else folders.delete(folder);
       void loadChanges();
-      if (query) void search();
+      if (query && change.folders?.length) void search();
     }
 
     /** Reloads every open folder; collapsed folders are dropped so they load fresh when reopened. */
