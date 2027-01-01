@@ -296,7 +296,8 @@ export class ControlService extends EventEmitter {
     for (const taskId of interruptedTasks) this.continueInterrupted(taskId);
     for (const run of reattaching) this.reattach(run);
     // Terminals of the previous service run come back where the user left them.
-    void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } }).catch((error: unknown) => this.emit('runtimeError', error));
+    void this.projectTerminals.restore((projectId) => { try { return ctx.project(projectId); } catch { return undefined; } },
+      (project, terminal) => this.sessions.recoverTerminalSession(project, terminal)).catch((error: unknown) => this.emit('runtimeError', error));
     ptyHosts.on('problem', this.ptyProblem);
     warmPowerShellHost(); this.broadcaster.markPublished();
     this.timer = setInterval(() => { this.tick(); }, 1_000); this.timer.unref();

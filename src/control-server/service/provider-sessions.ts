@@ -165,18 +165,36 @@ export class ProviderSessions {
     await deps.projectTerminals.remove(projectId, terminalId); deps.liveSessions.invalidate();
     return this.resumeSession(projectId, pointer.session.id, { message: TERMINAL_TASK_MESSAGE, terminalMode: 'pty', title: pointer.session.title.slice(0, 200), ...(terminal.account ? { account: terminal.account } : {}) });
   }
+  /** CLIs that choose their own ID may have saved a conversation before shutdown. Never guess between terminals. */
+  async recoverTerminalSession(project: Project, terminal: ProjectTerminal): Promise<string | undefined> {
+    if (!aiProviders.isHistoryProvider(terminal.provider)) return;
+    const pointer = await this.terminalSession(project, terminal, terminal.provider, true);
+    return pointer.session.sessionId;
+  }
   /** The provider session an agent terminal writes: its assigned ID, or the only new session of that provider in the project. */
-  private async terminalSession(project: Project, terminal: ProjectTerminal, provider: HistoryProvider) {
+  private async terminalSession(project: Project, terminal: ProjectTerminal, provider: HistoryProvider, restoring = false) {
     const { history } = this.deps;
     const missing = new ControlError('The agent has not saved this conversation yet. Send it a message first, then turn it into a task.', 409);
     if (terminal.sessionId) { const pointer = await history.findSession(project, provider, terminal.sessionId); if (!pointer) throw missing; return history.resolve(project, pointer.session.id); }
-    const since = Date.parse(terminal.startedAt) - 5000;
+    const since = Date.parse(terminal.startedAt) - (restoring ? 0 : 5000);
+    const until = restoring && terminal.finishedAt ? Date.parse(terminal.finishedAt) : Infinity;
+    const peers = restoring ? this.deps.projectTerminals.list(project.id) : [];
     const page = await history.list(project, { provider, refresh: true, sort: 'created', limit: 100 });
-    const recent = page.items.filter((item) => Date.parse(item.createdAt) >= since);
+    const recent = page.items.filter((item) => Date.parse(item.createdAt) >= since && Date.parse(item.createdAt) <= until);
+    if (restoring && page.nextCursor && Date.parse(page.items.at(-1)!.createdAt) >= since) throw missing;
     const known = this.ctx.records.runSessionIds(recent.map((item) => item.sessionId));
     const candidates = recent.filter((item) => !known.has(item.sessionId.toLowerCase()));
     if (candidates.length > 1) throw new ControlError(`Several ${aiProviders.require(provider).name} sessions started in this project after the terminal opened, so its conversation cannot be identified. Continue it from project Sessions instead.`, 409);
     if (!candidates[0]) throw missing;
-    return history.resolve(project, candidates[0].id);
+    const candidate = candidates[0];
+    if (restoring) {
+      const created = Date.parse(candidate.createdAt);
+      const claimed = peers.some(other =>
+        other.id !== terminal.id && other.terminalKind === 'agent' && other.provider === provider &&
+        (other.sessionId ? other.sessionId === candidate.sessionId :
+          Date.parse(other.startedAt) <= created && (!other.finishedAt || Date.parse(other.finishedAt) >= created)));
+      if (claimed || !candidate.canResume) throw missing;
+    }
+    return history.resolve(project, candidate.id);
   }
 }
