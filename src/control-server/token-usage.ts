@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { killWindowsProcessTree, windowsLauncher } from './windows-launch.js';
 import { ghAuthToken } from '../shared/github/gh-token.js';
-import { aiProviders, usageWindow, type IAIProvider, type ProviderUsage, type UsageContext, type UsageKey } from './ai-providers/index.js';
+import { aiProviders, hasUsage, usageWindow, type IAIProvider, type ProviderAccount, type ProviderUsage, type UsageContext, type UsageKey } from './ai-providers/index.js';
 import type { DefaultProvider } from './types.js';
 
 export { usageTimestamp, usageWindow, type ProviderUsage, type UsageBucket, type UsageKey, type UsageWindow } from './ai-providers/index.js';
@@ -90,23 +90,29 @@ export class TokenUsageMonitor {
   private async cards(provider: IAIProvider, allowApi: boolean, force: boolean, skip: readonly UsageKey[]): Promise<ProviderUsage[]> {
     const [own, accounts] = await Promise.all([
       skip.includes(provider.id) ? this.skipped(provider) : this.provider(provider, allowApi, force),
-      this.accounts(provider, allowApi, skip),
+      this.accounts(provider, allowApi, force),
     ]);
-    return [...(own ? [own] : []), ...accounts];
+    // A provider-wide usage file can still belong to the previous login after an account switch.
+    const active = accounts.find(account => account.active);
+    const primary = active && accounts.length > 1 && !skip.includes(provider.id) && own?.source !== 'api'
+      ? { ...(own ?? this.skipped(provider)), ...this.accountUsage(active), ...(own?.account === active.email ? {} : { buckets: [] }) }
+      : own;
+    const others = accounts.filter(account => !account.active).map((account): ProviderUsage => {
+      const key: UsageKey = `${provider.id}@${account.id}`;
+      return { ...this.skipped(provider), key, provider: provider.id, accountId: account.id, account: account.label,
+        ...(skip.includes(key) ? {} : this.accountUsage(account)) };
+    });
+    return [...(primary ? [primary] : []), ...others];
   }
-  /**
-   * A card per account of a provider that runs several, except the default login's account (the provider's own card).
-   * The account manager's listing is cached; an older one is shown at once while a new one loads.
-   */
-  private async accounts(provider: IAIProvider, allowApi: boolean, skip: readonly UsageKey[]): Promise<ProviderUsage[]> {
+  private accountUsage(account: ProviderAccount): Pick<ProviderUsage, 'account' | 'source' | 'updatedAt' | 'short' | 'weekly'> {
+    return { account: account.label, source: !hasUsage(account) ? 'unavailable' : account.status === 'ok' ? 'api' : 'cache',
+      updatedAt: account.updatedAt, short: account.short, weekly: account.weekly };
+  }
+  private async accounts(provider: IAIProvider, allowApi: boolean, force: boolean): Promise<ProviderAccount[]> {
     // Only the real home folder has an account manager; tests and custom folders have none.
     if (!provider.accounts || !(this.options.accounts ?? (!this.options.home && !this.dirs[provider.id]))) return [];
-    const status = await provider.accounts.status(allowApi ? 30_000 : 120_000, true).catch(() => undefined);
-    return (status?.accounts ?? []).filter((account) => !account.active).map((account): ProviderUsage => {
-      const card = { key: `${provider.id}@${account.id}` as UsageKey, provider: provider.id, accountId: account.id, account: account.label };
-      if (skip.includes(card.key)) return { ...this.skipped(provider), ...card };
-      return { ...card, name: provider.name, source: account.status === 'ok' ? 'api' : account.updatedAt ? 'cache' : 'unavailable', updatedAt: account.updatedAt, active: false, short: account.short, weekly: account.weekly, retryAt: null };
-    });
+    const status = await provider.accounts.status(force ? 0 : allowApi ? 30_000 : 120_000, !allowApi).catch(() => undefined);
+    return status?.accounts ?? [];
   }
   private skipped(provider: IAIProvider): ProviderUsage {
     return { key: provider.id, name: provider.name, account: '', source: 'unavailable', updatedAt: null, active: false, short: usageWindow(null, null), weekly: usageWindow(null, null, 10080), retryAt: null };

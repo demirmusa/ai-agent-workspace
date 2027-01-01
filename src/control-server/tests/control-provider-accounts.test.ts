@@ -177,7 +177,11 @@ describe('Claude Code accounts through claude-swap', () => {
   it('shows a usage card for each account other than the default login', async () => {
     const root = temp(), accounts = aiProviders.require('claude').accounts!;
     const status = vi.spyOn(accounts, 'status').mockResolvedValue({ tool: { name: 'claude-swap', command: 'cswap', url: '', installed: true, installer: 'uv' }, accounts: parseClaudeAccounts(JSON.stringify(listing)), checkedAt: new Date().toISOString() });
-    const scan = await new TokenUsageMonitor({ home: root, cachePath: join(root, 'cache.json'), accounts: true }).scan(false);
+    mkdirSync(join(root, '.claude'), { recursive: true });
+    writeFileSync(join(root, '.claude', 'usage-cache.json'), JSON.stringify({ updated_at: Date.now(), five_hour: { used_percentage: 90 } }));
+    const monitor = new TokenUsageMonitor({ home: root, cachePath: join(root, 'cache.json'), accounts: true });
+    const scan = await monitor.scan(false);
+    expect(scan.providers.find(item => item.key === 'claude')).toMatchObject({ account: 'a@example.com', short: { usedPercent: 25 }, weekly: { usedPercent: 40 } });
     const cards = scan.providers.filter((item) => item.accountId);
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({ key: 'claude@2', provider: 'claude', accountId: '2', name: 'Claude Code', account: 'work', source: 'cache', updatedAt: '2026-10-26T08:00:00Z' });
@@ -185,7 +189,10 @@ describe('Claude Code accounts through claude-swap', () => {
     expect(status).toHaveBeenCalledWith(120_000, true);
     const hidden = await new TokenUsageMonitor({ home: root, cachePath: join(root, 'cache.json'), accounts: true }).scan(true, ['claude@2']);
     expect(hidden.providers.find((item) => item.key === 'claude@2')).toMatchObject({ account: 'work', source: 'unavailable' });
-    expect(status).toHaveBeenLastCalledWith(30_000, true);
+    expect(status).toHaveBeenLastCalledWith(30_000, false);
+    const refreshed = await monitor.scan(true, ['claude'], { provider: 'claude', force: true });
+    expect(status).toHaveBeenLastCalledWith(0, false);
+    expect(refreshed.providers[0]).toMatchObject({ key: 'claude', source: 'unavailable' });
     expect((await new TokenUsageMonitor({ home: root, cachePath: join(root, 'cache.json') }).scan(false)).providers.some((item) => item.accountId)).toBe(false);
   });
 
