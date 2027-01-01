@@ -17,6 +17,7 @@ import { resolveScriptPath, scriptLine } from './run-scripts.js';
 
 type TerminalPublisher = (runId: string, offset: number, data: string) => void;
 type ShellChange = (projectId: string) => void;
+type RecoverSession = (project: Project, terminal: ProjectTerminal) => Promise<string | undefined>;
 export type TerminalAgentProvider = keyof ProviderArgs;
 const TERMINAL_TITLE_LIMIT = 80;
 export interface TerminalAgent { provider: TerminalAgentProvider; label: string; available: boolean; path?: string; reason?: string }
@@ -247,7 +248,7 @@ export class ProjectTerminals {
    * Opens the stored terminals of a previous service run again: an exited terminal is shown as it ended. A terminal still
    * running at shutdown (or when the service crashed) carries on (see carryOn).
    */
-  async restore(project: (projectId: string) => Project | undefined): Promise<void> {
+  async restore(project: (projectId: string) => Project | undefined, recover?: RecoverSession): Promise<void> {
     const kept: ProjectTerminal[] = [], resumed: Entry[] = [];
     for (const run of this.store.terminals) {
       const owner = typeof run.projectId === 'string' ? project(run.projectId) : undefined;
@@ -258,7 +259,7 @@ export class ProjectTerminals {
       if (run.status === 'running' || run.status === 'interrupted') resumed.push(entry);
     }
     if (kept.length !== this.store.terminals.length) { this.store.terminals.splice(0, this.store.terminals.length, ...kept); this.store.scheduleSave({ terminals: kept }); }
-    await Promise.all(resumed.map((entry) => this.carryOn(entry)));
+    await Promise.all(resumed.map((entry) => this.carryOn(entry, recover)));
   }
   /**
    * Opens a terminal again whose process stopped with the service or with the PTY host: an agent terminal resumes its
@@ -266,7 +267,7 @@ export class ProjectTerminals {
    * directory, without a note and without its script being entered again. Only a sign-in cannot continue: it is shown as
    * interrupted. Nothing starts if the terminal was closed or started again meanwhile.
    */
-  private async carryOn(entry: Entry): Promise<void> {
+  private async carryOn(entry: Entry, recover?: RecoverSession): Promise<void> {
     const { run } = entry, handle = entry.handle;
     const current = (): boolean => !this.closing && this.entries.get(run.id) === entry && entry.handle === handle;
     if (run.terminalKind === 'login') {
@@ -283,11 +284,14 @@ export class ProjectTerminals {
       }
       this.append(run, TERMINAL_RESUMED_SEPARATOR);
       // The conversation so far lives in the provider session; a manual restart later starts a fresh one as before.
-      const ownSession = run.resumeSessionId ? undefined : run.sessionId;
-      if (ownSession) run.resumeSessionId = ownSession;
-      const command = await this.command(run, entry.project);
-      if (ownSession) delete run.resumeSessionId;
-      if (current()) this.relaunch(entry, command, undefined);
+      const sessionId = run.resumeSessionId ?? run.sessionId ?? await recover?.(entry.project, run).catch(() => undefined);
+      if (!current()) return;
+      const launch = { ...run, ...(sessionId ? { resumeSessionId: sessionId } : {}) };
+      const command = await this.command(launch, entry.project);
+      if (current()) {
+        if (launch.sessionId) run.sessionId = launch.sessionId;
+        this.relaunch(entry, command, undefined);
+      }
     } catch (error) {
       if (!current()) return;
       Object.assign(run, { status: 'failed', exitCode: run.exitCode ?? 127, finishedAt: new Date().toISOString() });

@@ -188,6 +188,31 @@ describe('project agent terminals', () => {
     await server.service.projectTerminals.remove(project.id, run.id);
   }, 40000);
 
+  it.each([1, 2])('restores Codex only with one matching conversation (%i saved)', async count => {
+    const root = temp(), workspace = join(root, 'workspace'), codexHome = join(root, 'codex');
+    mkdirSync(workspace); mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+    const { proof } = fixture(root, ['codex']);
+    const options = { port: 0, dataDir: everyProvider(join(root, 'data')), history: { codexHome } };
+    const first = await startControlServer(options); servers.push(first);
+    const project = first.service.createProject({ name: 'Resume', repositoryPath: workspace });
+    const terminal = await first.service.projectTerminals.create(project, { kind: 'agent', provider: 'codex' });
+    rmSync(await waitFor(() => proof('codex'), Boolean));
+    const timestamp = new Date().toISOString(), sessionId = randomUUID();
+    for (const id of [sessionId, randomUUID()].slice(0, count)) {
+      writeFileSync(join(codexHome, 'sessions', `rollout-${id}.jsonl`), historyJsonl([
+        { type: 'session_meta', timestamp, payload: { id, cwd: workspace, timestamp, source: 'cli' } },
+        { type: 'event_msg', timestamp, payload: { type: 'user_message', message: 'Continue my work' } },
+      ]));
+    }
+    await first.close(); servers.pop();
+    const second = await startControlServer(options); servers.push(second);
+    const launch = JSON.parse(readFileSync(await waitFor(() => proof('codex'), Boolean), 'utf8'));
+    expect(launch.args).toEqual([...(count === 1 ? ['resume', sessionId] : []), ...aiProviders.require('codex').terminalArgs()]);
+    const restored = second.service.projectTerminals.list(project.id).find(item => item.id === terminal.id)!;
+    expect(restored.sessionId).toBe(count === 1 ? sessionId : undefined);
+    expect(restored.resumeSessionId).toBeUndefined();
+  }, 40000);
+
   it('opens the terminals of the previous service run again: agents resume their session, shells and scripts carry on below their output', async () => {
     const root = temp(); const workspace = join(root, 'workspace'); mkdirSync(workspace);
     const { proof } = fixture(root, ['claude']);
